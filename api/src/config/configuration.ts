@@ -38,7 +38,12 @@ function required(name: string): string {
   return value;
 }
 
-export interface GuardianConfig {
+/**
+ * The API's own settings -- how it listens, whom it trusts, where its database
+ * is. Not the deployment's VeilNet enrolment, which is `GuardianConfig` in
+ * config/guardian.config.ts and is loaded as its own namespace.
+ */
+export interface ApiConfig {
   port: number;
   oidc: {
     /**
@@ -64,7 +69,7 @@ export interface GuardianConfig {
   };
 }
 
-export function loadConfiguration(): GuardianConfig {
+export function loadConfiguration(): ApiConfig {
   const issuer = required('OIDC_ISSUER_URL').replace(/\/$/, '');
 
   return {

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { TurnService } from './turn.service';
-import type { VeilnetConfig } from '../config/veilnet.config';
+import type { GuardianConfig } from '../config/guardian.config';
 
 /**
  * The TURN credential is computed on both sides -- here and inside coturn --
@@ -9,7 +9,7 @@ import type { VeilnetConfig } from '../config/veilnet.config';
  * anywhere to inspect. So the format is pinned by a test.
  */
 
-const config = (turn: Partial<VeilnetConfig['turn']>): VeilnetConfig => ({
+const config = (turn: Partial<GuardianConfig['turn']>): GuardianConfig => ({
   credential: null,
   localUrl: 'nats://nats:4222',
   nodePublicUrl: '',

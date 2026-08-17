@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { GuardianCredential } from '../../src/config/veilnet.config';
+import type { GuardianCredential } from '../../src/config/guardian.config';
 import { ROOT, secret } from './stack';
 
 /**

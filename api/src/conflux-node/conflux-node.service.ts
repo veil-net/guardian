@@ -10,7 +10,7 @@ import type { ConfigType } from '@nestjs/config';
 import { createUser, encodeUser, fmtCreds, fromSeed } from '@nats-io/jwt';
 import { and, desc, eq } from 'drizzle-orm';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import veilnetConfig from '../config/veilnet.config';
+import guardianConfig from '../config/guardian.config';
 import type { Conflux } from '../conflux/conflux.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { confluxNodes, confluxes, realms } from '../database/schema';
@@ -79,7 +79,7 @@ export interface IssuedConfluxNode extends ConfluxNode {
     /**
      * For connecting to this deployment's own leaf node. Null only when the
      * deployment has not published an address for that node — see
-     * `VeilnetConfig.nodePublicUrl`.
+     * `GuardianConfig.nodePublicUrl`.
      */
     guardian: string | null;
     /**
@@ -124,8 +124,8 @@ export class ConfluxNodeService {
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
-    @Inject(veilnetConfig.KEY)
-    private readonly config: ConfigType<typeof veilnetConfig>,
+    @Inject(guardianConfig.KEY)
+    private readonly config: ConfigType<typeof guardianConfig>,
     private readonly realms: RealmService,
   ) {}
 

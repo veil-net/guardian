@@ -35,7 +35,16 @@ import { toSealKey, type SealKey } from '../crypto/seal';
  */
 const SUPPORTED_FORMAT_VERSION = 2;
 
-export type VeilnetTier = 'free' | 'relay';
+/**
+ * What the traveller sells, named as the traveller names it.
+ *
+ * `free` and `relay` are that project's `GuardianTier`, and the string arrives
+ * here inside a credential it minted -- so the name follows the system of
+ * record rather than inventing a local one. It describes a *guardian*, not
+ * VeilNet: it says what this deployment is entitled to, which is why it sits
+ * under `guardian` in the credential and is reported by `GET /guardian`.
+ */
+export type GuardianTier = 'free' | 'relay';
 
 export interface GuardianCredential {
   formatVersion: number;
@@ -51,7 +60,7 @@ export interface GuardianCredential {
      * a node enrolled on `free` has no bridge into VeilNet however the account
      * is later re-signed -- enrol it again to pick one up.
      */
-    tier: VeilnetTier;
+    tier: GuardianTier;
   };
 
   node: {
@@ -124,7 +133,7 @@ export interface GuardianCredential {
   issuedAt: string;
 }
 
-export interface VeilnetConfig {
+export interface GuardianConfig {
   /** Null when this deployment does not join VeilNet. */
   credential: GuardianCredential | null;
 
@@ -379,9 +388,9 @@ function readOptionalFile(path: string | undefined): string | null {
  * `credential: null` on one that is simply not there. The distinction matters: the
  * first is a broken deployment and the second is a deliberate one.
  */
-export function loadVeilnetConfig(
+export function loadGuardianConfig(
   env: NodeJS.ProcessEnv = process.env,
-): VeilnetConfig {
+): GuardianConfig {
   const credentialPath = env.GUARDIAN_CREDENTIAL_FILE;
   const raw = readOptionalFile(credentialPath);
   const credential = raw ? parseGuardianCredential(raw, credentialPath!) : null;
@@ -450,8 +459,8 @@ export function loadVeilnetConfig(
  *
  * ```ts
  * constructor(
- *   @Inject(veilnetConfig.KEY)
- *   private readonly config: ConfigType<typeof veilnetConfig>,
+ *   @Inject(guardianConfig.KEY)
+ *   private readonly config: ConfigType<typeof guardianConfig>,
  * ) {}
  * ```
  *
@@ -459,4 +468,4 @@ export function loadVeilnetConfig(
  * that exists but cannot be read fails the process rather than the first
  * request that needed it.
  */
-export default registerAs('veilnet', () => loadVeilnetConfig());
+export default registerAs('guardian', () => loadGuardianConfig());

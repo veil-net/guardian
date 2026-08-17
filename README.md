@@ -140,7 +140,7 @@ api/
   src/conflux-node/     Machines holding an address, and their credentials
   src/transmat/         The auth callout that admits them, on both paths
   src/turn/             Ephemeral ICE credentials
-  src/node/             What this deployment is enrolled as
+  src/guardian/         What this deployment is enrolled as
   src/database/         Drizzle schema; drizzle/ holds the migration SQL
 app/                    Next.js BFF
   test/                 app.e2e-spec.ts, the one e2e suite; support/ brings up the stack

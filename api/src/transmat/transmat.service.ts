@@ -23,7 +23,7 @@ import {
 import { fromCurveSeed, type KeyPair as CurveKeyPair } from '@nats-io/nkeys';
 import { randomInt } from 'node:crypto';
 import type { ConfigType } from '@nestjs/config';
-import veilnetConfig from '../config/veilnet.config';
+import guardianConfig from '../config/guardian.config';
 import {
   ConfluxNodeService,
   type ResolvedConfluxNode,
@@ -105,8 +105,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
   private xkey?: CurveKeyPair;
 
   constructor(
-    @Inject(veilnetConfig.KEY)
-    private readonly config: ConfigType<typeof veilnetConfig>,
+    @Inject(guardianConfig.KEY)
+    private readonly config: ConfigType<typeof guardianConfig>,
     private readonly nodes: ConfluxNodeService,
   ) {}
 

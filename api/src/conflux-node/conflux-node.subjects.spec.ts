@@ -12,7 +12,7 @@ import {
  * traveller permission template if that is ever adopted.
  *
  * Nothing here asserts enforcement, because there is none to assert: isolation
- * is per guardian and the NATS account provides it. `scripts/e2e-veilnet-test.sh`
+ * is per guardian and the NATS account provides it. `test/app.e2e-spec.ts`
  * is where that is demonstrated against a live server.
  */
 

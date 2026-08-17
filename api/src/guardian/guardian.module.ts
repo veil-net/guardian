@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { NodeController } from './node.controller';
+import { GuardianController } from './guardian.controller';
 
 /**
  * This deployment's own VeilNet node — what it is enrolled as.
@@ -11,6 +11,6 @@ import { NodeController } from './node.controller';
  * eventually points.
  */
 @Module({
-  controllers: [NodeController],
+  controllers: [GuardianController],
 })
-export class NodeModule {}
+export class GuardianModule {}

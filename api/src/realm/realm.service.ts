@@ -9,7 +9,7 @@ import {
 import type { ConfigType } from '@nestjs/config';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
-import veilnetConfig from '../config/veilnet.config';
+import guardianConfig from '../config/guardian.config';
 import { seal, unseal, type SealKey } from '../crypto/seal';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { confluxes, realms } from '../database/schema';
@@ -88,8 +88,8 @@ function toRealm(row: typeof realms.$inferSelect): Realm {
 export class RealmService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
-    @Inject(veilnetConfig.KEY)
-    private readonly config: ConfigType<typeof veilnetConfig>,
+    @Inject(guardianConfig.KEY)
+    private readonly config: ConfigType<typeof guardianConfig>,
   ) {}
 
   /**

@@ -24,10 +24,10 @@ import {
   decodeConfluxNodeCredentials,
   type ConfluxNodeCredentials,
 } from '../src/conflux-node/conflux-node.credentials';
-import veilnetConfig from '../src/config/veilnet.config';
+import guardianConfig from '../src/config/guardian.config';
 import { DatabaseModule } from '../src/database/database.module';
 import { HealthModule } from '../src/health/health.module';
-import { NodeModule } from '../src/node/node.module';
+import { GuardianModule } from '../src/guardian/guardian.module';
 import { RealmModule } from '../src/realm/realm.module';
 import { RealmService } from '../src/realm/realm.service';
 import { TransmatModule } from '../src/transmat/transmat.module';
@@ -189,7 +189,7 @@ describe('Guardian (e2e)', () => {
     }
 
     // Configured through the environment and a mounted file, exactly as the
-    // deployment configures it, and loaded through `veilnetConfig` itself.
+    // deployment configures it, and loaded through `guardianConfig` itself.
     // Handing the same values in as a plain factory would look equivalent and
     // would not be: `registerAs` is what registers the namespace token every
     // service injects, so the module would not resolve at all.
@@ -226,12 +226,12 @@ describe('Guardian (e2e)', () => {
             () => ({
               database: { url: scratchDsn(stack, database), caPath: CA_PATH },
             }),
-            veilnetConfig,
+            guardianConfig,
           ],
         }),
         DatabaseModule,
         HealthModule,
-        NodeModule,
+        GuardianModule,
         RealmModule,
         ConfluxModule,
         ConfluxNodeModule,
@@ -955,10 +955,10 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
-  describe('GET /node', () => {
+  describe('GET /guardian', () => {
     it('reports what this deployment is enrolled as', async () => {
       const status = body<NodeStatusView>(
-        await as('auditor').get('/node').expect(200),
+        await as('auditor').get('/guardian').expect(200),
       );
 
       expect(status.guardian.id).toBe(leaf.credential.guardian.id);

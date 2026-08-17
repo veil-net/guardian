@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
-import veilnetConfig from '../config/veilnet.config';
+import guardianConfig from '../config/guardian.config';
 
 /**
  * ICE server configuration for conflux clients, with ephemeral TURN
@@ -39,8 +39,8 @@ export interface IceConfiguration {
 @Injectable()
 export class TurnService {
   constructor(
-    @Inject(veilnetConfig.KEY)
-    private readonly config: ConfigType<typeof veilnetConfig>,
+    @Inject(guardianConfig.KEY)
+    private readonly config: ConfigType<typeof guardianConfig>,
   ) {}
 
   /** Whether a public host is configured at all. */

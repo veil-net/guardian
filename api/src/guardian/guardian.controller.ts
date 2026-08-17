@@ -7,10 +7,15 @@ import {
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import type { ConfigType } from '@nestjs/config';
-import veilnetConfig from '../config/veilnet.config';
+import guardianConfig from '../config/guardian.config';
 
 /**
  * What this deployment is, as VeilNet sees it.
+ *
+ * Named for the guardian rather than for the leaf node it reports on, because
+ * `node` means three things in this codebase -- the runtime, a conflux node,
+ * and the leaf -- and this is the one route that speaks for the deployment as
+ * a whole.
  *
  * One route, and it answers the question every other VeilNet route's failure
  * eventually reduces to: is this Guardian enrolled, at what tier, and against
@@ -21,11 +26,11 @@ import veilnetConfig from '../config/veilnet.config';
  * has simply not joined VeilNet, and that is a configuration answer rather than
  * a routing one.
  */
-@Controller('node')
-export class NodeController {
+@Controller('guardian')
+export class GuardianController {
   constructor(
-    @Inject(veilnetConfig.KEY)
-    private readonly config: ConfigType<typeof veilnetConfig>,
+    @Inject(guardianConfig.KEY)
+    private readonly config: ConfigType<typeof guardianConfig>,
   ) {}
 
   @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)

@@ -124,7 +124,7 @@ what the guardian is entitled to now.
 
 A `free` credential carries no `leafnodes` block at all, so a node enrolled on
 `free` has no bridge however the account is later re-signed. After an upgrade,
-**enrol the node again**; `GET /node` reports the tier the running node was
+**enrol the node again**; `GET /guardian` reports the tier the running node was
 configured at.
 
 ## Realms

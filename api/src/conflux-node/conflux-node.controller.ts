@@ -106,7 +106,7 @@ export class ConfluxNodeController {
    * **It does not drop a live connection.** Authorization is asked when a
    * connection opens, so a revoked node stays attached until its user JWT
    * expires and it comes back through the callout — bounded by the auth TTL
-   * that `GET /node` reports.
+   * that `GET /guardian` reports.
    */
   @Roles(GuardianRole.Admin)
   @Delete(':id')

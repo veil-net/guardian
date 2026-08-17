@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadVeilnetConfig, parseGuardianCredential } from './veilnet.config';
+import { loadGuardianConfig, parseGuardianCredential } from './guardian.config';
 
 /**
  * The credential is hand-carried between two systems and read once at boot, so
@@ -125,7 +125,7 @@ describe('parseGuardianCredential', () => {
   });
 });
 
-describe('loadVeilnetConfig', () => {
+describe('loadGuardianConfig', () => {
   const writeCredential = (contents: string): string => {
     const path = join(
       mkdtempSync(join(tmpdir(), 'guardian-')),
@@ -136,27 +136,27 @@ describe('loadVeilnetConfig', () => {
   };
 
   it('treats an absent credential as a deployment that does not join VeilNet', () => {
-    expect(loadVeilnetConfig({}).credential).toBeNull();
+    expect(loadGuardianConfig({}).credential).toBeNull();
   });
 
   it('treats an empty credential file the same way', () => {
     // setup.sh writes an empty one so compose can declare the secret at all.
     expect(
-      loadVeilnetConfig({ GUARDIAN_CREDENTIAL_FILE: writeCredential('') })
+      loadGuardianConfig({ GUARDIAN_CREDENTIAL_FILE: writeCredential('') })
         .credential,
     ).toBeNull();
   });
 
   it('throws when the credential exists but cannot be read', () => {
     expect(() =>
-      loadVeilnetConfig({
+      loadGuardianConfig({
         GUARDIAN_CREDENTIAL_FILE: '/nonexistent/credential.json',
       }),
     ).toThrow(/unreadable/);
   });
 
   it('derives the traveller client endpoint from the leaf endpoint', () => {
-    const config = loadVeilnetConfig({
+    const config = loadGuardianConfig({
       GUARDIAN_CREDENTIAL_FILE: writeCredential(JSON.stringify(VALID)),
     });
 
@@ -168,7 +168,7 @@ describe('loadVeilnetConfig', () => {
   });
 
   it('lets an explicit traveller URL win over the derived one', () => {
-    const config = loadVeilnetConfig({
+    const config = loadGuardianConfig({
       GUARDIAN_CREDENTIAL_FILE: writeCredential(JSON.stringify(VALID)),
       VEILNET_TRAVELLER_URL: 'tls://elsewhere.example.gov:4222',
     });
@@ -178,7 +178,7 @@ describe('loadVeilnetConfig', () => {
 
   it('floors the auth TTL at a minute', () => {
     // Below that the fleet spends more time re-attaching than connected.
-    const config = loadVeilnetConfig({
+    const config = loadGuardianConfig({
       VEILNET_CONFLUX_AUTH_TTL_SECONDS: '5',
     });
 
