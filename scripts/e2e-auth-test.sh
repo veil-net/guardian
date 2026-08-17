@@ -36,11 +36,11 @@ ADMIN_PASS="$(cat "${ROOT}/secrets/keycloak_bootstrap_password")"
 TRUST_PASS="$(cat "${ROOT}/secrets/keycloak_truststore_password")"
 
 # Three clients, each isolating one variable:
-#   operator -- holds guardian-operator, must be denied the admin route
+#   user     -- holds guardian-user, must be denied the admin route
 #   admin    -- holds guardian-admin, must be allowed it
 #   noaud    -- holds a role but has no guardian-api audience mapper, so its
 #               token must be rejected outright regardless of roles
-OPERATOR_CLIENT="guardian-e2e-operator"
+USER_CLIENT="guardian-e2e-user"
 ADMIN_CLIENT="guardian-e2e-admin"
 NOAUD_CLIENT="guardian-e2e-noaud"
 
@@ -75,7 +75,7 @@ kc config credentials \
 cleanup() {
   local rc=$?
   printf '\n%s==>%s %sRemoving test clients%s\n' "$G" "$N" "$B" "$N"
-  for c in "$OPERATOR_CLIENT" "$ADMIN_CLIENT" "$NOAUD_CLIENT"; do
+  for c in "$USER_CLIENT" "$ADMIN_CLIENT" "$NOAUD_CLIENT"; do
     local id
     id="$(kc get clients -r "$REALM" -q "clientId=${c}" --fields id --format csv --noquotes 2>/dev/null | head -1 || true)"
     if [ -n "$id" ]; then
@@ -152,9 +152,9 @@ create_client() {
 }
 
 step "Provisioning test clients"
-OPERATOR_SECRET="$(create_client "$OPERATOR_CLIENT" guardian-operator true)"
+USER_SECRET="$(create_client "$USER_CLIENT" guardian-user true)"
 ADMIN_SECRET="$(create_client "$ADMIN_CLIENT" guardian-admin true)"
-NOAUD_SECRET="$(create_client "$NOAUD_CLIENT" guardian-operator false)"
+NOAUD_SECRET="$(create_client "$NOAUD_CLIENT" guardian-user false)"
 
 # ---------------------------------------------------------------------------
 # run the assertions
@@ -169,7 +169,7 @@ NETWORK="$(docker inspect "$(docker compose ps -q api)" \
 [ -n "$NETWORK" ] || die "could not determine the edge network name"
 
 TEST_CLIENTS="$(printf '{"%s":"%s","%s":"%s","%s":"%s"}' \
-  "$OPERATOR_CLIENT" "$OPERATOR_SECRET" \
+  "$USER_CLIENT" "$USER_SECRET" \
   "$ADMIN_CLIENT" "$ADMIN_SECRET" \
   "$NOAUD_CLIENT" "$NOAUD_SECRET")"
 

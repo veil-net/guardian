@@ -28,16 +28,31 @@ const require = createRequire(`${API_DIR}/`);
 
 const { connect } = require('@nats-io/transport-node');
 const { createCurve } = require('@nats-io/nkeys');
-const { TransmatService } = require(`${API_DIR}/dist/veilnet/transmat.service`);
+const { TransmatService } = require(`${API_DIR}/dist/transmat/transmat.service`);
 
 const URL = process.env.NATS_URL ?? 'nats://127.0.0.1:14222';
 const MONITOR = process.env.NATS_MONITOR ?? 'http://127.0.0.1:18222';
 const ACCOUNT = JSON.parse(process.env.TEST_ACCOUNT ?? '{}');
 const LOCAL_PASSWORD = process.env.TEST_LOCAL_PASSWORD ?? 'localpw';
 
+const REALM_A = '11111111-1111-4111-8111-111111111111';
+const REALM_B = '22222222-2222-4222-8222-222222222222';
+
 const GOOD_ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const GOOD_TOKEN = `${GOOD_ID}.goodsecret`;
+// A peer in the same realm, and a conflux in a different one. Between them they
+// are what makes the permission assertions mean anything.
+const PEER_ID = 'cccccccc-3333-4333-8333-cccccccccccc';
+const PEER_TOKEN = `${PEER_ID}.peersecret`;
+const OUTSIDER_ID = 'dddddddd-4444-4444-8444-dddddddddddd';
+const OUTSIDER_TOKEN = `${OUTSIDER_ID}.outsidersecret`;
 const REVOKED_TOKEN = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.revokedsecret';
+
+const CONFLUXES = {
+  [GOOD_TOKEN]: { id: GOOD_ID, realmId: REALM_A, name: 'field-laptop' },
+  [PEER_TOKEN]: { id: PEER_ID, realmId: REALM_A, name: 'field-radio' },
+  [OUTSIDER_TOKEN]: { id: OUTSIDER_ID, realmId: REALM_B, name: 'depot-pi' },
+};
 
 let passed = 0;
 let failed = 0;
@@ -52,20 +67,61 @@ function check(name, condition, detail = '') {
   }
 }
 
-/** Stands in for the Postgres-backed store: one live credential, nothing else. */
+/**
+ * Stands in for the Postgres-backed store: one live conflux, nothing else.
+ *
+ * The database half is covered by scripts/e2e-realm-test.sh against a real
+ * Postgres. What is under test here is what nats-server does with the answer
+ * this service builds, so the store is the one part worth faking.
+ */
 const conflux = {
   admitted: [],
   resolveToken(token) {
-    // Mirrors ConfluxService: a revoked credential resolves to null, so the
+    // Mirrors ConfluxService: a revoked conflux resolves to null, so the
     // callout cannot tell it apart from a token that names nothing.
+    const found = CONFLUXES[token];
     return Promise.resolve(
-      token === GOOD_TOKEN ? { id: GOOD_ID, name: 'field-laptop' } : null,
+      found
+        ? {
+            ...found,
+            // Only consulted on the traveller path; the local server generates
+            // its own key for the connection.
+            natsUserPublicKey: 'UNOTCHECKEDONTHELOCALPATH',
+          }
+        : null,
     );
   },
   markAdmitted(id) {
     this.admitted.push(id);
   },
 };
+
+/**
+ * Runs something the server should refuse, and returns the violation it pushed
+ * back — or null if none arrived.
+ *
+ * Permission errors are asynchronous in NATS: the publish or subscribe call
+ * itself succeeds locally, and the server reports the violation on the
+ * connection's status channel afterwards. A test that only checked the return
+ * value would pass whether or not the permission existed.
+ */
+async function violation(nc, fn) {
+  let seen = null;
+  const listening = (async () => {
+    for await (const status of nc.status()) {
+      if (status.type === 'error' || status.type === 'permissionViolation') {
+        seen = status;
+        return;
+      }
+    }
+  })();
+
+  fn();
+  await nc.flush().catch(() => undefined);
+  await Promise.race([listening, new Promise((r) => setTimeout(r, 700))]);
+
+  return seen;
+}
 
 /** Attempts a connection and reports whether the server admitted it. */
 async function tryConnect(options) {
@@ -82,7 +138,7 @@ async function main() {
 
   const config = {
     bundle: {
-      formatVersion: 1,
+      formatVersion: 2,
       guardian: {
         id: 'e2e',
         name: 'E2E',
@@ -95,6 +151,8 @@ async function main() {
       server: {
         leafUrl: '',
         credsPath: '/etc/nats/veilnet.creds',
+        ca: '-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n',
+        caPath: '/etc/nats/veilnet-ca.pem',
         config: 'accounts {\n  CONFLUX {}\n}',
       },
       conflux: {
@@ -109,6 +167,7 @@ async function main() {
       issuedAt: new Date().toISOString(),
     },
     localUrl: URL,
+    nodePublicUrl: 'nats://guardian.example.gov:4222',
     travellerUrl: '',
     confluxAuthTtlSeconds: 60,
     turn: {
@@ -132,14 +191,21 @@ async function main() {
   check('a live credential is admitted', good.admitted, good.error);
 
   if (good.admitted) {
+    // On its realm's subject, which is what it is permitted to use. A subject
+    // outside the scheme is refused, and the isolation section below is where
+    // that is asserted.
+    const subject = require(`${API_DIR}/dist/conflux/conflux.subjects`)
+      .realmSubject(REALM_A);
+
     const received = new Promise((resolve) => {
-      good.nc.subscribe('veilnet.e2e', {
+      good.nc.subscribe(subject, {
         callback: (_err, msg) => resolve(new TextDecoder().decode(msg.data)),
       });
     });
     await good.nc.flush();
-    good.nc.publish('veilnet.e2e', new TextEncoder().encode('hello'));
-    check('the admitted client can publish and subscribe', (await received) === 'hello');
+    good.nc.publish(subject, new TextEncoder().encode('hello'));
+    check('the admitted client can publish and subscribe on its realm',
+      (await received) === 'hello');
 
     check(
       'the admission was recorded',
@@ -164,6 +230,118 @@ async function main() {
     check('the auth service itself is in TRANSMAT', service?.authorized_user === 'transmat');
 
     await good.nc.close();
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSubjects and isolation');
+
+  const {
+    realmSubject,
+    confluxSubject,
+    inboxPrefix,
+  } = require(`${API_DIR}/dist/conflux/conflux.subjects`);
+
+  // Three clients: two in one realm, one in another. Each sets the inbox prefix
+  // its bundle would carry, because the default `_INBOX.>` is not on any of
+  // their subscribe lists.
+  const a = await tryConnect({
+    token: GOOD_TOKEN,
+    inboxPrefix: inboxPrefix(GOOD_ID),
+  });
+  const peer = await tryConnect({
+    token: PEER_TOKEN,
+    inboxPrefix: inboxPrefix(PEER_ID),
+  });
+  const outsider = await tryConnect({
+    token: OUTSIDER_TOKEN,
+    inboxPrefix: inboxPrefix(OUTSIDER_ID),
+  });
+
+  check('three confluxes across two realms are admitted',
+    a.admitted && peer.admitted && outsider.admitted,
+    [a.error, peer.error, outsider.error].filter(Boolean).join('; '));
+
+  if (a.admitted && peer.admitted && outsider.admitted) {
+    // --- the realm's own subject: everyone in it, nobody outside ------------
+    const onRealm = [];
+    peer.nc.subscribe(realmSubject(REALM_A), {
+      callback: (_e, m) => onRealm.push(new TextDecoder().decode(m.data)),
+    });
+    await peer.nc.flush();
+
+    a.nc.publish(realmSubject(REALM_A), new TextEncoder().encode('broadcast'));
+    await a.nc.flush();
+    await new Promise((r) => setTimeout(r, 200));
+
+    check('a conflux reaches its realm, and a peer in it receives',
+      onRealm.includes('broadcast'), JSON.stringify(onRealm));
+
+    // The outsider is in realm B, so realm A's subject is not on either of its
+    // lists. Publishing is the violation the server reports.
+    const crossRealm = await violation(outsider.nc, () =>
+      outsider.nc.publish(realmSubject(REALM_A), new TextEncoder().encode('nope')),
+    );
+    check('a conflux in another realm cannot publish to this one',
+      crossRealm !== null, 'no permission violation was raised');
+
+    const crossRealmSub = await violation(outsider.nc, () =>
+      outsider.nc.subscribe(realmSubject(REALM_A), { callback: () => {} }),
+    );
+    check('nor subscribe to it', crossRealmSub !== null,
+      'no permission violation was raised');
+
+    // --- unicast: a peer may send to it, only the owner receives -----------
+    const onOwn = [];
+    a.nc.subscribe(confluxSubject(REALM_A, GOOD_ID), {
+      callback: (_e, m) => onOwn.push(new TextDecoder().decode(m.data)),
+    });
+    await a.nc.flush();
+
+    peer.nc.publish(
+      confluxSubject(REALM_A, GOOD_ID),
+      new TextEncoder().encode('unicast'),
+    );
+    await peer.nc.flush();
+    await new Promise((r) => setTimeout(r, 200));
+
+    check('a peer in the realm can address one conflux directly',
+      onOwn.includes('unicast'), JSON.stringify(onOwn));
+
+    const eavesdrop = await violation(peer.nc, () =>
+      peer.nc.subscribe(confluxSubject(REALM_A, GOOD_ID), { callback: () => {} }),
+    );
+    check('but cannot subscribe to a subject that is not its own',
+      eavesdrop !== null, 'no permission violation was raised');
+
+    // --- request/reply ------------------------------------------------------
+    //
+    // The point of the inbox prefix and of `resp`: the responder has no publish
+    // permission for any inbox, and answers only because the server remembers
+    // the reply subject it just handed it.
+    peer.nc.subscribe(confluxSubject(REALM_A, PEER_ID), {
+      callback: (_e, m) => m.respond(new TextEncoder().encode('pong')),
+    });
+    await peer.nc.flush();
+
+    try {
+      const reply = await a.nc.request(
+        confluxSubject(REALM_A, PEER_ID),
+        new TextEncoder().encode('ping'),
+        { timeout: 3_000 },
+      );
+      check('request/reply works between confluxes in a realm',
+        new TextDecoder().decode(reply.data) === 'pong');
+    } catch (err) {
+      check('request/reply works between confluxes in a realm', false, err.message);
+    }
+
+    const inboxSnoop = await violation(peer.nc, () =>
+      peer.nc.subscribe(`${inboxPrefix(GOOD_ID)}.>`, { callback: () => {} }),
+    );
+    check('a conflux cannot subscribe to another\'s reply inbox',
+      inboxSnoop !== null, 'no permission violation was raised');
+
+    await Promise.all([a.nc.close(), peer.nc.close(), outsider.nc.close()]);
   }
 
   console.log('\nRefusal');

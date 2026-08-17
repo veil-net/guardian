@@ -7,9 +7,9 @@
 # which is both a security property and a practical necessity: Next.js server
 # components cannot read localStorage.
 #
-# ARG NODE_BASE mirrors api/Dockerfile -- override for local development.
+# NODE_BASE mirrors api/Dockerfile: stock Node by default, FIPS opt-in.
 
-ARG NODE_BASE=guardian/node-fips:24.19.0
+ARG NODE_BASE=node:24-bookworm-slim
 ARG PNPM_VERSION=11.21.0
 
 # ---------------------------------------------------------------------------

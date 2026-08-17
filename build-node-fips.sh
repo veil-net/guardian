@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+#
+# Builds and pushes the FIPS-capable Node.js base image.
+#
+# This is a release job, not a deployment step. setup.sh never calls it: it only
+# checks whether the image NODE_BASE names is present or pullable, and stops if
+# it is not. The image is a build artifact like any other -- produced once here,
+# pushed to a registry, and pulled by every host that deploys.
+#
+# That separation is the whole point. This compiles two OpenSSL versions and
+# Node from source, which takes 30-60 minutes; a deployment script that could
+# silently start doing that is a deployment script nobody can time.
+#
+#   ./build-node-fips.sh                        build locally
+#   ./build-node-fips.sh --push                 build, then push
+#   ./build-node-fips.sh --tag IMAGE --push     build and push under another tag
+#   ./build-node-fips.sh --platform linux/arm64 build for another architecture
+#
+# Why the image exists: official Node builds do not ship the OpenSSL FIPS
+# module. node-fips/Dockerfile links Node against a shared OpenSSL that loads
+# the CMVP-validated provider. FIPS is opt-in precisely because this is the
+# expensive part -- see docs/fips.md.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Kept in step with node-fips/Dockerfile. The Node version is in the tag because
+# the image *is* that Node build -- there is no floating "latest" worth having
+# for a base whose whole value is being a known, auditable artifact.
+DEFAULT_TAG="guardian/node-fips:24.19.0"
+
+TAG="$DEFAULT_TAG"
+PUSH=0
+FORCE=0
+PLATFORM=""
+
+if [ -t 1 ]; then
+  B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; D=$'\033[2m'; N=$'\033[0m'
+else
+  B=""; G=""; Y=""; R=""; D=""; N=""
+fi
+
+step() { printf '%s==>%s %s%s%s\n' "$G" "$N" "$B" "$*" "$N"; }
+info() { printf '    %s\n' "$*"; }
+skip() { printf '    %sreuse%s %s\n' "$D" "$N" "$*"; }
+warn() { printf '%swarn%s %s\n' "$Y" "$N" "$*" >&2; }
+die()  { printf '%sfatal%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: ./build-node-fips.sh [options]
+
+Builds -- and optionally pushes -- the FIPS-capable Node.js base image that
+api/ and app/ are built FROM when NODE_BASE names it.
+
+This is a release job. setup.sh does not call it and will not build this image;
+it errors if the image is missing. Produce it here, push it, deploy from the
+registry.
+
+Options:
+  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.19.0
+  --push             Push after a successful build and verify.
+  --force            Rebuild from source even if the image is already present.
+  --platform P       Build for a specific platform, e.g. linux/arm64. Requires
+                     buildx for anything but this host's own architecture.
+  -h, --help         This message.
+
+A cold build takes 30-60 minutes: two OpenSSL versions and Node, all from
+source. Nothing else in this repository is remotely that expensive.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag)      [ $# -ge 2 ] || die "--tag needs an image name"; TAG="$2"; shift 2 ;;
+    --platform) [ $# -ge 2 ] || die "--platform needs a value"; PLATFORM="$2"; shift 2 ;;
+    --push)     PUSH=1; shift ;;
+    --force)    FORCE=1; shift ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          usage >&2; die "unknown argument: $1" ;;
+  esac
+done
+
+step "Preflight"
+
+command -v docker >/dev/null 2>&1 || die "docker not found"
+docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
+[ -f "${ROOT}/node-fips/Dockerfile" ] || die "node-fips/Dockerfile not found under ${ROOT}"
+
+info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?')"
+info "target ${TAG}"
+[ -n "$PLATFORM" ] && info "platform ${PLATFORM}"
+
+# Checked before the hour is spent rather than after it. A build that succeeds
+# and then cannot be pushed has wasted the only expensive part of this script.
+if [ "$PUSH" -eq 1 ]; then
+  case "$TAG" in
+    */*) : ;;
+    *)   die "--push needs a tag with a registry path, e.g. ghcr.io/veilnet-admin/node-fips:24.19.0
+    A bare name like '${TAG}' has nowhere to go." ;;
+  esac
+  info "will push to ${TAG}"
+fi
+
+# --------------------------------------------------------------------------
+# produce the image
+# --------------------------------------------------------------------------
+step "Build"
+
+if [ "$FORCE" -eq 0 ] && docker image inspect "$TAG" >/dev/null 2>&1; then
+  skip "${TAG} already present (--force to rebuild)"
+else
+  warn "compiling two OpenSSL versions and Node from source. 30-60 minutes."
+  # Not backgrounded and not quietened: the reason this is a separate script is
+  # so the operator can watch the thing that takes an hour.
+  DOCKER_BUILDKIT=1 docker build \
+    ${PLATFORM:+--platform "$PLATFORM"} \
+    -t "$TAG" "${ROOT}/node-fips" \
+    || die "build failed -- ${TAG} was not produced"
+  info "built ${TAG}"
+fi
+
+# --------------------------------------------------------------------------
+# prove it is what it claims, before anything depends on it
+# --------------------------------------------------------------------------
+step "Verify"
+
+probe() {
+  docker run --rm --entrypoint node ${PLATFORM:+--platform "$PLATFORM"} "$TAG" "$@" 2>/dev/null || true
+}
+
+NODE_VERSION="$(probe --version)"
+# The uid `node` resolves to. docker-compose.yml owns the app's Next cache tmpfs
+# with it and it differs by base -- 10001 here, 1000 in the stock image -- so it
+# is reported rather than assumed. setup.sh reads it off the image.
+NODE_UID="$(docker run --rm --entrypoint id ${PLATFORM:+--platform "$PLATFORM"} "$TAG" -u node 2>/dev/null || true)"
+
+# The real discriminator, and the only one that works.
+#
+# `crypto.getFips()` returns 0 on the stock image *and* here, and
+# `crypto.setFips(true)` succeeds on the stock image too -- Node flips OpenSSL's
+# flag whether or not a validated provider is behind it. Neither says anything.
+#
+# Linking against a *shared* OpenSSL is what this image is: node_shared_openssl
+# is false in every official build and true only when Node was configured with
+# --shared-openssl, which is what node-fips/Dockerfile does so the validated
+# fips.so can be loaded at all.
+SHARED_SSL="$(probe -p 'process.config.variables.node_shared_openssl')"
+OPENSSL_VERSION="$(probe -p 'process.versions.openssl')"
+FIPS_USABLE="$(probe -e 'const c=require("crypto");try{c.setFips(true);process.stdout.write(String(c.getFips()))}catch(e){process.stdout.write("0")}')"
+
+info "node            ${NODE_VERSION:-?}"
+info "openssl         ${OPENSSL_VERSION:-?}"
+info "node uid        ${NODE_UID:-?}"
+info "shared openssl  ${SHARED_SSL:-?}"
+info "fips settable   ${FIPS_USABLE:-?}"
+
+[ -n "$NODE_UID" ] || die "${TAG} has no 'node' user -- api/Dockerfile ends on USER node"
+
+if [ "$SHARED_SSL" != "true" ]; then
+  die "${TAG} was NOT built against a shared OpenSSL.
+
+    node_shared_openssl is '${SHARED_SSL:-unset}'. This image therefore cannot
+    load the validated fips.so, whatever crypto.getFips() reports -- so it is
+    an ordinary Node image wearing the guardian/node-fips name, which is worse
+    than not having it. Refusing to go further; do not push this."
+fi
+
+if [ "$FIPS_USABLE" != "1" ]; then
+  die "${TAG} links shared OpenSSL but FIPS mode could not be enabled.
+    The provider is missing or openssl.cnf does not load it. Do not push this."
+fi
+
+info "${G}verified: shared OpenSSL, FIPS mode enters cleanly${N}"
+
+# --------------------------------------------------------------------------
+# publish
+# --------------------------------------------------------------------------
+if [ "$PUSH" -eq 1 ]; then
+  step "Push"
+  docker push "$TAG" || die "push failed.
+    If this is an authentication error: docker login <registry>, then re-run.
+    The image is built and verified locally, so a re-run skips straight to here."
+  info "pushed ${TAG}"
+fi
+
+cat <<EOF
+
+${B}Done.${N} ${TAG}
+
+  Opt a deployment into it:
+
+      NODE_BASE=${TAG}     in .env, then ./setup.sh
+
+  setup.sh checks for the image and pulls it if the host can; it never builds
+  it, and errors if it cannot be found.
+EOF

@@ -2,12 +2,17 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { loadConfiguration } from './config/configuration';
+import veilnetConfig from './config/veilnet.config';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
-import { VeilnetModule } from './veilnet/veilnet.module';
+import { ConfluxModule } from './conflux/conflux.module';
+import { NodeModule } from './node/node.module';
+import { RealmModule } from './realm/realm.module';
+import { TransmatModule } from './transmat/transmat.module';
+import { TurnModule } from './turn/turn.module';
 
 @Module({
   imports: [
@@ -16,13 +21,22 @@ import { VeilnetModule } from './veilnet/veilnet.module';
       // Configuration is resolved once at startup and throws on anything
       // required-but-missing, so the process fails immediately rather than
       // serving traffic in a half-configured state.
-      load: [loadConfiguration],
+      load: [loadConfiguration, veilnetConfig],
       cache: true,
     }),
     DatabaseModule,
     AuthModule,
     HealthModule,
-    VeilnetModule,
+
+    // VeilNet. Each is its own module with its own table or its own job, and
+    // the dependencies between them run one way: conflux needs realm, transmat
+    // needs conflux, and nothing needs transmat. The guardian bundle they all
+    // read is configuration rather than a module -- see config/veilnet.config.
+    NodeModule,
+    RealmModule,
+    ConfluxModule,
+    TransmatModule,
+    TurnModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard

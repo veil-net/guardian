@@ -1,0 +1,166 @@
+/**
+ * The conflux bundle — everything one conflux needs to reach the fabric, in one
+ * base64 artifact.
+ *
+ * **A conflux calls no API.** It is handed this at enrolment, connects to NATS
+ * with what is inside, and asks for anything further over NATS itself. That is
+ * the whole point of the shape: the only thing a client has to be given out of
+ * band is a way to open one authenticated connection, and everything else can
+ * then travel over that connection where it is already protected.
+ *
+ * ## Two versions, because there are two ways in
+ *
+ * ```
+ * kind: 'guardian'   ──▶ this deployment's own leaf node
+ * kind: 'traveller'  ──▶ the traveller, directly
+ * ```
+ *
+ * Both land in the **same NATS account**, so a client using either is on the
+ * same fabric as one using the other, and the token is the same token. What
+ * differs is what the server on the far end will accept, and the two are not
+ * interchangeable:
+ *
+ * | | `guardian` | `traveller` |
+ * | --- | --- | --- |
+ * | server mode | config | operator |
+ * | `creds` | **null** — there are no account JWTs to present | the conflux's own user |
+ * | `ca` | null — the local listener is plaintext | required; the listener is TLS |
+ * | identity | the token alone | the token **and** the credential |
+ *
+ * Presenting the traveller bundle's creds to the local node fails, and
+ * connecting to the traveller without them never reaches the callout. Hence
+ * `kind`: a client should not have to infer which artifact it is holding.
+ *
+ * ## What is deliberately absent
+ *
+ * **ICE servers.** A TURN credential expires within the hour and this bundle is
+ * issued once, so baking one in would hand out a credential that is dead before
+ * most clients first use it. Anything with a lifetime shorter than the bundle's
+ * belongs on the connection, not in the artifact.
+ *
+ * **Everything else a conflux eventually wants** — peers, routes, policy. Those
+ * are a request over NATS against a schema, once connected. The subjects below
+ * are what that conversation happens on, and `inboxPrefix` is what makes the
+ * request/reply half of it work.
+ */
+
+export type ConfluxBundleKind = 'guardian' | 'traveller';
+
+export interface ConfluxBundle {
+  /**
+   * Bumped whenever a field changes meaning or disappears, so a conflux running
+   * an older build refuses a bundle it would misread rather than connecting
+   * half-configured.
+   */
+  formatVersion: 1;
+
+  /** Which of the two ways in this artifact describes. */
+  kind: ConfluxBundleKind;
+
+  guardian: {
+    /** Also the NATS account name at the traveller. */
+    id: string;
+    name: string;
+  };
+
+  realm: {
+    id: string;
+    name: string;
+    /** The realm's whole range, so a client knows its own network mask. */
+    cidr: string;
+  };
+
+  conflux: {
+    id: string;
+    name: string;
+    /** The address this conflux holds in the realm. Its own, for as long as it lives. */
+    address: string;
+  };
+
+  nats: {
+    /**
+     * Where to connect. A list because a deployment may publish more than one
+     * endpoint for the same server, not because these are alternatives to each
+     * other — every entry here reaches the same fabric.
+     */
+    servers: string[];
+
+    /**
+     * The subjects this conflux may use, and the inbox prefix it must set.
+     *
+     * Carried rather than derived, so a client never has to reconstruct a
+     * subject from ids and get the separator or the order wrong. What is here
+     * is exactly what the guardian permitted — the two are built from one
+     * definition, so a client that uses these cannot be refused for using the
+     * wrong subject.
+     */
+    subjects: {
+      /** The realm's own subject. Publish here to reach every conflux in it. */
+      realm: string;
+      /** This conflux's own subject. Peers publish here; only this one receives. */
+      conflux: string;
+      /** Publish here to reach a peer — append its conflux id. */
+      confluxPrefix: string;
+      /**
+       * **The client must set this as its inbox prefix.**
+       *
+       * NATS defaults to the shared `_INBOX.>`, which this conflux is not
+       * permitted to subscribe to — so a client left on the default would have
+       * every request it makes time out waiting for a reply it was never
+       * allowed to receive. Scoping the inbox is also what stops one conflux
+       * reading another's replies.
+       */
+      inboxPrefix: string;
+    };
+
+    /**
+     * `<conflux id>.<secret>`, presented in the connect options as the auth
+     * token. This is what the guardian's own auth service resolves, on either
+     * path, and revoking the conflux is what stops it being resolvable.
+     */
+    token: string;
+
+    /**
+     * This conflux's own NATS user, in `.creds` form. Null on the `guardian`
+     * kind, which is config mode and has no account JWTs to present.
+     *
+     * **Unique to this conflux**, unlike the shared entry credential it
+     * replaces. It grants nothing on its own — it names no realm and carries no
+     * permissions — but the traveller proves possession of its seed before the
+     * callout is ever asked, so the guardian can insist the connection be the
+     * one it minted this for. That is what makes the token a second factor
+     * rather than the only one.
+     */
+    creds: string | null;
+
+    /**
+     * The traveller's TLS CA, PEM. Null on the `guardian` kind, whose listener
+     * is plaintext on the deployment's own network.
+     *
+     * Public material: a trust anchor, not a secret. It travels in the bundle
+     * because an anchor fetched over an unverified channel is not an anchor.
+     */
+    ca: string | null;
+  };
+
+  issuedAt: string;
+}
+
+/**
+ * Base64 of the JSON, matching the guardian bundle's packaging.
+ *
+ * **Packaging, not protection.** Decoded, this is a plaintext credential — the
+ * artifact deserves the handling a private key would get, and the encoding buys
+ * only that it survives a copy-paste, an environment variable, or a QR code
+ * without anything mangling it.
+ */
+export function encodeConfluxBundle(bundle: ConfluxBundle): string {
+  return Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64');
+}
+
+/** The inverse, for tests and for an operator inspecting what was issued. */
+export function decodeConfluxBundle(encoded: string): ConfluxBundle {
+  return JSON.parse(
+    Buffer.from(encoded, 'base64').toString('utf8'),
+  ) as ConfluxBundle;
+}

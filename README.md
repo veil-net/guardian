@@ -8,7 +8,7 @@ components with no paid tier anywhere in the stack.
 ```
 keycloak 26.7.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
-api               NestJS 11 on FIPS Node — OIDC resource server
+api               NestJS 11 — OIDC resource server, realms, confluxes, transmat
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
 
 profile: veilnet  (only when the deployment has been enrolled)
@@ -34,20 +34,26 @@ attention to the known-gaps register.
 ## Quick start
 
 ```bash
-# 1. FIPS Node base — compiles OpenSSL and Node from source, 30-60 minutes.
-#    Needed once, not per deploy.
-docker build -t guardian/node-fips:24.19.0 ./node-fips
-
-# 2. Secrets, internal PKI, BCFKS keystores, realm rendering.
+# 1. Secrets, internal PKI, BCFKS keystores, realm rendering.
 #    Add --bundle ./guardian-bundle.b64 to join VeilNet — see docs/veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
-# 3. Up.
+# 2. Up.
 docker compose up -d --build
 ```
 
-For local development, skip step 1 and set `NODE_BASE=node:24-bookworm-slim` in
-`.env`.
+**FIPS is opt-in.** The default base is stock Node, so this builds on any host.
+To opt in, produce the base once — it compiles OpenSSL and Node from source and
+takes 30–60 minutes — then name it in `.env`:
+
+```bash
+./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
+# NODE_BASE=guardian/node-fips:24.19.0
+```
+
+Keycloak runs in strict FIPS either way; what the base changes is whether the
+Node layer's crypto runs inside a validated module. See
+[fips.md](docs/fips.md).
 
 Then follow the post-install steps in
 [deployment.md](docs/deployment.md#after-first-run) — in particular, **replace
@@ -66,8 +72,9 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
 | `app` Dockerfile | Builds clean |
-| `node-fips` base image | Written, not yet built here (30–60 min compile) |
-| VeilNet — leaf node, `transmat`, conflux credentials | Verified: **10/10 assertions** against a real nats-server 2.14.5 |
+| `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
+| VeilNet — leaf node and `transmat` | Verified: **10/10 assertions** against a real nats-server 2.14.5 |
+| VeilNet — realms, addresses, bundles | Verified: **36/36 assertions** against a real PostgreSQL 18 |
 | VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
 Run the auth test yourself against a live stack:
@@ -80,11 +87,13 @@ docker compose up -d postgres keycloak api
 It provisions three short-lived Keycloak clients, asserts on the real token
 path, and removes them again on exit — including on failure.
 
-The VeilNet half needs neither a stack nor an enrolment:
+The VeilNet halves need neither a stack nor an enrolment — each starts a
+throwaway container on a port it picks, and removes it on exit:
 
 ```bash
 cd api && pnpm run build && cd ..
-./scripts/e2e-veilnet-test.sh
+./scripts/e2e-veilnet-test.sh   # the callout, against a real nats-server
+./scripts/e2e-realm-test.sh     # realms and addresses, against a real Postgres
 ```
 
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
@@ -97,7 +106,8 @@ functional. Bring the stack up as `postgres keycloak api` until then.
 docker-compose.yml      Six services, two networks, external TLS volumes
 setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian bundle
 profiles/               us-dod.env | au-ism.env | uk-mod.env
-node-fips/              FIPS-capable Node base image
+node-fips/              FIPS-capable Node base image (opt-in)
+build-node-fips.sh      Builds, verifies and pushes that base — a release job
 keycloak/
   Dockerfile            Upstream Keycloak + BC-FIPS jars, strict FIPS
   entrypoint.sh         Secret-file resolution, fail-closed FIPS check
@@ -111,9 +121,15 @@ nats/                   Dockerfile    VeilNet leaf node, non-root, read-only
 coturn/
   Dockerfile            STUN/TURN server
   turnserver.conf.template   Rendered by setup.sh
-api/                    NestJS OIDC resource server, and `transmat`
+api/
+  src/realm/            Virtual networks and their address ranges
+  src/conflux/          Clients, their addresses, and the bundles they enrol with
+  src/transmat/         The auth callout that admits them, on both paths
+  src/turn/             Ephemeral ICE credentials
+  src/node/             What this deployment is enrolled as
+  src/database/         Drizzle schema; drizzle/ holds the migration SQL
 app/                    Next.js BFF
-scripts/                e2e-auth-test.sh, e2e-veilnet-test.sh
+scripts/                e2e-auth-test.sh, e2e-veilnet-test.sh, e2e-realm-test.sh
 docs/                   The documents indexed above
 ```
 
@@ -144,10 +160,17 @@ These are covered properly in the docs, but they surprise people:
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
 
-- **A conflux client holds no NATS credential.** It presents a token, and the
-  API answers the server's authorization callout with a user JWT good for that
-  one connection. Revoking is a row, and it bites when the client next connects.
-  → [veilnet.md](docs/veilnet.md#conflux-credentials)
+- **A conflux calls no API.** It is handed a base64 bundle at enrolment,
+  connects to NATS with what is inside, and asks for anything further over that
+  connection. Two bundles are issued — one per way in — and both land in the
+  same account.
+  → [veilnet.md](docs/veilnet.md#the-conflux-bundle)
+
+- **A realm is a NATS subject, and the permissions are built on it.** A conflux
+  may publish to its realm and to any conflux in it, and subscribe only to the
+  realm and to its own subject — enforced on the local node today, and at the
+  traveller once its signing-key template reads the tags Guardian already emits.
+  → [veilnet.md](docs/veilnet.md#subjects)
 
 - **Enrolling in VeilNet widens the FIPS surface, deliberately.** NATS fixes
   Ed25519 and its official library implements it in JavaScript, outside the

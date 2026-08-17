@@ -76,8 +76,8 @@
         "composite": false
       },
       {
-        "name": "guardian-operator",
-        "description": "Day-to-day operational actions; no identity or policy changes",
+        "name": "guardian-user",
+        "description": "Day-to-day use: enrol clients, read state. No identity or policy changes",
         "composite": false
       },
       {

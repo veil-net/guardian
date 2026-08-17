@@ -131,30 +131,30 @@ async function main() {
     `got ${wellFormedGarbage.status}`,
   );
 
-  // ------------------------------------------------------------- operator
+  // ----------------------------------------------------------------- user
   section('Operator token');
 
-  const operatorToken = await tokenFor('guardian-e2e-operator');
-  const operatorClaims = decodeClaims(operatorToken);
+  const userToken = await tokenFor('guardian-e2e-user');
+  const userClaims = decodeClaims(userToken);
 
   check(
     'token is signed with an asymmetric algorithm',
     ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512'].includes(
-      JSON.parse(Buffer.from(operatorToken.split('.')[0], 'base64url').toString()).alg,
+      JSON.parse(Buffer.from(userToken.split('.')[0], 'base64url').toString()).alg,
     ),
     'unexpected alg',
   );
   check(
     'token audience includes guardian-api',
-    [].concat(operatorClaims.aud ?? []).includes('guardian-api'),
-    `aud=${JSON.stringify(operatorClaims.aud)}`,
+    [].concat(userClaims.aud ?? []).includes('guardian-api'),
+    `aud=${JSON.stringify(userClaims.aud)}`,
   );
 
-  const me = await call('/auth/me', operatorToken);
+  const me = await call('/auth/me', userToken);
   check('GET /auth/me with a valid token returns 200', me.status === 200, `got ${me.status}`);
   check(
-    'principal carries guardian-operator',
-    me.body?.roles?.includes('guardian-operator'),
+    'principal carries guardian-user',
+    me.body?.roles?.includes('guardian-user'),
     JSON.stringify(me.body?.roles),
   );
   check(
@@ -165,16 +165,16 @@ async function main() {
   check(
     'unknown realm roles are filtered out of the principal',
     (me.body?.roles ?? []).every((r) =>
-      ['guardian-admin', 'guardian-operator', 'guardian-auditor'].includes(r),
+      ['guardian-admin', 'guardian-user', 'guardian-auditor'].includes(r),
     ),
     JSON.stringify(me.body?.roles),
   );
 
-  const operatorOnAdmin = await call('/auth/admin-check', operatorToken);
+  const userOnAdmin = await call('/auth/admin-check', userToken);
   check(
-    'operator is denied an admin-only route with 403',
-    operatorOnAdmin.status === 403,
-    `got ${operatorOnAdmin.status}`,
+    'a user is denied an admin-only route with 403',
+    userOnAdmin.status === 403,
+    `got ${userOnAdmin.status}`,
   );
 
   // ---------------------------------------------------------------- admin
@@ -215,7 +215,7 @@ async function main() {
   section('Algorithm confusion');
 
   const forged = forgeHs256({
-    ...operatorClaims,
+    ...userClaims,
     guardian_roles: ['guardian-admin'],
   });
   const forgedResult = await call('/auth/me', forged);
@@ -232,7 +232,7 @@ async function main() {
     '/auth/me',
     // Same signature, but exp in the past. passport-jwt rejects before the
     // strategy's validate() ever runs.
-    operatorToken.replace(/\.[^.]+$/, '.aW52YWxpZC1zaWduYXR1cmU'),
+    userToken.replace(/\.[^.]+$/, '.aW52YWxpZC1zaWduYXR1cmU'),
   );
   check('tampered token is rejected with 401', expired.status === 401, `got ${expired.status}`);
 

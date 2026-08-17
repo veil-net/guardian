@@ -41,7 +41,7 @@ AGENCY_IDP_TOKEN_URL=https://idp.agency.gov/.../token
 AGENCY_IDP_JWKS_URL=https://idp.agency.gov/.../keys
 AGENCY_IDP_ISSUER=https://idp.agency.gov/...
 AGENCY_GROUP_ADMIN=GUARDIAN-ADMINS
-AGENCY_GROUP_OPERATOR=GUARDIAN-OPERATORS
+AGENCY_GROUP_USER=GUARDIAN-USERS
 AGENCY_GROUP_AUDITOR=GUARDIAN-AUDITORS
 ```
 
@@ -62,7 +62,7 @@ Three settings in `brokered.json` are non-negotiable and worth understanding:
 
 The agency IdP asserts *who you are* and *what groups you hold*. This realm
 decides what that means here, via `identityProviderMappers` that translate
-upstream group membership into `guardian-admin`, `guardian-operator`, and
+upstream group membership into `guardian-admin`, `guardian-user`, and
 `guardian-auditor`.
 
 Keep it that way. Pushing Guardian's authorisation model into the agency's
@@ -88,7 +88,7 @@ Three realm roles, emitted in the access token as a `guardian_roles` claim:
 | Role | Intent |
 |---|---|
 | `guardian-admin` | Full administrative control |
-| `guardian-operator` | Day-to-day operations; no identity or policy changes |
+| `guardian-user` | Day-to-day use: enrol clients, read state. No identity or policy changes |
 | `guardian-auditor` | Read-only access to audit records and system state |
 
 The API enforces these with a `RolesGuard` against its own resource model.

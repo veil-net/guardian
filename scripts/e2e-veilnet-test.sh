@@ -32,7 +32,7 @@ die()  { printf '%sfatal%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 
 command -v docker >/dev/null || die "docker not found"
 command -v python3 >/dev/null || die "python3 not found"
-[ -r "${ROOT}/api/dist/veilnet/transmat.service.js" ] \
+[ -r "${ROOT}/api/dist/transmat/transmat.service.js" ] \
   || die "api is not built; run: cd api && pnpm run build"
 
 # Ports are asked for rather than fixed. A developer running this is very likely

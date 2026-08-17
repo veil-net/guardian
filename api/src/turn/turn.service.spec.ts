@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { TurnService } from './turn.service';
-import type { VeilnetConfig } from './veilnet.config';
+import type { VeilnetConfig } from '../config/veilnet.config';
 
 /**
  * The TURN credential is computed on both sides -- here and inside coturn --
@@ -12,6 +12,7 @@ import type { VeilnetConfig } from './veilnet.config';
 const config = (turn: Partial<VeilnetConfig['turn']>): VeilnetConfig => ({
   bundle: null,
   localUrl: 'nats://nats:4222',
+  nodePublicUrl: '',
   travellerUrl: '',
   confluxAuthTtlSeconds: 300,
   turn: {

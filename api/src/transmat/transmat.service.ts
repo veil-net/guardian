@@ -22,8 +22,10 @@ import {
 } from '@nats-io/jwt';
 import { fromCurveSeed, type KeyPair as CurveKeyPair } from '@nats-io/nkeys';
 import { randomInt } from 'node:crypto';
-import { ConfluxService } from './conflux.service';
-import { VEILNET_CONFIG, type VeilnetConfig } from './veilnet.config';
+import type { ConfigType } from '@nestjs/config';
+import veilnetConfig from '../config/veilnet.config';
+import { ConfluxService, type Conflux } from '../conflux/conflux.service';
+import { confluxPermissions, confluxTags } from '../conflux/conflux.subjects';
 
 /**
  * `transmat` -- the authorization callout that admits this guardian's conflux
@@ -100,7 +102,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
   private xkey?: CurveKeyPair;
 
   constructor(
-    @Inject(VEILNET_CONFIG) private readonly config: VeilnetConfig,
+    @Inject(veilnetConfig.KEY)
+    private readonly config: ConfigType<typeof veilnetConfig>,
     private readonly conflux: ConfluxService,
   ) {}
 
@@ -204,6 +207,14 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
         authenticator: credsAuthenticator(
           new TextEncoder().encode(bundle.conflux.serviceCreds),
         ),
+        // The traveller's client listener is TLS, served with a certificate
+        // signed by a CA private to that deployment -- so it is in no root store
+        // here and has to be named. It comes from the bundle rather than a file
+        // because the bundle is the one thing this deployment was given out of
+        // band, and an anchor fetched over an unverified channel is not an
+        // anchor. Inline PEM, so nothing has to be written to disk in a
+        // read-only container.
+        tls: { ca: bundle.server.ca },
         name: 'transmat',
         timeout: 5_000,
         maxReconnectAttempts: -1,
@@ -276,6 +287,31 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
     );
     if (!credential) return;
 
+    // **On the traveller path the credential is a second factor, and this is
+    // where it counts.**
+    //
+    // A client reaching the traveller presented a `.creds` file for the entry
+    // account, and the server verified two things before routing this request:
+    // that the user JWT was signed by that account, and that the client holds
+    // the matching seed. So `user_nkey` is not something the client asserts —
+    // it is what the server proved. Requiring it to be the key minted for
+    // *this* conflux means a stolen token alone admits nobody, and a stolen
+    // credential alone admits nobody either.
+    //
+    // Not checked on the local path, and cannot be: config mode has no account
+    // JWTs, the client presents no credential, and the server generates a key
+    // for the connection. There the token is the whole of the identity — which
+    // is why the local listener belongs on a network the deployment trusts.
+    if (
+      path === 'traveller' &&
+      request.user_nkey !== credential.natsUserPublicKey
+    ) {
+      this.logger.warn(
+        `Conflux ${credential.id} presented a valid token with a credential that is not its own`,
+      );
+      return;
+    }
+
     // **The expiry is what makes revocation real.** Everything above is a read
     // at connect time, so a connection that never drops is never re-read: an
     // unbounded grant would leave a revoked client holding the account for as
@@ -292,12 +328,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
 
     const jwt =
       path === 'local'
-        ? await this.encodeLocalUser(credential.name, request.user_nkey, exp)
-        : await this.encodeTravellerUser(
-            credential.name,
-            request.user_nkey,
-            exp,
-          );
+        ? await this.encodeLocalUser(credential, request.user_nkey, exp)
+        : await this.encodeTravellerUser(credential, request.user_nkey, exp);
 
     // The envelope is the entry account's to sign on both paths: it is what the
     // server checks this callout's own authority against.
@@ -324,24 +356,28 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * The local node has no account JWTs, so the user names its account by name
-   * and carries its own permissions. `>` on both, because the account is the
-   * isolation boundary here and everything inside it is this owner's.
+   * and **carries its own permissions** — which is what makes a realm mean
+   * something here.
+   *
+   * The signing key is the entry account's, not a scoped one, so what is
+   * written is what the server applies: the realm's subject, this conflux's own
+   * subject, its private inbox, and a response permission for replying to
+   * requests. See `conflux.subjects`.
    */
   private encodeLocalUser(
-    name: string,
+    conflux: Conflux,
     userNkey: string,
     exp: number,
   ): Promise<string> {
     return encodeUser(
-      // Named from the credential rather than from anything the client
-      // asserts, so a connection listing says which client is attached and the
-      // server has verified it.
-      name,
+      // Named from the record rather than from anything the client asserts, so
+      // a connection listing says which client is attached and the server has
+      // verified it.
+      conflux.name,
       userNkey,
       this.responseSigningKey!,
       {
-        pub: { allow: ['>'] },
-        sub: { allow: ['>'] },
+        ...confluxPermissions(conflux.realmId, conflux.id),
         bearer_token: false,
       },
       { aud: LOCAL_CLIENT_ACCOUNT, exp },
@@ -352,23 +388,36 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * At the traveller the user is bound into the guardian's account by public
    * key and signed by the **scoped** client key.
    *
-   * It carries no permissions and no limits, and that is not an omission: the
-   * server rejects a scoped user JWT that carries any outright rather than
-   * clamping it. The template in the account JWT is what grants, and only the
-   * traveller's operator can re-sign that. `exp` is the exception -- it rides
-   * in the encoding options as a JWT claim rather than among the permissions,
-   * and the server enforces it.
+   * It carries no permissions, and that is not an omission: a scoped key's
+   * template overrides whatever a user JWT asks for, and the traveller's own
+   * testing against nats-server 2.14 found such a user refused outright rather
+   * than clamped. Only the traveller's operator can change that template.
+   *
+   * **What it carries instead is tags**, naming the realm and the conflux. Tags
+   * are not permissions, so a scoped user may hold them, and a template written
+   * as `realm.{{tag(realm)}}.conflux.{{tag(conflux)}}` expands to exactly the
+   * subjects the local path enforces directly. That is the one mechanism by
+   * which a template written before any realm existed can still be per-realm.
+   *
+   * Emitted whether or not the traveller's template reads them yet: a tag
+   * nothing substitutes is inert, so this changes nothing today and the
+   * isolation begins the moment that template is updated. Until then a conflux
+   * reaching the traveller gets the template's `>` — stated plainly in
+   * docs/veilnet.md, because it is the difference between the two paths.
    */
   private encodeTravellerUser(
-    name: string,
+    conflux: Conflux,
     userNkey: string,
     exp: number,
   ): Promise<string> {
     return encodeUser(
-      name,
+      conflux.name,
       userNkey,
       this.clientSigningKey!,
-      { issuer_account: this.config.bundle!.guardian.accountPublicKey },
+      {
+        issuer_account: this.config.bundle!.guardian.accountPublicKey,
+        tags: confluxTags(conflux.realmId, conflux.id),
+      },
       { scopedUser: true, exp },
     );
   }

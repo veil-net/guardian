@@ -13,7 +13,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── keycloak     26.7.1, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone realm
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
-├── api          NestJS 11 on FIPS Node — OIDC resource server
+├── api          NestJS 11 — OIDC resource server; realms, confluxes, transmat
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 │
 └── profile: veilnet          (only when the deployment has been enrolled)
@@ -88,10 +88,24 @@ do not assume the answer is yes.
 
 ### Application layer: NestJS + Next.js
 
-The API is a pure OIDC resource server. It validates JWTs against Keycloak's
-JWKS and reads claims. It holds no credentials, hashes no passwords, stores no
-keys. Its entire cryptographic surface is TLS plus signature verification —
-see [fips.md](fips.md) for why that smallness is load-bearing.
+The API is an OIDC resource server. It validates JWTs against Keycloak's JWKS
+and reads claims. It hashes no passwords and stores no user credentials —
+Keycloak owns all of that — so on a deployment that does not join VeilNet its
+entire cryptographic surface is TLS plus signature verification. See
+[fips.md](fips.md) for why that smallness is load-bearing.
+
+Joining VeilNet adds one thing to that surface and it is worth naming: the API
+signs a NATS user JWT per conflux connection, and holds the scoped signing key
+for the life of the process. It still stores no seed — what it persists is a
+hash and a public key. See [veilnet.md](veilnet.md).
+
+Persistence is **Drizzle**: the schema is TypeScript, the migrations it
+generates are plain SQL, and both are committed. That pairing is the reason for
+the choice — an accreditation reviewer reads the SQL that will run rather than
+trusting a generator, and a drift between the two files is a review finding
+rather than a mystery. The Postgres-specific work the schema leans on —
+`cidr`/`inet` columns, an exclusion constraint, partial indexes over active rows
+— is written as SQL either way; no ORM models it.
 
 The frontend is a backend-for-frontend: it terminates the authorization-code +
 PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never
@@ -108,6 +122,9 @@ necessity — Next.js server components cannot read `localStorage`.
 | PostgreSQL | PostgreSQL | No |
 | pgaudit / pgcrypto | PostgreSQL | No |
 | NestJS / Next.js | MIT | No |
+| Drizzle ORM | Apache 2.0 | No |
+| nats-server + NATS.io clients | Apache 2.0 | No |
+| coturn | BSD 3-clause | No |
 | Docker Engine + Compose | Apache 2.0 | No |
 
 No copyleft, no feature gates, no forks, no paid tiers. Every component shipped
@@ -129,9 +146,10 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
                                   │
                                   └──TLS(verify-full)──> postgres
 
-conflux ──token──> nats (leaf) ──callout, internal net──> api
+conflux ──token──────────> nats (leaf) ──callout, internal net──> api
+conflux ──creds + token──> the traveller ──callout──────────────> api
                      │
-                     └──outbound leaf, token in the URL──> the traveller
+     nats (leaf) ────┘  outbound, TLS, token in the URL
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network
@@ -139,12 +157,16 @@ conflux ──token──> nats (leaf) ──callout, internal net──> api
   implicit deny, so refusals appear in the audit log.
 - Keycloak reaches Postgres with `sslmode=verify-full` against the internal CA.
 - The API and BFF trust the internal CA via `NODE_EXTRA_CA_CERTS`.
-- **A conflux client presents no NATS credential of its own.** It presents a
-  token, and the API answers the server's authorization callout with a user JWT
-  valid for that one connection. The account is the isolation boundary and the
-  server enforces it; nothing durable is issued, so nothing has to be revoked.
-- The leaf node's bridge is **outbound only** and authenticated by a token in
-  its own config. Nothing at the traveller can reach into this deployment.
+- **A conflux holds no lasting NATS credential.** It presents a token, and the
+  API answers the server's authorization callout with a user JWT valid for that
+  one connection. The account is the isolation boundary and the server enforces
+  it; nothing durable is issued, so nothing has to be revoked.
+- Reaching the traveller it presents a credential **unique to it** as well, and
+  the server proves possession of that seed before the callout is asked — so on
+  that path a stolen token alone admits nobody.
+- The leaf node's bridge is **outbound only**, TLS-verified against a CA that
+  arrives in the guardian bundle. Nothing at the traveller can reach into this
+  deployment.
 
 ### Known gap
 

@@ -183,7 +183,7 @@ services:
     build:
       context: ./api
       args:
-        NODE_BASE: "${NODE_BASE:-guardian/node-fips:24.19.0}"
+        NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
     image: guardian/api:0.1.0
     <<: *hardening
     logging: *logging
@@ -214,6 +214,9 @@ services:
       # --bundle, so the secret below resolves to an empty file otherwise.
       GUARDIAN_BUNDLE_FILE: /run/secrets/guardian_bundle
       VEILNET_LOCAL_URL: "nats://nats:4222"
+      # How a conflux reaches the node from outside the stack. Empty is valid
+      # and means "offer the traveller path only" -- see docs/veilnet.md.
+      VEILNET_NODE_PUBLIC_URL: "${VEILNET_NODE_PUBLIC_URL:-}"
       # Only needed when the traveller's client endpoint is not on the same host
       # as its leaf endpoint; otherwise derived from the bundle.
       VEILNET_TRAVELLER_URL: "${VEILNET_TRAVELLER_URL:-}"
@@ -250,7 +253,7 @@ services:
     build:
       context: ./app
       args:
-        NODE_BASE: "${NODE_BASE:-guardian/node-fips:24.19.0}"
+        NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
     image: guardian/app:0.1.0
     <<: *hardening
     logging: *logging
@@ -284,7 +287,16 @@ services:
     tmpfs:
       - /tmp:mode=1777
       # Next.js writes its runtime image/fetch cache under .next/cache.
-      - /srv/app/.next/cache:mode=0700,uid=10001,gid=10001
+      #
+      # The uid has to be whatever `node` is in NODE_BASE, and that differs by
+      # base: 1000 in the stock image, 10001 in the FIPS one. setup.sh reads it
+      # off the image and exports NODE_UID; the default matches the default
+      # base, so `docker compose up` on its own is still correct.
+      #
+      # Getting this wrong is quiet rather than loud: the mount lands owned by
+      # somebody else, Next fails every cache write, and the healthcheck still
+      # passes because serving does not depend on it.
+      - /srv/app/.next/cache:mode=0700,uid=${NODE_UID:-1000},gid=${NODE_UID:-1000}
     deploy:
       resources:
         limits:

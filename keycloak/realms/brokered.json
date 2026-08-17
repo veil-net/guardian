@@ -50,8 +50,8 @@
         "composite": false
       },
       {
-        "name": "guardian-operator",
-        "description": "Day-to-day operational actions; no identity or policy changes",
+        "name": "guardian-user",
+        "description": "Day-to-day use: enrol clients, read state. No identity or policy changes",
         "composite": false
       },
       {
@@ -107,14 +107,14 @@
       }
     },
     {
-      "name": "agency-operators-to-guardian-operator",
+      "name": "agency-users-to-guardian-user",
       "identityProviderAlias": "agency-idp",
       "identityProviderMapper": "oidc-role-idp-mapper",
       "config": {
         "syncMode": "FORCE",
         "claim": "groups",
-        "claim.value": "${AGENCY_GROUP_OPERATOR}",
-        "role": "guardian-operator"
+        "claim.value": "${AGENCY_GROUP_USER}",
+        "role": "guardian-user"
       }
     },
     {

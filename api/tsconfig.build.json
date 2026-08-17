@@ -1,4 +1,24 @@
+// rootDir is pinned to ./src, and drizzle.config.ts is excluded, because both
+// decide where the output lands. TypeScript infers rootDir from the common
+// ancestor of the files it compiles, so a single .ts file at the package root
+// silently moves everything from dist/ to dist/src/ -- which breaks the
+// container's CMD, the migrations path, and every import in the e2e scripts,
+// none of which fail at build time.
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+  "compilerOptions": {
+    "rootDir": "./src",
+    // Pinned inside dist so `deleteOutDir` clears the incremental cache with
+    // the output. Left at its default the cache sits beside package.json,
+    // survives the delete, and tsc then reports every file as already emitted
+    // -- producing a successful build with no dist/ at all.
+    "tsBuildInfoFile": "./dist/tsconfig.build.tsbuildinfo"
+  },
+  "exclude": [
+    "node_modules",
+    "test",
+    "dist",
+    "drizzle.config.ts",
+    "**/*spec.ts"
+  ]
 }

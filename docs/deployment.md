@@ -27,9 +27,12 @@ OpenSSL. A container landing on a FIPS-mode host without FIPS modules inside the
 image will have OpenSSL try to load a provider that is not there, and
 cryptographic operations **fail outright**.
 
-This stack's Node images carry their own validated provider, so they are fine.
-Any image you add must either do the same or be explicitly opted out with
-`OPENSSL_FORCE_FIPS_MODE=0` plus a documented justification.
+This stack's Node images carry their own validated provider **when built on the
+FIPS base**, which is opt-in — see `NODE_BASE` below. On the default stock base
+they do not, which is fine on an ordinary host and is exactly the case to test
+before deploying onto a FIPS-mode one. Any image you add must either carry a
+provider or be explicitly opted out with `OPENSSL_FORCE_FIPS_MODE=0` plus a
+documented justification.
 
 **Test on a FIPS-mode host before declaring the deployment ready.** See
 [fips.md](fips.md#containers-do-not-inherit-host-crypto).
@@ -118,21 +121,26 @@ is noticeably heavier at startup than in default mode.
 ## First run
 
 ```bash
-# 1. FIPS Node base. Compiles OpenSSL and Node from source: 30-60 minutes.
-#    Needed once, not per deploy. Push it to your registry afterwards.
-docker build -t guardian/node-fips:24.19.0 ./node-fips
-
-# 2. Secrets, PKI, BCFKS keystores, realm rendering.
+# 1. Secrets, PKI, BCFKS keystores, realm rendering.
 #    Add --bundle ./guardian-bundle.b64 to join VeilNet: it unpacks the leaf
 #    node's config and turns on the veilnet compose profile. See veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
-# 3. Bring it up.
+# 2. Bring it up.
 docker compose up -d --build
 ```
 
-For local development, skip step 1 and set `NODE_BASE=node:24-bookworm-slim` in
-`.env`.
+**FIPS is opt-in and the default base is stock Node**, so the stack builds on
+any host without first compiling one. Opting in is a separate release job,
+because it compiles OpenSSL and Node from source and takes 30-60 minutes:
+
+```bash
+./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
+```
+
+Then set `NODE_BASE` in `.env` and re-run setup.sh. It checks the image is
+present or pullable and stops if it is not; it never builds one, so a deployment
+can be timed. Keycloak runs in strict FIPS regardless of this choice.
 
 ### What setup.sh does
 
@@ -154,12 +162,15 @@ For local development, skip step 1 and set `NODE_BASE=node:24-bookworm-slim` in
    BC-FIPS provider and cannot read a BCFKS store
 6. Renders the realm from the chosen profile, failing hard on any unresolved
    placeholder, and validating the JSON before writing it
-7. Unpacks the guardian bundle when `--bundle` is given — validating every
+7. Checks the image `NODE_BASE` names is present or pullable when it opts into
+   FIPS, and reads the `node` uid off it for the app's cache mount. It never
+   builds that image — see `build-node-fips.sh`
+8. Unpacks the guardian bundle when `--bundle` is given — validating every
    field before writing any of them, staging the leaf node's config and
    credential into a volume, and enabling the `veilnet` compose profile. Renders
    `turnserver.conf` and issues coturn's certificate either way, so joining
    later is one command rather than two
-8. Writes `.env`
+9. Writes `.env`
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI, which invalidates existing sessions.
@@ -184,16 +195,25 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/node-fips:24.19.0 \
   guardian/keycloak:26.7.1 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
-  | zstd -19 -o guardian-bundle.tar.zst
+  guardian/nats:2.14 \
+  guardian/coturn:4.7 \
+  guardian/node-fips:24.19.0 \
+  | zstd -19 -o guardian-images.tar.zst
 ```
 
-On the target: `zstd -d -c guardian-bundle.tar.zst | docker load`, then
+Include `guardian/node-fips` only where the deployment opts into FIPS, and the
+two VeilNet images only where it joins VeilNet — neither is built by default.
+
+On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh` and `docker compose up -d` with `--build` omitted.
+
+**The guardian bundle transfers separately, and by hand.** It is the deployment's
+enrolment and carries live key material, so it belongs with the secrets rather
+than with the images — see [veilnet.md](veilnet.md#the-guardian-bundle).
 
 Generate an SBOM per image at build time and transfer it with the bundle —
 `docker sbom` or `syft`. An air-gapped site cannot regenerate it later.

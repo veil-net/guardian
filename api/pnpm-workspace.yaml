@@ -1,2 +1,10 @@
+# Postinstall scripts are denied by default and allowed one package at a time.
+#
+# esbuild is drizzle-kit's bundler and a devDependency only: it runs when the
+# schema is turned into SQL, never at run time and never inside an image. The
+# build script it needs links its prebuilt binary.
+#
+# unrs-resolver is eslint's module resolver, on the same footing.
 allowBuilds:
+  esbuild: true
   unrs-resolver: true

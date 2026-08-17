@@ -1,3 +1,4 @@
+import { registerAs } from '@nestjs/config';
 import { readFileSync } from 'node:fs';
 
 /**
@@ -22,8 +23,16 @@ import { readFileSync } from 'node:fs';
  * returns null rather than throwing, and why every consumer has to handle it.
  */
 
-/** Exactly the bundle version this API knows how to read. */
-const SUPPORTED_FORMAT_VERSION = 1;
+/**
+ * Exactly the bundle version this API knows how to read.
+ *
+ * **2 added `server.ca` / `server.caPath`**, and that was a break rather than
+ * an addition: the traveller's leaf listener is now TLS, so a deployment that
+ * ignored those fields would write no CA file and render a node that cannot
+ * verify the endpoint it dials. It would enrol successfully and never attach.
+ * Refusing the bundle is the better failure, and the version is what buys it.
+ */
+const SUPPORTED_FORMAT_VERSION = 2;
 
 export type VeilnetTier = 'free' | 'relay';
 
@@ -54,10 +63,26 @@ export interface VeilnetBundle {
   };
 
   server: {
-    /** Empty on a tier that does not relay. */
+    /** Empty on a tier that does not relay. `tls://` -- there is no plaintext. */
     leafUrl: string;
     /** Where the rendered config expects the leaf credential to be. */
     credsPath: string;
+    /**
+     * The traveller's TLS CA certificate, PEM.
+     *
+     * Its leaf listener is served with a certificate signed by a CA private to
+     * that deployment, so it is in no root store and every verifier has to be
+     * handed it. Public material -- a trust anchor, not a secret.
+     *
+     * Two things read it: the rendered config's `leafnodes` remote, via
+     * `caPath`, and this API's own connection to the traveller when answering
+     * conflux callouts. A node that does not write the file starts a server
+     * that cannot verify the endpoint and never attaches, which presents as a
+     * connection failure rather than as a missing file.
+     */
+    ca: string;
+    /** Where the rendered config expects `ca` to be written. */
+    caPath: string;
     config: string;
   };
 
@@ -106,6 +131,17 @@ export interface VeilnetConfig {
   localUrl: string;
 
   /**
+   * The local leaf node as a **conflux** reaches it — the address this
+   * deployment publishes.
+   *
+   * Configured rather than derived, because `nats://nats:4222` is a compose
+   * service name that resolves inside the stack and nowhere else. This is the
+   * one value in a conflux bundle that nobody but the operator can know, and a
+   * bundle for the local path cannot be built without it.
+   */
+  nodePublicUrl: string;
+
+  /**
    * The traveller's **client** endpoint, which is not the leaf endpoint in the
    * bundle: this service connects as an ordinary client to answer callouts,
    * while the node dials `server.leafUrl` to bridge. Derived from the leaf URL
@@ -135,9 +171,6 @@ export interface VeilnetConfig {
     credentialTtlSeconds: number;
   };
 }
-
-/** DI token for the resolved VeilNet configuration. */
-export const VEILNET_CONFIG = 'VEILNET_CONFIG';
 
 function requireString(
   value: unknown,
@@ -200,6 +233,11 @@ export function parseBundle(raw: string, source: string): VeilnetBundle {
 
   requireString(bundle.server?.config, 'server.config', problems);
   requireString(bundle.server?.credsPath, 'server.credsPath', problems);
+  // Required regardless of tier. Both traveller listeners are TLS, so there is
+  // no bundle that legitimately carries no anchor -- and a missing one is
+  // invisible until the first connection attempt fails.
+  requireString(bundle.server?.ca, 'server.ca', problems);
+  requireString(bundle.server?.caPath, 'server.caPath', problems);
   if (typeof bundle.server?.leafUrl !== 'string') {
     problems.push('server.leafUrl is missing');
   }
@@ -264,19 +302,25 @@ export function parseBundle(raw: string, source: string): VeilnetBundle {
 /**
  * Rewrites the leaf endpoint into a client endpoint.
  *
- * `nats-leaf://host:7422` describes where a *node* bridges. This service is an
- * ordinary client of the same cluster, so it needs `nats://host:4222`. Only a
- * default: `VEILNET_TRAVELLER_URL` overrides it wholesale for a deployment
- * where the two do not share a host.
+ * `tls://host:7422` describes where a *node* bridges. This API is an ordinary
+ * client of the same cluster, so it needs `tls://host:4222`. Only a default:
+ * `VEILNET_TRAVELLER_URL` overrides it wholesale for a deployment where the two
+ * do not share a host.
+ *
+ * The scheme is carried over rather than assumed: both traveller listeners are
+ * TLS, and a client URL that quietly downgraded to `nats://` would fail against
+ * a listener that no longer speaks it. `nats-leaf://` is still recognised so a
+ * bundle from an older traveller is readable, but it is normalised to `tls://`
+ * because the endpoint it points at is not plaintext either.
  */
 function clientUrlFromLeafUrl(leafUrl: string): string {
   if (!leafUrl) return '';
 
   try {
-    const parsed = new URL(leafUrl.replace(/^nats-leaf:/, 'nats:'));
+    const parsed = new URL(leafUrl.replace(/^(nats-leaf|nats):/, 'tls:'));
     // Strip any userinfo: the token in a leaf URL authenticates that node, and
     // presenting it on a client connection would be both wrong and a leak.
-    return `nats://${parsed.hostname}:4222`;
+    return `tls://${parsed.hostname}:4222`;
   } catch {
     return '';
   }
@@ -314,6 +358,7 @@ export function loadVeilnetConfig(
   return {
     bundle,
     localUrl: env.VEILNET_LOCAL_URL ?? 'nats://nats:4222',
+    nodePublicUrl: env.VEILNET_NODE_PUBLIC_URL ?? '',
     travellerUrl:
       env.VEILNET_TRAVELLER_URL ??
       clientUrlFromLeafUrl(bundle?.server.leafUrl ?? ''),
@@ -334,3 +379,27 @@ export function loadVeilnetConfig(
     },
   };
 }
+
+/**
+ * Registered as a namespace rather than provided by a module of its own.
+ *
+ * There is no "VeilNet" module because there is no VeilNet domain: there are
+ * realms, confluxes, an auth callout and a TURN service, each its own module,
+ * and all four need the same handful of values that arrive in the guardian
+ * bundle. That makes it configuration, and Nest already has a place for
+ * configuration.
+ *
+ * Consumers inject it typed:
+ *
+ * ```ts
+ * constructor(
+ *   @Inject(veilnetConfig.KEY)
+ *   private readonly config: ConfigType<typeof veilnetConfig>,
+ * ) {}
+ * ```
+ *
+ * Resolved once at boot by `ConfigModule.forRoot({ load: [...] })`, so a bundle
+ * that exists but cannot be read fails the process rather than the first
+ * request that needed it.
+ */
+export default registerAs('veilnet', () => loadVeilnetConfig());

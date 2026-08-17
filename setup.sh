@@ -397,7 +397,7 @@ if [ "$MODE" = "brokered" ]; then
   missing=()
   for v in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
            AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_OPERATOR AGENCY_GROUP_AUDITOR; do
+           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
     [ -n "${!v:-}" ] || missing+=("$v")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -530,16 +530,21 @@ try:
 except json.JSONDecodeError as e:
     sys.exit("guardian bundle is not valid JSON: %s" % e)
 
-if bundle.get("formatVersion") != 1:
+# Version 2 added server.ca / server.caPath, and that was a break rather than an
+# addition: the traveller's leaf listener is TLS, so a reader that ignored those
+# fields would write no CA file and render a node that cannot verify the
+# endpoint it dials. It would enrol successfully and never attach.
+if bundle.get("formatVersion") != 2:
     sys.exit(
-        "guardian bundle has formatVersion %r; this Guardian reads 1"
+        "guardian bundle has formatVersion %r; this Guardian reads 2. "
+        "Enrol this node again against a current traveller."
         % bundle.get("formatVersion")
     )
 
 REQUIRED = [
     ("guardian", ("id", "name", "accountPublicKey", "tier")),
     ("node", ("credentialId", "name", "token", "creds")),
-    ("server", ("leafUrl", "credsPath", "config")),
+    ("server", ("leafUrl", "credsPath", "ca", "caPath", "config")),
     ("conflux", ("entryAccountPublicKey", "serviceCreds", "responseSigningSeed",
                  "xkeySeed", "localPassword", "clientEntryCreds")),
     ("clientSigningKey", ("publicKey", "seed")),
@@ -566,19 +571,30 @@ if missing:
 # The config's own credentials path decides where the credential is written, and
 # the compose mount decides where that directory is. They have to agree, and the
 # traveller owns one half -- so this is checked rather than assumed.
-creds_path = bundle["server"]["credsPath"]
-if os.path.dirname(creds_path) != "/etc/nats":
-    sys.exit(
-        "guardian bundle expects its credential at %s, but the leaf node mounts "
-        "its config directory at /etc/nats. docker-compose.yml and this bundle "
-        "disagree; the mount has to move." % creds_path
-    )
+for field in ("credsPath", "caPath"):
+    path = bundle["server"][field]
+    if os.path.dirname(path) != "/etc/nats":
+        sys.exit(
+            "guardian bundle expects server.%s at %s, but the leaf node mounts "
+            "its config directory at /etc/nats. docker-compose.yml and this "
+            "bundle disagree; the mount has to move." % (field, path)
+        )
 
 with open(os.path.join(natsdir, "nats-server.conf"), "w", encoding="utf-8") as fh:
     fh.write(bundle["server"]["config"])
 
-with open(os.path.join(natsdir, os.path.basename(creds_path)), "w", encoding="utf-8") as fh:
+with open(os.path.join(natsdir, os.path.basename(bundle["server"]["credsPath"])), "w",
+          encoding="utf-8") as fh:
     fh.write(bundle["node"]["creds"])
+
+# Writing this is not optional. The traveller's leaf listener is TLS, served
+# with a certificate signed by a CA that is in no root store, and the rendered
+# config names this file in its `leafnodes` remote. A node that skips it starts
+# a server which cannot verify the endpoint and never attaches -- which presents
+# as a connection failure rather than as a missing file.
+with open(os.path.join(natsdir, os.path.basename(bundle["server"]["caPath"])), "w",
+          encoding="utf-8") as fh:
+    fh.write(bundle["server"]["ca"])
 
 print("%s|%s|%s|%s" % (
     bundle["guardian"]["id"],
@@ -690,6 +706,59 @@ stage_volume guardian_turnconf "${RUNTIME}/coturn" 65534 65534
 info "rendered coturn configuration (realm ${TURN_REALM})"
 
 # --------------------------------------------------------------------------
+# Node base image
+# --------------------------------------------------------------------------
+#
+# FIPS is **opt-in**. The default base is stock Node, so this deployment builds
+# on any host without first compiling one; set NODE_BASE=guardian/node-fips:<v>
+# in .env to opt in, and build that image with ./build-node-fips.sh.
+#
+# The check here is present-or-pullable and nothing more. Building the FIPS base
+# takes 30-60 minutes, and a setup script that could silently start doing that
+# is a setup script nobody can time.
+step "Node base image"
+
+NODE_BASE_IMAGE="${NODE_BASE:-node:24-bookworm-slim}"
+
+case "$NODE_BASE_IMAGE" in
+  guardian/node-fips:*|*/node-fips:*)
+    if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      skip "${NODE_BASE_IMAGE} (present)"
+    elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      info "pulled ${NODE_BASE_IMAGE}"
+    else
+      die "${NODE_BASE_IMAGE} is neither present locally nor pullable.
+
+    NODE_BASE opts this deployment into the FIPS base. Producing that image
+    compiles OpenSSL and Node from source and takes 30-60 minutes, so it is a
+    release job rather than a deployment step:
+
+      ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
+
+    Or drop the opt-in: set NODE_BASE=node:24-bookworm-slim in .env. Nothing
+    Guardian does changes with the base -- what changes is whether its crypto
+    runs inside a CMVP-validated module, which matters only where the
+    deployment has to assert that. See docs/fips.md."
+    fi
+    ;;
+  *)
+    info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
+    ;;
+esac
+
+# Exported because compose reads it as ${NODE_UID} for the app's cache tmpfs.
+# `node` is uid 1000 in the stock image and 10001 in the FIPS one, and a mount
+# owned by the wrong uid fails every Next.js cache write silently -- serving
+# does not depend on it, so the healthcheck stays green.
+if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
+   && [ -n "$NODE_UID" ]; then
+  export NODE_UID
+  info "node runs as uid ${NODE_UID} in ${NODE_BASE_IMAGE}"
+else
+  warn "could not read the 'node' uid from ${NODE_BASE_IMAGE}; compose will assume 1000"
+fi
+
+# --------------------------------------------------------------------------
 # .env
 # --------------------------------------------------------------------------
 step "Deployment configuration"
@@ -733,7 +802,11 @@ KC_LOG_LEVEL=info
 # Set when running behind a reverse proxy that terminates TLS: xforwarded
 KC_PROXY_HEADERS=
 
-NODE_BASE=guardian/node-fips:24.19.0
+# FIPS is opt-in. The default builds on any host; set the line below and run
+# ./build-node-fips.sh to opt in. See docs/fips.md.
+#
+#   NODE_BASE=guardian/node-fips:24.19.0
+NODE_BASE=node:24-bookworm-slim
 
 # --- VeilNet ---------------------------------------------------------------
 # Empty unless setup.sh was given --bundle. 'veilnet' starts the leaf node and
@@ -744,6 +817,10 @@ COMPOSE_PROFILES=${VEILNET_COMPOSE_PROFILE}
 # every interface rather than to loopback -- a node nobody can reach is not one.
 NATS_BIND_ADDR=0.0.0.0
 NATS_PORT=4222
+
+# How a conflux reaches the leaf node -- the address this deployment publishes.
+# Cannot be derived, and a conflux bundle for the local path needs it.
+VEILNET_NODE_PUBLIC_URL=
 
 # Set only when the traveller's client endpoint is not on the same host as its
 # leaf endpoint. Otherwise it is derived from the bundle.

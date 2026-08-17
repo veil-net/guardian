@@ -10,7 +10,7 @@ import { loadVeilnetConfig, parseBundle } from './veilnet.config';
  */
 
 const VALID = {
-  formatVersion: 1,
+  formatVersion: 2,
   guardian: {
     id: 'g1',
     name: 'Example',
@@ -24,8 +24,10 @@ const VALID = {
     creds: '-----BEGIN NATS USER JWT-----',
   },
   server: {
-    leafUrl: 'nats-leaf://nats.example.gov:7422',
+    leafUrl: 'tls://nats.example.gov:7422',
     credsPath: '/etc/nats/veilnet.creds',
+    ca: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
+    caPath: '/etc/nats/veilnet-ca.pem',
     config: 'accounts {\n  CONFLUX {}\n}\n',
   },
   conflux: {
@@ -52,11 +54,27 @@ describe('parseBundle', () => {
   });
 
   it('refuses a format version it does not know how to read', () => {
-    // Refusing beats reading what it can: a field that changed meaning would
-    // start a node half-configured.
-    expect(() => parseBundle(bundleWith({ formatVersion: 2 }), 'test')).toThrow(
-      /formatVersion 2/,
+    // Refusing beats reading what it can. Version 1 is the case that matters:
+    // it had no server.ca, so reading one as if it were current would render a
+    // node that cannot verify the now-TLS leaf endpoint and never attaches.
+    expect(() => parseBundle(bundleWith({ formatVersion: 1 }), 'test')).toThrow(
+      /formatVersion 1/,
     );
+    expect(() => parseBundle(bundleWith({ formatVersion: 3 }), 'test')).toThrow(
+      /formatVersion 3/,
+    );
+  });
+
+  it('requires the traveller CA regardless of tier', () => {
+    // Both traveller listeners are TLS, so there is no bundle that legitimately
+    // carries no anchor -- and a missing one is invisible until the first
+    // connection attempt fails.
+    const broken = bundleWith({
+      guardian: { ...VALID.guardian, tier: 'free' },
+      server: { ...VALID.server, ca: '' },
+    });
+
+    expect(() => parseBundle(broken, 'test')).toThrow(/server\.ca/);
   });
 
   it('names every missing field at once', () => {
@@ -130,17 +148,20 @@ describe('loadVeilnetConfig', () => {
       GUARDIAN_BUNDLE_FILE: writeBundle(JSON.stringify(VALID)),
     });
 
-    // The leaf URL is where a node bridges; this service is an ordinary client.
-    expect(config.travellerUrl).toBe('nats://nats.example.gov:4222');
+    // The leaf URL is where a node bridges; this API is an ordinary client.
+    // The scheme stays tls: both traveller listeners are TLS, and a client URL
+    // that quietly downgraded would fail against a listener that no longer
+    // speaks plaintext.
+    expect(config.travellerUrl).toBe('tls://nats.example.gov:4222');
   });
 
   it('lets an explicit traveller URL win over the derived one', () => {
     const config = loadVeilnetConfig({
       GUARDIAN_BUNDLE_FILE: writeBundle(JSON.stringify(VALID)),
-      VEILNET_TRAVELLER_URL: 'nats://elsewhere.example.gov:4222',
+      VEILNET_TRAVELLER_URL: 'tls://elsewhere.example.gov:4222',
     });
 
-    expect(config.travellerUrl).toBe('nats://elsewhere.example.gov:4222');
+    expect(config.travellerUrl).toBe('tls://elsewhere.example.gov:4222');
   });
 
   it('floors the auth TTL at a minute', () => {

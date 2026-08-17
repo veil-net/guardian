@@ -3,6 +3,34 @@
 How this stack achieves FIPS 140-3 validated cryptography using only freely
 licensed components, and where the boundary of that claim sits.
 
+## Opt-in, and what that means
+
+**The FIPS base is not the default.** `NODE_BASE` is stock Node unless a
+deployment names the FIPS image, because producing that image compiles OpenSSL
+and Node from source and takes 30-60 minutes — a cost no deployment should pay
+by accident, and one that would stop the stack building at all on a host without
+a route to the sources.
+
+```bash
+./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push   # release job
+# NODE_BASE=guardian/node-fips:24.19.0                          # in .env
+```
+
+`setup.sh` checks the image is present or pullable and stops if it is not. It
+never builds one, so a deployment run can be timed.
+
+What changes with the base is **only** whether the Node layer's cryptography
+runs inside a validated module. Everything else is identical, and in particular
+**Keycloak runs in strict FIPS either way** — it carries its own BC-FIPS
+provider, which is where password hashing and token signing happen. So a
+deployment on the stock base still has the identity layer inside a validated
+module; what it lacks is the same claim for the API and BFF's TLS and JWT
+verification.
+
+Deployments that must assert FIPS for the whole stack opt in. Deployments that
+must not fail to build on an air-gapped host do not. Both are supported, and the
+difference is one line in `.env`.
+
 ## The claim, precisely
 
 **Guardian's application-layer cryptography runs through CMVP-validated
@@ -74,20 +102,25 @@ Three options were considered:
 
 `node-fips/Dockerfile` is roughly 30 lines of real content, has no vendor in the
 supply chain, and we control the pin. It takes 30–60 minutes to build because it
-compiles OpenSSL and Node from source. Build it once, push it to your registry,
-and reference it by digest.
+compiles OpenSSL and Node from source — which is why `build-node-fips.sh` is a
+release job rather than a deployment step. Build it once, push it to your
+registry, and reference it by digest.
 
-For local development where FIPS is irrelevant:
-
-```bash
-# in .env
-NODE_BASE=node:24-bookworm-slim
-```
+That script verifies before it pushes, and the check it makes is the only one
+that means anything: `crypto.getFips()` returns 0 on a stock image *and* on this
+one, and `crypto.setFips(true)` succeeds on both — Node flips OpenSSL's flag
+whether or not a validated provider is behind it. What distinguishes the image
+is `process.config.variables.node_shared_openssl`, false in every official build
+and true only when Node was configured against a shared OpenSSL, which is what
+makes loading `fips.so` possible at all. An image failing that check is refused
+rather than pushed: an ordinary Node image wearing the `node-fips` name is worse
+than not having one.
 
 ## Keeping the surface small
 
-The Node layer's entire cryptographic surface is **two operations**: TLS, and
-JWT signature verification.
+The Node layer's cryptographic surface is **two operations**: TLS, and JWT
+signature verification. (A third appears under the `veilnet` profile — see
+below.)
 
 That is deliberate. Keycloak owns every credential, so the API never hashes a
 password, never runs a KDF, never stores a key. Password hashing — the operation
