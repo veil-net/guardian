@@ -77,6 +77,19 @@ export interface ConfluxNodeCredentials {
     name: string;
     /** The realm's whole range, so a client knows its own network mask. */
     cidr: string;
+    /**
+     * The realm's shared secret, base64 of 32 bytes.
+     *
+     * **The same value for every node in the realm**, which is the point: it is
+     * what they encrypt message headers to each other with. Held sealed in the
+     * database and unsealed only here.
+     *
+     * It is a group key, not an identity — it says nothing about which node
+     * holds it and cannot authenticate one. Revoking a node does not change it,
+     * so a leaked copy is a realm-wide event: the remedy is a new realm, since
+     * the value is baked into credentials that are issued once.
+     */
+    secret: string;
   };
 
   /**
@@ -163,6 +176,28 @@ export interface ConfluxNodeCredentials {
      * because an anchor fetched over an unverified channel is not an anchor.
      */
     ca: string | null;
+  };
+
+  /**
+   * Where to find peers behind NAT.
+   *
+   * **STUN only, and no TURN.** A TURN credential expires within the hour while
+   * these are issued once, so one baked in here would be dead before most
+   * clients first used it. A STUN binding request needs no credential at all,
+   * which is why it can travel in the artifact — and it is the part that
+   * matters, since relaying is the fallback rather than the path.
+   *
+   * The two kinds get different answers because they describe two positions: a
+   * node on this deployment's own leaf node is inside the deployment and uses
+   * its coturn, while one reaching the traveller is out on the internet and
+   * uses a public resolver.
+   *
+   * Empty is valid and means the client should fall back to whatever it
+   * ordinarily would — an air-gapped deployment that will not talk to a third
+   * party sets the traveller list to nothing on purpose.
+   */
+  ice: {
+    stun: string[];
   };
 
   issuedAt: string;

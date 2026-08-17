@@ -1,77 +1,51 @@
 /**
- * Guardian VeilNet callout test -- assertions.
+ * Guardian VeilNet enrolment test -- assertions.
  *
- * Runs against a throwaway nats-server started by scripts/e2e-veilnet-test.sh,
- * configured exactly the way the traveller renders a node's config: config
- * mode, a TRANSMAT account holding the auth service, a CONFLUX account for
- * admitted clients, and an auth_callout pointing at the first.
+ * The whole chain, against a real PostgreSQL and a real nats-server started by
+ * scripts/e2e-veilnet-test.sh: create a realm, create a conflux, enrol a node,
+ * and connect using **nothing but the credentials that call returned**.
  *
- * What it proves is the part that cannot be proven by reading the code: that
- * the user JWT this API signs is one nats-server actually accepts, that an
- * admitted client lands in CONFLUX rather than TRANSMAT, and that the name on
- * the connection is the one the credential carries rather than one the client
- * asserted.
+ * That constraint is the test. Two suites that each half-tested this would prove
+ * the artifact contains plausible strings and that nats-server accepts some JWT,
+ * and neither would notice if the two disagreed — so everything the client needs
+ * here is read out of the decoded credential: the server URL, the token, the
+ * inbox prefix, the subjects.
  *
- * The credential store is stubbed. This test is about the NATS half; the
- * database half is covered by the unit tests.
+ * The services are constructed directly rather than through Nest: what is under
+ * test is what they produce and what NATS does with it, and a DI container
+ * between the two would only obscure it. Not covered: the HTTP layer (guards,
+ * roles, route nesting), and the traveller path, which needs a traveller.
  */
 
 import { createRequire } from 'node:module';
+import { randomBytes } from 'node:crypto';
 
-// Resolved against the API package rather than against this file. ESM resolves
-// bare specifiers from the *importing file's* directory, and scripts/ has no
-// node_modules of its own -- so without this the test would need a second copy
-// of the NATS libraries the thing it is testing already depends on.
 const API_DIR = process.env.API_DIR;
 if (!API_DIR) throw new Error('API_DIR is not set; run scripts/e2e-veilnet-test.sh');
 const require = createRequire(`${API_DIR}/`);
 
 const { connect } = require('@nats-io/transport-node');
 const { createCurve } = require('@nats-io/nkeys');
-const { TransmatService } = require(`${API_DIR}/dist/transmat/transmat.service`);
-const {
-  inboxPrefix,
-  nodeSubject,
-  realmSubject,
-} = require(`${API_DIR}/dist/conflux-node/conflux-node.subjects`);
+const { Pool } = require('pg');
+const { drizzle } = require('drizzle-orm/node-postgres');
+const { migrate } = require('drizzle-orm/node-postgres/migrator');
 
-const URL = process.env.NATS_URL ?? 'nats://127.0.0.1:14222';
-const MONITOR = process.env.NATS_MONITOR ?? 'http://127.0.0.1:18222';
+const schema = require(`${API_DIR}/dist/database/schema`);
+const { toSealKey } = require(`${API_DIR}/dist/crypto/seal`);
+const { RealmService } = require(`${API_DIR}/dist/realm/realm.service`);
+const { ConfluxService } = require(`${API_DIR}/dist/conflux/conflux.service`);
+const {
+  ConfluxNodeService,
+} = require(`${API_DIR}/dist/conflux-node/conflux-node.service`);
+const {
+  decodeConfluxNodeCredentials,
+} = require(`${API_DIR}/dist/conflux-node/conflux-node.credentials`);
+const { TransmatService } = require(`${API_DIR}/dist/transmat/transmat.service`);
+
+const URL = process.env.NATS_URL;
+const MONITOR = process.env.NATS_MONITOR;
 const ACCOUNT = JSON.parse(process.env.TEST_ACCOUNT ?? '{}');
 const LOCAL_PASSWORD = process.env.TEST_LOCAL_PASSWORD ?? 'localpw';
-
-const REALM_A = '11111111-1111-4111-8111-111111111111';
-const REALM_B = '22222222-2222-4222-8222-222222222222';
-
-// Nodes, not confluxes: the credential and the subject both belong to a
-// machine. GOOD and SIBLING deliberately share one address, which is the case
-// the two-level split exists for — they are two machines holding one conflux,
-// and nothing about their NATS identities is shared.
-const GOOD_ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
-const GOOD_TOKEN = `${GOOD_ID}.goodsecret`;
-const SIBLING_ID = 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee';
-const SIBLING_TOKEN = `${SIBLING_ID}.siblingsecret`;
-const PEER_ID = 'cccccccc-3333-4333-8333-cccccccccccc';
-const PEER_TOKEN = `${PEER_ID}.peersecret`;
-const OUTSIDER_ID = 'dddddddd-4444-4444-8444-dddddddddddd';
-const OUTSIDER_TOKEN = `${OUTSIDER_ID}.outsidersecret`;
-const REVOKED_TOKEN = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.revokedsecret';
-
-const NODES = {
-  [GOOD_TOKEN]: {
-    id: GOOD_ID, realmId: REALM_A, name: 'field-laptop', address: '10.42.0.1',
-  },
-  [SIBLING_TOKEN]: {
-    // Same address as GOOD, different machine.
-    id: SIBLING_ID, realmId: REALM_A, name: 'field-laptop-spare', address: '10.42.0.1',
-  },
-  [PEER_TOKEN]: {
-    id: PEER_ID, realmId: REALM_A, name: 'field-radio', address: '10.42.0.2',
-  },
-  [OUTSIDER_TOKEN]: {
-    id: OUTSIDER_ID, realmId: REALM_B, name: 'depot-pi', address: '10.43.0.1',
-  },
-};
 
 let passed = 0;
 let failed = 0;
@@ -87,38 +61,19 @@ function check(name, condition, detail = '') {
 }
 
 /**
- * Stands in for the Postgres-backed store.
+ * Connects using only what a credential carries.
  *
- * The database half is covered by scripts/e2e-realm-test.sh against a real
- * Postgres. What is under test here is what nats-server does with the answer
- * this service builds, so the store is the one part worth faking.
+ * Takes the decoded credential rather than a URL and a token, so the test
+ * cannot accidentally supply something the artifact does not.
  */
-const conflux = {
-  admitted: [],
-  resolveToken(token) {
-    // Mirrors ConfluxService: a revoked conflux resolves to null, so the
-    // callout cannot tell it apart from a token that names nothing.
-    const found = NODES[token];
-    return Promise.resolve(
-      found
-        ? {
-            ...found,
-            // Only consulted on the traveller path; the local server generates
-            // its own key for the connection.
-            natsUserPublicKey: 'UNOTCHECKEDONTHELOCALPATH',
-          }
-        : null,
-    );
-  },
-  markAdmitted(id) {
-    this.admitted.push(id);
-  },
-};
-
-/** Attempts a connection and reports whether the server admitted it. */
-async function tryConnect(options) {
+async function connectAs(credential) {
   try {
-    const nc = await connect({ servers: URL, timeout: 5_000, ...options });
+    const nc = await connect({
+      servers: credential.nats.servers,
+      token: credential.nats.token,
+      inboxPrefix: credential.nats.subjects.inboxPrefix,
+      timeout: 5_000,
+    });
     return { admitted: true, nc };
   } catch (err) {
     return { admitted: false, error: err.message };
@@ -126,8 +81,14 @@ async function tryConnect(options) {
 }
 
 async function main() {
-  const curve = createCurve();
+  // -------------------------------------------------------------------------
+  // the deployment, as setup.sh would have left it
+  // -------------------------------------------------------------------------
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const db = drizzle(pool, { schema });
+  await migrate(db, { migrationsFolder: `${API_DIR}/drizzle` });
 
+  const curve = createCurve();
   const config = {
     bundle: {
       formatVersion: 2,
@@ -158,8 +119,13 @@ async function main() {
       clientSigningKey: { publicKey: ACCOUNT.pub, seed: ACCOUNT.seed },
       issuedAt: new Date().toISOString(),
     },
+    sealKey: toSealKey(randomBytes(32).toString('base64'), 1),
+    stun: { guardian: ['stun:veil.example.gov:3478'], traveller: [] },
     localUrl: URL,
-    nodePublicUrl: 'nats://guardian.example.gov:4222',
+    // What a credential will tell a client to dial — the same address this test
+    // process uses, which is what makes "connect with only the credential"
+    // mean anything.
+    nodePublicUrl: URL,
     travellerUrl: '',
     confluxAuthTtlSeconds: 60,
     turn: {
@@ -172,190 +138,152 @@ async function main() {
     },
   };
 
-  const transmat = new TransmatService(config, conflux);
+  const realms = new RealmService(db, config);
+  const confluxes = new ConfluxService(db, realms);
+  const nodes = new ConfluxNodeService(db, config, realms);
+  const ADMIN = 'sub-admin';
+
+  const transmat = new TransmatService(config, nodes);
   await transmat.onModuleInit();
   // The subscription is established asynchronously after connect resolves.
   await new Promise((resolve) => setTimeout(resolve, 500));
 
-  console.log('\nAdmission');
+  // -------------------------------------------------------------------------
+  console.log('\nEnrolment, through the real services');
 
-  const good = await tryConnect({ token: GOOD_TOKEN });
-  check('a live credential is admitted', good.admitted, good.error);
+  const realm = await realms.create('field', 'Field devices', '10.42.0.0/24', ADMIN);
+  const laptop = await confluxes.create(realm.id, 'laptop', '', ADMIN);
+  const radio = await confluxes.create(realm.id, 'radio', '', ADMIN);
 
-  if (good.admitted) {
-    // On its realm's subject, which is what it is permitted to use. A subject
-    // outside the scheme is refused, and the isolation section below is where
-    // that is asserted.
-    const subject = realmSubject(REALM_A);
+  const issued = await nodes.issue(realm, laptop, 'laptop-1', '', ADMIN);
+  const sibling = await nodes.issue(realm, laptop, 'laptop-2', '', ADMIN);
+  const peer = await nodes.issue(realm, radio, 'radio-1', '', ADMIN);
 
-    const received = new Promise((resolve) => {
-      good.nc.subscribe(subject, {
-        callback: (_err, msg) => resolve(new TextDecoder().decode(msg.data)),
-      });
-    });
-    await good.nc.flush();
-    good.nc.publish(subject, new TextEncoder().encode('hello'));
-    check('the admitted client can publish and subscribe on its realm',
-      (await received) === 'hello');
+  check('a realm, two confluxes and three nodes exist',
+    laptop.address === '10.42.0.1' && radio.address === '10.42.0.2');
 
-    check(
-      'the admission was recorded',
-      conflux.admitted.includes(GOOD_ID),
-      JSON.stringify(conflux.admitted),
-    );
+  const cred = decodeConfluxNodeCredentials(issued.credentials.guardian);
+  const siblingCred = decodeConfluxNodeCredentials(sibling.credentials.guardian);
+  const peerCred = decodeConfluxNodeCredentials(peer.credentials.guardian);
 
-    // The server's own view. This is the assertion worth having: it is the
-    // difference between "the JWT parsed" and "the JWT placed this connection
-    // where it was meant to go".
-    const connz = await (await fetch(`${MONITOR}/connz?auth=1`)).json();
-    const client = connz.connections.find((c) => c.account === 'CONFLUX');
-    const service = connz.connections.find((c) => c.account === 'TRANSMAT');
-
-    check('the client lands in the CONFLUX account', Boolean(client),
-      JSON.stringify(connz.connections.map((c) => c.account)));
-    check(
-      'the server names the connection from the credential, not from the client',
-      client?.authorized_user === 'field-laptop',
-      client?.authorized_user,
-    );
-    check('the auth service itself is in TRANSMAT', service?.authorized_user === 'transmat');
-
-    await good.nc.close();
-  }
+  check('the credentials name this deployment and this machine',
+    cred.kind === 'guardian' && cred.node.id === issued.id &&
+    cred.conflux.address === '10.42.0.1');
+  check('two nodes of one conflux share the address and the realm secret',
+    siblingCred.conflux.address === cred.conflux.address &&
+    siblingCred.realm.secret === cred.realm.secret);
+  check('and differ in token, subject and inbox',
+    siblingCred.nats.token !== cred.nats.token &&
+    siblingCred.nats.subjects.node !== cred.nats.subjects.node &&
+    siblingCred.nats.subjects.inboxPrefix !== cred.nats.subjects.inboxPrefix);
 
   // -------------------------------------------------------------------------
-  console.log('\nSubjects, and the boundary that is actually enforced');
+  console.log('\nConnecting with nothing but the credentials');
 
-  // Four machines: three in one realm — two of them sharing an address — and
-  // one in another. All in the same guardian account, which is the boundary
-  // this deployment relies on; the subject scheme is addressing, not
-  // enforcement, so nothing below should be refused.
-  const a = await tryConnect({
-    token: GOOD_TOKEN,
-    inboxPrefix: inboxPrefix(GOOD_ID),
-  });
-  const peer = await tryConnect({
-    token: PEER_TOKEN,
-    inboxPrefix: inboxPrefix(PEER_ID),
-  });
-  const outsider = await tryConnect({
-    token: OUTSIDER_TOKEN,
-    inboxPrefix: inboxPrefix(OUTSIDER_ID),
-  });
-  const sibling = await tryConnect({
-    token: SIBLING_TOKEN,
-    inboxPrefix: inboxPrefix(SIBLING_ID),
-  });
+  const a = await connectAs(cred);
+  check('a node is admitted using only what its credentials carry',
+    a.admitted, a.error);
 
-  check('four nodes across two realms are admitted',
-    a.admitted && peer.admitted && outsider.admitted && sibling.admitted,
-    [a.error, peer.error, outsider.error, sibling.error].filter(Boolean).join('; '));
+  const b = await connectAs(peerCred);
+  const c = await connectAs(siblingCred);
+  check('so are its peer and its sibling', b.admitted && c.admitted,
+    [b.error, c.error].filter(Boolean).join('; '));
 
-  if (a.admitted && peer.admitted && outsider.admitted && sibling.admitted) {
-    // --- the realm subject carries between nodes of a realm ----------------
+  if (a.admitted && b.admitted && c.admitted) {
+    const connz = await (await fetch(`${MONITOR}/connz?auth=1`)).json();
+    const client = connz.connections.find((x) => x.authorized_user === 'laptop-1');
+
+    check('the server places it in the CONFLUX account', client?.account === 'CONFLUX');
+    check('and names the connection from the record, not from the client',
+      client?.authorized_user === 'laptop-1');
+    check('the admission was written back to the database',
+      (await nodes.findOne(laptop.id, issued.id)).lastAdmittedAt !== null);
+
+    // --- the subjects the credential told it to use ------------------------
     const onRealm = [];
-    peer.nc.subscribe(realmSubject(REALM_A), {
+    b.nc.subscribe(cred.nats.subjects.realm, {
       callback: (_e, m) => onRealm.push(new TextDecoder().decode(m.data)),
     });
-    await peer.nc.flush();
-
-    a.nc.publish(realmSubject(REALM_A), new TextEncoder().encode('broadcast'));
-    await a.nc.flush();
-    await new Promise((r) => setTimeout(r, 200));
-
-    check('a node reaches its realm, and a peer in it receives',
-      onRealm.includes('broadcast'), JSON.stringify(onRealm));
-
-    // --- a node subject reaches exactly one machine ------------------------
     const onOwn = [];
-    a.nc.subscribe(nodeSubject(REALM_A, GOOD_ID), {
+    a.nc.subscribe(cred.nats.subjects.node, {
       callback: (_e, m) => onOwn.push(new TextDecoder().decode(m.data)),
     });
     const onSibling = [];
-    sibling.nc.subscribe(nodeSubject(REALM_A, SIBLING_ID), {
+    c.nc.subscribe(siblingCred.nats.subjects.node, {
       callback: (_e, m) => onSibling.push(new TextDecoder().decode(m.data)),
     });
-    await Promise.all([a.nc.flush(), sibling.nc.flush()]);
+    await Promise.all([a.nc.flush(), b.nc.flush(), c.nc.flush()]);
 
-    peer.nc.publish(
-      nodeSubject(REALM_A, GOOD_ID),
-      new TextEncoder().encode('unicast'),
-    );
-    await peer.nc.flush();
-    await new Promise((r) => setTimeout(r, 200));
+    a.nc.publish(cred.nats.subjects.realm, new TextEncoder().encode('broadcast'));
+    b.nc.publish(cred.nats.subjects.node, new TextEncoder().encode('unicast'));
+    await Promise.all([a.nc.flush(), b.nc.flush()]);
+    await new Promise((r) => setTimeout(r, 250));
 
-    check('a peer can address one node directly',
+    check('the realm subject in the credential reaches the realm',
+      onRealm.includes('broadcast'), JSON.stringify(onRealm));
+    check('the node subject in the credential reaches that machine',
       onOwn.includes('unicast'), JSON.stringify(onOwn));
-    check('and a sibling at the same address does not receive it',
-      onSibling.length === 0,
-      'two machines share an address; their subjects are still distinct');
+    check('and not its sibling at the same address',
+      onSibling.length === 0, JSON.stringify(onSibling));
 
-    // --- request/reply ------------------------------------------------------
-    peer.nc.subscribe(nodeSubject(REALM_A, PEER_ID), {
+    // --- request/reply on the credential's inbox prefix --------------------
+    b.nc.subscribe(peerCred.nats.subjects.node, {
       callback: (_e, m) => m.respond(new TextEncoder().encode('pong')),
     });
-    await peer.nc.flush();
-
+    await b.nc.flush();
     try {
       const reply = await a.nc.request(
-        nodeSubject(REALM_A, PEER_ID),
+        peerCred.nats.subjects.node,
         new TextEncoder().encode('ping'),
         { timeout: 3_000 },
       );
-      check('request/reply works between nodes in a realm',
+      check('request/reply works on the inbox prefix it was given',
         new TextDecoder().decode(reply.data) === 'pong');
     } catch (err) {
-      check('request/reply works between nodes in a realm', false, err.message);
+      check('request/reply works on the inbox prefix it was given', false, err.message);
     }
 
-    // --- what is deliberately NOT isolated ---------------------------------
-    //
-    // Recorded rather than left implied. Realms separate addressing and
-    // membership; they are not a NATS permission boundary, and a client that
-    // reaches across one is doing something the design permits. If that ever
-    // changes, these two assertions are what will fail and say so.
-    const crossRealm = [];
-    outsider.nc.subscribe(realmSubject(REALM_A), {
-      callback: (_e, m) => crossRealm.push(new TextDecoder().decode(m.data)),
-    });
-    await outsider.nc.flush();
-    a.nc.publish(realmSubject(REALM_A), new TextEncoder().encode('across'));
-    await a.nc.flush();
-    await new Promise((r) => setTimeout(r, 200));
-
-    check('a node in another realm CAN see this one — realms are addressing, not a boundary',
-      crossRealm.includes('across'),
-      'expected no isolation between realms of one guardian');
-
-    check('isolation is the account: every node is in CONFLUX and nowhere else',
-      (await (await fetch(`${MONITOR}/connz?auth=1`)).json()).connections
-        .filter((c) => c.authorized_user !== 'transmat')
-        .every((c) => c.account === 'CONFLUX'));
-
-    await Promise.all([
-      a.nc.close(), peer.nc.close(), outsider.nc.close(), sibling.nc.close(),
-    ]);
+    await Promise.all([a.nc.close(), b.nc.close(), c.nc.close()]);
   }
 
+  // -------------------------------------------------------------------------
+  console.log('\nRevocation reaches NATS through the database');
+
+  await nodes.revoke(laptop.id, issued.id, ADMIN);
+  const afterRevoke = await connectAs(cred);
+  check('a revoked node cannot reconnect', !afterRevoke.admitted);
+  if (afterRevoke.admitted) await afterRevoke.nc.close();
+
+  const stillFine = await connectAs(siblingCred);
+  check('its sibling at the same address still can', stillFine.admitted, stillFine.error);
+  if (stillFine.admitted) await stillFine.nc.close();
+
+  // Revoking the address takes every machine on it.
+  await confluxes.revoke(realm.id, laptop.id, ADMIN);
+  const afterConfluxRevoke = await connectAs(siblingCred);
+  check('revoking the conflux stops the sibling too', !afterConfluxRevoke.admitted);
+  if (afterConfluxRevoke.admitted) await afterConfluxRevoke.nc.close();
+
+  const untouched = await connectAs(peerCred);
+  check('a node in an untouched conflux is unaffected', untouched.admitted);
+  if (untouched.admitted) await untouched.nc.close();
+
+  // -------------------------------------------------------------------------
   console.log('\nRefusal');
 
-  const revoked = await tryConnect({ token: REVOKED_TOKEN });
-  check('a credential that resolves to nothing is refused', !revoked.admitted);
-  if (revoked.admitted) await revoked.nc.close();
+  const forged = { ...cred, nats: { ...cred.nats, token: `${peer.id}.wrong` } };
+  check('a real node id with the wrong secret is refused',
+    !(await connectAs(forged)).admitted);
 
-  const wrongSecret = await tryConnect({ token: `${GOOD_ID}.wrongsecret` });
-  check('the right id with the wrong secret is refused', !wrongSecret.admitted);
-  if (wrongSecret.admitted) await wrongSecret.nc.close();
+  const malformed = { ...cred, nats: { ...cred.nats, token: 'not-a-token' } };
+  check('a malformed token is refused', !(await connectAs(malformed)).admitted);
 
-  const malformed = await tryConnect({ token: 'not-a-token' });
-  check('a malformed token is refused', !malformed.admitted);
-  if (malformed.admitted) await malformed.nc.close();
-
-  const anonymous = await tryConnect({});
-  check('a client presenting no token at all is refused', !anonymous.admitted);
-  if (anonymous.admitted) await anonymous.nc.close();
+  const anonymous = { ...cred, nats: { ...cred.nats, token: undefined } };
+  check('a client presenting no token at all is refused',
+    !(await connectAs(anonymous)).admitted);
 
   await transmat.onModuleDestroy();
+  await pool.end();
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);

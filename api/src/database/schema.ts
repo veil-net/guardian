@@ -3,12 +3,14 @@ import {
   check,
   customType,
   index,
+  jsonb,
   pgTable,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { Sealed } from '../crypto/seal';
 
 /**
  * The database, as TypeScript.
@@ -65,6 +67,25 @@ export const realms = pgTable(
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
     cidr: cidr('cidr').notNull(),
+
+    /**
+     * The realm's shared secret, sealed with AES-256-GCM.
+     *
+     * Generated when the realm is created and handed to every conflux node in
+     * it, which use it to encrypt message headers between themselves. So it is
+     * **sealed rather than hashed**: everything in the realm has to be given the
+     * same value, which means it must survive the round trip — unlike a node's
+     * token, which nothing ever needs to reproduce.
+     *
+     * Never returned by any read of a realm. Its only exit is a node's
+     * credentials, the same rule the traveller applies to the signing seed in a
+     * guardian bundle.
+     *
+     * Rotating it is not implemented, and would mean re-enrolling every node in
+     * the realm — the value is baked into credentials that are issued once. A
+     * realm that needs a new secret is a new realm.
+     */
+    secret: jsonb('secret').$type<Sealed>().notNull(),
 
     /**
      * Archived rather than deleted. A realm's confluxes reference it, and their
@@ -222,10 +243,14 @@ export const confluxNodes = pgTable(
     /**
      * SHA-256 of the secret half of the token, never the secret itself.
      *
-     * Hashed rather than encrypted because nothing needs to reproduce a token:
-     * one is minted into the issue response and that is the only copy that will
-     * ever exist. Plain SHA-256 without a KDF is sufficient — the input is 256
-     * bits of CSPRNG output, so there is no dictionary to run against it.
+     * **Hashed rather than sealed, which is the stronger of the two.** Nothing
+     * needs to reproduce a token: credentials are handed over once, at
+     * enrolment, and saving them is the operator's job. So there is no path
+     * back from this table to a working credential — not for an attacker, and
+     * not for us.
+     *
+     * Plain SHA-256 without a KDF is sufficient: the input is 256 bits of
+     * CSPRNG output, so there is no dictionary to run against it.
      */
     tokenHash: text('token_hash').notNull(),
 
@@ -242,6 +267,7 @@ export const confluxNodes = pgTable(
      * at issue and nowhere else.
      */
     natsUserPublicKey: text('nats_user_public_key').notNull(),
+
 
     status: text('status').notNull().default('active'),
 

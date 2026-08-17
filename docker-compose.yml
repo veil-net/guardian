@@ -224,6 +224,13 @@ services:
       # see docs/veilnet.md before raising it.
       VEILNET_CONFLUX_AUTH_TTL_SECONDS: "${VEILNET_CONFLUX_AUTH_TTL_SECONDS:-300}"
 
+      # Seals what this deployment holds at rest -- today, a realm's shared
+      # secret. Without it a realm cannot be created, which is deliberate: a
+      # secret stored in clear would work and be quietly worthless.
+      SEAL_KEY_FILE: /run/secrets/guardian_seal_key
+      SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
+      VEILNET_TRAVELLER_STUN: "${VEILNET_TRAVELLER_STUN-stun:stun.cloudflare.com:3478}"
+
       # --- STUN / TURN ---
       # The API mints ephemeral TURN credentials against the same secret coturn
       # verifies them with. It never speaks to coturn.
@@ -237,6 +244,7 @@ services:
       - guardian_database_url
       - guardian_bundle
       - turn_auth_secret
+      - guardian_seal_key
     volumes:
       - guardian_catls:/srv/app/tls:ro
     read_only: true
@@ -461,3 +469,6 @@ secrets:
   # mount: coturn cannot read a secret from a file.
   turn_auth_secret:
     file: ./secrets/turn_auth_secret
+  # AES-256-GCM key for values this deployment seals at rest.
+  guardian_seal_key:
+    file: ./secrets/guardian_seal_key

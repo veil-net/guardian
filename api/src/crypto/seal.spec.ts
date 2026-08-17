@@ -1,0 +1,72 @@
+import { randomBytes } from 'node:crypto';
+import { seal, toSealKey, unseal } from './seal';
+
+/**
+ * What matters about sealing is not that it round-trips — it is that the three
+ * ways it can go wrong all fail loudly: a key of the wrong size, a value from
+ * another key version, and a value somebody edited.
+ */
+
+const key = toSealKey(randomBytes(32).toString('base64'), 1);
+
+describe('toSealKey', () => {
+  it('refuses a key that is not 32 bytes', () => {
+    // Checked at boot rather than at first use: a short key is a configuration
+    // mistake, and finding it when the first realm is created — after the
+    // operator has left believing the deployment healthy — is the worse moment.
+    expect(() => toSealKey(randomBytes(16).toString('base64'), 1)).toThrow(
+      /32 bytes, got 16/,
+    );
+  });
+
+  it('accepts base64url, which is what setup.sh generates', () => {
+    const urlSafe = randomBytes(32)
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+
+    expect(toSealKey(urlSafe, 1).key).toHaveLength(32);
+  });
+});
+
+describe('seal / unseal', () => {
+  it('round-trips a realm secret', () => {
+    const secret = randomBytes(32);
+
+    expect(unseal(seal(secret, key), key)).toEqual(secret);
+  });
+
+  it('never repeats an IV, so the same value seals differently each time', () => {
+    // GCM loses both confidentiality and authenticity if an IV repeats under
+    // one key, which is why it is generated rather than derived.
+    const secret = randomBytes(32);
+    const ivs = new Set(Array.from({ length: 50 }, () => seal(secret, key).iv));
+
+    expect(ivs.size).toBe(50);
+  });
+
+  it('refuses a value sealed under another key version', () => {
+    const sealed = seal(randomBytes(32), key);
+    const rotated = toSealKey(key.key.toString('base64'), 2);
+
+    // Rotation is not implemented. What the version buys today is that the
+    // failure names the reason rather than reading as corruption.
+    expect(() => unseal(sealed, rotated)).toThrow(/key version 1/);
+  });
+
+  it('refuses a value that was edited', () => {
+    const sealed = seal(randomBytes(32), key);
+    const tampered = { ...sealed, ct: randomBytes(32).toString('base64') };
+
+    // The GCM tag is what makes this a refusal rather than plausible garbage.
+    expect(() => unseal(tampered, key)).toThrow();
+  });
+
+  it('refuses a value from a different key entirely', () => {
+    const sealed = seal(randomBytes(32), key);
+    const other = toSealKey(randomBytes(32).toString('base64'), 1);
+
+    expect(() => unseal(sealed, other)).toThrow();
+  });
+});

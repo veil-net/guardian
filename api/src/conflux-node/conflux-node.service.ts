@@ -14,7 +14,7 @@ import veilnetConfig from '../config/veilnet.config';
 import type { Conflux } from '../conflux/conflux.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { confluxNodes, confluxes, realms } from '../database/schema';
-import type { Realm } from '../realm/realm.service';
+import { RealmService, type Realm } from '../realm/realm.service';
 import {
   encodeConfluxNodeCredentials,
   type ConfluxNodeCredentials,
@@ -126,6 +126,7 @@ export class ConfluxNodeService {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(veilnetConfig.KEY)
     private readonly config: ConfigType<typeof veilnetConfig>,
+    private readonly realms: RealmService,
   ) {}
 
   /**
@@ -197,18 +198,37 @@ export class ConfluxNodeService {
     }
 
     const token = `${node.id}.${secret}`;
+    // Read once and used for both kinds: it is the realm's, not the node's, and
+    // every node in the realm is handed the same value.
+    const realmSecret = (await this.realms.secretFor(realm)).toString('base64');
 
     return {
       ...node,
       credentials: {
         guardian: this.guardianServers().length
           ? encodeConfluxNodeCredentials(
-              this.build('guardian', realm, conflux, node, token, null),
+              this.build(
+                'guardian',
+                realm,
+                realmSecret,
+                conflux,
+                node,
+                token,
+                null,
+              ),
             )
           : null,
         traveller: this.travellerServers().length
           ? encodeConfluxNodeCredentials(
-              this.build('traveller', realm, conflux, node, token, creds),
+              this.build(
+                'traveller',
+                realm,
+                realmSecret,
+                conflux,
+                node,
+                token,
+                creds,
+              ),
             )
           : null,
       },
@@ -416,6 +436,7 @@ export class ConfluxNodeService {
   private build(
     kind: ConfluxNodeCredentialsKind,
     realm: Realm,
+    realmSecret: string,
     conflux: Conflux,
     node: ConfluxNode,
     token: string,
@@ -427,7 +448,12 @@ export class ConfluxNodeService {
       formatVersion: 1,
       kind,
       guardian: { id: bundle.guardian.id, name: bundle.guardian.name },
-      realm: { id: realm.id, name: realm.name, cidr: realm.cidr },
+      realm: {
+        id: realm.id,
+        name: realm.name,
+        cidr: realm.cidr,
+        secret: realmSecret,
+      },
       conflux: {
         id: conflux.id,
         name: conflux.name,
@@ -454,6 +480,12 @@ export class ConfluxNodeService {
         // The local listener is plaintext on the deployment's own network; the
         // traveller's is TLS against a CA in no root store.
         ca: kind === 'guardian' ? null : bundle.server.ca,
+      },
+      ice: {
+        stun:
+          kind === 'guardian'
+            ? this.config.stun.guardian
+            : this.config.stun.traveller,
       },
       issuedAt: new Date().toISOString(),
     };

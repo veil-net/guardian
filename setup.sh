@@ -158,7 +158,8 @@ for s in \
   keycloak_truststore_password \
   keycloak_app_client_secret \
   session_secret \
-  turn_auth_secret
+  turn_auth_secret \
+  guardian_seal_key
 do
   gen_secret "$s"
 done

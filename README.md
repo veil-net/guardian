@@ -73,8 +73,9 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
 | `app` Dockerfile | Builds clean |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
-| VeilNet — leaf node, `transmat`, subject isolation | Verified: **20/20 assertions** against a real nats-server 2.14.5 |
-| VeilNet — realms, addresses, nodes, credentials | Verified: **46/46 assertions** against a real PostgreSQL 18 |
+| VeilNet — architecture, against a temporary traveller | Verified: **22/22 assertions** — a leaf bridged into the guardian account, and nodes on both paths proven to share one fabric |
+| VeilNet — enrolment end to end | Verified: **20/20 assertions** — realm → conflux → node → credentials → connect, against a real PostgreSQL 18 *and* nats-server 2.14.5 |
+| VeilNet — realms, addresses, credentials | Verified: **53/53 assertions** against a real PostgreSQL 18 |
 | VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
 Run the auth test yourself against a live stack:
@@ -92,9 +93,15 @@ throwaway container on a port it picks, and removes it on exit:
 
 ```bash
 cd api && pnpm run build && cd ..
-./scripts/e2e-veilnet-test.sh   # the callout, against a real nats-server
-./scripts/e2e-realm-test.sh     # realms and addresses, against a real Postgres
+./scripts/e2e-traveller-test.sh # the architecture, against a temporary traveller
+./scripts/e2e-veilnet-test.sh   # the whole chain, on a real Postgres + nats-server
+./scripts/e2e-realm-test.sh     # realms, addresses and credentials, on a real Postgres
 ```
+
+The first connects using *only* what the credentials it just issued contain —
+so a credential naming a subject the callout does not permit fails there rather
+than in a customer's hands. What neither covers is listed in
+[veilnet.md](docs/veilnet.md#verifying).
 
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
 and needs its OIDC callback route and session cookie handling before the BFF is
@@ -130,7 +137,9 @@ api/
   src/node/             What this deployment is enrolled as
   src/database/         Drizzle schema; drizzle/ holds the migration SQL
 app/                    Next.js BFF
-scripts/                e2e-auth-test.sh, e2e-veilnet-test.sh, e2e-realm-test.sh
+scripts/                e2e-auth-test.sh, e2e-traveller-test.sh,
+                        e2e-veilnet-test.sh, e2e-realm-test.sh
+  traveller-sim/        A throwaway traveller and a stand-in for ghost
 docs/                   The documents indexed above
 ```
 
@@ -164,7 +173,8 @@ These are covered properly in the docs, but they surprise people:
 - **A conflux node calls no API.** It is handed base64 credentials at
   enrolment, connects to NATS with what is inside, and asks for anything further
   over that connection. Two are issued — one per way in — and both land in the
-  same account.
+  same account. They are issued **once**: the token is stored hashed and the
+  NATS seed not at all, so saving them is the operator's job.
   → [veilnet.md](docs/veilnet.md#conflux-node-credentials)
 
 - **A conflux is an address; the machines holding it are nodes.** The same split

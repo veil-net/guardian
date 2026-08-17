@@ -100,6 +100,14 @@ async function main() {
       },
       issuedAt: new Date().toISOString(),
     },
+    sealKey: require(`${API_DIR}/dist/crypto/seal`).toSealKey(
+      require('node:crypto').randomBytes(32).toString('base64'),
+      1,
+    ),
+    stun: {
+      guardian: ['stun:veil.example.gov:3478'],
+      traveller: ['stun:stun.cloudflare.com:3478'],
+    },
     localUrl: 'nats://nats:4222',
     nodePublicUrl: 'nats://guardian.example.gov:4222',
     travellerUrl: 'tls://traveller.example.gov:4222',
@@ -114,9 +122,9 @@ async function main() {
     },
   };
 
-  const realms = new RealmService(db);
+  const realms = new RealmService(db, config);
   const confluxes = new ConfluxService(db, realms);
-  const nodes = new ConfluxNodeService(db, config);
+  const nodes = new ConfluxNodeService(db, config, realms);
   const ADMIN = 'sub-admin';
 
   /** Creates a conflux and enrols one machine against it, as a route would. */
@@ -287,6 +295,37 @@ async function main() {
   // The subjects a client is told to use are the same ones the callout permits
   // -- built from one definition, so a client using them cannot be refused for
   // using the wrong subject.
+  // --- the realm secret ---------------------------------------------------
+  const secret = guardianBundle.realm.secret;
+  check('credentials carry the realm secret, 32 bytes base64',
+    typeof secret === 'string' && Buffer.from(secret, 'base64').length === 32,
+    secret);
+  check('every node of a realm gets the same secret — it is a group key',
+    siblingBundle.realm.secret === secret &&
+    decodeConfluxNodeCredentials(nodeC1.credentials.guardian).realm.secret === secret);
+
+  const otherRealmNode = await nodes.issue(
+    disjoint,
+    await confluxes.create(disjoint.id, 'depot-a', '', ADMIN),
+    'depot-a-1', '', ADMIN,
+  );
+  check('and a different realm gets a different one',
+    decodeConfluxNodeCredentials(otherRealmNode.credentials.guardian).realm.secret
+      !== secret);
+
+  check('the secret never leaves through a realm read',
+    !('secret' in (await realms.findOne(realm.id))));
+
+  // --- ICE ----------------------------------------------------------------
+  check('the guardian kind points at this deployment\'s own coturn',
+    JSON.stringify(guardianBundle.ice.stun) ===
+      JSON.stringify(['stun:veil.example.gov:3478']));
+  check('the traveller kind points at a public resolver',
+    JSON.stringify(travellerBundle.ice.stun) ===
+      JSON.stringify(['stun:stun.cloudflare.com:3478']));
+  check('and neither carries a TURN credential, which would expire',
+    JSON.stringify(guardianBundle.ice) === JSON.stringify({ stun: guardianBundle.ice.stun }));
+
   check('both carry the subject scheme and the inbox prefix',
     guardianBundle.nats.subjects.realm === `realm.${realm.id}` &&
     guardianBundle.nats.subjects.node === `realm.${realm.id}.node.${nodeA1.id}` &&

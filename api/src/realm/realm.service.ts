@@ -4,8 +4,13 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
 import { and, desc, eq, sql } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import veilnetConfig from '../config/veilnet.config';
+import { seal, unseal, type SealKey } from '../crypto/seal';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { confluxes, realms } from '../database/schema';
 
@@ -68,13 +73,59 @@ function pgErrorCode(err: unknown): string | undefined {
   return cause?.code;
 }
 
+/**
+ * The sealed secret is stripped here rather than at every call site, so a realm
+ * cannot reach a response body by being spread into one.
+ */
 function toRealm(row: typeof realms.$inferSelect): Realm {
-  return { ...row, status: row.status as RealmStatus };
+  const rest: Record<string, unknown> = { ...row };
+  delete rest.secret;
+
+  return { ...(rest as unknown as Realm), status: row.status as RealmStatus };
 }
 
 @Injectable()
 export class RealmService {
-  constructor(@Inject(DRIZZLE) private readonly db: Database) {}
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    @Inject(veilnetConfig.KEY)
+    private readonly config: ConfigType<typeof veilnetConfig>,
+  ) {}
+
+  /**
+   * The key that seals realm secrets, or a stated refusal.
+   *
+   * Refusing here rather than storing something readable: a realm whose secret
+   * was written in clear would work perfectly and be quietly worthless, which
+   * is the failure mode worth spending an error message on.
+   */
+  private requireSealKey(): SealKey {
+    const key = this.config.sealKey;
+    if (!key) {
+      throw new ServiceUnavailableException(
+        'No seal key is mounted (SEAL_KEY_FILE), so a realm secret cannot be stored. Re-run setup.sh.',
+      );
+    }
+    return key;
+  }
+
+  /**
+   * A realm's shared secret, unsealed.
+   *
+   * Its only exit — read when a node's credentials are built and never returned
+   * by any read of a realm itself, the same rule the traveller applies to the
+   * signing seed in a guardian bundle.
+   */
+  secretFor(realm: { id: string }): Promise<Buffer> {
+    return this.db
+      .select({ secret: realms.secret })
+      .from(realms)
+      .where(eq(realms.id, realm.id))
+      .then(([row]) => {
+        if (!row) throw new NotFoundException('Realm not found');
+        return unseal(row.secret, this.requireSealKey());
+      });
+  }
 
   /**
    * Creates a realm.
@@ -104,9 +155,14 @@ export class RealmService {
         );
       }
 
+      // 256 bits of CSPRNG output, sealed before it is ever written. Every
+      // node in the realm is handed this same value, which is what makes it a
+      // shared secret rather than an identity.
+      const secret = seal(randomBytes(32), this.requireSealKey());
+
       const [row] = await this.db
         .insert(realms)
-        .values({ name, description, cidr, createdBy })
+        .values({ name, description, cidr, secret, createdBy })
         .returning();
 
       return toRealm(row);

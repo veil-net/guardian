@@ -59,12 +59,14 @@ docker run -d --name "$CONTAINER" \
   "$PG_IMAGE" >/dev/null
 
 for _ in $(seq 1 60); do
-  if docker exec "$CONTAINER" pg_isready -U postgres -d guardian >/dev/null 2>&1; then
+  # A ready socket is not a ready database: the image restarts the server
+  # during init, so pg_isready succeeds before initdb has created it.
+  if docker exec "$CONTAINER" psql -U postgres -d guardian -c 'SELECT 1' >/dev/null 2>&1; then
     break
   fi
   sleep 0.5
 done
-docker exec "$CONTAINER" pg_isready -U postgres -d guardian >/dev/null 2>&1 \
+docker exec "$CONTAINER" psql -U postgres -d guardian -c 'SELECT 1' >/dev/null 2>&1 \
   || { docker logs "$CONTAINER"; die "postgres did not become ready"; }
 
 # gen_random_uuid() comes from pgcrypto, which the deployment's init script

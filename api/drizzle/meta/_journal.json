@@ -15,6 +15,13 @@
       "when": 1786957585255,
       "tag": "0001_conflux_nodes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786961112377,
+      "tag": "0002_realm_secret",
+      "breakpoints": true
     }
   ]
 }

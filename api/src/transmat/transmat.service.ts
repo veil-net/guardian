@@ -299,20 +299,29 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
     // A client reaching the traveller presented a `.creds` file for the entry
     // account, and the server verified two things before routing this request:
     // that the user JWT was signed by that account, and that the client holds
-    // the matching seed. So `user_nkey` is not something the client asserts —
-    // it is what the server proved. Requiring it to be the key minted for
-    // *this* conflux means a stolen token alone admits nobody, and a stolen
-    // credential alone admits nobody either.
+    // the matching seed — a connection whose nonce signature does not match its
+    // JWT never reaches a callout at all. So the subject of that JWT is not
+    // something the client asserts; it is what the server proved.
     //
-    // Not checked on the local path, and cannot be: config mode has no account
-    // JWTs, the client presents no credential, and the server generates a key
-    // for the connection. There the token is the whole of the identity — which
-    // is why the local listener belongs on a network the deployment trusts.
-    if (path === 'traveller' && request.user_nkey !== node.natsUserPublicKey) {
-      this.logger.warn(
-        `Conflux node ${node.id} presented a valid token with a credential that is not its own`,
-      );
-      return;
+    // Requiring it to be the key minted for *this node* means a stolen token
+    // alone admits nobody, and a stolen credential alone admits nobody either —
+    // and it is per machine, so one compromised box cannot impersonate its
+    // siblings at the same address.
+    //
+    // **It is `connect_opts.jwt`, not `user_nkey`.** The latter is the key the
+    // *server* is asking us to sign a user for, which on this path is an
+    // ephemeral one it generated — comparing against it refuses every
+    // legitimate connection. Measured, not assumed: see
+    // scripts/e2e-traveller-test.sh, which is where that mistake surfaced.
+    if (path === 'traveller') {
+      const presented = this.presentedUserKey(request);
+
+      if (presented !== node.natsUserPublicKey) {
+        this.logger.warn(
+          `Conflux node ${node.id} presented a valid token with a credential that is not its own`,
+        );
+        return;
+      }
     }
 
     // **The expiry is what makes revocation real.** Everything above is a read
@@ -420,6 +429,28 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       },
       { scopedUser: true, exp },
     );
+  }
+
+  /**
+   * The public key of the credential a client actually presented, or null.
+   *
+   * Read from the user JWT in `connect_opts` rather than from `user_nkey`: the
+   * two are different keys, and only this one belongs to the client. Decoding
+   * verifies the JWT against its own issuer, and the server has already checked
+   * both that issuer and the client's possession of the seed by the time this
+   * runs — so `sub` here is a proven identity rather than a claimed one.
+   */
+  private presentedUserKey(request: AuthorizationRequest): string | null {
+    const jwt = request.connect_opts.jwt;
+    if (!jwt) return null;
+
+    try {
+      return decode<unknown>(jwt).sub;
+    } catch {
+      // A JWT the server accepted but this cannot parse is not something to
+      // guess about.
+      return null;
+    }
   }
 
   /**

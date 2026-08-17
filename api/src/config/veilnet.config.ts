@@ -1,5 +1,6 @@
 import { registerAs } from '@nestjs/config';
 import { readFileSync } from 'node:fs';
+import { toSealKey, type SealKey } from '../crypto/seal';
 
 /**
  * The guardian bundle, and the runtime settings around it.
@@ -148,6 +149,31 @@ export interface VeilnetConfig {
    * when unset, because the two are conventionally the same host.
    */
   travellerUrl: string;
+
+  /**
+   * Seals what this deployment holds at rest — today, a realm's secret.
+   *
+   * Null when no key is mounted, which makes creating a realm and issuing
+   * credentials fail with a stated reason rather than silently storing
+   * something readable. `setup.sh` always generates one, so absence means the
+   * deployment was assembled by hand.
+   */
+  sealKey: SealKey | null;
+
+  /**
+   * The STUN servers a conflux node is told to use, by credential kind.
+   *
+   * Two lists because the two kinds describe two deployments: a node connecting
+   * to this guardian's own leaf node is inside the deployment and uses its
+   * coturn, while one connecting through the traveller is out on the internet
+   * and uses a public resolver.
+   */
+  stun: {
+    /** From this deployment's own coturn. Empty when TURN_PUBLIC_HOST is unset. */
+    guardian: string[];
+    /** Public, and reachable from anywhere. Configurable, including to nothing. */
+    traveller: string[];
+  };
 
   /**
    * How long the user JWT issued to a conflux client stays valid, in seconds.
@@ -354,9 +380,30 @@ export function loadVeilnetConfig(
     env.VEILNET_CONFLUX_AUTH_TTL_SECONDS ?? '300',
     10,
   );
+  const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
+  const turnPublicHost = env.TURN_PUBLIC_HOST ?? '';
 
   return {
     bundle,
+    sealKey: sealKeyRaw
+      ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
+      : null,
+    stun: {
+      // STUN only, and no TURN: a TURN credential expires within the hour while
+      // credentials are issued once, so one baked in would be dead before most
+      // clients first used it. A binding request needs no credential at all,
+      // which is why this one can travel in the artifact.
+      guardian: turnPublicHost
+        ? [`stun:${turnPublicHost}:${env.TURN_PORT ?? '3478'}`]
+        : [],
+      // Cloudflare by default; `stun:stun.l.google.com:19302` is the usual
+      // alternative. Set VEILNET_TRAVELLER_STUN empty to offer none, which is
+      // the right answer where reaching a third party at all is unacceptable.
+      traveller: (env.VEILNET_TRAVELLER_STUN ?? 'stun:stun.cloudflare.com:3478')
+        .split(',')
+        .map((url) => url.trim())
+        .filter(Boolean),
+    },
     localUrl: env.VEILNET_LOCAL_URL ?? 'nats://nats:4222',
     nodePublicUrl: env.VEILNET_NODE_PUBLIC_URL ?? '',
     travellerUrl:
@@ -369,7 +416,7 @@ export function loadVeilnetConfig(
     turn: {
       authSecret: readOptionalFile(env.TURN_AUTH_SECRET_FILE),
       realm: env.TURN_REALM ?? 'veilnet.local',
-      publicHost: env.TURN_PUBLIC_HOST ?? '',
+      publicHost: turnPublicHost,
       port: Number.parseInt(env.TURN_PORT ?? '3478', 10),
       tlsPort: Number.parseInt(env.TURN_TLS_PORT ?? '5349', 10),
       credentialTtlSeconds: Number.parseInt(
