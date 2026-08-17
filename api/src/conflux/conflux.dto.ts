@@ -10,12 +10,11 @@ import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
  * and neither is better than the realm deciding.
  */
 
-export class IssueConfluxDto {
+export class CreateConfluxDto {
   /**
-   * Names the client this conflux is for. Unique among the realm's active
-   * confluxes: it is what identifies the client in a connection listing, and
-   * two called `field-laptop` make that listing useless at exactly the moment
-   * it matters.
+   * Names the address. Unique among the realm's active confluxes, because it is
+   * what an operator reads in a listing — the machines holding it are named
+   * separately, one per node.
    */
   @IsString()
   @Length(1, 64)
@@ -37,9 +36,8 @@ export class IssueConfluxDto {
 
 export class ListConfluxesDto {
   /**
-   * Revoked confluxes are listed by default: a revoked row is what keeps that
-   * client out and records which address it held, so hiding it would
-   * misrepresent the realm.
+   * Revoked confluxes are listed by default: a revoked row records which
+   * address was held and by what, so hiding it would misrepresent the realm.
    */
   @IsOptional()
   @IsIn(['active', 'revoked'])

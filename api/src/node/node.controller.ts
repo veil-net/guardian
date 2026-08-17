@@ -62,7 +62,7 @@ export class NodeController {
       },
       local: {
         // How the API reaches the node, and how a conflux does. The second is
-        // the one that can be unset, and a conflux bundle cannot be built
+        // the one that can be unset, and conflux node credentials cannot be built
         // without it.
         internalUrl: this.config.localUrl,
         publicUrl: this.config.nodePublicUrl,

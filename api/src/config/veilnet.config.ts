@@ -136,8 +136,8 @@ export interface VeilnetConfig {
    *
    * Configured rather than derived, because `nats://nats:4222` is a compose
    * service name that resolves inside the stack and nowhere else. This is the
-   * one value in a conflux bundle that nobody but the operator can know, and a
-   * bundle for the local path cannot be built without it.
+   * one value in conflux node credentials that nobody but the operator can
+   * know, and credentials for the local path cannot be built without it.
    */
   nodePublicUrl: string;
 

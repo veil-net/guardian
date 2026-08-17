@@ -1,12 +1,21 @@
 /**
- * The conflux bundle — everything one conflux needs to reach the fabric, in one
- * base64 artifact.
+ * Conflux node credentials — everything one machine needs to reach the fabric,
+ * in one base64 artifact.
  *
- * **A conflux calls no API.** It is handed this at enrolment, connects to NATS
- * with what is inside, and asks for anything further over NATS itself. That is
- * the whole point of the shape: the only thing a client has to be given out of
- * band is a way to open one authenticated connection, and everything else can
- * then travel over that connection where it is already protected.
+ * Named credentials rather than a bundle, and the distinction is worth keeping:
+ * the **guardian bundle** is what the traveller issues this deployment, once,
+ * and it enrols the whole guardian. These are what this deployment issues a
+ * client machine, and they admit exactly that machine.
+ *
+ * **A conflux node calls no API.** It is handed this at enrolment, connects to
+ * NATS with what is inside, and asks for anything further over NATS itself.
+ * That is the whole point of the shape: the only thing a client has to be given
+ * out of band is a way to open one authenticated connection, and everything
+ * else can then travel over that connection where it is already protected.
+ *
+ * **One per node, not one per conflux.** Many nodes may hold the same address,
+ * and each has its own token, its own NATS user and its own subject — so these
+ * identify a machine, and revoking them costs that machine alone.
  *
  * ## Two versions, because there are two ways in
  *
@@ -44,9 +53,9 @@
  * request/reply half of it work.
  */
 
-export type ConfluxBundleKind = 'guardian' | 'traveller';
+export type ConfluxNodeCredentialsKind = 'guardian' | 'traveller';
 
-export interface ConfluxBundle {
+export interface ConfluxNodeCredentials {
   /**
    * Bumped whenever a field changes meaning or disappears, so a conflux running
    * an older build refuses a bundle it would misread rather than connecting
@@ -55,7 +64,7 @@ export interface ConfluxBundle {
   formatVersion: 1;
 
   /** Which of the two ways in this artifact describes. */
-  kind: ConfluxBundleKind;
+  kind: ConfluxNodeCredentialsKind;
 
   guardian: {
     /** Also the NATS account name at the traveller. */
@@ -70,11 +79,24 @@ export interface ConfluxBundle {
     cidr: string;
   };
 
+  /**
+   * The address this node holds, and the conflux that owns it.
+   *
+   * **Shared with the node's siblings.** An address belongs to a conflux, and a
+   * conflux may be run by several machines — so two bundles can name the same
+   * address and differ only in `node`. Nothing at the NATS layer is shared
+   * between them: the address is what the overlay routes on, not a subject.
+   */
   conflux: {
     id: string;
     name: string;
-    /** The address this conflux holds in the realm. Its own, for as long as it lives. */
     address: string;
+  };
+
+  /** This machine. Its id is what its subject and its inbox are built from. */
+  node: {
+    id: string;
+    name: string;
   };
 
   nats: {
@@ -95,12 +117,12 @@ export interface ConfluxBundle {
      * wrong subject.
      */
     subjects: {
-      /** The realm's own subject. Publish here to reach every conflux in it. */
+      /** The realm's own subject. Publish here to reach every node in it. */
       realm: string;
-      /** This conflux's own subject. Peers publish here; only this one receives. */
-      conflux: string;
-      /** Publish here to reach a peer — append its conflux id. */
-      confluxPrefix: string;
+      /** This node's own subject. Peers publish here; only this machine receives. */
+      node: string;
+      /** Publish here to reach a peer — append its node id. */
+      nodePrefix: string;
       /**
        * **The client must set this as its inbox prefix.**
        *
@@ -121,11 +143,11 @@ export interface ConfluxBundle {
     token: string;
 
     /**
-     * This conflux's own NATS user, in `.creds` form. Null on the `guardian`
-     * kind, which is config mode and has no account JWTs to present.
+     * This node's own NATS user, in `.creds` form. Null on the `guardian` kind,
+     * which is config mode and has no account JWTs to present.
      *
-     * **Unique to this conflux**, unlike the shared entry credential it
-     * replaces. It grants nothing on its own — it names no realm and carries no
+     * **Unique to this node**, not to its conflux and not shared with its
+     * siblings. It grants nothing on its own — it names no realm and carries no
      * permissions — but the traveller proves possession of its seed before the
      * callout is ever asked, so the guardian can insist the connection be the
      * one it minted this for. That is what makes the token a second factor
@@ -154,13 +176,17 @@ export interface ConfluxBundle {
  * only that it survives a copy-paste, an environment variable, or a QR code
  * without anything mangling it.
  */
-export function encodeConfluxBundle(bundle: ConfluxBundle): string {
+export function encodeConfluxNodeCredentials(
+  bundle: ConfluxNodeCredentials,
+): string {
   return Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64');
 }
 
 /** The inverse, for tests and for an operator inspecting what was issued. */
-export function decodeConfluxBundle(encoded: string): ConfluxBundle {
+export function decodeConfluxNodeCredentials(
+  encoded: string,
+): ConfluxNodeCredentials {
   return JSON.parse(
     Buffer.from(encoded, 'base64').toString('utf8'),
-  ) as ConfluxBundle;
+  ) as ConfluxNodeCredentials;
 }

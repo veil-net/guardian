@@ -11,11 +11,11 @@ import { TurnService, type IceConfiguration } from './turn.service';
 /**
  * ICE servers, with a freshly minted TURN credential.
  *
- * **Not part of a conflux bundle, deliberately.** A TURN credential expires
- * within the hour and a bundle is issued once, so baking one in would hand out
- * a credential that is dead before most clients first use it. Anything with a
- * lifetime shorter than the artifact belongs on the connection instead — which
- * is where a conflux will ask for it, over NATS, once connected.
+ * **Not part of conflux node credentials, deliberately.** A TURN credential
+ * expires within the hour and those are issued once, so baking one in would
+ * hand out a credential that is dead before most clients first use it. Anything
+ * with a lifetime shorter than the artifact belongs on the connection instead —
+ * which is where a node will ask for it, over NATS, once connected.
  *
  * Until that exists, this route is how an operator sees what will be handed
  * out, and how anything integrating today gets it. Minted per call and

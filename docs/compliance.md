@@ -154,12 +154,12 @@ provider; the surface exists only under the `veilnet` profile.
 `nats:2.14-alpine` digest, showing the components are upstream releases rather
 than local forks.
 
-### 7. VeilNet: no audit of conflux admissions
+### 7. VeilNet: no audit of conflux node admissions
 
-Issuing and revoking a conflux credential are recorded, with the Keycloak
-subject that did each. An *admission* — the callout answering when a client
-connects — writes one timestamp and no record of which node, which address, or
-which server. So there is a trail of who was authorised to connect and none of
+Issuing and revoking a conflux, and enrolling and revoking a node, are each
+recorded with the Keycloak subject that did it. An *admission* — the callout
+answering when a machine connects — writes one timestamp and no record of which
+address, which server, or from where. So there is a trail of who was authorised to connect and none of
 who actually did. See [veilnet.md](veilnet.md#known-rough-edges).
 
 **Against:** AU-3 for the connection event specifically.
@@ -173,11 +173,18 @@ control claims above — 24 assertions covering deny-by-default, role enforcemen
 audience binding, algorithm confusion, and signature tampering, run against a
 live stack rather than mocks. Capture its output for the package.
 
-Where the deployment joins VeilNet, `./scripts/e2e-veilnet-test.sh` does the
-same for conflux admission — 10 assertions against a real nats-server, covering
+Where the deployment joins VeilNet, two more scripts do the same for its half.
+`./scripts/e2e-veilnet-test.sh` runs 20 assertions against a real nats-server:
 which account an admitted client lands in, that its connection is named from the
-credential rather than from anything it asserted, and that a revoked, wrong,
-malformed or absent token is refused.
+record rather than from anything it asserted, that a revoked, wrong, malformed
+or absent token is refused, and that the realm subject scheme is enforced —
+cross-realm publish and subscribe refused, a peer's subject and inbox not
+subscribable, a sibling at the same address not subscribable, and request/reply
+working through the response permission.
+
+`./scripts/e2e-realm-test.sh` runs 46 against a real PostgreSQL, covering
+address allocation and reuse, non-overlapping ranges, the conflux/node split,
+and that revoking an address revokes every machine holding it.
 
 The rest an assessor will ask for:
 

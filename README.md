@@ -73,8 +73,8 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
 | `app` Dockerfile | Builds clean |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
-| VeilNet — leaf node and `transmat` | Verified: **10/10 assertions** against a real nats-server 2.14.5 |
-| VeilNet — realms, addresses, bundles | Verified: **36/36 assertions** against a real PostgreSQL 18 |
+| VeilNet — leaf node, `transmat`, subject isolation | Verified: **20/20 assertions** against a real nats-server 2.14.5 |
+| VeilNet — realms, addresses, nodes, credentials | Verified: **46/46 assertions** against a real PostgreSQL 18 |
 | VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
 Run the auth test yourself against a live stack:
@@ -123,7 +123,8 @@ coturn/
   turnserver.conf.template   Rendered by setup.sh
 api/
   src/realm/            Virtual networks and their address ranges
-  src/conflux/          Clients, their addresses, and the bundles they enrol with
+  src/conflux/          Addresses handed out of those ranges
+  src/conflux-node/     Machines holding an address, and their credentials
   src/transmat/         The auth callout that admits them, on both paths
   src/turn/             Ephemeral ICE credentials
   src/node/             What this deployment is enrolled as
@@ -160,14 +161,20 @@ These are covered properly in the docs, but they surprise people:
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
 
-- **A conflux calls no API.** It is handed a base64 bundle at enrolment,
-  connects to NATS with what is inside, and asks for anything further over that
-  connection. Two bundles are issued — one per way in — and both land in the
+- **A conflux node calls no API.** It is handed base64 credentials at
+  enrolment, connects to NATS with what is inside, and asks for anything further
+  over that connection. Two are issued — one per way in — and both land in the
   same account.
-  → [veilnet.md](docs/veilnet.md#the-conflux-bundle)
+  → [veilnet.md](docs/veilnet.md#conflux-node-credentials)
 
-- **A realm is a NATS subject, and the permissions are built on it.** A conflux
-  may publish to its realm and to any conflux in it, and subscribe only to the
+- **A conflux is an address; the machines holding it are nodes.** The same split
+  the traveller makes between a guardian account and its guardian nodes, so one
+  address can be run by several machines and a stolen box costs that machine
+  alone.
+  → [veilnet.md](docs/veilnet.md#confluxes-and-their-nodes)
+
+- **A realm is a NATS subject, and the permissions are built on it.** A node
+  may publish to its realm and to any node in it, and subscribe only to the
   realm and to its own subject — enforced on the local node today, and at the
   traveller once its signing-key template reads the tags Guardian already emits.
   → [veilnet.md](docs/veilnet.md#subjects)

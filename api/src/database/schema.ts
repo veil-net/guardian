@@ -52,7 +52,7 @@ const inet = customType<{ data: string; driverData: string }>({
  * `realm.<id>` is the realm's own subject and `realm.<id>.conflux.<id>` is one
  * client's; a conflux is admitted with publish on the realm and on any conflux
  * in it, and subscribe on the realm and on its own subject alone. See
- * `conflux/conflux.subjects`.
+ * `conflux-node/conflux-node.subjects`.
  *
  * That is enforced on this deployment's own node today. At the traveller it is
  * not yet: there the user JWT is signed by a scoped key whose template
@@ -110,12 +110,16 @@ export const realms = pgTable(
 );
 
 /**
- * A conflux — one client of this guardian's fabric, in exactly one realm.
+ * A conflux — **one address** in a realm, run by one or more nodes.
  *
- * It carries two things unique to it: a token, and a NATS user. Both are minted
- * at issue, handed over once in a bundle, and never reproducible. Nothing
- * durable reaches NATS — what a conflux connects with is a user JWT signed per
- * connection, after the token is resolved against this table.
+ * The split mirrors the one above it exactly: a guardian is a NATS account run
+ * by many guardian nodes, and a conflux is an address run by many conflux
+ * nodes. In both cases the upper row is the identity and the lower rows are the
+ * machines holding it, each with its own credential and each revocable without
+ * touching the others.
+ *
+ * So this table holds **no credential at all**. It owns a name and an address;
+ * `conflux_nodes` owns everything a machine presents.
  */
 export const confluxes = pgTable(
   'confluxes',
@@ -135,38 +139,16 @@ export const confluxes = pgTable(
     description: text('description').notNull().default(''),
 
     /**
-     * The address this conflux consumes out of its realm's range.
+     * The address this conflux consumes out of its realm's range, and the thing
+     * its nodes are addressed by: the subject they all listen on is built from
+     * the realm and this.
      *
      * Allocated at issue and kept on the row after revocation, so the record
-     * still says which address it held. Reusable immediately, because the
+     * still says which address was held. Reusable immediately, because the
      * uniqueness index below covers active rows only — holding a revoked
      * conflux's address would exhaust a small realm over time.
      */
     address: inet('address').notNull(),
-
-    /**
-     * SHA-256 of the secret half of the token, never the secret itself.
-     *
-     * Hashed rather than encrypted because nothing needs to reproduce a token:
-     * one is minted into the issue response and that is the only copy that will
-     * ever exist. Plain SHA-256 without a KDF is sufficient — the input is 256
-     * bits of CSPRNG output, so there is no dictionary to run against it.
-     */
-    tokenHash: text('token_hash').notNull(),
-
-    /**
-     * The public half of the NATS user minted for *this* conflux.
-     *
-     * Unique per conflux, which is what makes the credential in its bundle more
-     * than packaging: connecting through the traveller, the server has already
-     * proven the client holds the matching seed by the time the callout is
-     * asked, so requiring this key to be the one presented turns the token into
-     * a second factor rather than the only one.
-     *
-     * Only the public half is stored. The seed exists in the bundle handed over
-     * at issue and nowhere else.
-     */
-    natsUserPublicKey: text('nats_user_public_key').notNull(),
 
     status: text('status').notNull().default('active'),
 
@@ -178,13 +160,6 @@ export const confluxes = pgTable(
       .defaultNow(),
     revokedBy: text('revoked_by'),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
-
-    /**
-     * When the callout last admitted a connection for this conflux. Sampled
-     * rather than authoritative: a client that stays connected does not refresh
-     * it until its user JWT expires and it comes back through.
-     */
-    lastAdmittedAt: timestamp('last_admitted_at', { withTimezone: true }),
   },
   (table) => [
     check(
@@ -196,8 +171,8 @@ export const confluxes = pgTable(
       sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
     ),
 
-    // Both scoped to active rows, for the same reason: revoking frees the name
-    // and the address for the replacement.
+    // Both scoped to active rows: revoking a conflux frees its name and its
+    // address for whatever replaces it.
     uniqueIndex('confluxes_active_name')
       .on(table.realmId, sql`lower(${table.name})`)
       .where(sql`${table.status} = 'active'`),
@@ -215,3 +190,98 @@ export const confluxes = pgTable(
 
 export type RealmRow = typeof realms.$inferSelect;
 export type ConfluxRow = typeof confluxes.$inferSelect;
+
+/**
+ * A conflux node — one machine holding a conflux's address.
+ *
+ * **Many nodes may share one address**, exactly as many guardian nodes share
+ * one guardian account at the traveller. Each holds its own token and its own
+ * NATS user, so a stolen machine costs that node rather than the address, and
+ * revoking one leaves the others connected.
+ *
+ * All of a conflux's nodes subscribe to the same address subject, so a message
+ * sent to the address reaches every one of them. Whether that is fan-out or
+ * one-of-N is the client's decision — a queue group makes it the second — and
+ * nothing here forces either.
+ */
+export const confluxNodes = pgTable(
+  'conflux_nodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * RESTRICT, matching the realm relation above: a conflux with nodes is
+     * revoked rather than deleted, and its rows stay as the record of which
+     * machines held its address.
+     */
+    confluxId: uuid('conflux_id')
+      .notNull()
+      .references(() => confluxes.id, { onDelete: 'restrict' }),
+
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+
+    /**
+     * SHA-256 of the secret half of the token, never the secret itself.
+     *
+     * Hashed rather than encrypted because nothing needs to reproduce a token:
+     * one is minted into the issue response and that is the only copy that will
+     * ever exist. Plain SHA-256 without a KDF is sufficient — the input is 256
+     * bits of CSPRNG output, so there is no dictionary to run against it.
+     */
+    tokenHash: text('token_hash').notNull(),
+
+    /**
+     * The public half of the NATS user minted for *this node*.
+     *
+     * Unique per node, which is what makes the credential in its bundle more
+     * than packaging: connecting through the traveller, the server has already
+     * proven the client holds the matching seed by the time the callout is
+     * asked, so requiring this key to be the one presented turns the token into
+     * a second factor rather than the only one.
+     *
+     * Only the public half is stored. The seed exists in the bundle handed over
+     * at issue and nowhere else.
+     */
+    natsUserPublicKey: text('nats_user_public_key').notNull(),
+
+    status: text('status').notNull().default('active'),
+
+    issuedBy: text('issued_by').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    revokedBy: text('revoked_by'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+
+    /**
+     * When the callout last admitted a connection for this node. Sampled rather
+     * than authoritative: a node that stays connected does not refresh it until
+     * its user JWT expires and it comes back through.
+     */
+    lastAdmittedAt: timestamp('last_admitted_at', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'conflux_nodes_status_valid',
+      sql`${table.status} IN ('active', 'revoked')`,
+    ),
+    check(
+      'conflux_nodes_revocation_consistent',
+      sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
+    ),
+
+    // Unique among a conflux's *active* nodes only, so a revoked name is free
+    // for the machine that replaces it.
+    uniqueIndex('conflux_nodes_active_name')
+      .on(table.confluxId, sql`lower(${table.name})`)
+      .where(sql`${table.status} = 'active'`),
+
+    index('conflux_nodes_conflux_issued_at').on(
+      table.confluxId,
+      table.issuedAt.desc(),
+    ),
+  ],
+);
+
+export type ConfluxNodeRow = typeof confluxNodes.$inferSelect;

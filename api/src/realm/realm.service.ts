@@ -26,7 +26,7 @@ import { confluxes, realms } from '../database/schema';
  * `realm.<id>` is the realm's own subject and `realm.<id>.conflux.<id>` is one
  * client's; a conflux is admitted with publish on the realm and on any conflux
  * in it, and subscribe on the realm and on its own subject alone. See
- * `conflux/conflux.subjects`.
+ * `conflux-node/conflux-node.subjects`.
  *
  * That is enforced on this deployment's own node today. At the traveller it is
  * not yet: there the user JWT is signed by a scoped key whose template

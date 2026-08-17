@@ -22,13 +22,14 @@ dials out.
 | `nats` | the leaf node. Config mode, no operator, no resolver, nothing on disk |
 | `coturn` | STUN and TURN, so no session needs a third party to form |
 | `realm` | the virtual networks, and the address ranges they own |
-| `conflux` | the clients, their addresses, and the bundles they enrol with |
+| `conflux` | the addresses handed out of those ranges |
+| `conflux-node` | the machines holding an address, and the credentials they enrol with |
 | `transmat` | the auth callout that admits them, on both paths |
 | `turn` | ephemeral ICE credentials |
 | `node` | what this deployment is enrolled as |
 
-Each is its own module, and the dependencies run one way: conflux needs realm,
-transmat needs conflux, nothing needs transmat. The two containers live in the
+Each is its own module, and the dependencies run one way: conflux needs realm, a
+node needs both, transmat needs nodes, and nothing needs transmat. The two containers live in the
 `veilnet` compose profile — a Guardian that does not join never starts them.
 
 ## Access control
@@ -39,11 +40,12 @@ destructive.
 | | `admin` | `user` | `auditor` |
 |---|---|---|---|
 | create / archive a realm | ✓ | | |
-| read realms and confluxes | ✓ | ✓ | ✓ |
-| issue a conflux | ✓ | ✓ | |
-| revoke a conflux | ✓ | | |
+| read everything | ✓ | ✓ | ✓ |
+| create a conflux (take an address) | ✓ | ✓ | |
+| enrol a node against one | ✓ | ✓ | |
+| revoke a node | ✓ | | |
+| revoke a conflux, and every node on it | ✓ | | |
 | mint an ICE credential | ✓ | ✓ | |
-| read `GET /node` | ✓ | ✓ | ✓ |
 
 Carving up the address space is a decision about the shape of the network; a
 `user` brings clients up inside a realm that already exists. `auditor` reads and
@@ -159,46 +161,52 @@ archived realm is a record, not a reservation.
 
 ### Subjects
 
-A realm is one subject, named by its id, and every conflux in it also has one.
+A realm is one subject, named by its id, and every **node** in it also has one.
 
 ```
-realm.<realmId>                        the realm — broadcast
-realm.<realmId>.conflux.<confluxId>    one conflux — unicast
-_INBOX.<confluxId>.>                   that conflux's private replies
+realm.<realmId>                  the realm — broadcast
+realm.<realmId>.node.<nodeId>    one machine — unicast
+_INBOX.<nodeId>.>                that machine's private replies
 ```
+
+**Nothing is addressed by IP, and nothing is shared between a conflux's nodes.**
+An address is what a realm allocates and what the overlay routes on; it is not a
+NATS subject. A client wanting the machines behind an address resolves it to
+their node subjects over the realm subject — which keeps addressing a matter for
+the protocol carried on top rather than for the broker underneath.
 
 **The unicast subject sits under the realm rather than beside it.** A flat
-`conflux.<id>` would need `pub` on `conflux.*` for a client to reach a peer, and
-that wildcard reaches every conflux in the deployment — other realms' included.
-Nesting it means the same wildcard is bounded by the realm, so the subject tree
-*is* the isolation rather than something checked on top of it.
+`node.<id>` would need `pub` on `node.*` for a client to reach a peer, and that
+wildcard reaches every node in the deployment — other realms' included. Nesting
+it means the same wildcard is bounded by the realm, so the subject tree *is* the
+isolation rather than something checked on top of it.
 
-Each conflux is admitted with exactly:
+Each node is admitted with exactly:
 
 | | |
 |---|---|
-| `pub.allow` | `realm.<realmId>`, `realm.<realmId>.conflux.*` |
-| `sub.allow` | `realm.<realmId>`, `realm.<realmId>.conflux.<confluxId>`, `_INBOX.<confluxId>.>` |
+| `pub.allow` | `realm.<realmId>`, `realm.<realmId>.node.*` |
+| `sub.allow` | `realm.<realmId>`, `realm.<realmId>.node.<nodeId>`, `_INBOX.<nodeId>.>` |
 | `resp` | `max: 1`, two-minute ttl |
 
 Read the two lists together — the asymmetry is the design. Publish covers *any*
-conflux in the realm, because sending a peer a message is the point. Subscribe
-covers only this conflux's own subject, so a client receives its own traffic and
-the realm's, and nobody else's.
+node in the realm, because sending a peer a message is the point. Subscribe
+covers only this node's own subject, so a machine receives its own traffic and
+the realm's, and nobody else's — including its siblings at the same address.
 
 ### Request/reply, and why the inbox prefix is mandatory
 
 A NATS request subscribes to a reply inbox before it publishes, and the default
-is the shared `_INBOX.>`. That subject is **not** on any conflux's subscribe
+is the shared `_INBOX.>`. That subject is **not** on any node's subscribe
 list, so a client left on the default has every request time out waiting for a
 reply it was never permitted to receive.
 
-The bundle therefore carries `nats.subjects.inboxPrefix`, and the client must
+The credentials therefore carry `nats.subjects.inboxPrefix`, and the client must
 set it — `inboxPrefix` in nats.js, `nats.CustomInboxPrefix()` in Go. Scoping the
-inbox is also what stops one conflux reading another's replies.
+inbox is also what stops one node reading another's replies.
 
 The replying side needs no publish permission for inboxes, and must not have
-one: `pub` on `_INBOX.>` would let any conflux publish into any other's replies.
+one.
 `resp` is the mechanism instead — the server remembers the reply subject of each
 request a user received and permits exactly that one response, once, within the
 ttl.
@@ -210,20 +218,21 @@ entry account's key, which is not scoped, so the permissions above are written
 into it and the server applies them. `scripts/e2e-veilnet-test.sh` asserts all
 of it against a live nats-server: cross-realm publish refused, cross-realm
 subscribe refused, a peer's subject not subscribable, another's inbox not
-subscribable, and request/reply working through `resp`.
+subscribable, **a sibling at the same address not subscribable**, and
+request/reply working through `resp`.
 
 **At the traveller it is not, until the traveller's template changes.** There
 the user JWT is signed by a **scoped** signing key, and a scoped key's template
 overrides whatever permissions a user JWT asks for — the traveller's own testing
 against nats-server 2.14 found such a user refused outright rather than clamped.
-Its current template grants `pub`/`sub` `>`, so a conflux reaching the traveller
+Its current template grants `pub`/`sub` `>`, so a node reaching the traveller
 directly is unrestricted.
 
 Guardian already emits what closes that gap: every traveller-path user carries
 tags naming its realm and itself.
 
 ```
-tags: [ "realm:<realmId>", "conflux:<confluxId>" ]
+tags: [ "realm:<realmId>", "node:<nodeId>" ]
 ```
 
 Tags are not permissions, so a scoped user may hold them, and a scoped signing
@@ -232,10 +241,10 @@ key's template can substitute them. The traveller-side change is to register
 
 ```
 --allow-pub  "realm.{{tag(realm)}}"
---allow-pub  "realm.{{tag(realm)}}.conflux.*"
+--allow-pub  "realm.{{tag(realm)}}.node.*"
 --allow-sub  "realm.{{tag(realm)}}"
---allow-sub  "realm.{{tag(realm)}}.conflux.{{tag(conflux)}}"
---allow-sub  "_INBOX.{{tag(conflux)}}.>"
+--allow-sub  "realm.{{tag(realm)}}.node.{{tag(node)}}"
+--allow-sub  "_INBOX.{{tag(node)}}.>"
 --allow-pub-response
 ```
 
@@ -249,24 +258,55 @@ there, and a tag nothing substitutes is inert.
 > `sales.support.pam.>` — shows otherwise. The example is what the server does.
 > See [signing keys](https://docs.nats.io/using-nats/nats-tools/nsc/signing_keys).
 
-## Confluxes
+## Confluxes and their nodes
+
+The same split the traveller makes one level up, applied here:
+
+```
+guardian   is an account   run by many guardian nodes   (the traveller's model)
+conflux    is an address   run by many conflux nodes    (this one)
+```
+
+A **conflux** is an address in a realm. A **conflux node** is one machine
+holding that address. The upper record is the identity; the lower ones are the
+machines, each with its own credential and each revocable without touching the
+others.
 
 | | | role |
 |---|---|---|
-| `POST /realms/:realmId/confluxes` | issue — returns both bundles, once | `user` |
+| `POST /realms/:realmId/confluxes` | take an address and name it | `user` |
 | `GET /realms/:realmId/confluxes` | list, revoked included | `auditor` |
-| `GET /realms/:realmId/confluxes/:id` | | `auditor` |
-| `DELETE /realms/:realmId/confluxes/:id` | revoke | `admin` |
+| `GET /realms/:realmId/confluxes/:id` | with a count of the machines on it | `auditor` |
+| `DELETE /realms/:realmId/confluxes/:id` | revoke it **and every node on it** | `admin` |
+| `POST …/confluxes/:id/nodes` | enrol a machine — returns its credentials, once | `user` |
+| `GET …/confluxes/:id/nodes` | list, revoked included | `auditor` |
+| `GET …/confluxes/:id/nodes/:nodeId` | | `auditor` |
+| `DELETE …/confluxes/:id/nodes/:nodeId` | revoke one machine | `admin` |
 
-The nesting is not decoration: a conflux has no meaning outside a realm — it
-draws its address from one — so reaching a conflux through the wrong realm
+The nesting is not decoration: a conflux has no meaning outside a realm and a
+node has none outside a conflux, so reaching either through the wrong parent
 reports 404 rather than handing it over.
 
-**A conflux carries two things unique to it**: a token, whose secret half is
+**A conflux holds no credential at all.** It owns a name and an address.
+Everything a machine presents belongs to the node: a token whose secret half is
 stored only as a SHA-256, and its own NATS user, of which only the public half
-is kept. Nothing durable reaches NATS. What a conflux connects with is a user
-JWT `transmat` signs per connection, after resolving the token — so revoking is
-a row, and no credential anywhere has to be rotated, expired, or listed.
+is kept. Nothing durable reaches NATS — what a node connects with is a user JWT
+`transmat` signs per connection, after resolving the token.
+
+Why the split earns its place, in the same three terms the traveller uses:
+
+- **Blast radius.** A stolen box costs you that node, not the address and not
+  the other machines holding it.
+- **Rotation without downtime.** Enrol the replacement, install it, revoke the
+  old one — nothing drops at either end, and the address never moves.
+- **Identity.** `transmat` names the connection from the node record, so the
+  server reports back which machine is attached rather than which address.
+
+**Revoking a conflux cascades to its nodes**, in one transaction. That is the
+point rather than a convenience: the address returns to the realm, and a node
+still presenting a token for it would otherwise be admitted to an address that
+may already belong to somebody else. To retire one machine and keep the address,
+revoke the node.
 
 ### Addresses
 
@@ -286,10 +326,10 @@ unique index.
 A revoked conflux keeps its address **on the record** while freeing it for
 reuse: the row still says which address that client held.
 
-## The conflux bundle
+## Conflux node credentials
 
-`POST …/confluxes` returns base64 of a JSON document — **two of them**, because
-there are two ways in.
+`POST …/confluxes/:id/nodes` returns base64 of a JSON document — **two of them**,
+because there are two ways in.
 
 ```
 formatVersion: 1
@@ -297,43 +337,53 @@ kind      'guardian' | 'traveller'
 guardian  { id, name }
 realm     { id, name, cidr }
 conflux   { id, name, address }
+node      { id, name }
 nats      { servers, subjects, token, creds, ca }
 issuedAt
 ```
 
-**A conflux calls no API.** It is handed one of these, connects to NATS with
-what is inside, and asks for anything further over that connection. The only
-thing that has to travel out of band is a way to open one authenticated
+Called credentials rather than a bundle, and the distinction is worth keeping:
+the **guardian bundle** is what the traveller issues this deployment, once, and
+it enrols the whole guardian. These are what this deployment issues a client
+machine, and they admit exactly that machine.
+
+**A conflux node calls no API.** It is handed one of these, connects to NATS
+with what is inside, and asks for anything further over that connection. The
+only thing that has to travel out of band is a way to open one authenticated
 connection.
+
+**One per node, not one per conflux.** Two machines holding the same address get
+credentials naming the same `conflux.address` and differing in everything else —
+token, NATS user, subject, inbox.
 
 | | `guardian` | `traveller` |
 |---|---|---|
 | server mode | config | operator |
 | `nats.servers` | `VEILNET_NODE_PUBLIC_URL` | the traveller's client endpoint |
-| `nats.creds` | **null** — there are no account JWTs to present | this conflux's own user |
+| `nats.creds` | **null** — there are no account JWTs to present | this node's own user |
 | `nats.ca` | null — the local listener is plaintext | required; the listener is TLS |
 | identity | the token alone | the token **and** the credential |
 
-Presenting the traveller bundle's creds to the local node fails, and connecting
-to the traveller without them never reaches the callout — hence `kind`, so a
-client need not infer which artifact it is holding.
+Presenting the traveller creds to the local node fails, and connecting to the
+traveller without them never reaches the callout — hence `kind`, so a client need
+not infer which artifact it is holding.
 
-`bundles.traveller` is null when this deployment does not relay.
-`bundles.guardian` is null when `VEILNET_NODE_PUBLIC_URL` is unset, because
+`credentials.traveller` is null when this deployment does not relay.
+`credentials.guardian` is null when `VEILNET_NODE_PUBLIC_URL` is unset, because
 nothing else can know the address the deployment publishes.
 
-Both bundles carry the **same token**, the **same subjects** and land in the
-same account, so a client using either is on the same fabric as one using the
-other. `nats.subjects` is what a client publishes and subscribes on, and it is
-built from the same definition as the permissions the callout signs — so a
-client using what it was given cannot be refused for using the wrong subject.
+Both carry the **same token**, the **same subjects** and land in the same
+account, so a client using either is on the same fabric as one using the other.
+`nats.subjects` is what a client publishes and subscribes on, and it is built
+from the same definition as the permissions the callout signs — so a client
+using what it was given cannot be refused for using the wrong subject.
 
 ### What is deliberately absent
 
-**ICE servers.** A TURN credential expires within the hour and a bundle is
-issued once, so baking one in would hand out a credential that is dead before
-most clients first use it. Anything with a lifetime shorter than the artifact
-belongs on the connection.
+**ICE servers.** A TURN credential expires within the hour and these are issued
+once, so baking one in would hand out a credential that is dead before most
+clients first use it. Anything with a lifetime shorter than the artifact belongs
+on the connection.
 
 **Everything else a conflux eventually wants** — peers, routes, policy. Those
 are a request over NATS against a schema, once connected. That service does not
@@ -364,8 +414,10 @@ A client reaching the traveller presented a `.creds` file for the entry account,
 and the server verified two things before routing the request: that the user JWT
 was signed by that account, and that the client holds the matching seed. So
 `user_nkey` is not something the client asserts — it is what the server proved.
-`transmat` requires it to be the key minted for *that* conflux, so a stolen
-token alone admits nobody, and a stolen credential alone admits nobody either.
+`transmat` requires it to be the key minted for *that node*, so a stolen token
+alone admits nobody, and a stolen credential alone admits nobody either — and it
+is per machine, so one compromised box cannot impersonate its siblings at the
+same address.
 
 Not checked on the local path, and cannot be: config mode has no account JWTs,
 the client presents no credential, and the server generates a key for the
@@ -379,7 +431,7 @@ connecting client the server's callout timeout, and it is the same protocol the
 traveller's own service uses.
 
 > **Revoking does not drop a live connection.** Authorization is asked when a
-> connection opens, so a revoked conflux stays attached until its user JWT
+> connection opens, so a revoked node stays attached until its user JWT
 > expires and it comes back through the callout — at which point it cannot
 > return. That wait is bounded by `VEILNET_CONFLUX_AUTH_TTL_SECONDS` (default
 > 300), which is therefore a security parameter rather than a tuning one.
@@ -472,9 +524,9 @@ Covered above, and it is the most likely wrong assumption in this document. The
 traveller-side fix is a template change on `clientSigningKey`; Guardian already
 emits the tags it needs.
 
-**Confluxes cannot be listed live.** `last_admitted_at` is written when the
-callout admits one, so it says when a client was last *authorised*, not whether
-it is connected now. The node's `connz` is the live view; nothing joins the two.
+**Nodes cannot be listed live.** `last_admitted_at` is written when the callout
+admits one, so it says when a machine was last *authorised*, not whether it is
+connected now. The node's `connz` is the live view; nothing joins the two.
 
 **No local audit of admissions.** Issuing and revoking record the Keycloak
 subject that did each. An admission writes one timestamp and no record of which
@@ -492,6 +544,8 @@ item: the algorithm is fixed by the NATS protocol and the implementation is the
 official NATS.io library. See
 [fips.md](fips.md#what-veilnet-adds-to-that-surface).
 
-**One bundle runs one node.** `server_name` is rendered from the credential's
-name, and two leafs presenting the same account *and* server name are rejected
-as duplicates and then flap. Enrol each machine separately.
+**One guardian bundle runs one leaf node.** `server_name` is rendered from the
+credential's name, and two leafs presenting the same account *and* server name
+are rejected as duplicates and then flap. Enrol each machine separately. (This
+is about *guardian* nodes at the traveller; conflux nodes sharing an address are
+a different thing entirely, and supported.)

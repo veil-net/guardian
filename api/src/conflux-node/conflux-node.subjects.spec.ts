@@ -1,10 +1,10 @@
 import {
-  confluxPermissions,
-  confluxSubject,
-  confluxTags,
   inboxPrefix,
+  nodePermissions,
+  nodeSubject,
+  nodeTags,
   realmSubject,
-} from './conflux.subjects';
+} from './conflux-node.subjects';
 
 /**
  * The subject scheme is asserted here and exercised for real by
@@ -16,29 +16,27 @@ import {
  */
 
 const REALM = '11111111-1111-4111-8111-111111111111';
-const CONFLUX = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+const NODE = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const OTHER = 'cccccccc-3333-4333-8333-cccccccccccc';
 
 describe('subjects', () => {
-  it('names a realm and a conflux inside it', () => {
+  it('names a realm and a node inside it', () => {
     expect(realmSubject(REALM)).toBe(`realm.${REALM}`);
-    expect(confluxSubject(REALM, CONFLUX)).toBe(
-      `realm.${REALM}.conflux.${CONFLUX}`,
+    expect(nodeSubject(REALM, NODE)).toBe(`realm.${REALM}.node.${NODE}`);
+  });
+
+  it('nests the node subject under the realm', () => {
+    // Load-bearing: a flat `node.<id>` would need `pub` on `node.*` for a
+    // client to reach a peer, and that wildcard would cross every realm in the
+    // deployment. Nesting bounds it.
+    expect(nodeSubject(REALM, NODE).startsWith(`${realmSubject(REALM)}.`)).toBe(
+      true,
     );
   });
 
-  it('nests the conflux subject under the realm', () => {
-    // Load-bearing: a flat `conflux.<id>` would need `pub` on `conflux.*` for a
-    // client to reach a peer, and that wildcard would cross every realm in the
-    // deployment. Nesting bounds it.
-    expect(
-      confluxSubject(REALM, CONFLUX).startsWith(`${realmSubject(REALM)}.`),
-    ).toBe(true);
-  });
-
-  it('gives each conflux its own inbox prefix', () => {
-    expect(inboxPrefix(CONFLUX)).toBe(`_INBOX.${CONFLUX}`);
-    expect(inboxPrefix(CONFLUX)).not.toBe(inboxPrefix(OTHER));
+  it('gives each node its own inbox prefix', () => {
+    expect(inboxPrefix(NODE)).toBe(`_INBOX.${NODE}`);
+    expect(inboxPrefix(NODE)).not.toBe(inboxPrefix(OTHER));
   });
 
   it('lowercases, because a subject is matched literally', () => {
@@ -46,36 +44,36 @@ describe('subjects', () => {
   });
 });
 
-describe('confluxPermissions', () => {
-  const permissions = confluxPermissions(REALM, CONFLUX);
+describe('nodePermissions', () => {
+  const permissions = nodePermissions(REALM, NODE);
 
-  it('publishes to the realm and to any conflux in it', () => {
+  it('publishes to the realm and to any node in it', () => {
     // Any peer, because sending one a message is the point.
     expect(permissions.pub?.allow).toEqual([
       `realm.${REALM}`,
-      `realm.${REALM}.conflux.*`,
+      `realm.${REALM}.node.*`,
     ]);
   });
 
   it('subscribes to the realm and to its own subject only', () => {
     expect(permissions.sub?.allow).toEqual([
       `realm.${REALM}`,
-      `realm.${REALM}.conflux.${CONFLUX}`,
-      `_INBOX.${CONFLUX}.>`,
+      `realm.${REALM}.node.${NODE}`,
+      `_INBOX.${NODE}.>`,
     ]);
   });
 
-  it('does not let a conflux subscribe to a peer, or to the shared inbox', () => {
+  it('does not let a node subscribe to a peer, or to the shared inbox', () => {
     const subscribable = permissions.sub?.allow ?? [];
 
-    expect(subscribable).not.toContain(`realm.${REALM}.conflux.*`);
+    expect(subscribable).not.toContain(`realm.${REALM}.node.*`);
     expect(subscribable).not.toContain('_INBOX.>');
-    expect(subscribable).not.toContain(confluxSubject(REALM, OTHER));
+    expect(subscribable).not.toContain(nodeSubject(REALM, OTHER));
   });
 
   it('allows exactly one response per request rather than publishing to inboxes', () => {
-    // The alternative is `pub` on `_INBOX.>`, which would let any conflux
-    // publish into any other's replies. `resp` is the server remembering the
+    // The alternative is `pub` on `_INBOX.>`, which would let any node publish
+    // into any other's replies. `resp` is the server remembering the
     // reply subject it just handed out.
     expect(permissions.resp?.max).toBe(1);
     expect(permissions.resp?.ttl).toBeGreaterThan(0);
@@ -83,13 +81,10 @@ describe('confluxPermissions', () => {
   });
 });
 
-describe('confluxTags', () => {
-  it('names the realm and the conflux for the traveller template to substitute', () => {
-    // `realm.{{tag(realm)}}.conflux.{{tag(conflux)}}` in a scoped signing key's
+describe('nodeTags', () => {
+  it('names the realm and the node for the traveller template to substitute', () => {
+    // `realm.{{tag(realm)}}.node.{{tag(node)}}` in a scoped signing key's
     // template expands to the same subjects the local path enforces directly.
-    expect(confluxTags(REALM, CONFLUX)).toEqual([
-      `realm:${REALM}`,
-      `conflux:${CONFLUX}`,
-    ]);
+    expect(nodeTags(REALM, NODE)).toEqual([`realm:${REALM}`, `node:${NODE}`]);
   });
 });

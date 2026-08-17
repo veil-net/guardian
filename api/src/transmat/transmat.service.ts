@@ -24,8 +24,14 @@ import { fromCurveSeed, type KeyPair as CurveKeyPair } from '@nats-io/nkeys';
 import { randomInt } from 'node:crypto';
 import type { ConfigType } from '@nestjs/config';
 import veilnetConfig from '../config/veilnet.config';
-import { ConfluxService, type Conflux } from '../conflux/conflux.service';
-import { confluxPermissions, confluxTags } from '../conflux/conflux.subjects';
+import {
+  ConfluxNodeService,
+  type ResolvedConfluxNode,
+} from '../conflux-node/conflux-node.service';
+import {
+  nodePermissions,
+  nodeTags,
+} from '../conflux-node/conflux-node.subjects';
 
 /**
  * `transmat` -- the authorization callout that admits this guardian's conflux
@@ -35,7 +41,7 @@ import { confluxPermissions, confluxTags } from '../conflux/conflux.subjects';
  * nothing on its own, plus a token in its connect options. This service
  * resolves that token against the local database and answers with a NATS user
  * JWT for the life of one connection. **Nothing durable is issued**, so there is
- * no client credential to revoke -- see `ConfluxService`.
+ * no client credential to revoke -- see `ConfluxNodeService`.
  *
  * It answers on **two** connections, because a client can arrive by two routes:
  *
@@ -104,7 +110,7 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(veilnetConfig.KEY)
     private readonly config: ConfigType<typeof veilnetConfig>,
-    private readonly conflux: ConfluxService,
+    private readonly nodes: ConfluxNodeService,
   ) {}
 
   /**
@@ -282,10 +288,13 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
 
     // The token rides in `auth_token`. A client presenting none is refused the
     // same way one presenting a wrong one is: in silence.
-    const credential = await this.conflux.resolveToken(
-      request.connect_opts.auth_token,
-    );
-    if (!credential) return;
+    //
+    // What comes back is a *node* — one machine — carrying the realm its
+    // conflux belongs to, which is what its permissions are built from. A
+    // revoked node, a revoked conflux and an archived realm all resolve to
+    // null, so an address returned to a realm really does stop its machines.
+    const node = await this.nodes.resolveToken(request.connect_opts.auth_token);
+    if (!node) return;
 
     // **On the traveller path the credential is a second factor, and this is
     // where it counts.**
@@ -302,12 +311,9 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
     // JWTs, the client presents no credential, and the server generates a key
     // for the connection. There the token is the whole of the identity — which
     // is why the local listener belongs on a network the deployment trusts.
-    if (
-      path === 'traveller' &&
-      request.user_nkey !== credential.natsUserPublicKey
-    ) {
+    if (path === 'traveller' && request.user_nkey !== node.natsUserPublicKey) {
       this.logger.warn(
-        `Conflux ${credential.id} presented a valid token with a credential that is not its own`,
+        `Conflux node ${node.id} presented a valid token with a credential that is not its own`,
       );
       return;
     }
@@ -328,8 +334,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
 
     const jwt =
       path === 'local'
-        ? await this.encodeLocalUser(credential, request.user_nkey, exp)
-        : await this.encodeTravellerUser(credential, request.user_nkey, exp);
+        ? await this.encodeLocalUser(node, request.user_nkey, exp)
+        : await this.encodeTravellerUser(node, request.user_nkey, exp);
 
     // The envelope is the entry account's to sign on both paths: it is what the
     // server checks this callout's own authority against.
@@ -351,7 +357,7 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       serverXkey ? this.xkey!.seal(encoded, serverXkey) : encoded,
     );
 
-    this.conflux.markAdmitted(credential.id);
+    this.nodes.markAdmitted(node.id);
   }
 
   /**
@@ -360,12 +366,12 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * something here.
    *
    * The signing key is the entry account's, not a scoped one, so what is
-   * written is what the server applies: the realm's subject, this conflux's own
+   * written is what the server applies: the realm's subject, this machine's own
    * subject, its private inbox, and a response permission for replying to
-   * requests. See `conflux.subjects`.
+   * requests. See `conflux-node.subjects`.
    */
   private encodeLocalUser(
-    conflux: Conflux,
+    node: ResolvedConfluxNode,
     userNkey: string,
     exp: number,
   ): Promise<string> {
@@ -373,11 +379,11 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       // Named from the record rather than from anything the client asserts, so
       // a connection listing says which client is attached and the server has
       // verified it.
-      conflux.name,
+      node.name,
       userNkey,
       this.responseSigningKey!,
       {
-        ...confluxPermissions(conflux.realmId, conflux.id),
+        ...nodePermissions(node.realmId, node.id),
         bearer_token: false,
       },
       { aud: LOCAL_CLIENT_ACCOUNT, exp },
@@ -393,30 +399,30 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * testing against nats-server 2.14 found such a user refused outright rather
    * than clamped. Only the traveller's operator can change that template.
    *
-   * **What it carries instead is tags**, naming the realm and the conflux. Tags
+   * **What it carries instead is tags**, naming the realm and this node. Tags
    * are not permissions, so a scoped user may hold them, and a template written
-   * as `realm.{{tag(realm)}}.conflux.{{tag(conflux)}}` expands to exactly the
+   * as `realm.{{tag(realm)}}.node.{{tag(node)}}` expands to exactly the
    * subjects the local path enforces directly. That is the one mechanism by
    * which a template written before any realm existed can still be per-realm.
    *
    * Emitted whether or not the traveller's template reads them yet: a tag
    * nothing substitutes is inert, so this changes nothing today and the
-   * isolation begins the moment that template is updated. Until then a conflux
+   * isolation begins the moment that template is updated. Until then a node
    * reaching the traveller gets the template's `>` — stated plainly in
    * docs/veilnet.md, because it is the difference between the two paths.
    */
   private encodeTravellerUser(
-    conflux: Conflux,
+    node: ResolvedConfluxNode,
     userNkey: string,
     exp: number,
   ): Promise<string> {
     return encodeUser(
-      conflux.name,
+      node.name,
       userNkey,
       this.clientSigningKey!,
       {
         issuer_account: this.config.bundle!.guardian.accountPublicKey,
-        tags: confluxTags(conflux.realmId, conflux.id),
+        tags: nodeTags(node.realmId, node.id),
       },
       { scopedUser: true, exp },
     );

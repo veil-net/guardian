@@ -29,6 +29,11 @@ const require = createRequire(`${API_DIR}/`);
 const { connect } = require('@nats-io/transport-node');
 const { createCurve } = require('@nats-io/nkeys');
 const { TransmatService } = require(`${API_DIR}/dist/transmat/transmat.service`);
+const {
+  inboxPrefix,
+  nodeSubject,
+  realmSubject,
+} = require(`${API_DIR}/dist/conflux-node/conflux-node.subjects`);
 
 const URL = process.env.NATS_URL ?? 'nats://127.0.0.1:14222';
 const MONITOR = process.env.NATS_MONITOR ?? 'http://127.0.0.1:18222';
@@ -38,20 +43,34 @@ const LOCAL_PASSWORD = process.env.TEST_LOCAL_PASSWORD ?? 'localpw';
 const REALM_A = '11111111-1111-4111-8111-111111111111';
 const REALM_B = '22222222-2222-4222-8222-222222222222';
 
+// Nodes, not confluxes: the credential and the subject both belong to a
+// machine. GOOD and SIBLING deliberately share one address, which is the case
+// the two-level split exists for — they are two machines holding one conflux,
+// and nothing about their NATS identities is shared.
 const GOOD_ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const GOOD_TOKEN = `${GOOD_ID}.goodsecret`;
-// A peer in the same realm, and a conflux in a different one. Between them they
-// are what makes the permission assertions mean anything.
+const SIBLING_ID = 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee';
+const SIBLING_TOKEN = `${SIBLING_ID}.siblingsecret`;
 const PEER_ID = 'cccccccc-3333-4333-8333-cccccccccccc';
 const PEER_TOKEN = `${PEER_ID}.peersecret`;
 const OUTSIDER_ID = 'dddddddd-4444-4444-8444-dddddddddddd';
 const OUTSIDER_TOKEN = `${OUTSIDER_ID}.outsidersecret`;
 const REVOKED_TOKEN = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.revokedsecret';
 
-const CONFLUXES = {
-  [GOOD_TOKEN]: { id: GOOD_ID, realmId: REALM_A, name: 'field-laptop' },
-  [PEER_TOKEN]: { id: PEER_ID, realmId: REALM_A, name: 'field-radio' },
-  [OUTSIDER_TOKEN]: { id: OUTSIDER_ID, realmId: REALM_B, name: 'depot-pi' },
+const NODES = {
+  [GOOD_TOKEN]: {
+    id: GOOD_ID, realmId: REALM_A, name: 'field-laptop', address: '10.42.0.1',
+  },
+  [SIBLING_TOKEN]: {
+    // Same address as GOOD, different machine.
+    id: SIBLING_ID, realmId: REALM_A, name: 'field-laptop-spare', address: '10.42.0.1',
+  },
+  [PEER_TOKEN]: {
+    id: PEER_ID, realmId: REALM_A, name: 'field-radio', address: '10.42.0.2',
+  },
+  [OUTSIDER_TOKEN]: {
+    id: OUTSIDER_ID, realmId: REALM_B, name: 'depot-pi', address: '10.43.0.1',
+  },
 };
 
 let passed = 0;
@@ -68,7 +87,7 @@ function check(name, condition, detail = '') {
 }
 
 /**
- * Stands in for the Postgres-backed store: one live conflux, nothing else.
+ * Stands in for the Postgres-backed store.
  *
  * The database half is covered by scripts/e2e-realm-test.sh against a real
  * Postgres. What is under test here is what nats-server does with the answer
@@ -79,7 +98,7 @@ const conflux = {
   resolveToken(token) {
     // Mirrors ConfluxService: a revoked conflux resolves to null, so the
     // callout cannot tell it apart from a token that names nothing.
-    const found = CONFLUXES[token];
+    const found = NODES[token];
     return Promise.resolve(
       found
         ? {
@@ -194,8 +213,7 @@ async function main() {
     // On its realm's subject, which is what it is permitted to use. A subject
     // outside the scheme is refused, and the isolation section below is where
     // that is asserted.
-    const subject = require(`${API_DIR}/dist/conflux/conflux.subjects`)
-      .realmSubject(REALM_A);
+    const subject = realmSubject(REALM_A);
 
     const received = new Promise((resolve) => {
       good.nc.subscribe(subject, {
@@ -235,15 +253,9 @@ async function main() {
   // -------------------------------------------------------------------------
   console.log('\nSubjects and isolation');
 
-  const {
-    realmSubject,
-    confluxSubject,
-    inboxPrefix,
-  } = require(`${API_DIR}/dist/conflux/conflux.subjects`);
-
-  // Three clients: two in one realm, one in another. Each sets the inbox prefix
-  // its bundle would carry, because the default `_INBOX.>` is not on any of
-  // their subscribe lists.
+  // Four machines: three in one realm — two of them sharing an address — and
+  // one in another. Each sets the inbox prefix its bundle would carry, because
+  // the default `_INBOX.>` is not on any of their subscribe lists.
   const a = await tryConnect({
     token: GOOD_TOKEN,
     inboxPrefix: inboxPrefix(GOOD_ID),
@@ -256,12 +268,16 @@ async function main() {
     token: OUTSIDER_TOKEN,
     inboxPrefix: inboxPrefix(OUTSIDER_ID),
   });
+  const sibling = await tryConnect({
+    token: SIBLING_TOKEN,
+    inboxPrefix: inboxPrefix(SIBLING_ID),
+  });
 
-  check('three confluxes across two realms are admitted',
-    a.admitted && peer.admitted && outsider.admitted,
-    [a.error, peer.error, outsider.error].filter(Boolean).join('; '));
+  check('four nodes across two realms are admitted',
+    a.admitted && peer.admitted && outsider.admitted && sibling.admitted,
+    [a.error, peer.error, outsider.error, sibling.error].filter(Boolean).join('; '));
 
-  if (a.admitted && peer.admitted && outsider.admitted) {
+  if (a.admitted && peer.admitted && outsider.admitted && sibling.admitted) {
     // --- the realm's own subject: everyone in it, nobody outside ------------
     const onRealm = [];
     peer.nc.subscribe(realmSubject(REALM_A), {
@@ -273,7 +289,7 @@ async function main() {
     await a.nc.flush();
     await new Promise((r) => setTimeout(r, 200));
 
-    check('a conflux reaches its realm, and a peer in it receives',
+    check('a node reaches its realm, and a peer in it receives',
       onRealm.includes('broadcast'), JSON.stringify(onRealm));
 
     // The outsider is in realm B, so realm A's subject is not on either of its
@@ -281,7 +297,7 @@ async function main() {
     const crossRealm = await violation(outsider.nc, () =>
       outsider.nc.publish(realmSubject(REALM_A), new TextEncoder().encode('nope')),
     );
-    check('a conflux in another realm cannot publish to this one',
+    check('a node in another realm cannot publish to this one',
       crossRealm !== null, 'no permission violation was raised');
 
     const crossRealmSub = await violation(outsider.nc, () =>
@@ -292,23 +308,23 @@ async function main() {
 
     // --- unicast: a peer may send to it, only the owner receives -----------
     const onOwn = [];
-    a.nc.subscribe(confluxSubject(REALM_A, GOOD_ID), {
+    a.nc.subscribe(nodeSubject(REALM_A, GOOD_ID), {
       callback: (_e, m) => onOwn.push(new TextDecoder().decode(m.data)),
     });
     await a.nc.flush();
 
     peer.nc.publish(
-      confluxSubject(REALM_A, GOOD_ID),
+      nodeSubject(REALM_A, GOOD_ID),
       new TextEncoder().encode('unicast'),
     );
     await peer.nc.flush();
     await new Promise((r) => setTimeout(r, 200));
 
-    check('a peer in the realm can address one conflux directly',
+    check('a peer in the realm can address one node directly',
       onOwn.includes('unicast'), JSON.stringify(onOwn));
 
     const eavesdrop = await violation(peer.nc, () =>
-      peer.nc.subscribe(confluxSubject(REALM_A, GOOD_ID), { callback: () => {} }),
+      peer.nc.subscribe(nodeSubject(REALM_A, GOOD_ID), { callback: () => {} }),
     );
     check('but cannot subscribe to a subject that is not its own',
       eavesdrop !== null, 'no permission violation was raised');
@@ -318,30 +334,59 @@ async function main() {
     // The point of the inbox prefix and of `resp`: the responder has no publish
     // permission for any inbox, and answers only because the server remembers
     // the reply subject it just handed it.
-    peer.nc.subscribe(confluxSubject(REALM_A, PEER_ID), {
+    peer.nc.subscribe(nodeSubject(REALM_A, PEER_ID), {
       callback: (_e, m) => m.respond(new TextEncoder().encode('pong')),
     });
     await peer.nc.flush();
 
     try {
       const reply = await a.nc.request(
-        confluxSubject(REALM_A, PEER_ID),
+        nodeSubject(REALM_A, PEER_ID),
         new TextEncoder().encode('ping'),
         { timeout: 3_000 },
       );
-      check('request/reply works between confluxes in a realm',
+      check('request/reply works between nodes in a realm',
         new TextDecoder().decode(reply.data) === 'pong');
     } catch (err) {
-      check('request/reply works between confluxes in a realm', false, err.message);
+      check('request/reply works between nodes in a realm', false, err.message);
     }
 
     const inboxSnoop = await violation(peer.nc, () =>
       peer.nc.subscribe(`${inboxPrefix(GOOD_ID)}.>`, { callback: () => {} }),
     );
-    check('a conflux cannot subscribe to another\'s reply inbox',
+    check('a node cannot subscribe to another\'s reply inbox',
       inboxSnoop !== null, 'no permission violation was raised');
 
-    await Promise.all([a.nc.close(), peer.nc.close(), outsider.nc.close()]);
+    // --- two machines, one address -----------------------------------------
+    //
+    // The case the two-level split exists for. Nothing at the NATS layer is
+    // shared between them: each has its own subject, and neither can subscribe
+    // to the other's — so holding the same address is a fact about the overlay,
+    // not about the broker.
+    const siblingSnoop = await violation(sibling.nc, () =>
+      sibling.nc.subscribe(nodeSubject(REALM_A, GOOD_ID), { callback: () => {} }),
+    );
+    check('a node cannot subscribe to a sibling sharing its own address',
+      siblingSnoop !== null, 'no permission violation was raised');
+
+    const onSibling = [];
+    sibling.nc.subscribe(nodeSubject(REALM_A, SIBLING_ID), {
+      callback: (_e, m) => onSibling.push(new TextDecoder().decode(m.data)),
+    });
+    await sibling.nc.flush();
+    a.nc.publish(
+      nodeSubject(REALM_A, SIBLING_ID),
+      new TextEncoder().encode('to-sibling'),
+    );
+    await a.nc.flush();
+    await new Promise((r) => setTimeout(r, 200));
+
+    check('but can be addressed individually, like any other peer',
+      onSibling.includes('to-sibling'), JSON.stringify(onSibling));
+
+    await Promise.all([
+      a.nc.close(), peer.nc.close(), outsider.nc.close(), sibling.nc.close(),
+    ]);
   }
 
   console.log('\nRefusal');

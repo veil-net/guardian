@@ -25,7 +25,12 @@ const { createAccount } = require('@nats-io/nkeys');
 const schema = require(`${API_DIR}/dist/database/schema`);
 const { RealmService } = require(`${API_DIR}/dist/realm/realm.service`);
 const { ConfluxService } = require(`${API_DIR}/dist/conflux/conflux.service`);
-const { decodeConfluxBundle } = require(`${API_DIR}/dist/conflux/conflux.bundle`);
+const {
+  ConfluxNodeService,
+} = require(`${API_DIR}/dist/conflux-node/conflux-node.service`);
+const {
+  decodeConfluxNodeCredentials,
+} = require(`${API_DIR}/dist/conflux-node/conflux-node.credentials`);
 
 let passed = 0;
 let failed = 0;
@@ -110,8 +115,16 @@ async function main() {
   };
 
   const realms = new RealmService(db);
-  const confluxes = new ConfluxService(db, config, realms);
+  const confluxes = new ConfluxService(db, realms);
+  const nodes = new ConfluxNodeService(db, config);
   const ADMIN = 'sub-admin';
+
+  /** Creates a conflux and enrols one machine against it, as a route would. */
+  const withNode = async (realm, name) => {
+    const conflux = await confluxes.create(realm.id, name, '', ADMIN);
+    const node = await nodes.issue(realm, conflux, `${name}-1`, '', ADMIN);
+    return { conflux, node };
+  };
 
   // -------------------------------------------------------------------------
   section('Realms');
@@ -156,15 +169,15 @@ async function main() {
   // -------------------------------------------------------------------------
   section('Address allocation');
 
-  const a = await confluxes.issue(realm.id, 'laptop-a', '', ADMIN);
-  const b = await confluxes.issue(realm.id, 'laptop-b', '', ADMIN);
-  const c = await confluxes.issue(realm.id, 'laptop-c', '', ADMIN);
+  const a = await confluxes.create(realm.id, 'laptop-a', '', ADMIN);
+  const b = await confluxes.create(realm.id, 'laptop-b', '', ADMIN);
+  const c = await confluxes.create(realm.id, 'laptop-c', '', ADMIN);
 
   check('the first address is the first host, not the network', a.address === '10.42.0.1', a.address);
   check('addresses are handed out in order', b.address === '10.42.0.2' && c.address === '10.42.0.3',
     `${b.address}, ${c.address}`);
 
-  const otherRealm = await confluxes.issue(disjoint.id, 'laptop-a', '', ADMIN);
+  const otherRealm = await confluxes.create(disjoint.id, 'laptop-a', '', ADMIN);
   check(
     'realms allocate independently, and a name may repeat across them',
     otherRealm.address === '10.43.0.1',
@@ -172,7 +185,7 @@ async function main() {
   );
 
   const duplicateConflux = await refusal(() =>
-    confluxes.issue(realm.id, 'laptop-a', '', ADMIN),
+    confluxes.create(realm.id, 'laptop-a', '', ADMIN),
   );
   check(
     'a duplicate name within a realm is refused',
@@ -181,14 +194,14 @@ async function main() {
   );
 
   await confluxes.revoke(realm.id, b.id, ADMIN);
-  const filled = await confluxes.issue(realm.id, 'laptop-d', '', ADMIN);
+  const filled = await confluxes.create(realm.id, 'laptop-d', '', ADMIN);
   check(
     'revoking frees an address, and the next issue fills the gap',
     filled.address === '10.42.0.2',
     filled.address,
   );
 
-  const reusedName = await confluxes.issue(realm.id, 'laptop-b', '', ADMIN);
+  const reusedName = await confluxes.create(realm.id, 'laptop-b', '', ADMIN);
   check('a revoked name is free to reuse', reusedName.address === '10.42.0.4', reusedName.address);
 
   const revokedRow = await confluxes.findOne(realm.id, b.id);
@@ -201,9 +214,9 @@ async function main() {
   // A /30 holds exactly two usable addresses: .1 and .2. .0 is the network and
   // .3 the broadcast, and neither is ever handed out.
   const small = await realms.create('pair', '', '10.47.0.0/30', ADMIN);
-  const s1 = await confluxes.issue(small.id, 'one', '', ADMIN);
-  const s2 = await confluxes.issue(small.id, 'two', '', ADMIN);
-  const exhausted = await refusal(() => confluxes.issue(small.id, 'three', '', ADMIN));
+  const s1 = await confluxes.create(small.id, 'one', '', ADMIN);
+  const s2 = await confluxes.create(small.id, 'two', '', ADMIN);
+  const exhausted = await refusal(() => confluxes.create(small.id, 'three', '', ADMIN));
 
   check('a /30 yields exactly its two host addresses',
     s1.address === '10.47.0.1' && s2.address === '10.47.0.2', `${s1.address}, ${s2.address}`);
@@ -211,43 +224,74 @@ async function main() {
     /is full/.test(exhausted ?? ''), exhausted);
 
   const v6 = await realms.create('sixes', '', 'fd00:cafe::/64', ADMIN);
-  const v6a = await confluxes.issue(v6.id, 'six-a', '', ADMIN);
+  const v6a = await confluxes.create(v6.id, 'six-a', '', ADMIN);
   check('IPv6 realms allocate too', v6a.address === 'fd00:cafe::1', v6a.address);
 
   // -------------------------------------------------------------------------
-  section('Bundles');
+  section('Nodes');
 
-  const guardianBundle = decodeConfluxBundle(a.bundles.guardian);
-  const travellerBundle = decodeConfluxBundle(a.bundles.traveller);
+  // Two machines holding one address -- the case the split exists for.
+  const nodeA1 = await nodes.issue(realm, a, 'laptop-a-1', '', ADMIN);
+  const nodeA2 = await nodes.issue(realm, a, 'laptop-a-2', '', ADMIN);
+  const nodeC1 = await nodes.issue(realm, c, 'laptop-c-1', '', ADMIN);
 
-  check('the guardian bundle points at the node this deployment publishes',
+  check('a conflux can be run by more than one node',
+    (await nodes.findAll(a.id, 'active')).length === 2);
+
+  const duplicateNode = await refusal(() =>
+    nodes.issue(realm, a, 'laptop-a-1', '', ADMIN),
+  );
+  check('a duplicate node name within a conflux is refused',
+    /already has an active node/.test(duplicateNode ?? ''), duplicateNode);
+
+  check('a node name may repeat across confluxes',
+    (await nodes.issue(realm, c, 'laptop-a-1', '', ADMIN)).id !== nodeA1.id);
+
+  // -------------------------------------------------------------------------
+  section('Credentials');
+
+  const guardianBundle = decodeConfluxNodeCredentials(nodeA1.credentials.guardian);
+  const travellerBundle = decodeConfluxNodeCredentials(nodeA1.credentials.traveller);
+
+  check('the guardian-kind credentials point at the node this deployment publishes',
     guardianBundle.kind === 'guardian' &&
     guardianBundle.nats.servers[0] === 'nats://guardian.example.gov:4222');
-  check('it carries no credential, because config mode has no account JWTs',
+  check('they carry no credential, because config mode has no account JWTs',
     guardianBundle.nats.creds === null && guardianBundle.nats.ca === null);
 
-  check('the traveller bundle points at the traveller',
+  check('the traveller-kind credentials point at the traveller',
     travellerBundle.kind === 'traveller' &&
     travellerBundle.nats.servers[0] === 'tls://traveller.example.gov:4222');
-  check('it carries this conflux\'s own credential and the traveller CA',
+  check('they carry this node\'s own credential and the traveller CA',
     typeof travellerBundle.nats.creds === 'string' &&
     travellerBundle.nats.creds.includes('BEGIN NATS USER JWT') &&
     travellerBundle.nats.ca.includes('BEGIN CERTIFICATE'));
 
   check('both carry the same token, because both land in the same account',
     guardianBundle.nats.token === travellerBundle.nats.token);
-  check('the token names the conflux', guardianBundle.nats.token.startsWith(`${a.id}.`));
-  check('both carry the realm and the address',
-    guardianBundle.realm.cidr === '10.42.0.0/24' && guardianBundle.conflux.address === '10.42.0.1');
+  check('the token names the node, not the conflux',
+    guardianBundle.nats.token.startsWith(`${nodeA1.id}.`));
+  check('both carry the realm, the address and the machine',
+    guardianBundle.realm.cidr === '10.42.0.0/24' &&
+    guardianBundle.conflux.address === '10.42.0.1' &&
+    guardianBundle.node.id === nodeA1.id);
+
+  const siblingBundle = decodeConfluxNodeCredentials(nodeA2.credentials.guardian);
+  check('two nodes of one conflux carry the same address',
+    siblingBundle.conflux.address === guardianBundle.conflux.address);
+  check('but different tokens, subjects and inboxes — nothing is shared',
+    siblingBundle.nats.token !== guardianBundle.nats.token &&
+    siblingBundle.nats.subjects.node !== guardianBundle.nats.subjects.node &&
+    siblingBundle.nats.subjects.inboxPrefix !== guardianBundle.nats.subjects.inboxPrefix);
 
   // The subjects a client is told to use are the same ones the callout permits
   // -- built from one definition, so a client using them cannot be refused for
   // using the wrong subject.
   check('both carry the subject scheme and the inbox prefix',
     guardianBundle.nats.subjects.realm === `realm.${realm.id}` &&
-    guardianBundle.nats.subjects.conflux === `realm.${realm.id}.conflux.${a.id}` &&
-    guardianBundle.nats.subjects.confluxPrefix === `realm.${realm.id}.conflux.` &&
-    guardianBundle.nats.subjects.inboxPrefix === `_INBOX.${a.id}`,
+    guardianBundle.nats.subjects.node === `realm.${realm.id}.node.${nodeA1.id}` &&
+    guardianBundle.nats.subjects.nodePrefix === `realm.${realm.id}.node.` &&
+    guardianBundle.nats.subjects.inboxPrefix === `_INBOX.${nodeA1.id}`,
     JSON.stringify(guardianBundle.nats.subjects));
   check('and the two kinds agree on them, because the fabric is the same',
     JSON.stringify(guardianBundle.nats.subjects) ===
@@ -255,26 +299,39 @@ async function main() {
 
   // The credential is what makes the traveller path two-factor: the server
   // proves possession of this seed before the callout is ever asked.
-  const otherTraveller = decodeConfluxBundle(c.bundles.traveller);
-  check('each conflux gets its own credential, not a shared one',
+  const otherTraveller = decodeConfluxNodeCredentials(nodeC1.credentials.traveller);
+  check('each node gets its own credential, not a shared one',
     otherTraveller.nats.creds !== travellerBundle.nats.creds);
   check('and its public half is what the record stores',
-    a.natsUserPublicKey !== c.natsUserPublicKey &&
+    nodeA1.natsUserPublicKey !== nodeC1.natsUserPublicKey &&
     travellerBundle.nats.creds.includes('-----BEGIN USER NKEY SEED-----'));
 
   // -------------------------------------------------------------------------
   section('Token resolution');
 
   const token = guardianBundle.nats.token;
-  check('a live token resolves', (await confluxes.resolveToken(token))?.id === a.id);
-  check('the wrong secret does not', (await confluxes.resolveToken(`${a.id}.wrong`)) === null);
-  check('a malformed token does not', (await confluxes.resolveToken('nonsense')) === null);
-  check('an absent token does not', (await confluxes.resolveToken(undefined)) === null);
+  const resolved = await nodes.resolveToken(token);
+  check('a live token resolves to the node, its realm and its address',
+    resolved?.id === nodeA1.id && resolved?.realmId === realm.id &&
+    resolved?.address === '10.42.0.1');
+  check('the wrong secret does not', (await nodes.resolveToken(`${nodeA1.id}.wrong`)) === null);
+  check('a malformed token does not', (await nodes.resolveToken('nonsense')) === null);
+  check('an absent token does not', (await nodes.resolveToken(undefined)) === null);
 
-  const revokedToken = decodeConfluxBundle(reusedName.bundles.guardian).nats.token;
-  await confluxes.revoke(realm.id, reusedName.id, ADMIN);
-  check('a revoked conflux stops resolving',
-    (await confluxes.resolveToken(revokedToken)) === null);
+  // One machine of a conflux, retired.
+  await nodes.revoke(a.id, nodeA2.id, ADMIN);
+  const siblingToken = siblingBundle.nats.token;
+  check('a revoked node stops resolving',
+    (await nodes.resolveToken(siblingToken)) === null);
+  check('while its sibling at the same address keeps working',
+    (await nodes.resolveToken(token))?.id === nodeA1.id);
+
+  // The whole address, withdrawn.
+  const { nodesRevoked } = await confluxes.revoke(realm.id, a.id, ADMIN);
+  check('revoking a conflux revokes every node still holding its address',
+    nodesRevoked === 1, `${nodesRevoked} revoked`);
+  check('and none of their tokens resolves afterwards',
+    (await nodes.resolveToken(token)) === null);
 
   // -------------------------------------------------------------------------
   section('Archiving');
@@ -283,14 +340,15 @@ async function main() {
   check('a realm with active confluxes cannot be archived',
     /still has \d+ active/.test(busy ?? ''), busy);
 
-  const v6Token = decodeConfluxBundle(v6a.bundles.guardian).nats.token;
+  const v6Node = await nodes.issue(v6, v6a, 'six-a-1', '', ADMIN);
+  const v6Token = decodeConfluxNodeCredentials(v6Node.credentials.guardian).nats.token;
   await confluxes.revoke(v6.id, v6a.id, ADMIN);
   const archived = await realms.archive(v6.id);
   check('an emptied realm archives', archived.status === 'archived' && archived.archivedAt !== null);
 
   check('an archived realm refuses new confluxes',
-    /archived/.test((await refusal(() => confluxes.issue(v6.id, 'six-b', '', ADMIN))) ?? ''));
-  check('and no token of its resolves', (await confluxes.resolveToken(v6Token)) === null);
+    /archived/.test((await refusal(() => confluxes.create(v6.id, 'six-b', '', ADMIN))) ?? ''));
+  check('and no token of its resolves', (await nodes.resolveToken(v6Token)) === null);
 
   const reusedRange = await realms.create('sixes-again', '', 'fd00:cafe::/64', ADMIN);
   check('archiving frees the range for a new realm', reusedRange.cidr === 'fd00:cafe::/64');
