@@ -83,7 +83,7 @@ Ingest it at deploy time:
 Either form is accepted — the base64 artifact the traveller returns, or its
 decoded JSON. `setup.sh` validates it, writes the rendered `nats-server.conf`,
 the leaf credential **and the CA** into the `guardian_natsconf` volume, stores
-the whole bundle as a docker secret for the API, and turns on the `veilnet`
+the whole credential as a docker secret for the API, and turns on the `veilnet`
 profile.
 
 **There is no upload route, and that is deliberate.** The material in a credential
@@ -104,7 +104,7 @@ is now TLS, served with a certificate signed by a CA private to that deployment
 A version 1 reader ignores those fields, writes no CA file, and renders a node
 that cannot verify the endpoint it dials. It would enrol successfully and never
 attach, which presents as a connection failure rather than as a missing file. So
-this Guardian refuses a v1 bundle outright, and refusing is the better failure.
+this Guardian refuses a v1 credential outright, and refusing is the better failure.
 
 Reissuing the traveller's leaf certificate reaches no node: what a node trusts
 is the CA. Replacing the CA re-enrols the fleet.
@@ -122,7 +122,7 @@ what the guardian is entitled to now.
 | conflux clients direct to the traveller | no | yes |
 | nodes of this guardian mesh with each other | no | yes |
 
-A `free` bundle carries no `leafnodes` block at all, so a node enrolled on
+A `free` credential carries no `leafnodes` block at all, so a node enrolled on
 `free` has no bridge however the account is later re-signed. After an upgrade,
 **enrol the node again**; `GET /node` reports the tier the running node was
 configured at.
@@ -503,7 +503,7 @@ average and a fleet admitted in one window does not all return in one.
 > `VEILNET_CONFLUX_AUTH_TTL_SECONDS` (default 300, floored at 60), which makes
 > it a security parameter rather than a tuning one.
 
-**A missing bundle is not an error, and neither is an unreachable node.** The
+**A missing credential is not an error, and neither is an unreachable node.** The
 API logs and carries on: a Guardian that does not join VeilNet is a supported
 deployment, and a node outage should not take the control plane with it.
 

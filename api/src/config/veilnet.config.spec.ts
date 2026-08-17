@@ -126,7 +126,7 @@ describe('parseGuardianCredential', () => {
 });
 
 describe('loadVeilnetConfig', () => {
-  const writeBundle = (contents: string): string => {
+  const writeCredential = (contents: string): string => {
     const path = join(
       mkdtempSync(join(tmpdir(), 'guardian-')),
       'credential.json',
@@ -142,7 +142,7 @@ describe('loadVeilnetConfig', () => {
   it('treats an empty credential file the same way', () => {
     // setup.sh writes an empty one so compose can declare the secret at all.
     expect(
-      loadVeilnetConfig({ GUARDIAN_CREDENTIAL_FILE: writeBundle('') })
+      loadVeilnetConfig({ GUARDIAN_CREDENTIAL_FILE: writeCredential('') })
         .credential,
     ).toBeNull();
   });
@@ -157,7 +157,7 @@ describe('loadVeilnetConfig', () => {
 
   it('derives the traveller client endpoint from the leaf endpoint', () => {
     const config = loadVeilnetConfig({
-      GUARDIAN_CREDENTIAL_FILE: writeBundle(JSON.stringify(VALID)),
+      GUARDIAN_CREDENTIAL_FILE: writeCredential(JSON.stringify(VALID)),
     });
 
     // The leaf URL is where a node bridges; this API is an ordinary client.
@@ -169,7 +169,7 @@ describe('loadVeilnetConfig', () => {
 
   it('lets an explicit traveller URL win over the derived one', () => {
     const config = loadVeilnetConfig({
-      GUARDIAN_CREDENTIAL_FILE: writeBundle(JSON.stringify(VALID)),
+      GUARDIAN_CREDENTIAL_FILE: writeCredential(JSON.stringify(VALID)),
       VEILNET_TRAVELLER_URL: 'tls://elsewhere.example.gov:4222',
     });
 

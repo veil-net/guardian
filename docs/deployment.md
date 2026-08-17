@@ -213,7 +213,7 @@ On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 
 **The guardian credential transfers separately, and by hand.** It is the deployment's
 enrolment and carries live key material, so it belongs with the secrets rather
-than with the images — see [veilnet.md](veilnet.md#the-guardian-bundle).
+than with the images — see [veilnet.md](veilnet.md#the-guardian-credential).
 
 Generate an SBOM per image at build time and transfer it with the credential —
 `docker sbom` or `syft`. An air-gapped site cannot regenerate it later.

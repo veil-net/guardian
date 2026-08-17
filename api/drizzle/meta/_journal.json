@@ -5,22 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1786955127939,
-      "tag": "0000_realms_and_confluxes",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1786957585255,
-      "tag": "0001_conflux_nodes",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1786961112377,
-      "tag": "0002_realm_secret",
+      "when": 1786975284047,
+      "tag": "0000_initial_schema",
       "breakpoints": true
     }
   ]

@@ -60,7 +60,7 @@ export class ConfluxNodeController {
   ): Promise<IssuedConfluxNode> {
     // Both resolved before anything is minted, so an archived realm or a
     // revoked conflux is refused with its own reason rather than as a foreign
-    // key failure — and so the bundle can name them without a second read.
+    // key failure — and so the credential can name them without a second read.
     const realm = await this.realms.findActive(realmId);
     const conflux = await this.confluxes.findActive(realmId, confluxId);
 

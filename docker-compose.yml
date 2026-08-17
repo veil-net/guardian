@@ -428,7 +428,7 @@ volumes:
   # The leaf node's config and credential, and coturn's config. Same reasoning:
   # both hold material that must be owned by the in-container uid, and both are
   # written by setup.sh rather than by anything in the stack. Absent until a
-  # bundle has been ingested, which is why the services that mount them are
+  # credential has been ingested, which is why the services that mount them are
   # profile-gated.
   guardian_natsconf:
     external: true
@@ -461,7 +461,7 @@ secrets:
     file: ./secrets/session_secret
 
   # The decoded guardian credential. Written empty by setup.sh when no
-  # bundle has been ingested -- compose refuses to start if a declared secret's
+  # credential has been ingested -- compose refuses to start if a declared secret's
   # file is missing, and the API reads an empty file as "not enrolled".
   guardian_credential:
     file: ./secrets/guardian_credential

@@ -22,7 +22,7 @@ export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
  * Requires the caller to hold at least one of the given roles.
  *
  * Any-of rather than all-of: `guardian-admin` should not have to also carry
- * `guardian-operator` to use an operator route. Where a handler genuinely needs
+ * `guardian-user` to use a user route. Where a handler genuinely needs
  * a conjunction, express it in the handler rather than overloading this.
  */
 export const Roles = (...roles: GuardianRole[]) =>

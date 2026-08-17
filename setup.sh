@@ -63,7 +63,7 @@ Options:
   --credential <path>      Guardian credential, as issued by the traveller when a node
                        is enrolled. Unpacks the leaf node's config and its
                        credential and turns on the `veilnet` compose profile.
-                       Re-run with a new bundle to re-enrol this node.
+                       Re-run with a new credential to re-enrol this node.
                        Accepts the base64 artifact or its decoded JSON.
   --force              Regenerate secrets and PKI even if they already exist.
                        DESTRUCTIVE: invalidates existing sessions and any data
@@ -96,7 +96,7 @@ done
 PROFILE_FILE="${ROOT}/profiles/${PROFILE}.env"
 [ -r "$PROFILE_FILE" ] || die "no such profile: ${PROFILE_FILE}"
 
-[ -z "$CREDENTIAL" ] || [ -r "$CREDENTIAL" ] || die "no such bundle: ${BUNDLE}"
+[ -z "$CREDENTIAL" ] || [ -r "$CREDENTIAL" ] || die "no such credential: ${CREDENTIAL}"
 
 case "$MODE" in
   brokered)   REALM_TEMPLATE="brokered.json" ;;
@@ -504,7 +504,7 @@ if [ -n "$CREDENTIAL" ]; then
   # operator who has already decoded one to read it should not have to encode it
   # again -- and the check is one command.
   # `validate=True` is what makes this a test rather than a guess: JSON contains
-  # characters outside the base64 alphabet, so a decoded bundle can never be
+  # characters outside the base64 alphabet, so a decoded credential can never be
   # mistaken for an encoded one. Whitespace is stripped first, because a file
   # saved from a browser or a terminal almost always ends in a newline and that
   # alone would fail the check.
@@ -527,7 +527,7 @@ import json, os, sys
 src, natsdir = sys.argv[1], sys.argv[2]
 
 try:
-    bundle = json.load(open(src, encoding="utf-8"))
+    credential = json.load(open(src, encoding="utf-8"))
 except json.JSONDecodeError as e:
     sys.exit("guardian credential is not valid JSON: %s" % e)
 
@@ -535,11 +535,11 @@ except json.JSONDecodeError as e:
 # addition: the traveller's leaf listener is TLS, so a reader that ignored those
 # fields would write no CA file and render a node that cannot verify the
 # endpoint it dials. It would enrol successfully and never attach.
-if bundle.get("formatVersion") != 2:
+if credential.get("formatVersion") != 2:
     sys.exit(
         "guardian credential has formatVersion %r; this Guardian reads 2. "
         "Enrol this node again against a current traveller."
-        % bundle.get("formatVersion")
+        % credential.get("formatVersion")
     )
 
 REQUIRED = [
@@ -553,13 +553,13 @@ REQUIRED = [
 
 missing = []
 for section, fields in REQUIRED:
-    body = bundle.get(section)
+    body = credential.get(section)
     if not isinstance(body, dict):
         missing.append(section)
         continue
     for field in fields:
         # leafUrl is blank on a tier that does not relay, and that is a valid
-        # bundle describing a node with no bridge into VeilNet.
+        # credential describing a node with no bridge into VeilNet.
         if field == "leafUrl":
             if not isinstance(body.get(field), str):
                 missing.append("%s.%s" % (section, field))
@@ -573,35 +573,35 @@ if missing:
 # the compose mount decides where that directory is. They have to agree, and the
 # traveller owns one half -- so this is checked rather than assumed.
 for field in ("credsPath", "caPath"):
-    path = bundle["server"][field]
+    path = credential["server"][field]
     if os.path.dirname(path) != "/etc/nats":
         sys.exit(
             "guardian credential expects server.%s at %s, but the leaf node mounts "
             "its config directory at /etc/nats. docker-compose.yml and this "
-            "bundle disagree; the mount has to move." % (field, path)
+            "credential disagree; the mount has to move." % (field, path)
         )
 
 with open(os.path.join(natsdir, "nats-server.conf"), "w", encoding="utf-8") as fh:
-    fh.write(bundle["server"]["config"])
+    fh.write(credential["server"]["config"])
 
-with open(os.path.join(natsdir, os.path.basename(bundle["server"]["credsPath"])), "w",
+with open(os.path.join(natsdir, os.path.basename(credential["server"]["credsPath"])), "w",
           encoding="utf-8") as fh:
-    fh.write(bundle["node"]["creds"])
+    fh.write(credential["node"]["creds"])
 
 # Writing this is not optional. The traveller's leaf listener is TLS, served
 # with a certificate signed by a CA that is in no root store, and the rendered
 # config names this file in its `leafnodes` remote. A node that skips it starts
 # a server which cannot verify the endpoint and never attaches -- which presents
 # as a connection failure rather than as a missing file.
-with open(os.path.join(natsdir, os.path.basename(bundle["server"]["caPath"])), "w",
+with open(os.path.join(natsdir, os.path.basename(credential["server"]["caPath"])), "w",
           encoding="utf-8") as fh:
-    fh.write(bundle["server"]["ca"])
+    fh.write(credential["server"]["ca"])
 
 print("%s|%s|%s|%s" % (
-    bundle["guardian"]["id"],
-    bundle["guardian"]["name"],
-    bundle["guardian"]["tier"],
-    bundle["node"]["name"],
+    credential["guardian"]["id"],
+    credential["guardian"]["name"],
+    credential["guardian"]["tier"],
+    credential["node"]["name"],
 ))
 PY
 )"
@@ -820,7 +820,7 @@ NATS_BIND_ADDR=0.0.0.0
 NATS_PORT=4222
 
 # How a conflux reaches the leaf node -- the address this deployment publishes.
-# Cannot be derived, and a conflux bundle for the local path needs it.
+# Cannot be derived, and a conflux credential for the local path needs it.
 VEILNET_NODE_PUBLIC_URL=
 
 # Set only when the traveller's client endpoint is not on the same host as its
