@@ -1,0 +1,170 @@
+# Identity
+
+Guardian supports two identity postures from one codebase. Which one is active
+is a Keycloak realm configuration, not an application concern.
+
+## The key property
+
+**The API code is identical in both modes.** It validates JWTs against
+Keycloak's JWKS endpoint and reads claims. Whether Keycloak brokers to an
+upstream agency IdP or holds the user store itself is invisible to it.
+
+```
+                    ┌─ brokered ───→ agency IdP (Entra Gov / ADFS / Keycloak)
+browser → app → api → keycloak ─┤
+  (BFF)   (RS)                  └─ standalone ─→ local user store + x509 CAC/PIV
+```
+
+Supporting both therefore costs two realm exports and a documented switch — not
+a branching codebase. This ordering matters: retrofitting brokering onto a
+locally-authoritative design later is the painful direction, so brokering
+capability is built in from the start even when deploying standalone.
+
+## Brokered mode
+
+The expected posture in defence and government. The agency's IdP is
+authoritative; Keycloak brokers to it and issues Guardian-scoped tokens.
+Guardian never holds a password.
+
+```bash
+./setup.sh --profile us-dod --mode brokered
+```
+
+Requires these in `.env`, supplied by the agency:
+
+```
+AGENCY_IDP_DISPLAY_NAME=Agency Single Sign-On
+AGENCY_IDP_CLIENT_ID=...
+AGENCY_IDP_CLIENT_SECRET=...
+AGENCY_IDP_AUTH_URL=https://idp.agency.gov/.../authorize
+AGENCY_IDP_TOKEN_URL=https://idp.agency.gov/.../token
+AGENCY_IDP_JWKS_URL=https://idp.agency.gov/.../keys
+AGENCY_IDP_ISSUER=https://idp.agency.gov/...
+AGENCY_GROUP_ADMIN=GUARDIAN-ADMINS
+AGENCY_GROUP_OPERATOR=GUARDIAN-OPERATORS
+AGENCY_GROUP_AUDITOR=GUARDIAN-AUDITORS
+```
+
+`setup.sh` refuses to render a brokered realm with any of these missing rather
+than emitting a realm with literal `${...}` placeholders in it — a defect no
+test would catch until an assessor read the config.
+
+Three settings in `brokered.json` are non-negotiable and worth understanding:
+
+- **`validateSignature: true`** and **`useJwksUrl: true`** — without both, the
+  broker will accept unsigned assertions.
+- **`syncMode: FORCE`** — upstream attribute and group changes propagate on
+  *every* login, not only the first. This is what makes an upstream revocation
+  take effect here. `IMPORT` mode would leave a removed user's Guardian roles
+  intact indefinitely.
+
+### Authorisation stays a Guardian decision
+
+The agency IdP asserts *who you are* and *what groups you hold*. This realm
+decides what that means here, via `identityProviderMappers` that translate
+upstream group membership into `guardian-admin`, `guardian-operator`, and
+`guardian-auditor`.
+
+Keep it that way. Pushing Guardian's authorisation model into the agency's
+directory couples your release cycle to their change process.
+
+## Standalone mode
+
+Keycloak is authoritative: it holds the user store and performs MFA itself. For
+deployments with no upstream IdP, or air-gapped sites.
+
+```bash
+./setup.sh --profile us-dod --mode standalone
+```
+
+MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
+created account cannot reach the console with a password alone. x509 smartcard
+is configured separately (below) and is the preferred factor where cards exist.
+
+## Roles
+
+Three realm roles, emitted in the access token as a `guardian_roles` claim:
+
+| Role | Intent |
+|---|---|
+| `guardian-admin` | Full administrative control |
+| `guardian-operator` | Day-to-day operations; no identity or policy changes |
+| `guardian-auditor` | Read-only access to audit records and system state |
+
+The API enforces these with a `RolesGuard` against its own resource model.
+Authorisation for control-plane resources — "this service account may restart
+node X" — is Guardian's, not Keycloak's.
+
+## Clients
+
+| Client | Type | Flows |
+|---|---|---|
+| `guardian-api` | bearer-only | none — validates tokens, never an OAuth client |
+| `guardian-app` | confidential | authorization code + PKCE (S256) only |
+
+Implicit flow and direct access grants are disabled on both. `guardian-app` gets
+an audience mapper so tokens it obtains are valid for `guardian-api`.
+
+## x509 / CAC / PIV / smartcard
+
+```bash
+./keycloak/scripts/configure-x509.sh
+# US DoD CACs commonly key on the SAN UPN rather than the subject CN:
+./keycloak/scripts/configure-x509.sh --identity-source SUBJECTALTNAME_OTHERNAME
+```
+
+This is a post-import step rather than part of the realm JSON, deliberately.
+Keycloak authentication flows are a graph of executions with generated
+identifiers; expressing one in an import file is brittle and fails late, after
+migrations have already run. Building it through `kcadm` is verifiable at each
+step and re-runnable.
+
+The script copies the built-in `browser` flow rather than replacing it, so a
+smartcard failure falls through to the password path instead of locking everyone
+out.
+
+Three things the script does **not** do, because the material is agency-supplied:
+
+1. Import the smartcard issuing CA chain into the Keycloak truststore.
+2. Set `KC_HTTPS_CLIENT_AUTH=request` (or `required` to mandate smartcards).
+3. Verify that CRL/OCSP responders are actually reachable — in an air-gapped
+   site they are not, and a locally staged CRL is required. A silently-failing
+   revocation check is a finding.
+
+Test with a real card before disabling the password fallback.
+
+## Break-glass
+
+Both modes keep one local administrative account for IdP-outage recovery. This
+is an accepted exception, documented as such — not the primary mechanism.
+
+- PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
+- Forced rotation on the profile's schedule
+- Its own audit stream — every use should be individually noticed
+- Credential held under whatever split-knowledge or sealed-envelope procedure
+  the site uses
+
+### The bootstrap admin is not the break-glass account
+
+`setup.sh` generates a bootstrap admin so you can reach the console on first
+run. It is a **setup artefact**. After first login:
+
+1. Create the real break-glass admin.
+2. Verify you can sign in as it.
+3. Disable the bootstrap account.
+
+Leaving `bootstrap-admin` enabled with a setup-generated password is the most
+likely finding in a first assessment of this stack.
+
+## Testing the outage path
+
+The break-glass path is only real if it has been exercised. In brokered mode:
+
+```bash
+# Simulate the upstream IdP being unreachable
+docker compose exec keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
+```
+
+Then confirm the break-glass account can still authenticate and reach the
+console. Do this before the deployment is accredited, not during the first real
+outage.

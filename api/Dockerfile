@@ -1,0 +1,71 @@
+# syntax=docker/dockerfile:1.7
+#
+# Guardian API -- NestJS OIDC resource server.
+#
+# Built on the FIPS Node base. The API's entire cryptographic surface is two
+# operations: TLS, and JWT signature verification against Keycloak's JWKS. It
+# holds no credentials, hashes no passwords, and stores no keys -- Keycloak owns
+# all of that. Keeping the surface that small is what makes the FIPS story here
+# auditable rather than sprawling. See docs/fips.md.
+#
+# NODE_BASE defaults to the FIPS image. Override to a stock Node for local
+# development where FIPS is irrelevant and the slow base build is not worth it:
+#   docker compose build --build-arg NODE_BASE=node:24-bookworm-slim api
+
+ARG NODE_BASE=guardian/node-fips:24.19.0
+ARG PNPM_VERSION=11.21.0
+
+# ---------------------------------------------------------------------------
+# Stage 1: dependencies
+# ---------------------------------------------------------------------------
+FROM ${NODE_BASE} AS deps
+ARG PNPM_VERSION
+
+USER root
+RUN npm install -g "pnpm@${PNPM_VERSION}"
+
+WORKDIR /srv/app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+
+# --frozen-lockfile fails rather than silently resolving a different tree. In an
+# accredited build the lockfile is the manifest the SBOM is generated from; a
+# build that can drift from it is not reproducible.
+RUN pnpm install --frozen-lockfile
+
+# ---------------------------------------------------------------------------
+# Stage 2: build
+# ---------------------------------------------------------------------------
+FROM deps AS build
+
+WORKDIR /srv/app
+COPY tsconfig.json tsconfig.build.json nest-cli.json ./
+COPY src/ ./src/
+
+RUN pnpm run build
+
+# Drop dev dependencies from the tree that will be copied forward.
+RUN pnpm prune --prod
+
+# ---------------------------------------------------------------------------
+# Stage 3: runtime
+# ---------------------------------------------------------------------------
+FROM ${NODE_BASE} AS runtime
+
+WORKDIR /srv/app
+
+COPY --from=build --chown=node:node /srv/app/node_modules ./node_modules
+COPY --from=build --chown=node:node /srv/app/dist         ./dist
+COPY --from=build --chown=node:node /srv/app/package.json ./package.json
+
+ENV NODE_ENV=production
+ENV PORT=3001
+
+USER node
+EXPOSE 3001
+
+# Node's own fetch is used rather than adding curl -- the runtime image has no
+# shell utilities to keep the attack surface minimal.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=4 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+CMD ["node", "dist/main"]

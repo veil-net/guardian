@@ -1,0 +1,317 @@
+# Guardian control plane -- self-hosted deployment.
+#
+# Run `./setup.sh` before the first `docker compose up`. It generates secrets,
+# the internal PKI, the BCFKS keystores Keycloak requires under strict FIPS, and
+# renders the realm for the chosen jurisdiction profile.
+#
+# Network posture:
+#   guardian-internal  -- internal: true. No route off the host. Postgres lives
+#                         here only; nothing outside the stack can reach it.
+#   guardian-edge      -- carries the two services a browser must reach.
+#
+# The API is deliberately not published. It is reachable only by the BFF over
+# the internal network (AC-6): a control-plane API with a host-published port is
+# an unnecessary attack surface when every legitimate caller is in-stack.
+
+# --- shared fragments ------------------------------------------------------
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "10"
+    # Audit records are shipped off-host by the deployer; these local files are
+    # an operational convenience, not the retained audit trail. See AU-9 in
+    # docs/compliance.md.
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+
+# --- services --------------------------------------------------------------
+
+services:
+
+  postgres:
+    build:
+      context: ./postgres
+      args:
+        PG_MAJOR: "18"
+    image: guardian/postgres:18.6
+    <<: *hardening
+    logging: *logging
+    networks:
+      - guardian-internal
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+      POSTGRES_DB: postgres
+      # Consumed by init/01-init-databases.sh on first boot only.
+      KEYCLOAK_DB_NAME: keycloak
+      KEYCLOAK_DB_USER: keycloak
+      KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+      GUARDIAN_DB_NAME: guardian
+      GUARDIAN_DB_USER: guardian
+      GUARDIAN_DB_PASSWORD_FILE: /run/secrets/guardian_db_password
+    secrets:
+      - postgres_superuser_password
+      - keycloak_db_password
+      - guardian_db_password
+    volumes:
+      # PostgreSQL 18+ images place data in a major-version subdirectory under
+      # /var/lib/postgresql, so the mount goes at that level rather than at
+      # /data. This is what makes `pg_upgrade --link` work across a mount
+      # boundary later.
+      - pgdata:/var/lib/postgresql
+      - pgaudit:/var/log/postgresql
+      # Server key must be mode 0600 and owned by the postgres uid or the server
+      # refuses to start. A host bind-mount carries host ownership, which will
+      # not match, so setup.sh stages this material into a named volume with the
+      # correct ownership applied inside a container.
+      - guardian_pgtls:/etc/postgresql/tls:ro
+    # Postgres needs a writable data directory and socket dir, so read_only is
+    # not set. Privileges are dropped instead and the container runs non-root.
+    tmpfs:
+      - /run/postgresql:uid=999,gid=999,mode=0700
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+
+  keycloak:
+    build:
+      context: ./keycloak
+    image: guardian/keycloak:26.7.1
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    ports:
+      - "${KEYCLOAK_BIND_ADDR:-127.0.0.1}:${KEYCLOAK_PORT:-8443}:8443"
+    environment:
+      # --- database ---
+      KC_DB: postgres
+      KC_DB_URL: "jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt"
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+
+      # --- FIPS ---
+      # strict is asserted here as well as at build time; the entrypoint refuses
+      # to start if the BC-FIPS jars are absent.
+      KC_FIPS_MODE: strict
+
+      # --- TLS (BCFKS keystores are mandatory under strict FIPS) ---
+      KC_HTTPS_KEY_STORE_FILE: /opt/keycloak/tls/keycloak.bcfks
+      KC_HTTPS_KEY_STORE_TYPE: bcfks
+      KC_HTTPS_KEY_STORE_PASSWORD_FILE: /run/secrets/keycloak_keystore_password
+      KC_HTTPS_TRUST_STORE_FILE: /opt/keycloak/tls/truststore.bcfks
+      KC_HTTPS_TRUST_STORE_TYPE: bcfks
+      KC_HTTPS_TRUST_STORE_PASSWORD_FILE: /run/secrets/keycloak_truststore_password
+      KC_HTTP_ENABLED: "false"
+      # General trust for the internal CA. Needed by kcadm (which talks to the
+      # server over TLS), and by outbound brokering to an agency IdP presenting
+      # a privately-issued certificate. The JDBC connection trusts the CA
+      # separately via sslrootcert on the URL.
+      KC_TRUSTSTORE_PATHS: /opt/keycloak/tls/ca.crt
+      KC_HOSTNAME: "${KEYCLOAK_PUBLIC_URL}"
+      KC_HOSTNAME_STRICT: "true"
+      KC_PROXY_HEADERS: "${KC_PROXY_HEADERS:-}"
+
+      # --- health / metrics on the management port (9000) ---
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      # The management interface would otherwise inherit HTTPS from the main
+      # listener, and the container healthcheck (bash /dev/tcp, since the image
+      # has no curl) cannot speak TLS. Port 9000 is never published and is
+      # reachable only from inside this container, so plain HTTP here does not
+      # widen exposure.
+      KC_HTTP_MANAGEMENT_SCHEME: http
+
+      # --- bootstrap admin ---
+      # Temporary. setup.sh prints the rotation step; this account is replaced
+      # by the documented break-glass admin and then disabled.
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_bootstrap_password
+
+      # --- realm selection: brokered.json | standalone.json ---
+      KC_IMPORT_REALM_FILE: "${KC_IMPORT_REALM_FILE:-standalone.json}"
+
+      KC_LOG_LEVEL: "${KC_LOG_LEVEL:-info}"
+      KC_LOG_CONSOLE_OUTPUT: json
+    secrets:
+      - keycloak_db_password
+      - keycloak_bootstrap_password
+      - keycloak_keystore_password
+      - keycloak_truststore_password
+    volumes:
+      - keycloak-data:/opt/keycloak/data
+      # BCFKS keystores plus the CA, staged by setup.sh.
+      - guardian_kctls:/opt/keycloak/tls:ro
+      # The rendered realm (placeholders substituted from the active profile)
+      # overrides the template baked into the image.
+      - ./runtime/realms:/opt/keycloak/data/import-available:ro
+    command: ["start", "--optimized", "--import-realm"]
+    tmpfs:
+      # 'exec' is required, not incidental. BouncyCastle FIPS 2.x extracts a
+      # native JNI probe library (libbc-probe.so) into /tmp and dlopen()s it
+      # during provider self-test. Docker tmpfs mounts default to noexec, which
+      # makes strict FIPS fail at startup with "failed to map segment from
+      # shared object". Removing 'exec' here disables FIPS mode entirely.
+      - /tmp:mode=1777,exec
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 768M
+
+  api:
+    build:
+      context: ./api
+      args:
+        NODE_BASE: "${NODE_BASE:-guardian/node-fips:24.19.0}"
+    image: guardian/api:0.1.0
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      # OIDC. The API validates tokens against this issuer's JWKS and never
+      # speaks to Keycloak's admin API.
+      OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
+      OIDC_AUDIENCE: guardian-api
+      # Internal resolution avoids a trip through the edge for JWKS fetches.
+      OIDC_JWKS_URI_INTERNAL: "https://keycloak:8443/realms/guardian/protocol/openid-connect/certs"
+      DATABASE_URL_FILE: /run/secrets/guardian_database_url
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    secrets:
+      - guardian_database_url
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  app:
+    build:
+      context: ./app
+      args:
+        NODE_BASE: "${NODE_BASE:-guardian/node-fips:24.19.0}"
+    image: guardian/app:0.1.0
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - guardian-edge
+    ports:
+      - "${GUARDIAN_BIND_ADDR:-127.0.0.1}:${GUARDIAN_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      GUARDIAN_PUBLIC_URL: "${GUARDIAN_PUBLIC_URL}"
+      API_INTERNAL_URL: "http://api:3001"
+      OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
+      OIDC_CLIENT_ID: guardian-app
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak_app_client_secret
+      SESSION_SECRET_FILE: /run/secrets/session_secret
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    secrets:
+      - keycloak_app_client_secret
+      - session_secret
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+      # Next.js writes its runtime image/fetch cache under .next/cache.
+      - /srv/app/.next/cache:mode=0700,uid=10001,gid=10001
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+# --- networks --------------------------------------------------------------
+
+networks:
+  guardian-internal:
+    driver: bridge
+    internal: true
+  guardian-edge:
+    driver: bridge
+
+# --- volumes ---------------------------------------------------------------
+#
+# The deployer is responsible for these living on an encrypted filesystem --
+# SC-28 is satisfied at the host layer. docs/deployment.md states this as a
+# prerequisite rather than leaving it implied.
+
+volumes:
+  pgdata:
+  pgaudit:
+  keycloak-data:
+
+  # Created and populated by setup.sh, which is why they are external: the TLS
+  # material must have in-container ownership applied before any service starts,
+  # and compose cannot do that on its own.
+  guardian_pgtls:
+    external: true
+  guardian_kctls:
+    external: true
+  guardian_catls:
+    external: true
+
+# --- secrets ---------------------------------------------------------------
+#
+# Generated by setup.sh into ./secrets/ with mode 0400. That directory is
+# gitignored and must never be committed.
+
+secrets:
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  keycloak_db_password:
+    file: ./secrets/keycloak_db_password
+  guardian_db_password:
+    file: ./secrets/guardian_db_password
+  guardian_database_url:
+    file: ./secrets/guardian_database_url
+  keycloak_bootstrap_password:
+    file: ./secrets/keycloak_bootstrap_password
+  keycloak_keystore_password:
+    file: ./secrets/keycloak_keystore_password
+  keycloak_truststore_password:
+    file: ./secrets/keycloak_truststore_password
+  keycloak_app_client_secret:
+    file: ./secrets/keycloak_app_client_secret
+  session_secret:
+    file: ./secrets/session_secret

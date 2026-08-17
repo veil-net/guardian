@@ -1,0 +1,210 @@
+{
+  "_comment": "Guardian realm -- BROKERED mode. An upstream agency IdP is authoritative for identity; Keycloak brokers to it and issues Guardian-scoped tokens. This is the expected posture in defence/government: the agency owns credentials and MFA, and Guardian never holds a password. Placeholders in dollar-brace form are substituted by setup.sh. See docs/identity.md.",
+
+  "realm": "guardian",
+  "displayName": "Guardian Control Plane",
+  "enabled": true,
+
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "rememberMe": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+
+  "_comment_local_creds": "Local password login remains reachable only for the documented break-glass account. Brute-force protection still applies to it.",
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": ${KC_LOGIN_FAILURE_FACTOR},
+
+  "passwordPolicy": "hashAlgorithm(pbkdf2-sha512) and hashIterations(210000) and length(${KC_PASSWORD_MIN_LENGTH}) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory(${KC_PASSWORD_HISTORY}) and forceExpiredPasswordChange(${KC_PASSWORD_MAX_AGE_DAYS})",
+
+  "ssoSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
+  "ssoSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
+  "accessTokenLifespan": 900,
+  "clientSessionIdleTimeout": 900,
+  "clientSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanUserAction": 300,
+
+  "defaultSignatureAlgorithm": "RS256",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+
+  "eventsEnabled": true,
+  "eventsExpiration": ${KC_EVENTS_EXPIRATION},
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": true,
+
+  "roles": {
+    "realm": [
+      {
+        "name": "guardian-admin",
+        "description": "Full administrative control over the Guardian control plane",
+        "composite": false
+      },
+      {
+        "name": "guardian-operator",
+        "description": "Day-to-day operational actions; no identity or policy changes",
+        "composite": false
+      },
+      {
+        "name": "guardian-auditor",
+        "description": "Read-only access to audit records and system state",
+        "composite": false
+      }
+    ]
+  },
+
+  "_comment_idp": "The upstream connection. Values come from the agency and are supplied via .env -- they are deployment facts, not source. validateSignature and useJwksUrl are non-negotiable: without them the broker will accept unsigned assertions. syncMode=FORCE means upstream attribute and group changes propagate on every login rather than only at first login, so a revocation upstream takes effect here.",
+  "identityProviders": [
+    {
+      "alias": "agency-idp",
+      "displayName": "${AGENCY_IDP_DISPLAY_NAME}",
+      "providerId": "oidc",
+      "enabled": true,
+      "trustEmail": true,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${AGENCY_IDP_CLIENT_ID}",
+        "clientSecret": "${AGENCY_IDP_CLIENT_SECRET}",
+        "authorizationUrl": "${AGENCY_IDP_AUTH_URL}",
+        "tokenUrl": "${AGENCY_IDP_TOKEN_URL}",
+        "jwksUrl": "${AGENCY_IDP_JWKS_URL}",
+        "issuer": "${AGENCY_IDP_ISSUER}",
+        "defaultScope": "openid profile email",
+        "validateSignature": "true",
+        "useJwksUrl": "true",
+        "pkceEnabled": "true",
+        "pkceMethod": "S256",
+        "clientAuthMethod": "client_secret_post",
+        "syncMode": "FORCE",
+        "backchannelSupported": "true"
+      }
+    }
+  ],
+
+  "_comment_mappers": "Upstream group membership drives Guardian roles. Authorisation stays a Guardian decision -- the agency IdP asserts who you are and what groups you hold; this realm decides what that means here.",
+  "identityProviderMappers": [
+    {
+      "name": "agency-admins-to-guardian-admin",
+      "identityProviderAlias": "agency-idp",
+      "identityProviderMapper": "oidc-role-idp-mapper",
+      "config": {
+        "syncMode": "FORCE",
+        "claim": "groups",
+        "claim.value": "${AGENCY_GROUP_ADMIN}",
+        "role": "guardian-admin"
+      }
+    },
+    {
+      "name": "agency-operators-to-guardian-operator",
+      "identityProviderAlias": "agency-idp",
+      "identityProviderMapper": "oidc-role-idp-mapper",
+      "config": {
+        "syncMode": "FORCE",
+        "claim": "groups",
+        "claim.value": "${AGENCY_GROUP_OPERATOR}",
+        "role": "guardian-operator"
+      }
+    },
+    {
+      "name": "agency-auditors-to-guardian-auditor",
+      "identityProviderAlias": "agency-idp",
+      "identityProviderMapper": "oidc-role-idp-mapper",
+      "config": {
+        "syncMode": "FORCE",
+        "claim": "groups",
+        "claim.value": "${AGENCY_GROUP_AUDITOR}",
+        "role": "guardian-auditor"
+      }
+    }
+  ],
+
+  "clients": [
+    {
+      "clientId": "guardian-api",
+      "name": "Guardian API",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "guardian-app",
+      "name": "Guardian Web (BFF)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_APP_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "${GUARDIAN_PUBLIC_URL}",
+      "baseUrl": "/",
+      "redirectUris": ["${GUARDIAN_PUBLIC_URL}/api/auth/callback/*"],
+      "webOrigins": ["${GUARDIAN_PUBLIC_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${GUARDIAN_PUBLIC_URL}/*",
+        "backchannel.logout.session.required": "true",
+        "client.session.idle.timeout": "${KC_SSO_IDLE_TIMEOUT}"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm-roles-to-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "audience-guardian-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "guardian-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+
+  "browserSecurityHeaders": {
+    "contentSecurityPolicy": "frame-src 'self'; frame-ancestors 'self'; object-src 'none';",
+    "xFrameOptions": "SAMEORIGIN",
+    "strictTransportSecurity": "max-age=31536000; includeSubDomains",
+    "xContentTypeOptions": "nosniff",
+    "referrerPolicy": "no-referrer",
+    "xRobotsTag": "none"
+  },
+
+  "attributes": {
+    "frontendUrl": "${KEYCLOAK_PUBLIC_URL}",
+    "acr.loa.map": "{\"password\":1,\"mfa\":2,\"smartcard\":3}"
+  }
+}
