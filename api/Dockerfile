@@ -65,7 +65,12 @@ EXPOSE 3001
 
 # Node's own fetch is used rather than adding curl -- the runtime image has no
 # shell utilities to keep the attack surface minimal.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=4 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+#
+# Probes /health/ready, not /health. Compose gates dependents on this via
+# `condition: service_healthy`, and a liveness probe would report healthy while
+# the database or JWKS endpoint was still unreachable, letting dependents start
+# against an API that cannot serve a single authenticated request.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=5 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "dist/main"]

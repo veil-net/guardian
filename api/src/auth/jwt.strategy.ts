@@ -1,0 +1,94 @@
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy, type StrategyOptionsWithSecret } from 'passport-jwt';
+import { passportJwtSecret } from 'jwks-rsa';
+import { ConfigService } from '@nestjs/config';
+import { GuardianRole, type GuardianPrincipal } from './roles';
+
+/**
+ * Claims Keycloak issues for a Guardian token. Only the fields this service
+ * actually consumes are modelled.
+ */
+interface KeycloakClaims {
+  sub: string;
+  iat?: number;
+  exp?: number;
+  sid?: string;
+  preferred_username?: string;
+  email?: string;
+  /** Emitted by the realm-roles protocol mapper configured in the realm. */
+  guardian_roles?: string[];
+  /** Keycloak's built-in realm role claim, used as a fallback. */
+  realm_access?: { roles?: string[] };
+}
+
+const KNOWN_ROLES = new Set<string>(Object.values(GuardianRole));
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
+  private readonly logger = new Logger(JwtStrategy.name);
+
+  constructor(config: ConfigService) {
+    const issuer = config.getOrThrow<string>('oidc.issuer');
+    const audience = config.getOrThrow<string>('oidc.audience');
+    const jwksUri = config.getOrThrow<string>('oidc.jwksUri');
+    const algorithms = config.getOrThrow<string[]>('oidc.algorithms');
+
+    super({
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      // Expired tokens are rejected by passport-jwt before validate() runs.
+      ignoreExpiration: false,
+      issuer,
+      audience,
+      algorithms,
+      secretOrKeyProvider: passportJwtSecret({
+        jwksUri,
+        // Keys are cached and key-id lookups rate limited so that a burst of
+        // requests carrying an unknown kid cannot be used to hammer Keycloak.
+        cache: true,
+        cacheMaxEntries: 10,
+        cacheMaxAge: 10 * 60 * 1000,
+        rateLimit: true,
+        jwksRequestsPerMinute: 10,
+        // The signing key must come from JWKS. Never fall back to an
+        // embedded certificate or a shared secret.
+        handleSigningKeyError: (err) => err,
+      }),
+    } as StrategyOptionsWithSecret);
+  }
+
+  /**
+   * Runs only after the signature, issuer, audience, algorithm and expiry have
+   * all been verified. Its job is to shape claims into a principal, not to make
+   * further trust decisions.
+   */
+  validate(claims: KeycloakClaims): GuardianPrincipal {
+    if (!claims.sub) {
+      // Without a subject there is nothing to attribute an audit record to.
+      throw new UnauthorizedException('Token has no subject claim');
+    }
+
+    const raw = claims.guardian_roles ?? claims.realm_access?.roles ?? [];
+
+    // Unknown roles are discarded rather than carried through. A role Guardian
+    // does not define cannot grant anything, and letting arbitrary strings into
+    // the principal invites someone downstream to compare against them.
+    const roles = raw.filter((r): r is GuardianRole => KNOWN_ROLES.has(r));
+
+    if (raw.length > 0 && roles.length === 0) {
+      this.logger.debug(
+        `Subject ${claims.sub} presented roles none of which are Guardian roles`,
+      );
+    }
+
+    return {
+      subject: claims.sub,
+      username: claims.preferred_username,
+      email: claims.email,
+      roles,
+      sessionId: claims.sid,
+      issuedAt: claims.iat ? new Date(claims.iat * 1000) : undefined,
+      expiresAt: claims.exp ? new Date(claims.exp * 1000) : undefined,
+    };
+  }
+}

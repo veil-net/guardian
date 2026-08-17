@@ -234,9 +234,16 @@ stage_volume() {
       rm -rf /dst/* 2>/dev/null || true
       cp -a /src/. /dst/
       chown -R ${uid}:${gid} /dst
+      # Directory modes are set explicitly. cp -a preserves the source mode, and
+      # the source lives under ./secrets which setup.sh creates with umask 077 --
+      # so without this the volume root stays 0700 and the owning uid is the only
+      # one that can traverse it, regardless of how readable the files inside are.
+      chmod 0755 /dst
+      find /dst -type d -exec chmod 0755 {} +
       find /dst -name '*.key' -exec chmod 600 {} +
       find /dst -name '*.crt' -exec chmod 644 {} +
-      find /dst -name '*.bcfks' -exec chmod 600 {} + 2>/dev/null || true
+      find /dst -name '*.p12' -exec chmod 640 {} + 2>/dev/null || true
+      find /dst -name '*.bcfks' -exec chmod 640 {} + 2>/dev/null || true
     " >/dev/null
   info "staged ${vol}"
 }
@@ -246,10 +253,25 @@ stage_volume() {
 cp -f "${TLS}/ca/ca.crt" "${TLS}/postgres/ca.crt"
 cp -f "${TLS}/ca/ca.crt" "${TLS}/keycloak/ca.crt"
 
+# The trust bundle handed to the application containers holds the CA
+# CERTIFICATE ONLY. ${TLS}/ca also contains ca.key -- the private key that signs
+# every certificate in this deployment -- and staging that whole directory would
+# mount the signing key into two internet-facing services that have no use for
+# it. A separate directory makes that impossible to do by accident.
+mkdir -p "${TLS}/ca-public"
+cp -f "${TLS}/ca/ca.crt" "${TLS}/ca-public/ca.crt"
+chmod 444 "${TLS}/ca-public/ca.crt"
+
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
 # image. These are properties of the upstream images, not choices made here.
 stage_volume guardian_pgtls "${TLS}/postgres" 999 999
-stage_volume guardian_catls "${TLS}/ca"       10001 10001
+
+# The trust bundle is staged root-owned and world-readable rather than chowned
+# to an application uid. A CA certificate is public by definition, and the
+# application uid is not fixed: it is 10001 in the FIPS base image but 1000 in
+# the stock node image used for development builds. Ownership that matched one
+# would break the other.
+stage_volume guardian_catls "${TLS}/ca-public" 0 0
 
 # --------------------------------------------------------------------------
 # Keycloak image (needed before keystore generation)

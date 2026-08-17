@@ -58,15 +58,23 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Postgres — TLS enforced, plaintext rejected, pgaudit + pgcrypto, least-privilege roles | Verified healthy |
 | Keycloak — strict FIPS (`BCFIPS 2.1 Approved Mode`), BCFKS TLS, realm import | Verified healthy |
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected realm |
-| `api` / `app` Dockerfiles | Build clean |
+| API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
+| `app` Dockerfile | Builds clean |
 | `node-fips` base image | Written, not yet built here (30–60 min compile) |
 
-**Not yet wired: the application code.** `api/` and `app/` are still the
-generated NestJS and Next.js scaffolds. The infrastructure expects them to grow
-a `/health` endpoint, the `JwtAuthGuard` + `RolesGuard`, and the BFF's OIDC
-callback route — until then their healthchecks will not pass and `docker compose
-up` should be limited to `postgres keycloak`. That is the next piece of work,
-not an oversight.
+Run the auth test yourself against a live stack:
+
+```bash
+docker compose up -d postgres keycloak api
+./scripts/e2e-auth-test.sh
+```
+
+It provisions three short-lived Keycloak clients, asserts on the real token
+path, and removes them again on exit — including on failure.
+
+**Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
+and needs its OIDC callback route and session cookie handling before the BFF is
+functional. Bring the stack up as `postgres keycloak api` until then.
 
 ## Layout
 

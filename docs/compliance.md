@@ -52,7 +52,8 @@ re-import.
 | Control | Implementation | Where |
 |---|---|---|
 | AC-2 | Account lifecycle in Keycloak; brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here | `brokered.json` |
-| AC-3 | JWT validation + role claims; `guardian_roles` in the access token | `guardian-app` protocol mappers |
+| AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
+| AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; API not published to host; internal-only network for Postgres | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | Login banner (jurisdiction-specific text) | `profiles/*.env` |
@@ -134,7 +135,12 @@ integration.
 
 ## Evidence to collect
 
-What an assessor will actually ask for:
+`./scripts/e2e-auth-test.sh` produces a signed-off transcript for the access
+control claims above — 24 assertions covering deny-by-default, role enforcement,
+audience binding, algorithm confusion, and signature tampering, run against a
+live stack rather than mocks. Capture its output for the package.
+
+The rest an assessor will ask for:
 
 1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1`
 2. `openssl list -providers` inside each Node container → FIPS provider present
