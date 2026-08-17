@@ -168,24 +168,20 @@ insert per connection per auth TTL.
 
 ## Evidence to collect
 
-`./scripts/e2e-auth-test.sh` produces a signed-off transcript for the access
-control claims above — 24 assertions covering deny-by-default, role enforcement,
-audience binding, algorithm confusion, and signature tampering, run against a
-live stack rather than mocks. Capture its output for the package.
+`pnpm run test:e2e` in `api/` produces a transcript for the access control
+claims above — deny-by-default, role enforcement, audience binding and signature
+tampering, asserted against the deployed API with tokens a live Keycloak signed,
+rather than against mocks. Capture its output for the package.
 
-Where the deployment joins VeilNet, two more scripts do the same for its half.
-`./scripts/e2e-veilnet-test.sh` runs 20 assertions against a real nats-server:
-which account an admitted client lands in, that its connection is named from the
-record rather than from anything it asserted, that a revoked, wrong, malformed
-or absent token is refused, and that the boundary the design relies on is the
-one that holds — every admitted node lands in the guardian's own account, the
-realm and node subjects route as documented, two machines sharing an address
-keep distinct subjects, and cross-realm visibility is asserted as *permitted*
-so that a later change to it fails a test rather than surprising a customer.
-
-`./scripts/e2e-realm-test.sh` runs 46 against a real PostgreSQL, covering
-address allocation and reuse, non-overlapping ranges, the conflux/node split,
-and that revoking an address revokes every machine holding it.
+Where the deployment joins VeilNet, `pnpm run test:e2e` in `api/` is the
+equivalent transcript for its half. It starts a real PostgreSQL and a real
+nats-server, drives realms, confluxes and nodes **over the HTTP routes through
+the real `RolesGuard`**, and then connects to NATS with the credentials those
+routes returned — so what is evidenced is the artifact a client is actually
+handed, not a reconstruction of it. Given a real guardian credential
+(`GUARDIAN_CREDENTIAL=...`), a second spec runs the same against a real
+traveller and asserts that a node on the leaf and a node at the traveller share
+one fabric.
 
 The rest an assessor will ask for:
 

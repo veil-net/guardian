@@ -15,3 +15,6 @@
 # OS / editor
 .DS_Store
 *.swp
+
+# guardian credentials
+*.cred

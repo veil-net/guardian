@@ -10,10 +10,12 @@ import type { VeilnetConfig } from '../config/veilnet.config';
  */
 
 const config = (turn: Partial<VeilnetConfig['turn']>): VeilnetConfig => ({
-  bundle: null,
+  credential: null,
   localUrl: 'nats://nats:4222',
   nodePublicUrl: '',
   travellerUrl: '',
+  sealKey: null,
+  stun: { guardian: [], traveller: [] },
   confluxAuthTtlSeconds: 300,
   turn: {
     authSecret: 'shared-secret',

@@ -70,38 +70,44 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Postgres — TLS enforced, plaintext rejected, pgaudit + pgcrypto, least-privilege roles | Verified healthy |
 | Keycloak — strict FIPS (`BCFIPS 2.1 Approved Mode`), BCFKS TLS, realm import | Verified healthy |
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected realm |
-| API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
+| API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
 | `app` Dockerfile | Builds clean |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
-| VeilNet — architecture, against a temporary traveller | Verified: **22/22 assertions** — a leaf bridged into the guardian account, and nodes on both paths proven to share one fabric |
-| VeilNet — enrolment end to end | Verified: **20/20 assertions** — realm → conflux → node → credentials → connect, against a real PostgreSQL 18 *and* nats-server 2.14.5 |
-| VeilNet — realms, addresses, credentials | Verified: **53/53 assertions** against a real PostgreSQL 18 |
+| VeilNet — API, routes and roles | Verified over the HTTP routes, against the deployment's own PostgreSQL 18 and a real nats-server 2.14.5 |
+| VeilNet — architecture | Verified against a **real traveller**, with the guardian credential in the project root |
 | VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
-Run the auth test yourself against a live stack:
+Run it yourself:
 
 ```bash
-docker compose up -d postgres keycloak api
-./scripts/e2e-auth-test.sh
+cd api
+pnpm test           # units, mocked, no containers
+pnpm run test:e2e   # one suite, against real containers
 ```
 
-It provisions three short-lived Keycloak clients, asserts on the real token
-path, and removes them again on exit — including on failure.
+There is one e2e suite — [api/test/app.e2e-spec.ts](api/test/app.e2e-spec.ts) —
+and it brings the stack up itself (`docker compose up -d postgres keycloak api`,
+idempotent, and it leaves the stack running afterwards). It then:
 
-The VeilNet halves need neither a stack nor an enrolment — each starts a
-throwaway container on a port it picks, and removes it on exit:
+- provisions short-lived Keycloak clients and asserts the **real token path**
+  against the deployed API — deny-by-default, role enforcement, audience
+  binding, and a tampered payload — removing the clients on exit, failure
+  included;
+- boots Nest in-process against a **scratch database** in the deployment's own
+  Postgres, over verified TLS, and drives the routes through the real
+  `RolesGuard`;
+- starts this deployment's **leaf node** from the guardian credential in the
+  project root, and connects to NATS using *only* what the credentials the
+  routes returned contain — so a credential naming a subject the callout does
+  not permit fails there rather than in a customer's hands;
+- with that credential's traveller reachable, puts one conflux node on the leaf
+  and one straight at the traveller and proves they are on **one fabric**.
 
-```bash
-cd api && pnpm run build && cd ..
-./scripts/e2e-traveller-test.sh # the architecture, against a temporary traveller
-./scripts/e2e-veilnet-test.sh   # the whole chain, on a real Postgres + nats-server
-./scripts/e2e-realm-test.sh     # realms, addresses and credentials, on a real Postgres
-```
-
-The first connects using *only* what the credentials it just issued contain —
-so a credential naming a subject the callout does not permit fails there rather
-than in a customer's hands. What neither covers is listed in
-[veilnet.md](docs/veilnet.md#verifying).
+Each of those three degrades rather than fails: no Keycloak admin, no
+credential, or no traveller each skips its own assertions out loud and leaves
+the rest running. The suite prints which mode it is in before the first test.
+What none of it covers is listed in
+[veilnet.md](docs/veilnet.md#what-is-not-covered).
 
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
 and needs its OIDC callback route and session cookie handling before the BFF is
@@ -137,9 +143,7 @@ api/
   src/node/             What this deployment is enrolled as
   src/database/         Drizzle schema; drizzle/ holds the migration SQL
 app/                    Next.js BFF
-scripts/                e2e-auth-test.sh, e2e-traveller-test.sh,
-                        e2e-veilnet-test.sh, e2e-realm-test.sh
-  traveller-sim/        A throwaway traveller and a stand-in for ghost
+  test/                 app.e2e-spec.ts, the one e2e suite; support/ brings up the stack
 docs/                   The documents indexed above
 ```
 
