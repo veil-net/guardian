@@ -1,0 +1,116 @@
+# Guardian STUN/TURN -- template.
+#
+# Rendered by setup.sh into runtime/coturn/turnserver.conf with ${...}
+# substituted, then staged into a volume and mounted read-only. Edit this file
+# and re-run setup.sh; edits to the rendered copy are overwritten.
+#
+# THE RENDERED COPY CONTAINS THE SHARED SECRET and is written 0600. coturn has
+# no file indirection for it -- there is no static-auth-secret-file -- and
+# passing it as a command line argument would put it in the process table, where
+# anything on the host can read it. A 0600 file is the least bad of the three.
+
+# --- listeners -------------------------------------------------------------
+
+listening-port=${TURN_PORT}
+tls-listening-port=${TURN_TLS_PORT}
+
+# The address coturn puts in the relay candidates it allocates. Behind Docker's
+# bridge NAT coturn sees only its container address, and a client told to relay
+# through 172.x will fail every time. This is the deployment's reachable
+# address, and TURN does not work without it.
+${TURN_EXTERNAL_IP_LINE}
+
+# --- authentication --------------------------------------------------------
+
+# Credentials are computed, not stored. A username of the form
+# `<unix expiry>:<name>` paired with its HMAC under the secret below is valid
+# until it expires, so the Guardian API can mint one per conflux client with no
+# write anywhere and coturn never has to have heard of that client.
+#
+# That makes declining to mint the next one the whole of a revocation -- the
+# same lever this deployment uses for conflux credentials themselves.
+#
+# STUN binding requests are unauthenticated regardless, as the protocol
+# requires: a binding request reveals only the address the request came from,
+# which the sender already knows the server can see.
+use-auth-secret
+static-auth-secret=${TURN_AUTH_SECRET}
+realm=${TURN_REALM}
+
+# A nonce older than this is refused, so a captured Authorization header stops
+# working long before the credential in it expires.
+stale-nonce=600
+
+# --- TLS -------------------------------------------------------------------
+
+# Issued by the deployment's internal CA, like every other certificate here.
+# Clients therefore reach `turns:` only if they trust that CA -- which a conflux
+# client already must, to reach the Guardian API at all. Plain `turn:` on
+# ${TURN_PORT} is unaffected; TURN's own message integrity does not depend on
+# TLS.
+cert=/etc/coturn/tls/turn.crt
+pkey=/etc/coturn/tls/turn.key
+
+# TLS 1.2 is already the minimum in coturn 4.7 -- the --tlsv1 and --tlsv1_1
+# options exist to *lower* it, and are deliberately absent. What is set here is
+# the cipher list: the FIPS-approved AEAD suites, matching the posture the rest
+# of the stack takes. TLS 1.3 negotiates its own suites and ignores this.
+cipher-list="ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"
+
+# --- relay -----------------------------------------------------------------
+
+# Must match the range compose publishes. Two places, unavoidably: coturn
+# allocates from it and Docker has to have forwarded it. A mismatch shows up as
+# allocations that succeed and then carry no traffic, which is a slow thing to
+# diagnose from the client end.
+min-port=${TURN_RELAY_MIN_PORT}
+max-port=${TURN_RELAY_MAX_PORT}
+
+# WebRTC allocates UDP relays. RFC 6062 TCP allocations are a separate feature
+# nothing here uses, so it is off rather than left to default.
+no-tcp-relay
+
+# --- what may be relayed to ------------------------------------------------
+#
+# The classic coturn exposure is being used to reach things the client could not
+# reach itself. Loopback peers are already denied by default; these add the
+# ranges that are not.
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=::1
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+no-multicast-peers
+
+# RFC 1918 space is deliberately NOT denied. This is an on-premises deployment
+# and its conflux clients are on private networks by construction -- denying
+# them would disable relay for the ordinary case. Where a deployment's clients
+# all hold public addresses, add the three private ranges here; it is the single
+# highest-value hardening step available on this file.
+
+# --- limits ----------------------------------------------------------------
+
+# Bounds what one credential can consume. Not a billing control -- it is what
+# stops one compromised client exhausting the relay for everyone else.
+user-quota=12
+total-quota=1200
+
+# --- posture ---------------------------------------------------------------
+
+# The telnet admin interface. Off, and there is no reason to turn it on: it
+# authenticates against a password in this same file and offers nothing the
+# operator cannot get from the logs.
+no-cli
+
+# Fingerprints in TURN messages -- required by WebRTC's use of STUN
+# multiplexing, not optional hardening.
+fingerprint
+
+log-file=stdout
+simple-log
+
+# The container's filesystem is read-only, so the default /var/run is not
+# writable. coturn only warns when it cannot write this, but a warning on every
+# start is a warning nobody reads by the third week.
+pidfile=/tmp/turnserver.pid

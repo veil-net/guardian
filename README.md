@@ -10,6 +10,10 @@ keycloak 26.7.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 on FIPS Node — OIDC resource server
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
+
+profile: veilnet  (only when the deployment has been enrolled)
+nats     2.14     VeilNet leaf node — config mode, nothing on disk
+coturn   4.7      STUN and TURN, so no session needs a third party to form
 ```
 
 ## Documentation
@@ -21,6 +25,7 @@ app               Next.js 16 — backend-for-frontend, httpOnly cookies
 | **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, roles and clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
+| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, STUN/TURN, the guardian bundle, conflux credentials |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay
@@ -34,6 +39,7 @@ attention to the known-gaps register.
 docker build -t guardian/node-fips:24.19.0 ./node-fips
 
 # 2. Secrets, internal PKI, BCFKS keystores, realm rendering.
+#    Add --bundle ./guardian-bundle.b64 to join VeilNet — see docs/veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
 # 3. Up.
@@ -61,6 +67,8 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy, **24/24 e2e assertions pass** |
 | `app` Dockerfile | Builds clean |
 | `node-fips` base image | Written, not yet built here (30–60 min compile) |
+| VeilNet — leaf node, `transmat`, conflux credentials | Verified: **10/10 assertions** against a real nats-server 2.14.5 |
+| VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
 Run the auth test yourself against a live stack:
 
@@ -72,6 +80,13 @@ docker compose up -d postgres keycloak api
 It provisions three short-lived Keycloak clients, asserts on the real token
 path, and removes them again on exit — including on failure.
 
+The VeilNet half needs neither a stack nor an enrolment:
+
+```bash
+cd api && pnpm run build && cd ..
+./scripts/e2e-veilnet-test.sh
+```
+
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
 and needs its OIDC callback route and session cookie handling before the BFF is
 functional. Bring the stack up as `postgres keycloak api` until then.
@@ -79,8 +94,8 @@ functional. Bring the stack up as `postgres keycloak api` until then.
 ## Layout
 
 ```
-docker-compose.yml      Four services, two networks, external TLS volumes
-setup.sh                Secrets, PKI, BCFKS keystores, realm rendering
+docker-compose.yml      Six services, two networks, external TLS volumes
+setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian bundle
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image
 keycloak/
@@ -92,8 +107,13 @@ postgres/
   Dockerfile            Stock PostgreSQL + pgaudit
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
-api/                    NestJS OIDC resource server
+nats/                   Dockerfile    VeilNet leaf node, non-root, read-only
+coturn/
+  Dockerfile            STUN/TURN server
+  turnserver.conf.template   Rendered by setup.sh
+api/                    NestJS OIDC resource server, and `transmat`
 app/                    Next.js BFF
+scripts/                e2e-auth-test.sh, e2e-veilnet-test.sh
 docs/                   The documents indexed above
 ```
 
@@ -123,6 +143,18 @@ These are covered properly in the docs, but they surprise people:
 - **FIPS 140-2 sunsets 21 September 2026.** This stack pins the 140-3 provider
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
+
+- **A conflux client holds no NATS credential.** It presents a token, and the
+  API answers the server's authorization callout with a user JWT good for that
+  one connection. Revoking is a row, and it bites when the client next connects.
+  → [veilnet.md](docs/veilnet.md#conflux-credentials)
+
+- **Enrolling in VeilNet widens the FIPS surface, deliberately.** NATS fixes
+  Ed25519 and its official library implements it in JavaScript, outside the
+  validated provider. Accepted as an exception — the algorithm is the protocol's
+  and the implementation is upstream NATS.io, which is the right component to be
+  running.
+  → [fips.md](docs/fips.md#what-veilnet-adds-to-that-surface)
 
 ## Licence position
 

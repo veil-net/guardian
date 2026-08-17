@@ -14,13 +14,21 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone realm
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 11 on FIPS Node — OIDC resource server
-└── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
+├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
+│
+└── profile: veilnet          (only when the deployment has been enrolled)
+    ├── nats     2.14 leaf node, config mode — the local VeilNet fabric
+    └── coturn   4.7 STUN/TURN — so no session needs a third party to form
 ```
 
-Four services. Two networks: `guardian-internal` (`internal: true`, carries
-Postgres and has no route off the host) and `guardian-edge` (carries what a
-browser must reach). The API is deliberately not published to the host — every
-legitimate caller is in-stack.
+Four services, plus two more when the deployment joins VeilNet. Two networks:
+`guardian-internal` (`internal: true`, carries Postgres and has no route off the
+host) and `guardian-edge` (carries what a browser must reach). The API is
+deliberately not published to the host — every legitimate caller is in-stack.
+
+The VeilNet pair is profile-gated rather than optional-by-configuration: a
+deployment that does not join never starts them, and the control plane is
+unaffected either way. See [veilnet.md](veilnet.md).
 
 ## Component choices, and what they were chosen against
 
@@ -120,6 +128,10 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
    └────────────TLS─────────> keycloak <──TLS(verify-full)──┘
                                   │
                                   └──TLS(verify-full)──> postgres
+
+conflux ──token──> nats (leaf) ──callout, internal net──> api
+                     │
+                     └──outbound leaf, token in the URL──> the traveller
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network
@@ -127,6 +139,12 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
   implicit deny, so refusals appear in the audit log.
 - Keycloak reaches Postgres with `sslmode=verify-full` against the internal CA.
 - The API and BFF trust the internal CA via `NODE_EXTRA_CA_CERTS`.
+- **A conflux client presents no NATS credential of its own.** It presents a
+  token, and the API answers the server's authorization callout with a user JWT
+  valid for that one connection. The account is the isolation boundary and the
+  server enforces it; nothing durable is issued, so nothing has to be revoked.
+- The leaf node's bridge is **outbound only** and authenticated by a token in
+  its own config. Nothing at the traveller can reach into this deployment.
 
 ### Known gap
 
@@ -143,3 +161,4 @@ papered over. See [compliance.md](compliance.md#known-gaps).
 - [fips.md](fips.md) — how FIPS is achieved without a paid subscription
 - [identity.md](identity.md) — brokered vs standalone, break-glass
 - [deployment.md](deployment.md) — the host prerequisites contract
+- [veilnet.md](veilnet.md) — the leaf node, STUN/TURN, and conflux credentials

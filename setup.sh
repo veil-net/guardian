@@ -4,12 +4,16 @@
 #
 # Generates secrets, the internal PKI, the BCFKS keystores Keycloak requires
 # under strict FIPS, and renders the realm for the chosen jurisdiction profile.
+# With --bundle it also unpacks a guardian bundle, which is what joins this
+# deployment to VeilNet: the leaf node's config and credential, and the
+# STUN/TURN server beside it.
 #
 # Idempotent: existing secrets and certificates are left alone unless --force is
 # given. Re-running after a profile change re-renders only the realm.
 #
 #   ./setup.sh --profile us-dod --mode standalone
 #   ./setup.sh --profile au-ism --mode brokered
+#   ./setup.sh --profile us-dod --mode standalone --bundle ./guardian-bundle.b64
 #
 # See docs/deployment.md.
 
@@ -24,6 +28,7 @@ PROFILE=""
 MODE=""
 FORCE=0
 SKIP_BUILD=0
+BUNDLE=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -55,6 +60,11 @@ Required:
                          brokered   -- Keycloak federates to an agency IdP
 
 Options:
+  --bundle <path>      Guardian bundle, as issued by the traveller when a node
+                       is enrolled. Unpacks the leaf node's config and its
+                       credential and turns on the `veilnet` compose profile.
+                       Re-run with a new bundle to re-enrol this node.
+                       Accepts the base64 artifact or its decoded JSON.
   --force              Regenerate secrets and PKI even if they already exist.
                        DESTRUCTIVE: invalidates existing sessions and any data
                        encrypted with the current keys.
@@ -72,6 +82,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --profile)    PROFILE="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
+    --bundle)     BUNDLE="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -84,6 +95,8 @@ done
 
 PROFILE_FILE="${ROOT}/profiles/${PROFILE}.env"
 [ -r "$PROFILE_FILE" ] || die "no such profile: ${PROFILE_FILE}"
+
+[ -z "$BUNDLE" ] || [ -r "$BUNDLE" ] || die "no such bundle: ${BUNDLE}"
 
 case "$MODE" in
   brokered)   REALM_TEMPLATE="brokered.json" ;;
@@ -144,7 +157,8 @@ for s in \
   keycloak_keystore_password \
   keycloak_truststore_password \
   keycloak_app_client_secret \
-  session_secret
+  session_secret \
+  turn_auth_secret
 do
   gen_secret "$s"
 done
@@ -456,12 +470,244 @@ chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
 info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
 
 # --------------------------------------------------------------------------
+# VeilNet: guardian bundle, leaf node, STUN/TURN
+# --------------------------------------------------------------------------
+#
+# The guardian bundle is issued by the traveller when this node is enrolled, and
+# it is the only artifact that carries the node's identity. It is unpacked here
+# rather than uploaded to a running API for one reason: the material in it is
+# what a leaf node authenticates with, and a deployment step that writes it to
+# disk once is a smaller surface than a route that accepts it over HTTP for the
+# lifetime of the deployment.
+#
+# **There is no second copy of a bundle.** The traveller mints a fresh secret
+# into a fresh credential every time one is issued, so losing this file costs a
+# re-enrolment -- a new credential id, a new token, and a revocation of the old
+# one -- rather than a re-download.
+step "VeilNet"
+
+VEILNET_ENABLED=0
+
+# Always present, even when this deployment does not join VeilNet: compose
+# refuses to start when a declared secret's file is missing, and the API reads
+# an empty one as "not enrolled".
+if [ ! -e "${SECRETS}/guardian_bundle" ]; then
+  : > "${SECRETS}/guardian_bundle"
+  chmod 444 "${SECRETS}/guardian_bundle"
+fi
+
+if [ -n "$BUNDLE" ]; then
+  mkdir -p "${RUNTIME}/nats"
+
+  # Accepts either form. The traveller returns base64 of a JSON document, but an
+  # operator who has already decoded one to read it should not have to encode it
+  # again -- and the check is one command.
+  # `validate=True` is what makes this a test rather than a guess: JSON contains
+  # characters outside the base64 alphabet, so a decoded bundle can never be
+  # mistaken for an encoded one. Whitespace is stripped first, because a file
+  # saved from a browser or a terminal almost always ends in a newline and that
+  # alone would fail the check.
+  if python3 -c '
+import base64, sys
+raw = b"".join(open(sys.argv[1], "rb").read().split())
+sys.stdout.buffer.write(base64.b64decode(raw, validate=True))
+' "$BUNDLE" > "${SECRETS}/guardian_bundle.tmp" 2>/dev/null; then
+    :
+  else
+    cp -f "$BUNDLE" "${SECRETS}/guardian_bundle.tmp"
+  fi
+
+  # Validated before anything is written. A bundle that is missing a field is a
+  # node that starts and cannot authenticate, which is a much slower thing to
+  # diagnose than a setup run that stops here and names the field.
+  BUNDLE_SUMMARY="$(python3 - "${SECRETS}/guardian_bundle.tmp" "${RUNTIME}/nats" <<'PY'
+import json, os, sys
+
+src, natsdir = sys.argv[1], sys.argv[2]
+
+try:
+    bundle = json.load(open(src, encoding="utf-8"))
+except json.JSONDecodeError as e:
+    sys.exit("guardian bundle is not valid JSON: %s" % e)
+
+if bundle.get("formatVersion") != 1:
+    sys.exit(
+        "guardian bundle has formatVersion %r; this Guardian reads 1"
+        % bundle.get("formatVersion")
+    )
+
+REQUIRED = [
+    ("guardian", ("id", "name", "accountPublicKey", "tier")),
+    ("node", ("credentialId", "name", "token", "creds")),
+    ("server", ("leafUrl", "credsPath", "config")),
+    ("conflux", ("entryAccountPublicKey", "serviceCreds", "responseSigningSeed",
+                 "xkeySeed", "localPassword", "clientEntryCreds")),
+    ("clientSigningKey", ("publicKey", "seed")),
+]
+
+missing = []
+for section, fields in REQUIRED:
+    body = bundle.get(section)
+    if not isinstance(body, dict):
+        missing.append(section)
+        continue
+    for field in fields:
+        # leafUrl is blank on a tier that does not relay, and that is a valid
+        # bundle describing a node with no bridge into VeilNet.
+        if field == "leafUrl":
+            if not isinstance(body.get(field), str):
+                missing.append("%s.%s" % (section, field))
+        elif not body.get(field):
+            missing.append("%s.%s" % (section, field))
+
+if missing:
+    sys.exit("guardian bundle is missing:\n  - " + "\n  - ".join(missing))
+
+# The config's own credentials path decides where the credential is written, and
+# the compose mount decides where that directory is. They have to agree, and the
+# traveller owns one half -- so this is checked rather than assumed.
+creds_path = bundle["server"]["credsPath"]
+if os.path.dirname(creds_path) != "/etc/nats":
+    sys.exit(
+        "guardian bundle expects its credential at %s, but the leaf node mounts "
+        "its config directory at /etc/nats. docker-compose.yml and this bundle "
+        "disagree; the mount has to move." % creds_path
+    )
+
+with open(os.path.join(natsdir, "nats-server.conf"), "w", encoding="utf-8") as fh:
+    fh.write(bundle["server"]["config"])
+
+with open(os.path.join(natsdir, os.path.basename(creds_path)), "w", encoding="utf-8") as fh:
+    fh.write(bundle["node"]["creds"])
+
+print("%s|%s|%s|%s" % (
+    bundle["guardian"]["id"],
+    bundle["guardian"]["name"],
+    bundle["guardian"]["tier"],
+    bundle["node"]["name"],
+))
+PY
+)"
+  GUARDIAN_ID="${BUNDLE_SUMMARY%%|*}"
+  GUARDIAN_TIER="$(printf '%s' "$BUNDLE_SUMMARY" | cut -d'|' -f3)"
+  NODE_NAME="$(printf '%s' "$BUNDLE_SUMMARY" | cut -d'|' -f4)"
+
+  mv -f "${SECRETS}/guardian_bundle.tmp" "${SECRETS}/guardian_bundle"
+  chmod 444 "${SECRETS}/guardian_bundle"
+  chmod 600 "${RUNTIME}/nats/"*
+
+  # uid 10002 is the account nats/Dockerfile creates. Changing one without the
+  # other leaves the server unable to read its own config.
+  stage_volume guardian_natsconf "${RUNTIME}/nats" 10002 10002
+
+  VEILNET_ENABLED=1
+  info "enrolled as guardian ${GUARDIAN_ID} (${GUARDIAN_TIER}), node '${NODE_NAME}'"
+  if [ "$GUARDIAN_TIER" = "free" ]; then
+    warn "tier is 'free': this node has no bridge into VeilNet. Conflux clients"
+    warn "     still connect to it and still reach each other, but not this"
+    warn "     guardian's other nodes. Upgrade, then enrol this node again."
+  fi
+elif [ -s "${SECRETS}/guardian_bundle" ]; then
+  # Already enrolled by an earlier run. Re-staged rather than skipped, so a
+  # deleted volume is rebuilt by re-running setup.sh.
+  stage_volume guardian_natsconf "${RUNTIME}/nats" 10002 10002
+  VEILNET_ENABLED=1
+  skip "guardian bundle (already enrolled; pass --bundle to re-enrol)"
+else
+  skip "guardian bundle (none given; VeilNet services will not start)"
+fi
+
+# --- STUN / TURN ---
+#
+# Rendered whether or not a bundle is present: the material is cheap, and having
+# it ready means enrolling later is one command rather than two.
+mkdir -p "${RUNTIME}/coturn" "${TLS}/coturn"
+
+# .env was already sourced by the realm step above, so any of these the operator
+# has set is in the environment.
+: "${TURN_REALM:=veilnet.local}"
+: "${TURN_PORT:=3478}"
+: "${TURN_TLS_PORT:=5349}"
+: "${TURN_RELAY_MIN_PORT:=49160}"
+: "${TURN_RELAY_MAX_PORT:=49200}"
+
+# The address conflux clients reach this deployment on. Without it coturn
+# advertises its container address and every relayed session fails, so it is
+# named rather than guessed.
+if [ -n "${TURN_PUBLIC_IP:-}" ]; then
+  TURN_EXTERNAL_IP_LINE="external-ip=${TURN_PUBLIC_IP}"
+else
+  TURN_EXTERNAL_IP_LINE="# external-ip is unset: set TURN_PUBLIC_IP in .env before relying on TURN."
+fi
+
+issue_cert "${TLS}/coturn" "turn" "${TURN_PUBLIC_HOST:-localhost}" \
+  "DNS:${TURN_PUBLIC_HOST:-localhost},DNS:coturn,DNS:localhost,IP:127.0.0.1"
+
+TURN_AUTH_SECRET="$(cat "${SECRETS}/turn_auth_secret")"
+
+export TURN_REALM TURN_PORT TURN_TLS_PORT TURN_RELAY_MIN_PORT \
+       TURN_RELAY_MAX_PORT TURN_EXTERNAL_IP_LINE TURN_AUTH_SECRET
+
+python3 - "${ROOT}/coturn/turnserver.conf.template" "${RUNTIME}/coturn/turnserver.conf" <<'PY'
+import os, re, sys
+
+src, dst = sys.argv[1], sys.argv[2]
+raw = open(src, encoding="utf-8").read()
+
+missing = set()
+def sub(m):
+    key = m.group(1)
+    val = os.environ.get(key)
+    if val is None:
+        missing.add(key)
+        return m.group(0)
+    return val
+
+rendered = re.sub(r"\$\{([A-Z0-9_]+)\}", sub, raw)
+
+if missing:
+    print("unresolved placeholders in turnserver.conf.template:", file=sys.stderr)
+    for key in sorted(missing):
+        print("  - %s" % key, file=sys.stderr)
+    sys.exit(1)
+
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+PY
+
+# 0600: this file holds the shared secret coturn verifies credentials against.
+chmod 600 "${RUNTIME}/coturn/turnserver.conf"
+cp -f "${TLS}/coturn/turn.crt" "${RUNTIME}/coturn/turn.crt"
+cp -f "${TLS}/coturn/turn.key" "${RUNTIME}/coturn/turn.key"
+
+# coturn's image runs as nobody:nogroup, so the config it must read is staged to
+# that uid. The certificate directory inside is a subdirectory of the same
+# volume because the container is read-only and cannot be given two mounts of
+# material generated together.
+mkdir -p "${RUNTIME}/coturn/tls"
+mv -f "${RUNTIME}/coturn/turn.crt" "${RUNTIME}/coturn/turn.key" "${RUNTIME}/coturn/tls/"
+stage_volume guardian_turnconf "${RUNTIME}/coturn" 65534 65534
+info "rendered coturn configuration (realm ${TURN_REALM})"
+
+# --------------------------------------------------------------------------
 # .env
 # --------------------------------------------------------------------------
 step "Deployment configuration"
 
+VEILNET_COMPOSE_PROFILE=""
+[ "$VEILNET_ENABLED" -eq 1 ] && VEILNET_COMPOSE_PROFILE="veilnet"
+
 if [ -s "${ROOT}/.env" ]; then
   skip ".env (exists; edit by hand)"
+
+  # One exception to "edit by hand": enrolling turns the veilnet profile on, and
+  # an operator who has just supplied a bundle should not then have to discover
+  # that the services it configures are gated behind a variable. Appended only
+  # when absent, so a deliberate removal is respected.
+  if [ "$VEILNET_ENABLED" -eq 1 ] && ! grep -q '^COMPOSE_PROFILES=' "${ROOT}/.env"; then
+    printf '\n# Set by setup.sh on enrolment: starts the leaf node and coturn.\nCOMPOSE_PROFILES=veilnet\n' >> "${ROOT}/.env"
+    info "enabled the veilnet compose profile in .env"
+  fi
 else
   cat > "${ROOT}/.env" <<EOF
 # Generated by setup.sh on first run. Safe to edit and re-run setup.sh.
@@ -488,6 +734,40 @@ KC_LOG_LEVEL=info
 KC_PROXY_HEADERS=
 
 NODE_BASE=guardian/node-fips:24.19.0
+
+# --- VeilNet ---------------------------------------------------------------
+# Empty unless setup.sh was given --bundle. 'veilnet' starts the leaf node and
+# the STUN/TURN server; without it the control plane runs on its own.
+COMPOSE_PROFILES=${VEILNET_COMPOSE_PROFILE}
+
+# The leaf node's client port. Conflux clients connect here, so it binds to
+# every interface rather than to loopback -- a node nobody can reach is not one.
+NATS_BIND_ADDR=0.0.0.0
+NATS_PORT=4222
+
+# Set only when the traveller's client endpoint is not on the same host as its
+# leaf endpoint. Otherwise it is derived from the bundle.
+VEILNET_TRAVELLER_URL=
+
+# Worst case for how long revoking a conflux credential takes to bite: a client
+# already connected keeps its connection until its user JWT expires.
+VEILNET_CONFLUX_AUTH_TTL_SECONDS=300
+
+# --- STUN / TURN -----------------------------------------------------------
+# How conflux clients reach coturn. TURN_PUBLIC_IP is what coturn advertises in
+# the relay candidates it allocates -- without it every relayed session fails,
+# because it would otherwise advertise its container address.
+TURN_PUBLIC_HOST=
+TURN_PUBLIC_IP=
+TURN_REALM=veilnet.local
+TURN_BIND_ADDR=0.0.0.0
+TURN_PORT=3478
+TURN_TLS_PORT=5349
+# Must match min-port/max-port in the rendered turnserver.conf. Change both by
+# changing these and re-running setup.sh.
+TURN_RELAY_MIN_PORT=49160
+TURN_RELAY_MAX_PORT=49200
+TURN_CREDENTIAL_TTL_SECONDS=3600
 EOF
   chmod 600 "${ROOT}/.env"
   info "wrote .env"
@@ -506,6 +786,7 @@ ${B}Setup complete.${N}
   mode        ${MODE}
   realm       runtime/realms/${REALM_TEMPLATE}
   secrets     ./secrets/ (0400, gitignored)
+  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- leaf node and coturn will start" || echo "not enrolled -- pass --bundle to join")
 
 ${B}Next${N}
 

@@ -99,6 +99,46 @@ A small surface is what makes this auditable. "Our Node services do TLS and
 verify signatures, both through a validated provider" is a sentence an assessor
 can check. A sprawling crypto surface across application code is not.
 
+### What VeilNet adds to that surface
+
+Enrolling in VeilNet widens it, and the additions are worth stating plainly
+rather than leaving for an assessor to find. Both are confined to the `veilnet`
+profile: a deployment that does not join has the two-operation surface above.
+
+| | Operation | Position |
+|---|---|---|
+| NATS user JWTs | **Ed25519 signing**, in `@nats-io/nkeys` | Approved under FIPS 186-5, but performed by a pure-JavaScript implementation, so it is **outside** the validated provider |
+| TURN credentials | **HMAC-SHA1**, via `node:crypto` | Approved under SP 800-131A, and inside the validated provider |
+
+The first is an **accepted exception**, and the reasoning is worth stating in
+full because an assessor will ask.
+
+NATS's protocol fixes the algorithm. An nkey *is* an Ed25519 key pair, the
+server verifies signatures over exactly that, and there is no negotiation to
+steer toward the validated module — the choice is to speak NATS or not to. The
+implementation is likewise not Guardian's: `@nats-io/nkeys`, `@nats-io/jwt` and
+`@nats-io/transport-node` are the official NATS.io client libraries, and the
+leaf node is the official `nats-server` image. Substituting a bespoke
+implementation to route the signature through OpenSSL would trade a supported
+upstream component for one this project maintains alone, against an
+authentication mechanism whose correctness the whole fabric depends on. That is
+the worse position, not the better one.
+
+What limits the exposure: these signatures authenticate NATS connections and
+protect nothing at rest. The transport underneath is still TLS through the
+validated provider, no key material Guardian holds is derived from them, and
+the whole surface disappears with the `veilnet` profile.
+
+So: do not describe the Node layer as *wholly* validated once VeilNet is
+enabled. Describe it as validated except for NATS connection authentication,
+which is upstream NATS.io using the algorithm its protocol mandates.
+
+HMAC-SHA1 is the lesser item and is not a defect. coturn's REST credential
+scheme specifies it and both ends must compute the same value; the SHA-1
+weaknesses that retired it for signatures are collision attacks, which do not
+apply to a keyed MAC. SP 800-131A continues to allow HMAC-SHA-1 for
+authentication with a key of at least 112 bits — Guardian's is 256.
+
 ## Password hashing
 
 PBKDF2-HMAC-SHA512 at 210,000 iterations, set in the realm password policy:

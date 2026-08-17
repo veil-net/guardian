@@ -7,11 +7,16 @@
 # Network posture:
 #   guardian-internal  -- internal: true. No route off the host. Postgres lives
 #                         here only; nothing outside the stack can reach it.
-#   guardian-edge      -- carries the two services a browser must reach.
+#   guardian-edge      -- carries the two services a browser must reach, and
+#                         the leaf node's outbound bridge to the traveller.
 #
 # The API is deliberately not published. It is reachable only by the BFF over
 # the internal network (AC-6): a control-plane API with a host-published port is
 # an unnecessary attack surface when every legitimate caller is in-stack.
+#
+# The `veilnet` profile adds two more services -- the leaf node and coturn --
+# and is turned on by setup.sh when it ingests a guardian bundle. A deployment
+# that does not join VeilNet never starts them. See docs/veilnet.md.
 
 # --- shared fragments ------------------------------------------------------
 
@@ -201,8 +206,34 @@ services:
       OIDC_JWKS_URI_INTERNAL: "https://keycloak:8443/realms/guardian/protocol/openid-connect/certs"
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+
+      # --- VeilNet ---
+      # Absent when this deployment has not been enrolled, and that is a
+      # supported state: the API starts, the control plane works, and the
+      # VeilNet routes answer 503. setup.sh writes this file only when given
+      # --bundle, so the secret below resolves to an empty file otherwise.
+      GUARDIAN_BUNDLE_FILE: /run/secrets/guardian_bundle
+      VEILNET_LOCAL_URL: "nats://nats:4222"
+      # Only needed when the traveller's client endpoint is not on the same host
+      # as its leaf endpoint; otherwise derived from the bundle.
+      VEILNET_TRAVELLER_URL: "${VEILNET_TRAVELLER_URL:-}"
+      # Worst case for how long revoking a conflux credential takes to bite --
+      # see docs/veilnet.md before raising it.
+      VEILNET_CONFLUX_AUTH_TTL_SECONDS: "${VEILNET_CONFLUX_AUTH_TTL_SECONDS:-300}"
+
+      # --- STUN / TURN ---
+      # The API mints ephemeral TURN credentials against the same secret coturn
+      # verifies them with. It never speaks to coturn.
+      TURN_AUTH_SECRET_FILE: /run/secrets/turn_auth_secret
+      TURN_PUBLIC_HOST: "${TURN_PUBLIC_HOST:-}"
+      TURN_REALM: "${TURN_REALM:-veilnet.local}"
+      TURN_PORT: "${TURN_PORT:-3478}"
+      TURN_TLS_PORT: "${TURN_TLS_PORT:-5349}"
+      TURN_CREDENTIAL_TTL_SECONDS: "${TURN_CREDENTIAL_TTL_SECONDS:-3600}"
     secrets:
       - guardian_database_url
+      - guardian_bundle
+      - turn_auth_secret
     volumes:
       - guardian_catls:/srv/app/tls:ro
     read_only: true
@@ -261,6 +292,89 @@ services:
         reservations:
           memory: 256M
 
+  # --- VeilNet -------------------------------------------------------------
+  #
+  # Both are in the `veilnet` profile, so a Guardian deployment that does not
+  # join VeilNet simply never starts them. setup.sh writes COMPOSE_PROFILES into
+  # .env when it ingests a bundle, which is what turns them on -- there is no
+  # second switch to forget.
+
+  nats:
+    build:
+      context: ./nats
+      args:
+        NATS_VERSION: "${NATS_VERSION:-2.14}"
+    image: guardian/nats:2.14
+    profiles: ["veilnet"]
+    <<: *hardening
+    logging: *logging
+    networks:
+      # internal: the API's auth callout reaches it here, over a network with no
+      # route off the host.
+      # edge: the outbound leaf connection to the traveller, and the published
+      # port conflux clients arrive on.
+      - guardian-internal
+      - guardian-edge
+    ports:
+      # Conflux clients on the deployment's own network connect here, so this
+      # defaults to every interface rather than to loopback like the two
+      # browser-facing services. A leaf node nobody can reach is not useful.
+      - "${NATS_BIND_ADDR:-0.0.0.0}:${NATS_PORT:-4222}:4222"
+    volumes:
+      # The rendered nats-server.conf and the leaf credential, both unpacked
+      # from the guardian bundle by setup.sh. The paths inside are fixed by the
+      # config the traveller rendered -- see docs/veilnet.md.
+      - guardian_natsconf:/etc/nats:ro
+    read_only: true
+    # Config mode with no JetStream: the server keeps nothing on disk. /tmp is
+    # provided because the process expects somewhere to write, not because
+    # anything durable lives there.
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 128M
+
+  coturn:
+    build:
+      context: ./coturn
+      args:
+        COTURN_VERSION: "${COTURN_VERSION:-4.7}"
+    image: guardian/coturn:4.7
+    profiles: ["veilnet"]
+    <<: *hardening
+    logging: *logging
+    networks:
+      - guardian-edge
+    ports:
+      # STUN and TURN over both transports, plus the relay range. All default to
+      # every interface: a STUN server reachable only from the host cannot tell
+      # anybody anything they did not already know.
+      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_PORT:-3478}:3478/udp"
+      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_PORT:-3478}:3478/tcp"
+      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_TLS_PORT:-5349}:5349/udp"
+      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_TLS_PORT:-5349}:5349/tcp"
+      # Must match min-port/max-port in turnserver.conf. Kept deliberately small
+      # -- each allocation takes one port, and 41 concurrent relayed sessions is
+      # a great many for a single deployment.
+      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_RELAY_MIN_PORT:-49160}-${TURN_RELAY_MAX_PORT:-49200}:${TURN_RELAY_MIN_PORT:-49160}-${TURN_RELAY_MAX_PORT:-49200}/udp"
+    volumes:
+      # Rendered by setup.sh. Holds the shared secret, hence 0600 and a volume
+      # rather than a bind mount.
+      - guardian_turnconf:/etc/coturn:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
 # --- networks --------------------------------------------------------------
 
 networks:
@@ -291,6 +405,16 @@ volumes:
   guardian_catls:
     external: true
 
+  # The leaf node's config and credential, and coturn's config. Same reasoning:
+  # both hold material that must be owned by the in-container uid, and both are
+  # written by setup.sh rather than by anything in the stack. Absent until a
+  # bundle has been ingested, which is why the services that mount them are
+  # profile-gated.
+  guardian_natsconf:
+    external: true
+  guardian_turnconf:
+    external: true
+
 # --- secrets ---------------------------------------------------------------
 #
 # Generated by setup.sh into ./secrets/ with mode 0400. That directory is
@@ -315,3 +439,13 @@ secrets:
     file: ./secrets/keycloak_app_client_secret
   session_secret:
     file: ./secrets/session_secret
+
+  # The decoded guardian bundle. Written empty by setup.sh when no
+  # bundle has been ingested -- compose refuses to start if a declared secret's
+  # file is missing, and the API reads an empty file as "not enrolled".
+  guardian_bundle:
+    file: ./secrets/guardian_bundle
+  # Shared with coturn through its rendered config rather than through this
+  # mount: coturn cannot read a secret from a file.
+  turn_auth_secret:
+    file: ./secrets/turn_auth_secret

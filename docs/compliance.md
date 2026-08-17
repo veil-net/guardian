@@ -133,12 +133,51 @@ Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
+### 6. VeilNet: NATS signing is outside the validated provider — accepted
+
+Applies only when the deployment has been enrolled and the `veilnet` profile is
+running. NATS fixes Ed25519 for its user JWTs and `@nats-io/nkeys` implements it
+in JavaScript, so the algorithm is approved under FIPS 186-5 but the
+implementation is not the validated module. See
+[fips.md](fips.md#what-veilnet-adds-to-that-surface).
+
+**Accepted, not open.** The algorithm is mandated by the NATS protocol and the
+implementation is the official NATS.io client library and server image.
+Replacing it to route signatures through OpenSSL would swap a supported upstream
+component for a bespoke one, against the mechanism the whole fabric's
+authentication rests on — a worse position on every axis but this one.
+
+**Contained by:** the signatures authenticate NATS connections and protect
+nothing at rest; the transport underneath remains TLS through the validated
+provider; the surface exists only under the `veilnet` profile.
+**Evidence for the package:** the pinned versions of `@nats-io/*` and the
+`nats:2.14-alpine` digest, showing the components are upstream releases rather
+than local forks.
+
+### 7. VeilNet: no audit of conflux admissions
+
+Issuing and revoking a conflux credential are recorded, with the Keycloak
+subject that did each. An *admission* — the callout answering when a client
+connects — writes one timestamp and no record of which node, which address, or
+which server. So there is a trail of who was authorised to connect and none of
+who actually did. See [veilnet.md](veilnet.md#known-rough-edges).
+
+**Against:** AU-3 for the connection event specifically.
+**To close:** write an admission record from `TransmatService`, accepting one
+insert per connection per auth TTL.
+
 ## Evidence to collect
 
 `./scripts/e2e-auth-test.sh` produces a signed-off transcript for the access
 control claims above — 24 assertions covering deny-by-default, role enforcement,
 audience binding, algorithm confusion, and signature tampering, run against a
 live stack rather than mocks. Capture its output for the package.
+
+Where the deployment joins VeilNet, `./scripts/e2e-veilnet-test.sh` does the
+same for conflux admission — 10 assertions against a real nats-server, covering
+which account an admitted client lands in, that its connection is named from the
+credential rather than from anything it asserted, and that a revoked, wrong,
+malformed or absent token is refused.
 
 The rest an assessor will ask for:
 

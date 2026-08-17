@@ -1,4 +1,10 @@
-import { Global, Logger, Module, type OnModuleDestroy } from '@nestjs/common';
+import {
+  Global,
+  Logger,
+  Module,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 // Imported as a value, not `import type`. Nest reads constructor parameter
 // types from emitted metadata; a type-only import erases to Object and DI
@@ -6,6 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
 import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
+import { runMigrations } from './migrations';
 
 export const PG_POOL = Symbol('PG_POOL');
 
@@ -60,8 +67,20 @@ export const PG_POOL = Symbol('PG_POOL');
   ],
   exports: [PG_POOL],
 })
-export class DatabaseModule implements OnModuleDestroy {
+export class DatabaseModule implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly moduleRef: ModuleRef) {}
+
+  /**
+   * Brings the schema up to date before anything can serve a request.
+   *
+   * Failing here fails the boot, which is the intent: an API answering with
+   * 500s because a table is missing is harder to diagnose than one that never
+   * came up.
+   */
+  async onModuleInit() {
+    const pool = this.moduleRef.get<Pool>(PG_POOL, { strict: false });
+    await runMigrations(pool);
+  }
 
   /** Drains the pool on shutdown so in-flight queries finish cleanly. */
   async onModuleDestroy() {

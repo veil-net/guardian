@@ -93,6 +93,14 @@ The stack binds to `127.0.0.1` by default. Publishing to `0.0.0.0` is a decision
 for whoever owns the host firewall. Change `GUARDIAN_BIND_ADDR` and
 `KEYCLOAK_BIND_ADDR` in `.env` deliberately, not by habit.
 
+**The VeilNet services are the exception, and they bind to `0.0.0.0`.** A leaf
+node conflux clients cannot reach, or a STUN server that can only see the host
+itself, is not one — so the default there is reachability, narrowed with
+`NATS_BIND_ADDR` and `TURN_BIND_ADDR` where the host firewall is not the control
+being relied on. They are also the only services needing outbound access: the
+leaf dials the traveller on 7422, and nothing dials in. See
+[veilnet.md](veilnet.md#ports).
+
 ### Resource minimums
 
 | Service | Reserved | Limit |
@@ -101,6 +109,8 @@ for whoever owns the host firewall. Change `GUARDIAN_BIND_ADDR` and
 | keycloak | 768M | 2G |
 | api | 256M | 1G |
 | app | 256M | 1G |
+| nats *(veilnet)* | 128M | 1G |
+| coturn *(veilnet)* | 128M | 512M |
 
 Roughly 2 GB reserved, 6 GB ceiling, plus host overhead. Keycloak in strict FIPS
 is noticeably heavier at startup than in default mode.
@@ -113,6 +123,8 @@ is noticeably heavier at startup than in default mode.
 docker build -t guardian/node-fips:24.19.0 ./node-fips
 
 # 2. Secrets, PKI, BCFKS keystores, realm rendering.
+#    Add --bundle ./guardian-bundle.b64 to join VeilNet: it unpacks the leaf
+#    node's config and turns on the veilnet compose profile. See veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
 # 3. Bring it up.
@@ -142,7 +154,12 @@ For local development, skip step 1 and set `NODE_BASE=node:24-bookworm-slim` in
    BC-FIPS provider and cannot read a BCFKS store
 6. Renders the realm from the chosen profile, failing hard on any unresolved
    placeholder, and validating the JSON before writing it
-7. Writes `.env`
+7. Unpacks the guardian bundle when `--bundle` is given — validating every
+   field before writing any of them, staging the leaf node's config and
+   credential into a volume, and enabling the `veilnet` compose profile. Renders
+   `turnserver.conf` and issues coturn's certificate either way, so joining
+   later is one command rather than two
+8. Writes `.env`
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI, which invalidates existing sessions.
