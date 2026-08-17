@@ -48,17 +48,15 @@ const inet = customType<{ data: string; driverData: string }>({
 /**
  * A realm — one virtual network: a name and an address range.
  *
- * **A realm is a NATS subject, and the permission boundary is built on it.**
- * `realm.<id>` is the realm's own subject and `realm.<id>.conflux.<id>` is one
- * client's; a conflux is admitted with publish on the realm and on any conflux
- * in it, and subscribe on the realm and on its own subject alone. See
- * `conflux-node/conflux-node.subjects`.
+ * **A realm is a NATS subject, and addressing is built on it** — `realm.<id>`
+ * for the realm and `realm.<id>.node.<id>` for one machine. It is a convention
+ * a client follows, not a fence: nodes are admitted with `>` and nothing
+ * narrows them. See `conflux-node/conflux-node.subjects`.
  *
- * That is enforced on this deployment's own node today. At the traveller it is
- * not yet: there the user JWT is signed by a scoped key whose template
- * overrides, and the template currently grants `>`. Guardian already tags every
- * traveller-path user with its realm and its id so that template can be
- * narrowed without changing anything here — see docs/veilnet.md.
+ * **Isolation is per guardian, and the NATS account provides it.** Every node
+ * of this deployment lands in the one account it owns, which declares no
+ * imports and no exports — so no realm's traffic can reach another customer,
+ * and realms do not separate traffic from each other within this one.
  */
 export const realms = pgTable(
   'realms',

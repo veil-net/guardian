@@ -161,83 +161,76 @@ archived realm is a record, not a reservation.
 
 ### Subjects
 
-A realm is one subject, named by its id, and every **node** in it also has one.
+A realm is one subject, named by its id, and every node in it also has one.
 
 ```
-realm.<realmId>                  the realm — broadcast
-realm.<realmId>.node.<nodeId>    one machine — unicast
-_INBOX.<nodeId>.>                that machine's private replies
+realm.<realmId>                  the realm — every node in it
+realm.<realmId>.node.<nodeId>    one machine
+_INBOX.<nodeId>.>                that machine's replies
 ```
 
-**Nothing is addressed by IP, and nothing is shared between a conflux's nodes.**
-An address is what a realm allocates and what the overlay routes on; it is not a
-NATS subject. A client wanting the machines behind an address resolves it to
-their node subjects over the realm subject — which keeps addressing a matter for
-the protocol carried on top rather than for the broker underneath.
+**This is a convention, not a permission boundary.** `transmat` admits every
+node with `pub`/`sub` `>`, and does not narrow it. A client that ignores the
+scheme is not refused — it is simply talking where nobody is listening.
 
-**The unicast subject sits under the realm rather than beside it.** A flat
-`node.<id>` would need `pub` on `node.*` for a client to reach a peer, and that
-wildcard reaches every node in the deployment — other realms' included. Nesting
-it means the same wildcard is bounded by the realm, so the subject tree *is* the
-isolation rather than something checked on top of it.
-
-Each node is admitted with exactly:
+What a conflux node should do with it:
 
 | | |
 |---|---|
-| `pub.allow` | `realm.<realmId>`, `realm.<realmId>.node.*` |
-| `sub.allow` | `realm.<realmId>`, `realm.<realmId>.node.<nodeId>`, `_INBOX.<nodeId>.>` |
-| `resp` | `max: 1`, two-minute ttl |
+| subscribe | `realm.<realmId>` — everything addressed to the realm |
+| subscribe | `realm.<realmId>.node.<nodeId>` — everything addressed to this machine |
+| publish | `realm.<realmId>` to reach every node in the realm |
+| publish | `realm.<realmId>.node.<peerId>` to reach one machine |
+| inbox | set the client's inbox prefix to `_INBOX.<nodeId>` |
 
-Read the two lists together — the asymmetry is the design. Publish covers *any*
-node in the realm, because sending a peer a message is the point. Subscribe
-covers only this node's own subject, so a machine receives its own traffic and
-the realm's, and nobody else's — including its siblings at the same address.
+All five arrive ready-made in `nats.subjects`, so nothing has to be assembled
+from ids by the client.
 
-### Request/reply, and why the inbox prefix is mandatory
+**Nothing is addressed by IP.** An address is what a realm allocates and what
+the overlay routes on; it is not a subject. A client wanting the machines behind
+an address resolves it to their node subjects over the realm subject — keeping
+addressing a matter for the protocol carried on top rather than for the broker
+underneath. It also follows that two nodes sharing an address still have
+distinct subjects, and a message to one does not reach the other.
 
-A NATS request subscribes to a reply inbox before it publishes, and the default
-is the shared `_INBOX.>`. That subject is **not** on any node's subscribe
-list, so a client left on the default has every request time out waiting for a
-reply it was never permitted to receive.
+The inbox prefix is **recommended rather than required**: with `>` a client
+works fine on the NATS default of `_INBOX.>`. Setting it keeps a node's replies
+in its own namespace, which is worth having for telemetry and on a busy server.
 
-The credentials therefore carry `nats.subjects.inboxPrefix`, and the client must
-set it — `inboxPrefix` in nats.js, `nats.CustomInboxPrefix()` in Go. Scoping the
-inbox is also what stops one node reading another's replies.
+### What isolation actually rests on
 
-The replying side needs no publish permission for inboxes, and must not have
-one.
-`resp` is the mechanism instead — the server remembers the reply subject of each
-request a user received and permits exactly that one response, once, within the
-ttl.
+**The NATS account, and only that.** Every node of this deployment lands in the
+guardian's own account, which declares no imports and no exports — so `>` means
+"everything in this guardian's account" and can never reach another customer's.
+That boundary is the server's rather than a naming rule's, and it holds on both
+paths with nothing configured.
 
-### The two paths are not equally enforced yet
+Which means, stated plainly so nobody assumes otherwise:
 
-**On the local node this is enforced today.** The user JWT is signed with the
-entry account's key, which is not scoped, so the permissions above are written
-into it and the server applies them. `scripts/e2e-veilnet-test.sh` asserts all
-of it against a live nats-server: cross-realm publish refused, cross-realm
-subscribe refused, a peer's subject not subscribable, another's inbox not
-subscribable, **a sibling at the same address not subscribable**, and
-request/reply working through `resp`.
+| | isolated? |
+|---|---|
+| one customer's guardian from another's | **yes** — the account, server-enforced |
+| one realm from another, in the same guardian | no |
+| one node from another, in the same realm | no |
+| one node's replies from another's | no |
 
-**At the traveller it is not, until the traveller's template changes.** There
-the user JWT is signed by a **scoped** signing key, and a scoped key's template
-overrides whatever permissions a user JWT asks for — the traveller's own testing
-against nats-server 2.14 found such a user refused outright rather than clamped.
-Its current template grants `pub`/`sub` `>`, so a node reaching the traveller
-directly is unrestricted.
+Realms separate **addressing and membership**. A client that reaches across one
+is doing something the design permits, and
+`scripts/e2e-veilnet-test.sh` asserts exactly that — so if it ever stops being
+true, a test says so rather than a customer.
 
-Guardian already emits what closes that gap: every traveller-path user carries
-tags naming its realm and itself.
+### If per-realm enforcement is ever wanted
+
+The mechanism exists and needs no change here. Every user JWT `transmat` mints
+already carries:
 
 ```
 tags: [ "realm:<realmId>", "node:<nodeId>" ]
 ```
 
-Tags are not permissions, so a scoped user may hold them, and a scoped signing
-key's template can substitute them. The traveller-side change is to register
-`clientSigningKey` with a template of:
+Nothing reads them. They are there because they are the only way the traveller
+could enforce this scheme **without learning anything about this deployment's
+database**: a scoped signing key's template written as
 
 ```
 --allow-pub  "realm.{{tag(realm)}}"
@@ -248,15 +241,21 @@ key's template can substitute them. The traveller-side change is to register
 --allow-pub-response
 ```
 
-which expands, per connection, to exactly what the local path enforces
-directly. Nothing in Guardian changes when that happens — the tags are already
-there, and a tag nothing substitutes is inert.
+expands from those tags **per connection**. One account JWT, signed once, serves
+every realm and node created afterwards — creating a realm or enrolling a node
+never touches the traveller.
 
-> `{{tag(key)}}` resolving from the **user's** tags is worth stating, because
-> the NATS documentation's prose says it reads the signing key's tags while its
+Verified against nats-server 2.14.5: one templated account signed once, three
+users minted with differing tags, each confined to its own realm and its own
+node subject, with two nodes of one realm still able to talk. Also verified, and
+worth knowing before trying anything else: a user JWT signed by a scoped key
+that carries permissions of its own is **refused outright**, not clamped — so
+`transmat` cannot narrow that path itself.
+
+> The NATS docs say `{{tag(key)}}` reads the *signing key's* tags, while their
 > own example — `nsc add user pam --tag team:support` producing
-> `sales.support.pam.>` — shows otherwise. The example is what the server does.
-> See [signing keys](https://docs.nats.io/using-nats/nats-tools/nsc/signing_keys).
+> `sales.support.pam.>` — shows it reads the **user's**. The example is what the
+> server does. See [signing keys](https://docs.nats.io/using-nats/nats-tools/nsc/signing_keys).
 
 ## Confluxes and their nodes
 
@@ -400,7 +399,7 @@ answers are **not** interchangeable:
 | request | plaintext | encrypted to the account's xkey |
 | user JWT signed by | the entry signing key | the guardian's scoped client key |
 | user JWT names its account by | name, `CONFLUX` | public key, in `issuer_account` |
-| permissions on the user | carried | refused — the account's template rules |
+| permissions on the user | `>`, written directly | none — the account's template rules |
 | credential checked | no | **yes** |
 
 Signing the traveller's answer with the wrong key produces a response the
@@ -519,10 +518,10 @@ than asserted by the client.
 
 ## Known rough edges
 
-**Realm isolation is enforced on the local node, not yet at the traveller.**
-Covered above, and it is the most likely wrong assumption in this document. The
-traveller-side fix is a template change on `clientSigningKey`; Guardian already
-emits the tags it needs.
+**Realms are not a security boundary.** Covered above, and it is the most likely
+wrong assumption in this document: isolation is per guardian, provided by the
+NATS account, and realms separate addressing and membership only. The mechanism
+for changing that is documented and needs nothing here.
 
 **Nodes cannot be listed live.** `last_admitted_at` is written when the callout
 admits one, so it says when a machine was last *authorised*, not whether it is

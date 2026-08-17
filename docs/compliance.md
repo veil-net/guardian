@@ -177,10 +177,11 @@ Where the deployment joins VeilNet, two more scripts do the same for its half.
 `./scripts/e2e-veilnet-test.sh` runs 20 assertions against a real nats-server:
 which account an admitted client lands in, that its connection is named from the
 record rather than from anything it asserted, that a revoked, wrong, malformed
-or absent token is refused, and that the realm subject scheme is enforced —
-cross-realm publish and subscribe refused, a peer's subject and inbox not
-subscribable, a sibling at the same address not subscribable, and request/reply
-working through the response permission.
+or absent token is refused, and that the boundary the design relies on is the
+one that holds — every admitted node lands in the guardian's own account, the
+realm and node subjects route as documented, two machines sharing an address
+keep distinct subjects, and cross-realm visibility is asserted as *permitted*
+so that a later change to it fails a test rather than surprising a customer.
 
 `./scripts/e2e-realm-test.sh` runs 46 against a real PostgreSQL, covering
 address allocation and reuse, non-overlapping ranges, the conflux/node split,

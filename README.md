@@ -173,11 +173,11 @@ These are covered properly in the docs, but they surprise people:
   alone.
   → [veilnet.md](docs/veilnet.md#confluxes-and-their-nodes)
 
-- **A realm is a NATS subject, and the permissions are built on it.** A node
-  may publish to its realm and to any node in it, and subscribe only to the
-  realm and to its own subject — enforced on the local node today, and at the
-  traveller once its signing-key template reads the tags Guardian already emits.
-  → [veilnet.md](docs/veilnet.md#subjects)
+- **Isolation is the NATS account, not the subject.** A guardian's account
+  declares no imports or exports, so every one of its nodes is sealed from every
+  other customer by the server. Realm and node subjects are addressing on top of
+  that — a documented convention a client follows, not a fence.
+  → [veilnet.md](docs/veilnet.md#what-isolation-actually-rests-on)
 
 - **Enrolling in VeilNet widens the FIPS surface, deliberately.** NATS fixes
   Ed25519 and its official library implements it in JavaScript, outside the

@@ -1,116 +1,85 @@
-import type { Permissions } from '@nats-io/jwt';
-
 /**
- * The subject scheme, and the permissions that hold it in place.
- *
- * One place, because three things have to agree exactly and they are written in
- * three different languages: the permissions `TransmatService` signs into a user
- * JWT, the subjects a node is told to use in its bundle, and — for the
- * traveller path — a permission template that lives in the traveller's account
- * JWT. A subject that drifts between them is a client that connects fine and
- * then silently cannot talk to anybody.
+ * The subject scheme — a **convention**, not a permission boundary.
  *
  * ```
  * realm.<realmId>                  the realm — every node in it
  * realm.<realmId>.node.<nodeId>    one node — one machine
- * _INBOX.<nodeId>.>                that node's private replies
+ * _INBOX.<nodeId>.>                that node's replies
  * ```
  *
- * **The node subject sits under the realm rather than beside it.** A flat
- * `node.<id>` would need `pub` on `node.*` for a client to reach a peer, and
- * that wildcard reaches every node in the deployment — other realms' included.
- * Nesting it means the same wildcard is bounded by the realm, so the subject
- * tree *is* the isolation rather than something checked on top of it.
+ * **Isolation is per guardian, and the NATS account already provides it.** Every
+ * node of this deployment lands in the guardian's own account, which declares no
+ * imports and no exports — so `>` means "everything in this guardian's account"
+ * and can never reach another customer's. That boundary is the server's, not a
+ * naming rule's, and it holds on both paths without anything here.
  *
- * **Nothing is addressed by IP here, and nothing is shared between a conflux's
- * nodes.** An address is what a realm allocates and what the overlay routes on;
- * it is not a NATS subject. A client that wants to reach the machines holding
- * an address resolves it to their node subjects over the realm subject, which
- * keeps addressing a matter for the protocol carried on top rather than for the
- * broker underneath.
+ * What this scheme buys is therefore *addressing*, not enforcement: a node knows
+ * where to publish to reach its realm, where to publish to reach one machine,
+ * and where its replies will land. `transmat` admits nodes with `>` and does not
+ * narrow them, so a client that ignores this scheme is not refused — it is
+ * simply talking somewhere nobody is listening.
+ *
+ * **Nothing is addressed by IP.** An address is what a realm allocates and what
+ * the overlay routes on; it is not a NATS subject. A client that wants the
+ * machines behind an address resolves it to their node subjects over the realm
+ * subject, which keeps addressing a matter for the protocol carried on top
+ * rather than for the broker underneath.
+ *
+ * If per-realm enforcement is ever wanted, the mechanism is a templated scoped
+ * signing key at the traveller reading `nodeTags` below — see docs/veilnet.md.
+ * The subjects here are already the shape that template would expand to.
  */
 
 /** Ids are uuids and already lowercase; normalised anyway, since a subject is
  * matched literally and a stray capital would simply never match. */
 const normalise = (id: string): string => id.toLowerCase();
 
-/** The realm's own subject. Every node in the realm may publish and receive here. */
+/** The realm's own subject. Publish here to reach every node in the realm. */
 export const realmSubject = (realmId: string): string =>
   `realm.${normalise(realmId)}`;
 
-/** One node's subject. Any peer in the realm may publish here; only it receives. */
+/**
+ * One node's subject — where a machine is addressed directly.
+ *
+ * Nested under the realm rather than flat, so the tree reads as a hierarchy and
+ * a wildcard over it (`realm.<r>.node.*`) means "any machine in this realm"
+ * rather than "any machine anywhere". That matters if the traveller template is
+ * ever adopted, and it reads better regardless.
+ */
 export const nodeSubject = (realmId: string, nodeId: string): string =>
   `${realmSubject(realmId)}.node.${normalise(nodeId)}`;
 
 /**
- * The prefix a node must set as its client inbox.
+ * The prefix a node should set as its client inbox.
  *
- * **A node has to be told this and has to use it.** The NATS default is the
- * shared `_INBOX.>`, and a client left on the default would subscribe to a
- * subject its permissions deny — so every request it made would time out
- * waiting for a reply it was never allowed to receive. Scoping the inbox is
- * also what stops one node reading another's replies, which is the whole reason
- * the default is not good enough here.
+ * **Recommended, not required.** With `>` a client works perfectly well on the
+ * NATS default of `_INBOX.>`, and request/reply needs nothing special. Setting
+ * this keeps a node's replies in its own namespace, which is worth having for
+ * telemetry and for reading a busy server — and it is what makes request/reply
+ * continue to work unchanged if the traveller template is ever adopted, since
+ * that template scopes the inbox.
  */
 export const inboxPrefix = (nodeId: string): string =>
   `_INBOX.${normalise(nodeId)}`;
 
 /**
- * Tags naming the realm and the node, for the traveller's permission template
- * to substitute.
+ * Tags naming the realm and the node, carried on every user JWT.
  *
- * On that path the user JWT is signed by a **scoped** signing key, so it may
- * carry no permissions of its own — the template in the traveller's account JWT
- * governs. Tags are not permissions, so a scoped user may carry them, and
- * `{{tag(realm)}}` / `{{tag(node)}}` in the template expand to exactly these
- * values. That is what makes the same subject scheme reachable from a template
- * that cannot know a realm id when it is written.
+ * Nothing reads them today. They exist because they are the *only* mechanism by
+ * which the traveller could ever enforce this scheme without learning anything
+ * about this deployment's database: a scoped signing key's template written as
+ * `realm.{{tag(realm)}}.node.{{tag(node)}}` expands from these values at connect
+ * time, so one account JWT signed once serves every realm and node created
+ * afterwards — no re-sign, no push, nothing per customer.
  *
- * Emitted whether or not the traveller's template reads them yet: a tag nothing
- * substitutes is inert, so emitting it now means the isolation begins the moment
- * that template is updated, with nothing to change here. See docs/veilnet.md.
+ * Verified against nats-server 2.14.5: a scoped user may carry tags, and the
+ * template expands them per connection.
+ *
+ * Kept because they cost two strings on a JWT that is minted anyway, and because
+ * emitting them now means that decision stays available with no change here. A
+ * tag nothing substitutes is inert.
  */
 export const nodeTags = (realmId: string, nodeId: string): string[] => [
   `realm:${normalise(realmId)}`,
   `node:${normalise(nodeId)}`,
 ];
-
-/**
- * How long the server holds a reply permission open after a request arrives, in
- * nanoseconds — the unit NATS serialises a Go duration in.
- *
- * Two minutes: long enough that a slow responder is not cut off mid-answer,
- * short enough that the permission is gone well before the connection is.
- */
-const RESPONSE_TTL_NANOS = 2 * 60 * 1_000_000_000;
-
-/**
- * Everything one node may publish to and subscribe to.
- *
- * Read the two lists together — the asymmetry is the design:
- *
- * - **publish** covers the realm subject and *any* node in the realm, because
- *   sending a peer a message is the point.
- * - **subscribe** covers the realm subject and only *this* node's own subject,
- *   so a client receives its own traffic and the realm's, and nobody else's.
- *
- * `resp` is what makes request/reply work without a hole. A reply goes to the
- * requester's `_INBOX`, which is not on this user's publish list and must not
- * be — allowing `_INBOX.>` would let any node publish into any other's replies.
- * Instead the server remembers the reply subject of each request this user
- * received and permits exactly that one response, once, within the TTL.
- *
- * **Applied on the local path only.** The traveller signs with a scoped key
- * whose template overrides — see `nodeTags`.
- */
-export function nodePermissions(realmId: string, nodeId: string): Permissions {
-  const realm = realmSubject(realmId);
-
-  return {
-    pub: { allow: [realm, `${realm}.node.*`] },
-    sub: {
-      allow: [realm, nodeSubject(realmId, nodeId), `${inboxPrefix(nodeId)}.>`],
-    },
-    resp: { max: 1, ttl: RESPONSE_TTL_NANOS },
-  };
-}

@@ -28,10 +28,7 @@ import {
   ConfluxNodeService,
   type ResolvedConfluxNode,
 } from '../conflux-node/conflux-node.service';
-import {
-  nodePermissions,
-  nodeTags,
-} from '../conflux-node/conflux-node.subjects';
+import { nodeTags } from '../conflux-node/conflux-node.subjects';
 
 /**
  * `transmat` -- the authorization callout that admits this guardian's conflux
@@ -362,13 +359,14 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * The local node has no account JWTs, so the user names its account by name
-   * and **carries its own permissions** — which is what makes a realm mean
-   * something here.
+   * and carries its own permissions.
    *
-   * The signing key is the entry account's, not a scoped one, so what is
-   * written is what the server applies: the realm's subject, this machine's own
-   * subject, its private inbox, and a response permission for replying to
-   * requests. See `conflux-node.subjects`.
+   * `>` on both, deliberately. **Isolation is per guardian, and the account is
+   * what provides it** — everything admitted here lands in the one account this
+   * deployment owns, bridged to the guardian's account at the traveller, and
+   * nothing crosses to another customer. Narrowing further would isolate realms
+   * from each other, which is not what a realm is for: the subject scheme in
+   * `conflux-node.subjects` is addressing, not a boundary.
    */
   private encodeLocalUser(
     node: ResolvedConfluxNode,
@@ -383,7 +381,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       userNkey,
       this.responseSigningKey!,
       {
-        ...nodePermissions(node.realmId, node.id),
+        pub: { allow: ['>'] },
+        sub: { allow: ['>'] },
         bearer_token: false,
       },
       { aud: LOCAL_CLIENT_ACCOUNT, exp },
@@ -395,21 +394,16 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * key and signed by the **scoped** client key.
    *
    * It carries no permissions, and that is not an omission: a scoped key's
-   * template overrides whatever a user JWT asks for, and the traveller's own
-   * testing against nats-server 2.14 found such a user refused outright rather
-   * than clamped. Only the traveller's operator can change that template.
+   * template overrides whatever a user JWT asks for. Verified against
+   * nats-server 2.14.5 — a user JWT signed by a scoped key that carries any
+   * permissions of its own is refused outright, not clamped. Only the
+   * traveller's operator can change that template, and it currently grants `>`,
+   * which matches what the local path grants.
    *
-   * **What it carries instead is tags**, naming the realm and this node. Tags
-   * are not permissions, so a scoped user may hold them, and a template written
-   * as `realm.{{tag(realm)}}.node.{{tag(node)}}` expands to exactly the
-   * subjects the local path enforces directly. That is the one mechanism by
-   * which a template written before any realm existed can still be per-realm.
-   *
-   * Emitted whether or not the traveller's template reads them yet: a tag
-   * nothing substitutes is inert, so this changes nothing today and the
-   * isolation begins the moment that template is updated. Until then a node
-   * reaching the traveller gets the template's `>` — stated plainly in
-   * docs/veilnet.md, because it is the difference between the two paths.
+   * **What it carries instead is tags**, naming the realm and this node. Nothing
+   * reads them today; they exist so the traveller *could* enforce the subject
+   * scheme without learning anything about this deployment's database — see
+   * `nodeTags`. Inert until then, and two strings on a JWT minted anyway.
    */
   private encodeTravellerUser(
     node: ResolvedConfluxNode,
