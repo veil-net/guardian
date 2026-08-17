@@ -90,7 +90,7 @@ async function main() {
 
   const curve = createCurve();
   const config = {
-    bundle: {
+    credential: {
       formatVersion: 2,
       guardian: {
         id: 'e2e',
@@ -100,7 +100,7 @@ async function main() {
         // traveller, which is not something a self-contained test can conjure.
         tier: 'free',
       },
-      node: { credentialId: 'c1', name: 'e2e-node', token: 't', creds: 'c' },
+      node: { nodeId: 'c1', name: 'e2e-node', token: 't', creds: 'c' },
       server: {
         leafUrl: '',
         credsPath: '/etc/nats/veilnet.creds',

@@ -73,7 +73,7 @@ import { nodeTags } from '../conflux-node/conflux-node.subjects';
  * The account admitted conflux clients land in on the local node.
  *
  * In config mode a user JWT names its account by *name* rather than by public
- * key, so this string has to match the account in the bundle's rendered config.
+ * key, so this string has to match the account in the credential's rendered config.
  * Checked at boot rather than trusted -- see `assertLocalAccountExists`.
  */
 const LOCAL_CLIENT_ACCOUNT = 'CONFLUX';
@@ -113,30 +113,30 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
   /**
    * Starts whichever paths this deployment actually has.
    *
-   * **A missing bundle is not an error** -- it is a Guardian that does not join
+   * **A missing credential is not an error** -- it is a Guardian that does not join
    * VeilNet. Say so at boot either way, because a service that silently did not
    * start looks exactly like one that is answering.
    */
   async onModuleInit(): Promise<void> {
-    const bundle = this.config.bundle;
-    if (!bundle) {
+    const credential = this.config.credential;
+    if (!credential) {
       this.logger.log(
-        'No guardian bundle; conflux authorization is not running',
+        'No guardian credential; conflux authorization is not running',
       );
       return;
     }
 
     this.responseSigningKey = fromSeed(
-      new TextEncoder().encode(bundle.conflux.responseSigningSeed),
+      new TextEncoder().encode(credential.conflux.responseSigningSeed),
     );
     this.clientSigningKey = fromSeed(
-      new TextEncoder().encode(bundle.clientSigningKey.seed),
+      new TextEncoder().encode(credential.clientSigningKey.seed),
     );
     this.xkey = fromCurveSeed(
-      new TextEncoder().encode(bundle.conflux.xkeySeed),
+      new TextEncoder().encode(credential.conflux.xkeySeed),
     );
 
-    this.assertLocalAccountExists(bundle.server.config);
+    this.assertLocalAccountExists(credential.server.config);
 
     await this.startLocal();
     await this.startTraveller();
@@ -154,13 +154,13 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * anything, and it never leaves the owner's hardware.
    */
   private async startLocal(): Promise<void> {
-    const bundle = this.config.bundle!;
+    const credential = this.config.credential!;
 
     try {
       const nc = await connect({
         servers: this.config.localUrl,
         user: 'transmat',
-        pass: bundle.conflux.localPassword,
+        pass: credential.conflux.localPassword,
         name: 'transmat',
         timeout: 5_000,
         // Keep retrying rather than giving up: the node and this API start
@@ -189,11 +189,11 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
    * routed here.
    */
   private async startTraveller(): Promise<void> {
-    const bundle = this.config.bundle!;
+    const credential = this.config.credential!;
 
-    if (bundle.guardian.tier !== 'relay') {
+    if (credential.guardian.tier !== 'relay') {
       this.logger.log(
-        `Tier is ${bundle.guardian.tier}; conflux clients can reach this guardian's own node only`,
+        `Tier is ${credential.guardian.tier}; conflux clients can reach this guardian's own node only`,
       );
       return;
     }
@@ -208,16 +208,16 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       const nc = await connect({
         servers: this.config.travellerUrl,
         authenticator: credsAuthenticator(
-          new TextEncoder().encode(bundle.conflux.serviceCreds),
+          new TextEncoder().encode(credential.conflux.serviceCreds),
         ),
         // The traveller's client listener is TLS, served with a certificate
         // signed by a CA private to that deployment -- so it is in no root store
-        // here and has to be named. It comes from the bundle rather than a file
-        // because the bundle is the one thing this deployment was given out of
+        // here and has to be named. It comes from the credential rather than a file
+        // because the credential is the one thing this deployment was given out of
         // band, and an anchor fetched over an unverified channel is not an
         // anchor. Inline PEM, so nothing has to be written to disk in a
         // read-only container.
-        tls: { ca: bundle.server.ca },
+        tls: { ca: credential.server.ca },
         name: 'transmat',
         timeout: 5_000,
         maxReconnectAttempts: -1,
@@ -353,7 +353,8 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
         ? { jwt }
         : {
             jwt,
-            issuer_account: this.config.bundle!.conflux.entryAccountPublicKey,
+            issuer_account:
+              this.config.credential!.conflux.entryAccountPublicKey,
           },
       {},
     );
@@ -424,7 +425,7 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
       userNkey,
       this.clientSigningKey!,
       {
-        issuer_account: this.config.bundle!.guardian.accountPublicKey,
+        issuer_account: this.config.credential!.guardian.accountPublicKey,
         tags: nodeTags(node.realmId, node.id),
       },
       { scopedUser: true, exp },
@@ -464,7 +465,7 @@ export class TransmatService implements OnModuleInit, OnModuleDestroy {
   private assertLocalAccountExists(config: string): void {
     if (!new RegExp(`^\\s*${LOCAL_CLIENT_ACCOUNT}\\s*\\{`, 'm').test(config)) {
       throw new Error(
-        `The guardian bundle's config declares no '${LOCAL_CLIENT_ACCOUNT}' account. ` +
+        `The guardian credential's config declares no '${LOCAL_CLIENT_ACCOUNT}' account. ` +
           'This Guardian cannot admit conflux clients to a node it cannot name.',
       );
     }

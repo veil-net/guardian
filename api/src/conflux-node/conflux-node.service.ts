@@ -147,7 +147,7 @@ export class ConfluxNodeService {
     description: string,
     issuedBy: string,
   ): Promise<IssuedConfluxNode> {
-    const bundle = this.requireBundle();
+    const credential = this.requireCredential();
 
     // 256 bits of CSPRNG output. base64url so the token survives being carried
     // in a URL, a header, or a NATS connect option without escaping.
@@ -164,11 +164,13 @@ export class ConfluxNodeService {
     const userJwt = await encodeUser(
       name,
       natsUserPublicKey,
-      fromSeed(new TextEncoder().encode(bundle.conflux.responseSigningSeed)),
+      fromSeed(
+        new TextEncoder().encode(credential.conflux.responseSigningSeed),
+      ),
       // Required, and its absence is silent: signed by a *signing* key, a user
       // that names no account cannot be routed to one, and the traveller
       // refuses it before asking anybody.
-      { issuer_account: bundle.conflux.entryAccountPublicKey },
+      { issuer_account: credential.conflux.entryAccountPublicKey },
       {},
     );
     const creds = new TextDecoder().decode(fmtCreds(userJwt, keyPair));
@@ -404,14 +406,14 @@ export class ConfluxNodeService {
   // credentials
   // ==========================================================================
 
-  private requireBundle() {
-    const bundle = this.config.bundle;
-    if (!bundle) {
+  private requireCredential() {
+    const credential = this.config.credential;
+    if (!credential) {
       throw new ServiceUnavailableException(
-        'This Guardian is not enrolled in VeilNet. Re-run setup.sh with --bundle.',
+        'This Guardian is not enrolled in VeilNet. Re-run setup.sh with --credential.',
       );
     }
-    return bundle;
+    return credential;
   }
 
   /**
@@ -427,8 +429,8 @@ export class ConfluxNodeService {
 
   /** Empty when this deployment does not relay, so there is no direct path. */
   private travellerServers(): string[] {
-    const bundle = this.config.bundle;
-    if (!bundle || bundle.guardian.tier !== 'relay') return [];
+    const credential = this.config.credential;
+    if (!credential || credential.guardian.tier !== 'relay') return [];
 
     return this.config.travellerUrl ? [this.config.travellerUrl] : [];
   }
@@ -442,12 +444,12 @@ export class ConfluxNodeService {
     token: string,
     creds: string | null,
   ): ConfluxNodeCredentials {
-    const bundle = this.requireBundle();
+    const credential = this.requireCredential();
 
     return {
       formatVersion: 1,
       kind,
-      guardian: { id: bundle.guardian.id, name: bundle.guardian.name },
+      guardian: { id: credential.guardian.id, name: credential.guardian.name },
       realm: {
         id: realm.id,
         name: realm.name,
@@ -479,7 +481,7 @@ export class ConfluxNodeService {
         creds: kind === 'guardian' ? null : creds,
         // The local listener is plaintext on the deployment's own network; the
         // traveller's is TLS against a CA in no root store.
-        ca: kind === 'guardian' ? null : bundle.server.ca,
+        ca: kind === 'guardian' ? null : credential.server.ca,
       },
       ice: {
         stun:

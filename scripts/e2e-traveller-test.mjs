@@ -42,7 +42,7 @@ const {
 } = require(`${API_DIR}/dist/conflux-node/conflux-node.credentials`);
 const { TransmatService } = require(`${API_DIR}/dist/transmat/transmat.service`);
 
-const bundle = JSON.parse(readFileSync(`${WORK}/bundle.json`, 'utf8'));
+const credential = JSON.parse(readFileSync(`${WORK}/credential.json`, 'utf8'));
 const keys = JSON.parse(readFileSync(`${WORK}/keys.json`, 'utf8')).ghost;
 const CA = readFileSync(`${WORK}/tls/ca.crt`, 'utf8');
 
@@ -147,7 +147,7 @@ async function main() {
   section('transmat answers on both paths at once');
 
   const config = {
-    bundle,
+    credential,
     sealKey: toSealKey(randomBytes(32).toString('base64'), 1),
     stun: { guardian: ['stun:veil.example.gov:3478'], traveller: [] },
     localUrl: process.env.NODE_URL,

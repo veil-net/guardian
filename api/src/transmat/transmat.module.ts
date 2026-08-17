@@ -10,7 +10,7 @@ import { TransmatService } from './transmat.service';
  * only thing it needs from the rest of the API is a way to resolve a token,
  * which `ConfluxNodeModule` exports.
  *
- * It starts only when a guardian bundle is present, and does not fail the boot
+ * It starts only when a guardian credential is present, and does not fail the boot
  * when the node is unreachable — a node outage should not take the control
  * plane with it.
  */

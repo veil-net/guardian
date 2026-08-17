@@ -14,10 +14,10 @@ import veilnetConfig from '../config/veilnet.config';
  *
  * One route, and it answers the question every other VeilNet route's failure
  * eventually reduces to: is this Guardian enrolled, at what tier, and against
- * which endpoints. Nothing sealed and no secret from the bundle — public keys,
+ * which endpoints. Nothing sealed and no secret from the credential — public keys,
  * ids and URLs.
  *
- * 503 rather than 404 when there is no bundle. The route exists; the deployment
+ * 503 rather than 404 when there is no credential. The route exists; the deployment
  * has simply not joined VeilNet, and that is a configuration answer rather than
  * a routing one.
  */
@@ -31,33 +31,33 @@ export class NodeController {
   @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
   @Get()
   status() {
-    const bundle = this.config.bundle;
-    if (!bundle) {
+    const credential = this.config.credential;
+    if (!credential) {
       throw new ServiceUnavailableException(
-        'This Guardian is not enrolled in VeilNet. Re-run setup.sh with --bundle.',
+        'This Guardian is not enrolled in VeilNet. Re-run setup.sh with --credential.',
       );
     }
 
     return {
       guardian: {
-        id: bundle.guardian.id,
-        name: bundle.guardian.name,
-        accountPublicKey: bundle.guardian.accountPublicKey,
+        id: credential.guardian.id,
+        name: credential.guardian.name,
+        accountPublicKey: credential.guardian.accountPublicKey,
         /**
          * The tier the *running node's config* was rendered at, which is not
-         * necessarily what the guardian is entitled to now. A `free` bundle
+         * necessarily what the guardian is entitled to now. A `free` credential
          * under an upgraded guardian means this node needs enrolling again —
          * it has no `leafnodes` block and never will.
          */
-        tier: bundle.guardian.tier,
+        tier: credential.guardian.tier,
       },
       node: {
-        credentialId: bundle.node.credentialId,
-        name: bundle.node.name,
+        nodeId: credential.node.nodeId,
+        name: credential.node.name,
       },
       relay: {
         // Empty on a tier with no bridge, which is how the traveller renders it.
-        leafUrl: bundle.server.leafUrl,
+        leafUrl: credential.server.leafUrl,
         travellerUrl: this.config.travellerUrl,
       },
       local: {
@@ -68,7 +68,7 @@ export class NodeController {
         publicUrl: this.config.nodePublicUrl,
       },
       confluxAuthTtlSeconds: this.config.confluxAuthTtlSeconds,
-      enrolledAt: bundle.issuedAt,
+      enrolledAt: credential.issuedAt,
     };
   }
 }

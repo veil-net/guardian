@@ -32,7 +32,7 @@ import { TurnModule } from './turn/turn.module';
     // VeilNet. Each is its own module with its own table or its own job, and
     // the dependencies between them run one way: conflux needs realm, a node
     // needs both, transmat needs nodes, and nothing needs transmat. The
-    // guardian bundle they all read is configuration rather than a module --
+    // guardian credential they all read is configuration rather than a module --
     // see config/veilnet.config.
     NodeModule,
     RealmModule,

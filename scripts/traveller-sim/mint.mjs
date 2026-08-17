@@ -1,11 +1,11 @@
 /**
- * Mints a throwaway VEILNET traveller, and the guardian bundle it would issue.
+ * Mints a throwaway VEILNET traveller, and the guardian credential it would issue.
  *
  * Everything the real traveller signs, signed here the same way: an operator, a
  * system account, the global `womb` account guardian *nodes* authenticate
  * through, a guardian account, and the per-guardian paracausal account conflux
  * nodes authenticate through. The output is two nats-server configs, the creds
- * each side needs, and a `formatVersion: 2` guardian bundle.
+ * each side needs, and a `formatVersion: 2` guardian credential.
  *
  * It exists so the architecture can be verified rather than reasoned about —
  * specifically the one claim no single-server test can reach: that a conflux
@@ -160,7 +160,7 @@ writeFileSync(`${OUT}/keys.json`, JSON.stringify({
   },
 }, null, 2));
 
-// --- the guardian bundle the traveller would have issued ---------------------
+// --- the guardian credential the traveller would have issued ---------------------
 //
 // The node token is `<guardian>.<credential>.<secret>`; this ghost accepts any
 // well-formed one, since the real check is a Firestore read we are not
@@ -199,13 +199,13 @@ leafnodes {
 }
 `);
 
-writeFileSync(`${OUT}/bundle.json`, JSON.stringify({
+writeFileSync(`${OUT}/credential.json`, JSON.stringify({
   formatVersion: 2,
   guardian: {
     id: 'e2e', name: 'E2E', accountPublicKey: guardian.getPublicKey(), tier: 'relay',
   },
   node: {
-    credentialId: 'cred1', name: 'e2e-node', token: NODE_TOKEN,
+    nodeId: 'cred1', name: 'e2e-node', token: NODE_TOKEN,
     creds: files['node.creds'],
   },
   server: {
@@ -229,4 +229,4 @@ writeFileSync(`${OUT}/bundle.json`, JSON.stringify({
   issuedAt: new Date().toISOString(),
 }, null, 2));
 
-console.log('minted a traveller, a guardian account, and the bundle it would issue');
+console.log('minted a traveller, a guardian account, and the credential it would issue');

@@ -70,7 +70,7 @@ async function main() {
   // invalid seed would fail inside the signer rather than in anything here.
   const account = createAccount();
   const config = {
-    bundle: {
+    credential: {
       formatVersion: 2,
       guardian: {
         id: 'g-e2e',
@@ -78,7 +78,7 @@ async function main() {
         accountPublicKey: account.getPublicKey(),
         tier: 'relay',
       },
-      node: { credentialId: 'c1', name: 'node-a', token: 't', creds: 'c' },
+      node: { nodeId: 'c1', name: 'node-a', token: 't', creds: 'c' },
       server: {
         leafUrl: 'tls://traveller.example.gov:7422',
         credsPath: '/etc/nats/veilnet.creds',

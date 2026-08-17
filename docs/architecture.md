@@ -165,7 +165,7 @@ conflux ──creds + token──> the traveller ──callout──────
   the server proves possession of that seed before the callout is asked — so on
   that path a stolen token alone admits nobody.
 - The leaf node's bridge is **outbound only**, TLS-verified against a CA that
-  arrives in the guardian bundle. Nothing at the traveller can reach into this
+  arrives in the guardian credential. Nothing at the traveller can reach into this
   deployment.
 
 ### Known gap

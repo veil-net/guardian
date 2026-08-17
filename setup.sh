@@ -4,7 +4,7 @@
 #
 # Generates secrets, the internal PKI, the BCFKS keystores Keycloak requires
 # under strict FIPS, and renders the realm for the chosen jurisdiction profile.
-# With --bundle it also unpacks a guardian bundle, which is what joins this
+# With --credential it also unpacks a guardian credential, which is what joins this
 # deployment to VeilNet: the leaf node's config and credential, and the
 # STUN/TURN server beside it.
 #
@@ -13,7 +13,7 @@
 #
 #   ./setup.sh --profile us-dod --mode standalone
 #   ./setup.sh --profile au-ism --mode brokered
-#   ./setup.sh --profile us-dod --mode standalone --bundle ./guardian-bundle.b64
+#   ./setup.sh --profile us-dod --mode standalone --credential ./guardian-credential.b64
 #
 # See docs/deployment.md.
 
@@ -28,7 +28,7 @@ PROFILE=""
 MODE=""
 FORCE=0
 SKIP_BUILD=0
-BUNDLE=""
+CREDENTIAL=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -60,7 +60,7 @@ Required:
                          brokered   -- Keycloak federates to an agency IdP
 
 Options:
-  --bundle <path>      Guardian bundle, as issued by the traveller when a node
+  --credential <path>      Guardian credential, as issued by the traveller when a node
                        is enrolled. Unpacks the leaf node's config and its
                        credential and turns on the `veilnet` compose profile.
                        Re-run with a new bundle to re-enrol this node.
@@ -82,7 +82,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --profile)    PROFILE="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
-    --bundle)     BUNDLE="${2:-}"; shift 2 ;;
+    --credential)     CREDENTIAL="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -96,7 +96,7 @@ done
 PROFILE_FILE="${ROOT}/profiles/${PROFILE}.env"
 [ -r "$PROFILE_FILE" ] || die "no such profile: ${PROFILE_FILE}"
 
-[ -z "$BUNDLE" ] || [ -r "$BUNDLE" ] || die "no such bundle: ${BUNDLE}"
+[ -z "$CREDENTIAL" ] || [ -r "$CREDENTIAL" ] || die "no such bundle: ${BUNDLE}"
 
 case "$MODE" in
   brokered)   REALM_TEMPLATE="brokered.json" ;;
@@ -471,17 +471,17 @@ chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
 info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
 
 # --------------------------------------------------------------------------
-# VeilNet: guardian bundle, leaf node, STUN/TURN
+# VeilNet: guardian credential, leaf node, STUN/TURN
 # --------------------------------------------------------------------------
 #
-# The guardian bundle is issued by the traveller when this node is enrolled, and
+# The guardian credential is issued by the traveller when this node is enrolled, and
 # it is the only artifact that carries the node's identity. It is unpacked here
 # rather than uploaded to a running API for one reason: the material in it is
 # what a leaf node authenticates with, and a deployment step that writes it to
 # disk once is a smaller surface than a route that accepts it over HTTP for the
 # lifetime of the deployment.
 #
-# **There is no second copy of a bundle.** The traveller mints a fresh secret
+# **There is no second copy of a credential.** The traveller mints a fresh secret
 # into a fresh credential every time one is issued, so losing this file costs a
 # re-enrolment -- a new credential id, a new token, and a revocation of the old
 # one -- rather than a re-download.
@@ -492,12 +492,12 @@ VEILNET_ENABLED=0
 # Always present, even when this deployment does not join VeilNet: compose
 # refuses to start when a declared secret's file is missing, and the API reads
 # an empty one as "not enrolled".
-if [ ! -e "${SECRETS}/guardian_bundle" ]; then
-  : > "${SECRETS}/guardian_bundle"
-  chmod 444 "${SECRETS}/guardian_bundle"
+if [ ! -e "${SECRETS}/guardian_credential" ]; then
+  : > "${SECRETS}/guardian_credential"
+  chmod 444 "${SECRETS}/guardian_credential"
 fi
 
-if [ -n "$BUNDLE" ]; then
+if [ -n "$CREDENTIAL" ]; then
   mkdir -p "${RUNTIME}/nats"
 
   # Accepts either form. The traveller returns base64 of a JSON document, but an
@@ -512,16 +512,16 @@ if [ -n "$BUNDLE" ]; then
 import base64, sys
 raw = b"".join(open(sys.argv[1], "rb").read().split())
 sys.stdout.buffer.write(base64.b64decode(raw, validate=True))
-' "$BUNDLE" > "${SECRETS}/guardian_bundle.tmp" 2>/dev/null; then
+' "$CREDENTIAL" > "${SECRETS}/guardian_credential.tmp" 2>/dev/null; then
     :
   else
-    cp -f "$BUNDLE" "${SECRETS}/guardian_bundle.tmp"
+    cp -f "$CREDENTIAL" "${SECRETS}/guardian_credential.tmp"
   fi
 
-  # Validated before anything is written. A bundle that is missing a field is a
+  # Validated before anything is written. A credential that is missing a field is a
   # node that starts and cannot authenticate, which is a much slower thing to
   # diagnose than a setup run that stops here and names the field.
-  BUNDLE_SUMMARY="$(python3 - "${SECRETS}/guardian_bundle.tmp" "${RUNTIME}/nats" <<'PY'
+  CREDENTIAL_SUMMARY="$(python3 - "${SECRETS}/guardian_credential.tmp" "${RUNTIME}/nats" <<'PY'
 import json, os, sys
 
 src, natsdir = sys.argv[1], sys.argv[2]
@@ -529,7 +529,7 @@ src, natsdir = sys.argv[1], sys.argv[2]
 try:
     bundle = json.load(open(src, encoding="utf-8"))
 except json.JSONDecodeError as e:
-    sys.exit("guardian bundle is not valid JSON: %s" % e)
+    sys.exit("guardian credential is not valid JSON: %s" % e)
 
 # Version 2 added server.ca / server.caPath, and that was a break rather than an
 # addition: the traveller's leaf listener is TLS, so a reader that ignored those
@@ -537,14 +537,14 @@ except json.JSONDecodeError as e:
 # endpoint it dials. It would enrol successfully and never attach.
 if bundle.get("formatVersion") != 2:
     sys.exit(
-        "guardian bundle has formatVersion %r; this Guardian reads 2. "
+        "guardian credential has formatVersion %r; this Guardian reads 2. "
         "Enrol this node again against a current traveller."
         % bundle.get("formatVersion")
     )
 
 REQUIRED = [
     ("guardian", ("id", "name", "accountPublicKey", "tier")),
-    ("node", ("credentialId", "name", "token", "creds")),
+    ("node", ("nodeId", "name", "token", "creds")),
     ("server", ("leafUrl", "credsPath", "ca", "caPath", "config")),
     ("conflux", ("entryAccountPublicKey", "serviceCreds", "responseSigningSeed",
                  "xkeySeed", "localPassword", "clientEntryCreds")),
@@ -567,7 +567,7 @@ for section, fields in REQUIRED:
             missing.append("%s.%s" % (section, field))
 
 if missing:
-    sys.exit("guardian bundle is missing:\n  - " + "\n  - ".join(missing))
+    sys.exit("guardian credential is missing:\n  - " + "\n  - ".join(missing))
 
 # The config's own credentials path decides where the credential is written, and
 # the compose mount decides where that directory is. They have to agree, and the
@@ -576,7 +576,7 @@ for field in ("credsPath", "caPath"):
     path = bundle["server"][field]
     if os.path.dirname(path) != "/etc/nats":
         sys.exit(
-            "guardian bundle expects server.%s at %s, but the leaf node mounts "
+            "guardian credential expects server.%s at %s, but the leaf node mounts "
             "its config directory at /etc/nats. docker-compose.yml and this "
             "bundle disagree; the mount has to move." % (field, path)
         )
@@ -605,12 +605,12 @@ print("%s|%s|%s|%s" % (
 ))
 PY
 )"
-  GUARDIAN_ID="${BUNDLE_SUMMARY%%|*}"
-  GUARDIAN_TIER="$(printf '%s' "$BUNDLE_SUMMARY" | cut -d'|' -f3)"
-  NODE_NAME="$(printf '%s' "$BUNDLE_SUMMARY" | cut -d'|' -f4)"
+  GUARDIAN_ID="${CREDENTIAL_SUMMARY%%|*}"
+  GUARDIAN_TIER="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f3)"
+  NODE_NAME="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f4)"
 
-  mv -f "${SECRETS}/guardian_bundle.tmp" "${SECRETS}/guardian_bundle"
-  chmod 444 "${SECRETS}/guardian_bundle"
+  mv -f "${SECRETS}/guardian_credential.tmp" "${SECRETS}/guardian_credential"
+  chmod 444 "${SECRETS}/guardian_credential"
   chmod 600 "${RUNTIME}/nats/"*
 
   # uid 10002 is the account nats/Dockerfile creates. Changing one without the
@@ -624,19 +624,19 @@ PY
     warn "     still connect to it and still reach each other, but not this"
     warn "     guardian's other nodes. Upgrade, then enrol this node again."
   fi
-elif [ -s "${SECRETS}/guardian_bundle" ]; then
+elif [ -s "${SECRETS}/guardian_credential" ]; then
   # Already enrolled by an earlier run. Re-staged rather than skipped, so a
   # deleted volume is rebuilt by re-running setup.sh.
   stage_volume guardian_natsconf "${RUNTIME}/nats" 10002 10002
   VEILNET_ENABLED=1
-  skip "guardian bundle (already enrolled; pass --bundle to re-enrol)"
+  skip "guardian credential (already enrolled; pass --credential to re-enrol)"
 else
-  skip "guardian bundle (none given; VeilNet services will not start)"
+  skip "guardian credential (none given; VeilNet services will not start)"
 fi
 
 # --- STUN / TURN ---
 #
-# Rendered whether or not a bundle is present: the material is cheap, and having
+# Rendered whether or not a credential is present: the material is cheap, and having
 # it ready means enrolling later is one command rather than two.
 mkdir -p "${RUNTIME}/coturn" "${TLS}/coturn"
 
@@ -771,7 +771,7 @@ if [ -s "${ROOT}/.env" ]; then
   skip ".env (exists; edit by hand)"
 
   # One exception to "edit by hand": enrolling turns the veilnet profile on, and
-  # an operator who has just supplied a bundle should not then have to discover
+  # an operator who has just supplied a credential should not then have to discover
   # that the services it configures are gated behind a variable. Appended only
   # when absent, so a deliberate removal is respected.
   if [ "$VEILNET_ENABLED" -eq 1 ] && ! grep -q '^COMPOSE_PROFILES=' "${ROOT}/.env"; then
@@ -810,7 +810,7 @@ KC_PROXY_HEADERS=
 NODE_BASE=node:24-bookworm-slim
 
 # --- VeilNet ---------------------------------------------------------------
-# Empty unless setup.sh was given --bundle. 'veilnet' starts the leaf node and
+# Empty unless setup.sh was given --credential. 'veilnet' starts the leaf node and
 # the STUN/TURN server; without it the control plane runs on its own.
 COMPOSE_PROFILES=${VEILNET_COMPOSE_PROFILE}
 
@@ -824,7 +824,7 @@ NATS_PORT=4222
 VEILNET_NODE_PUBLIC_URL=
 
 # Set only when the traveller's client endpoint is not on the same host as its
-# leaf endpoint. Otherwise it is derived from the bundle.
+# leaf endpoint. Otherwise it is derived from the credential.
 VEILNET_TRAVELLER_URL=
 
 # Worst case for how long revoking a conflux credential takes to bite: a client
@@ -864,7 +864,7 @@ ${B}Setup complete.${N}
   mode        ${MODE}
   realm       runtime/realms/${REALM_TEMPLATE}
   secrets     ./secrets/ (0400, gitignored)
-  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- leaf node and coturn will start" || echo "not enrolled -- pass --bundle to join")
+  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- leaf node and coturn will start" || echo "not enrolled -- pass --credential to join")
 
 ${B}Next${N}
 

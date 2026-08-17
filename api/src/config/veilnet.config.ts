@@ -3,41 +3,41 @@ import { readFileSync } from 'node:fs';
 import { toSealKey, type SealKey } from '../crypto/seal';
 
 /**
- * The guardian bundle, and the runtime settings around it.
+ * The guardian credential, and the runtime settings around it.
  *
- * A guardian reaches VeilNet by running one leaf node, and the bundle is the
+ * A guardian reaches VeilNet by running one leaf node, and the credential is the
  * single artifact that makes that possible: it is minted by the traveller when a
  * node is enrolled, carries the rendered `nats-server.conf`, the leaf
  * credential, and everything this API needs to admit conflux clients on the
  * owner's own hardware.
  *
- * **`setup.sh` ingests it; this file only reads it.** The bundle arrives as a
+ * **`setup.sh` ingests it; this file only reads it.** The credential arrives as a
  * mounted secret, already decoded and validated once at deploy time. Validating
  * again here is not redundant — the file is the boundary between a deployment
- * step and a running process, and a half-written or hand-edited bundle must
+ * step and a running process, and a half-written or hand-edited credential must
  * fail at boot rather than at the first callout, which would look exactly like
  * VeilNet being down.
  *
  * **Absence is not an error.** A Guardian deployment that does not join VeilNet
- * is a complete, supported deployment: no bundle means no leaf node, no conflux
+ * is a complete, supported deployment: no credential means no leaf node, no conflux
  * credentials, and the rest of the control plane unaffected. That is why this
  * returns null rather than throwing, and why every consumer has to handle it.
  */
 
 /**
- * Exactly the bundle version this API knows how to read.
+ * Exactly the credential version this API knows how to read.
  *
  * **2 added `server.ca` / `server.caPath`**, and that was a break rather than
  * an addition: the traveller's leaf listener is now TLS, so a deployment that
  * ignored those fields would write no CA file and render a node that cannot
  * verify the endpoint it dials. It would enrol successfully and never attach.
- * Refusing the bundle is the better failure, and the version is what buys it.
+ * Refusing the credential is the better failure, and the version is what buys it.
  */
 const SUPPORTED_FORMAT_VERSION = 2;
 
 export type VeilnetTier = 'free' | 'relay';
 
-export interface VeilnetBundle {
+export interface GuardianCredential {
   formatVersion: number;
 
   guardian: {
@@ -46,8 +46,8 @@ export interface VeilnetBundle {
     name: string;
     accountPublicKey: string;
     /**
-     * What the bundled config was rendered at, not what the guardian is
-     * entitled to now. A `free` bundle carries no `leafnodes` block at all, so
+     * What the credentiald config was rendered at, not what the guardian is
+     * entitled to now. A `free` credential carries no `leafnodes` block at all, so
      * a node enrolled on `free` has no bridge into VeilNet however the account
      * is later re-signed -- enrol it again to pick one up.
      */
@@ -55,7 +55,7 @@ export interface VeilnetBundle {
   };
 
   node: {
-    credentialId: string;
+    nodeId: string;
     name: string;
     /** `<guardian>.<credential>.<secret>` -- this node's whole identity. */
     token: string;
@@ -126,7 +126,7 @@ export interface VeilnetBundle {
 
 export interface VeilnetConfig {
   /** Null when this deployment does not join VeilNet. */
-  bundle: VeilnetBundle | null;
+  credential: GuardianCredential | null;
 
   /** The local leaf node, as this API reaches it over the internal network. */
   localUrl: string;
@@ -144,7 +144,7 @@ export interface VeilnetConfig {
 
   /**
    * The traveller's **client** endpoint, which is not the leaf endpoint in the
-   * bundle: this service connects as an ordinary client to answer callouts,
+   * credential: this service connects as an ordinary client to answer callouts,
    * while the node dials `server.leafUrl` to bridge. Derived from the leaf URL
    * when unset, because the two are conventionally the same host.
    */
@@ -211,17 +211,20 @@ function requireString(
 }
 
 /**
- * Parses and validates the bundle.
+ * Parses and validates the credential.
  *
  * Every field is checked before any is used, and the failure names all of them
- * at once: a bundle is hand-carried between two systems, and finding out about
+ * at once: a credential is hand-carried between two systems, and finding out about
  * one missing field per restart is a bad way to spend a deployment window.
  *
  * `server.leafUrl` is deliberately *not* required to be non-empty. The traveller
  * blanks it on a tier that does not relay, so an empty string is a valid
- * bundle describing a node with no bridge.
+ * credential describing a node with no bridge.
  */
-export function parseBundle(raw: string, source: string): VeilnetBundle {
+export function parseGuardianCredential(
+  raw: string,
+  source: string,
+): GuardianCredential {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -229,75 +232,82 @@ export function parseBundle(raw: string, source: string): VeilnetBundle {
     throw new Error(`${source} is not valid JSON`, { cause });
   }
 
-  const bundle = parsed as VeilnetBundle;
+  const credential = parsed as GuardianCredential;
   const problems: string[] = [];
 
-  if (bundle?.formatVersion !== SUPPORTED_FORMAT_VERSION) {
-    // Refuse rather than read what we can. A bundle whose fields changed
+  if (credential?.formatVersion !== SUPPORTED_FORMAT_VERSION) {
+    // Refuse rather than read what we can. A credential whose fields changed
     // meaning would start a node half-configured, which is worse than one that
     // does not start at all.
     throw new Error(
-      `${source} has formatVersion ${String(bundle?.formatVersion)}; this Guardian reads ${SUPPORTED_FORMAT_VERSION}`,
+      `${source} has formatVersion ${String(credential?.formatVersion)}; this Guardian reads ${SUPPORTED_FORMAT_VERSION}`,
     );
   }
 
-  requireString(bundle.guardian?.id, 'guardian.id', problems);
-  requireString(bundle.guardian?.name, 'guardian.name', problems);
+  requireString(credential.guardian?.id, 'guardian.id', problems);
+  requireString(credential.guardian?.name, 'guardian.name', problems);
   requireString(
-    bundle.guardian?.accountPublicKey,
+    credential.guardian?.accountPublicKey,
     'guardian.accountPublicKey',
     problems,
   );
-  if (bundle.guardian?.tier !== 'free' && bundle.guardian?.tier !== 'relay') {
+  if (
+    credential.guardian?.tier !== 'free' &&
+    credential.guardian?.tier !== 'relay'
+  ) {
     problems.push("guardian.tier must be 'free' or 'relay'");
   }
 
-  requireString(bundle.node?.credentialId, 'node.credentialId', problems);
-  requireString(bundle.node?.name, 'node.name', problems);
-  requireString(bundle.node?.token, 'node.token', problems);
-  requireString(bundle.node?.creds, 'node.creds', problems);
+  requireString(credential.node?.nodeId, 'node.nodeId', problems);
+  requireString(credential.node?.name, 'node.name', problems);
+  requireString(credential.node?.token, 'node.token', problems);
+  requireString(credential.node?.creds, 'node.creds', problems);
 
-  requireString(bundle.server?.config, 'server.config', problems);
-  requireString(bundle.server?.credsPath, 'server.credsPath', problems);
+  requireString(credential.server?.config, 'server.config', problems);
+  requireString(credential.server?.credsPath, 'server.credsPath', problems);
   // Required regardless of tier. Both traveller listeners are TLS, so there is
-  // no bundle that legitimately carries no anchor -- and a missing one is
+  // no credential that legitimately carries no anchor -- and a missing one is
   // invisible until the first connection attempt fails.
-  requireString(bundle.server?.ca, 'server.ca', problems);
-  requireString(bundle.server?.caPath, 'server.caPath', problems);
-  if (typeof bundle.server?.leafUrl !== 'string') {
+  requireString(credential.server?.ca, 'server.ca', problems);
+  requireString(credential.server?.caPath, 'server.caPath', problems);
+  if (typeof credential.server?.leafUrl !== 'string') {
     problems.push('server.leafUrl is missing');
   }
 
   requireString(
-    bundle.conflux?.entryAccountPublicKey,
+    credential.conflux?.entryAccountPublicKey,
     'conflux.entryAccountPublicKey',
     problems,
   );
-  requireString(bundle.conflux?.serviceCreds, 'conflux.serviceCreds', problems);
   requireString(
-    bundle.conflux?.responseSigningSeed,
+    credential.conflux?.serviceCreds,
+    'conflux.serviceCreds',
+    problems,
+  );
+  requireString(
+    credential.conflux?.responseSigningSeed,
     'conflux.responseSigningSeed',
     problems,
   );
-  requireString(bundle.conflux?.xkeySeed, 'conflux.xkeySeed', problems);
+  requireString(credential.conflux?.xkeySeed, 'conflux.xkeySeed', problems);
   requireString(
-    bundle.conflux?.localPassword,
+    credential.conflux?.localPassword,
     'conflux.localPassword',
     problems,
   );
   requireString(
-    bundle.conflux?.clientEntryCreds,
+    credential.conflux?.clientEntryCreds,
     'conflux.clientEntryCreds',
     problems,
   );
 
   requireString(
-    bundle.clientSigningKey?.publicKey,
+    credential.clientSigningKey?.publicKey,
     'clientSigningKey.publicKey',
     problems,
   );
   requireString(
-    bundle.clientSigningKey?.seed,
+    credential.clientSigningKey?.seed,
     'clientSigningKey.seed',
     problems,
   );
@@ -306,23 +316,23 @@ export function parseBundle(raw: string, source: string): VeilnetBundle {
   // produces a callout that answers with a response the server silently drops --
   // indistinguishable, from the connecting client's side, from this service
   // never having started.
-  if (bundle.conflux?.responseSigningSeed?.startsWith('SA') === false) {
+  if (credential.conflux?.responseSigningSeed?.startsWith('SA') === false) {
     problems.push('conflux.responseSigningSeed is not an account seed (SA...)');
   }
-  if (bundle.conflux?.xkeySeed?.startsWith('SX') === false) {
+  if (credential.conflux?.xkeySeed?.startsWith('SX') === false) {
     problems.push('conflux.xkeySeed is not a curve seed (SX...)');
   }
-  if (bundle.clientSigningKey?.seed?.startsWith('SA') === false) {
+  if (credential.clientSigningKey?.seed?.startsWith('SA') === false) {
     problems.push('clientSigningKey.seed is not an account seed (SA...)');
   }
 
   if (problems.length > 0) {
     throw new Error(
-      `${source} is not a usable guardian bundle:\n  - ${problems.join('\n  - ')}`,
+      `${source} is not a usable guardian credential:\n  - ${problems.join('\n  - ')}`,
     );
   }
 
-  return bundle;
+  return credential;
 }
 
 /**
@@ -336,7 +346,7 @@ export function parseBundle(raw: string, source: string): VeilnetBundle {
  * The scheme is carried over rather than assumed: both traveller listeners are
  * TLS, and a client URL that quietly downgraded to `nats://` would fail against
  * a listener that no longer speaks it. `nats-leaf://` is still recognised so a
- * bundle from an older traveller is readable, but it is normalised to `tls://`
+ * credential from an older traveller is readable, but it is normalised to `tls://`
  * because the endpoint it points at is not plaintext either.
  */
 function clientUrlFromLeafUrl(leafUrl: string): string {
@@ -365,16 +375,16 @@ function readOptionalFile(path: string | undefined): string | null {
 /**
  * Resolves the VeilNet configuration from the environment.
  *
- * Throws on a bundle that exists but cannot be read, and returns
- * `bundle: null` on one that is simply not there. The distinction matters: the
+ * Throws on a credential that exists but cannot be read, and returns
+ * `credential: null` on one that is simply not there. The distinction matters: the
  * first is a broken deployment and the second is a deliberate one.
  */
 export function loadVeilnetConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): VeilnetConfig {
-  const bundlePath = env.GUARDIAN_BUNDLE_FILE;
-  const raw = readOptionalFile(bundlePath);
-  const bundle = raw ? parseBundle(raw, bundlePath!) : null;
+  const credentialPath = env.GUARDIAN_CREDENTIAL_FILE;
+  const raw = readOptionalFile(credentialPath);
+  const credential = raw ? parseGuardianCredential(raw, credentialPath!) : null;
 
   const ttl = Number.parseInt(
     env.VEILNET_CONFLUX_AUTH_TTL_SECONDS ?? '300',
@@ -384,7 +394,7 @@ export function loadVeilnetConfig(
   const turnPublicHost = env.TURN_PUBLIC_HOST ?? '';
 
   return {
-    bundle,
+    credential,
     sealKey: sealKeyRaw
       ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
       : null,
@@ -408,7 +418,7 @@ export function loadVeilnetConfig(
     nodePublicUrl: env.VEILNET_NODE_PUBLIC_URL ?? '',
     travellerUrl:
       env.VEILNET_TRAVELLER_URL ??
-      clientUrlFromLeafUrl(bundle?.server.leafUrl ?? ''),
+      clientUrlFromLeafUrl(credential?.server.leafUrl ?? ''),
     // Floored at a minute: every expiry costs a reconnect and a database read
     // per client, and below that the fleet spends more time re-attaching than
     // connected.
@@ -433,7 +443,7 @@ export function loadVeilnetConfig(
  * There is no "VeilNet" module because there is no VeilNet domain: there are
  * realms, confluxes, an auth callout and a TURN service, each its own module,
  * and all four need the same handful of values that arrive in the guardian
- * bundle. That makes it configuration, and Nest already has a place for
+ * credential. That makes it configuration, and Nest already has a place for
  * configuration.
  *
  * Consumers inject it typed:
@@ -445,7 +455,7 @@ export function loadVeilnetConfig(
  * ) {}
  * ```
  *
- * Resolved once at boot by `ConfigModule.forRoot({ load: [...] })`, so a bundle
+ * Resolved once at boot by `ConfigModule.forRoot({ load: [...] })`, so a credential
  * that exists but cannot be read fails the process rather than the first
  * request that needed it.
  */

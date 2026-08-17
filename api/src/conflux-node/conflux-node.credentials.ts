@@ -2,8 +2,8 @@
  * Conflux node credentials — everything one machine needs to reach the fabric,
  * in one base64 artifact.
  *
- * Named credentials rather than a bundle, and the distinction is worth keeping:
- * the **guardian bundle** is what the traveller issues this deployment, once,
+ * Named credentials rather than a credential, and the distinction is worth keeping:
+ * the **guardian credential** is what the traveller issues this deployment, once,
  * and it enrols the whole guardian. These are what this deployment issues a
  * client machine, and they admit exactly that machine.
  *
@@ -36,15 +36,15 @@
  * | `ca` | null — the local listener is plaintext | required; the listener is TLS |
  * | identity | the token alone | the token **and** the credential |
  *
- * Presenting the traveller bundle's creds to the local node fails, and
+ * Presenting the traveller credential's creds to the local node fails, and
  * connecting to the traveller without them never reaches the callout. Hence
  * `kind`: a client should not have to infer which artifact it is holding.
  *
  * ## What is deliberately absent
  *
- * **ICE servers.** A TURN credential expires within the hour and this bundle is
+ * **ICE servers.** A TURN credential expires within the hour and this credential is
  * issued once, so baking one in would hand out a credential that is dead before
- * most clients first use it. Anything with a lifetime shorter than the bundle's
+ * most clients first use it. Anything with a lifetime shorter than the credential's
  * belongs on the connection, not in the artifact.
  *
  * **Everything else a conflux eventually wants** — peers, routes, policy. Those
@@ -58,7 +58,7 @@ export type ConfluxNodeCredentialsKind = 'guardian' | 'traveller';
 export interface ConfluxNodeCredentials {
   /**
    * Bumped whenever a field changes meaning or disappears, so a conflux running
-   * an older build refuses a bundle it would misread rather than connecting
+   * an older build refuses a credential it would misread rather than connecting
    * half-configured.
    */
   formatVersion: 1;
@@ -96,7 +96,7 @@ export interface ConfluxNodeCredentials {
    * The address this node holds, and the conflux that owns it.
    *
    * **Shared with the node's siblings.** An address belongs to a conflux, and a
-   * conflux may be run by several machines — so two bundles can name the same
+   * conflux may be run by several machines — so two credentials can name the same
    * address and differ only in `node`. Nothing at the NATS layer is shared
    * between them: the address is what the overlay routes on, not a subject.
    */
@@ -172,7 +172,7 @@ export interface ConfluxNodeCredentials {
      * The traveller's TLS CA, PEM. Null on the `guardian` kind, whose listener
      * is plaintext on the deployment's own network.
      *
-     * Public material: a trust anchor, not a secret. It travels in the bundle
+     * Public material: a trust anchor, not a secret. It travels in the credential
      * because an anchor fetched over an unverified channel is not an anchor.
      */
     ca: string | null;
@@ -204,7 +204,7 @@ export interface ConfluxNodeCredentials {
 }
 
 /**
- * Base64 of the JSON, matching the guardian bundle's packaging.
+ * Base64 of the JSON, matching the guardian credential's packaging.
  *
  * **Packaging, not protection.** Decoded, this is a plaintext credential — the
  * artifact deserves the handling a private key would get, and the encoding buys
@@ -212,9 +212,9 @@ export interface ConfluxNodeCredentials {
  * without anything mangling it.
  */
 export function encodeConfluxNodeCredentials(
-  bundle: ConfluxNodeCredentials,
+  credential: ConfluxNodeCredentials,
 ): string {
-  return Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64');
+  return Buffer.from(JSON.stringify(credential), 'utf8').toString('base64');
 }
 
 /** The inverse, for tests and for an operator inspecting what was issued. */

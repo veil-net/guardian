@@ -10,7 +10,7 @@ import { ConfluxNodeService } from './conflux-node.service';
  * Its own module rather than a corner of the conflux one, because it owns a
  * different thing: a conflux is an address and a node is a credential, and the
  * two are created, revoked and audited independently. The dependency runs one
- * way — a node needs its conflux and its realm to build a bundle, and neither
+ * way — a node needs its conflux and its realm to build a credential, and neither
  * needs a node.
  *
  * Exports the service because the auth callout resolves tokens through it.

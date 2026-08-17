@@ -114,7 +114,7 @@ export class RealmService {
    *
    * Its only exit — read when a node's credentials are built and never returned
    * by any read of a realm itself, the same rule the traveller applies to the
-   * signing seed in a guardian bundle.
+   * signing seed in a guardian credential.
    */
   secretFor(realm: { id: string }): Promise<Buffer> {
     return this.db

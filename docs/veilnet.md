@@ -52,15 +52,21 @@ Carving up the address space is a decision about the shape of the network; a
 nothing else, which is safe everywhere here because no record holds a secret —
 tokens are hashed and seeds are never stored.
 
-## The guardian bundle
+## The guardian credential
 
 The deployment's own enrolment. The traveller mints it when this node is
 enrolled, and it is the only thing that carries the node's identity.
 
+> **Two things are called credentials, and they point in opposite directions.**
+> A *guardian credential* comes **in** from the traveller and enrols this whole
+> deployment — one per leaf node this guardian runs. *Conflux node credentials*
+> go **out** to client machines and admit exactly one each. This section is the
+> first; [Conflux node credentials](#conflux-node-credentials) is the second.
+
 ```
 formatVersion: 2
 guardian  { id, name, accountPublicKey, tier }
-node      { credentialId, name, token, creds }
+node      { nodeId, name, token, creds }
 server    { leafUrl, credsPath, ca, caPath, config }
 conflux   { entryAccountPublicKey, serviceCreds, responseSigningSeed,
             xkeySeed, localPassword, clientEntryCreds }
@@ -71,7 +77,7 @@ issuedAt
 Ingest it at deploy time:
 
 ```bash
-./setup.sh --profile us-dod --mode standalone --bundle ./guardian-bundle.b64
+./setup.sh --profile us-dod --mode standalone --credential ./guardian-credential.b64
 ```
 
 Either form is accepted — the base64 artifact the traveller returns, or its
@@ -80,10 +86,10 @@ the leaf credential **and the CA** into the `guardian_natsconf` volume, stores
 the whole bundle as a docker secret for the API, and turns on the `veilnet`
 profile.
 
-**There is no upload route, and that is deliberate.** The material in a bundle
+**There is no upload route, and that is deliberate.** The material in a credential
 is what a leaf node authenticates with; a deployment step that writes it once is
 a smaller surface than an endpoint that accepts it for the lifetime of the
-deployment. Re-enrolling is `setup.sh --bundle` again.
+deployment. Re-enrolling is `setup.sh --credential` again.
 
 **There is no second copy.** The traveller mints a fresh secret into a fresh
 credential every time one is issued, so losing this file costs a re-enrolment —
@@ -105,7 +111,7 @@ is the CA. Replacing the CA re-enrols the fleet.
 
 ### `tier`
 
-The bundle records the tier it was **rendered** at, which is not the same as
+The credential records the tier it was **rendered** at, which is not the same as
 what the guardian is entitled to now.
 
 | | `free` | `relay` |
@@ -342,8 +348,8 @@ ice       { stun }
 issuedAt
 ```
 
-Called credentials rather than a bundle, and the distinction is worth keeping:
-the **guardian bundle** is what the traveller issues this deployment, once, and
+Called credentials rather than a credential, and the distinction is worth keeping:
+the **guardian credential** is what the traveller issues this deployment, once, and
 it enrols the whole guardian. These are what this deployment issues a client
 machine, and they admit exactly that machine.
 
@@ -362,11 +368,12 @@ There is no route that reads them back, deliberately, and the database cannot
 produce them: the token is stored as a **SHA-256** and the NATS user's seed is
 not stored at all. So the response to that one call is the only copy that will
 ever exist, and **saving it is the operator's job** — exactly as with the
-guardian bundle the traveller hands this deployment.
+guardian credential the traveller hands this deployment.
 
 Losing them costs a re-enrolment: enrol a second node, install it, revoke the
 first. The address is untouched, because it belongs to the conflux rather than
-to the machine, and the siblings holding it never notice.
+to the machine, and the siblings holding it never notice. The same rule the
+traveller applies to a guardian credential, one level up.
 
 That is the stronger of the two available designs. Sealing the token instead
 would make a re-read possible, at the cost of a database plus a key being enough
@@ -405,7 +412,7 @@ protobuf schema that will ride on top.
 Held sealed in the database with AES-256-GCM and unsealed only here — a reader
 of the `realms` table has ciphertext, and no read of a realm ever returns it.
 Its only exit is a node's credentials, which is the same rule the traveller
-applies to the signing seed in a guardian bundle.
+applies to the signing seed in a guardian credential.
 
 Two consequences worth stating, because neither is guessable:
 
@@ -460,7 +467,7 @@ answers are **not** interchangeable:
 Signing the traveller's answer with the wrong key produces a response the
 traveller silently drops, which from the client's side is indistinguishable from
 `transmat` never having started. That is the most expensive mistake available
-here, and it is why the bundle's seed prefixes are checked at boot.
+here, and it is why the credential's seed prefixes are checked at boot.
 
 ### The credential is a second factor, on one path
 
@@ -553,11 +560,11 @@ relied on.
 ```bash
 cd api && pnpm run build && cd ..
 
-# The callout, end to end against a real nats-server. Needs no bundle,
+# The callout, end to end against a real nats-server. Needs no credential,
 # no traveller, and no running stack.
 ./scripts/e2e-veilnet-test.sh
 
-# Realms, addresses, bundles and token resolution against a real Postgres.
+# Realms, addresses, credentials and token resolution against a real Postgres.
 ./scripts/e2e-realm-test.sh
 ```
 
@@ -604,7 +611,7 @@ item: the algorithm is fixed by the NATS protocol and the implementation is the
 official NATS.io library. See
 [fips.md](fips.md#what-veilnet-adds-to-that-surface).
 
-**One guardian bundle runs one leaf node.** `server_name` is rendered from the
+**One guardian credential runs one leaf node.** `server_name` is rendered from the
 credential's name, and two leafs presenting the same account *and* server name
 are rejected as duplicates and then flap. Enrol each machine separately. (This
 is about *guardian* nodes at the traveller; conflux nodes sharing an address are

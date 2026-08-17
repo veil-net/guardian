@@ -79,7 +79,7 @@ export const realms = pgTable(
      *
      * Never returned by any read of a realm. Its only exit is a node's
      * credentials, the same rule the traveller applies to the signing seed in a
-     * guardian bundle.
+     * guardian credential.
      *
      * Rotating it is not implemented, and would mean re-enrolling every node in
      * the realm — the value is baked into credentials that are issued once. A
@@ -257,17 +257,16 @@ export const confluxNodes = pgTable(
     /**
      * The public half of the NATS user minted for *this node*.
      *
-     * Unique per node, which is what makes the credential in its bundle more
+     * Unique per node, which is what makes the credential in its credential more
      * than packaging: connecting through the traveller, the server has already
      * proven the client holds the matching seed by the time the callout is
      * asked, so requiring this key to be the one presented turns the token into
      * a second factor rather than the only one.
      *
-     * Only the public half is stored. The seed exists in the bundle handed over
+     * Only the public half is stored. The seed exists in the credential handed over
      * at issue and nowhere else.
      */
     natsUserPublicKey: text('nats_user_public_key').notNull(),
-
 
     status: text('status').notNull().default('active'),
 

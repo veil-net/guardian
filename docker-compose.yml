@@ -15,7 +15,7 @@
 # an unnecessary attack surface when every legitimate caller is in-stack.
 #
 # The `veilnet` profile adds two more services -- the leaf node and coturn --
-# and is turned on by setup.sh when it ingests a guardian bundle. A deployment
+# and is turned on by setup.sh when it ingests a guardian credential. A deployment
 # that does not join VeilNet never starts them. See docs/veilnet.md.
 
 # --- shared fragments ------------------------------------------------------
@@ -211,14 +211,14 @@ services:
       # Absent when this deployment has not been enrolled, and that is a
       # supported state: the API starts, the control plane works, and the
       # VeilNet routes answer 503. setup.sh writes this file only when given
-      # --bundle, so the secret below resolves to an empty file otherwise.
-      GUARDIAN_BUNDLE_FILE: /run/secrets/guardian_bundle
+      # --credential, so the secret below resolves to an empty file otherwise.
+      GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
       VEILNET_LOCAL_URL: "nats://nats:4222"
       # How a conflux reaches the node from outside the stack. Empty is valid
       # and means "offer the traveller path only" -- see docs/veilnet.md.
       VEILNET_NODE_PUBLIC_URL: "${VEILNET_NODE_PUBLIC_URL:-}"
       # Only needed when the traveller's client endpoint is not on the same host
-      # as its leaf endpoint; otherwise derived from the bundle.
+      # as its leaf endpoint; otherwise derived from the credential.
       VEILNET_TRAVELLER_URL: "${VEILNET_TRAVELLER_URL:-}"
       # Worst case for how long revoking a conflux credential takes to bite --
       # see docs/veilnet.md before raising it.
@@ -242,7 +242,7 @@ services:
       TURN_CREDENTIAL_TTL_SECONDS: "${TURN_CREDENTIAL_TTL_SECONDS:-3600}"
     secrets:
       - guardian_database_url
-      - guardian_bundle
+      - guardian_credential
       - turn_auth_secret
       - guardian_seal_key
     volumes:
@@ -316,7 +316,7 @@ services:
   #
   # Both are in the `veilnet` profile, so a Guardian deployment that does not
   # join VeilNet simply never starts them. setup.sh writes COMPOSE_PROFILES into
-  # .env when it ingests a bundle, which is what turns them on -- there is no
+  # .env when it ingests a credential, which is what turns them on -- there is no
   # second switch to forget.
 
   nats:
@@ -342,7 +342,7 @@ services:
       - "${NATS_BIND_ADDR:-0.0.0.0}:${NATS_PORT:-4222}:4222"
     volumes:
       # The rendered nats-server.conf and the leaf credential, both unpacked
-      # from the guardian bundle by setup.sh. The paths inside are fixed by the
+      # from the guardian credential by setup.sh. The paths inside are fixed by the
       # config the traveller rendered -- see docs/veilnet.md.
       - guardian_natsconf:/etc/nats:ro
     read_only: true
@@ -460,11 +460,11 @@ secrets:
   session_secret:
     file: ./secrets/session_secret
 
-  # The decoded guardian bundle. Written empty by setup.sh when no
+  # The decoded guardian credential. Written empty by setup.sh when no
   # bundle has been ingested -- compose refuses to start if a declared secret's
   # file is missing, and the API reads an empty file as "not enrolled".
-  guardian_bundle:
-    file: ./secrets/guardian_bundle
+  guardian_credential:
+    file: ./secrets/guardian_credential
   # Shared with coturn through its rendered config rather than through this
   # mount: coturn cannot read a secret from a file.
   turn_auth_secret:

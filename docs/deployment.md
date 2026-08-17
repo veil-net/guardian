@@ -122,7 +122,7 @@ is noticeably heavier at startup than in default mode.
 
 ```bash
 # 1. Secrets, PKI, BCFKS keystores, realm rendering.
-#    Add --bundle ./guardian-bundle.b64 to join VeilNet: it unpacks the leaf
+#    Add --credential ./guardian-credential.b64 to join VeilNet: it unpacks the leaf
 #    node's config and turns on the veilnet compose profile. See veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
@@ -165,7 +165,7 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
 7. Checks the image `NODE_BASE` names is present or pullable when it opts into
    FIPS, and reads the `node` uid off it for the app's cache mount. It never
    builds that image — see `build-node-fips.sh`
-8. Unpacks the guardian bundle when `--bundle` is given — validating every
+8. Unpacks the guardian credential when `--credential` is given — validating every
    field before writing any of them, staging the leaf node's config and
    credential into a volume, and enabling the `veilnet` compose profile. Renders
    `turnserver.conf` and issues coturn's certificate either way, so joining
@@ -211,11 +211,11 @@ two VeilNet images only where it joins VeilNet — neither is built by default.
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh` and `docker compose up -d` with `--build` omitted.
 
-**The guardian bundle transfers separately, and by hand.** It is the deployment's
+**The guardian credential transfers separately, and by hand.** It is the deployment's
 enrolment and carries live key material, so it belongs with the secrets rather
 than with the images — see [veilnet.md](veilnet.md#the-guardian-bundle).
 
-Generate an SBOM per image at build time and transfer it with the bundle —
+Generate an SBOM per image at build time and transfer it with the credential —
 `docker sbom` or `syft`. An air-gapped site cannot regenerate it later.
 
 ## Verifying a deployment

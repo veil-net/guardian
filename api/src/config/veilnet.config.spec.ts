@@ -1,10 +1,10 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadVeilnetConfig, parseBundle } from './veilnet.config';
+import { loadVeilnetConfig, parseGuardianCredential } from './veilnet.config';
 
 /**
- * The bundle is hand-carried between two systems and read once at boot, so
+ * The credential is hand-carried between two systems and read once at boot, so
  * these tests are about what happens to a bad one: every failure has to be
  * loud, and every failure has to name the field.
  */
@@ -18,7 +18,7 @@ const VALID = {
     tier: 'relay',
   },
   node: {
-    credentialId: 'c1',
+    nodeId: 'c1',
     name: 'node-a',
     token: 'g1.c1.secret',
     creds: '-----BEGIN NATS USER JWT-----',
@@ -42,110 +42,122 @@ const VALID = {
   issuedAt: '2026-01-01T00:00:00.000Z',
 };
 
-const bundleWith = (patch: Record<string, unknown>) =>
+const credentialWith = (patch: Record<string, unknown>) =>
   JSON.stringify({ ...VALID, ...patch });
 
-describe('parseBundle', () => {
-  it('accepts a complete bundle', () => {
-    const bundle = parseBundle(JSON.stringify(VALID), 'test');
+describe('parseGuardianCredential', () => {
+  it('accepts a complete credential', () => {
+    const credential = parseGuardianCredential(JSON.stringify(VALID), 'test');
 
-    expect(bundle.guardian.id).toBe('g1');
-    expect(bundle.guardian.tier).toBe('relay');
+    expect(credential.guardian.id).toBe('g1');
+    expect(credential.guardian.tier).toBe('relay');
   });
 
   it('refuses a format version it does not know how to read', () => {
     // Refusing beats reading what it can. Version 1 is the case that matters:
     // it had no server.ca, so reading one as if it were current would render a
     // node that cannot verify the now-TLS leaf endpoint and never attaches.
-    expect(() => parseBundle(bundleWith({ formatVersion: 1 }), 'test')).toThrow(
-      /formatVersion 1/,
-    );
-    expect(() => parseBundle(bundleWith({ formatVersion: 3 }), 'test')).toThrow(
-      /formatVersion 3/,
-    );
+    expect(() =>
+      parseGuardianCredential(credentialWith({ formatVersion: 1 }), 'test'),
+    ).toThrow(/formatVersion 1/);
+    expect(() =>
+      parseGuardianCredential(credentialWith({ formatVersion: 3 }), 'test'),
+    ).toThrow(/formatVersion 3/);
   });
 
   it('requires the traveller CA regardless of tier', () => {
-    // Both traveller listeners are TLS, so there is no bundle that legitimately
+    // Both traveller listeners are TLS, so there is no credential that legitimately
     // carries no anchor -- and a missing one is invisible until the first
     // connection attempt fails.
-    const broken = bundleWith({
+    const broken = credentialWith({
       guardian: { ...VALID.guardian, tier: 'free' },
       server: { ...VALID.server, ca: '' },
     });
 
-    expect(() => parseBundle(broken, 'test')).toThrow(/server\.ca/);
+    expect(() => parseGuardianCredential(broken, 'test')).toThrow(/server\.ca/);
   });
 
   it('names every missing field at once', () => {
-    const broken = bundleWith({
+    const broken = credentialWith({
       node: { ...VALID.node, token: '' },
       conflux: { ...VALID.conflux, xkeySeed: undefined },
     });
 
     // One field per restart is a bad way to spend a deployment window.
-    expect(() => parseBundle(broken, 'test')).toThrow(/node\.token/);
-    expect(() => parseBundle(broken, 'test')).toThrow(/conflux\.xkeySeed/);
+    expect(() => parseGuardianCredential(broken, 'test')).toThrow(
+      /node\.token/,
+    );
+    expect(() => parseGuardianCredential(broken, 'test')).toThrow(
+      /conflux\.xkeySeed/,
+    );
   });
 
   it('rejects seeds of the wrong kind', () => {
     // The failure this catches is silent otherwise: signing with the wrong key
     // produces a response the server drops without saying why.
     expect(() =>
-      parseBundle(
-        bundleWith({ conflux: { ...VALID.conflux, xkeySeed: 'SAWRONG' } }),
+      parseGuardianCredential(
+        credentialWith({ conflux: { ...VALID.conflux, xkeySeed: 'SAWRONG' } }),
         'test',
       ),
     ).toThrow(/not a curve seed/);
 
     expect(() =>
-      parseBundle(
-        bundleWith({ clientSigningKey: { publicKey: 'A', seed: 'SUWRONG' } }),
+      parseGuardianCredential(
+        credentialWith({
+          clientSigningKey: { publicKey: 'A', seed: 'SUWRONG' },
+        }),
         'test',
       ),
     ).toThrow(/not an account seed/);
   });
 
   it('accepts an empty leafUrl, which is how a non-relaying tier is rendered', () => {
-    const bundle = parseBundle(
-      bundleWith({
+    const credential = parseGuardianCredential(
+      credentialWith({
         guardian: { ...VALID.guardian, tier: 'free' },
         server: { ...VALID.server, leafUrl: '' },
       }),
       'test',
     );
 
-    expect(bundle.server.leafUrl).toBe('');
+    expect(credential.server.leafUrl).toBe('');
   });
 });
 
 describe('loadVeilnetConfig', () => {
   const writeBundle = (contents: string): string => {
-    const path = join(mkdtempSync(join(tmpdir(), 'guardian-')), 'bundle.json');
+    const path = join(
+      mkdtempSync(join(tmpdir(), 'guardian-')),
+      'credential.json',
+    );
     writeFileSync(path, contents);
     return path;
   };
 
-  it('treats an absent bundle as a deployment that does not join VeilNet', () => {
-    expect(loadVeilnetConfig({}).bundle).toBeNull();
+  it('treats an absent credential as a deployment that does not join VeilNet', () => {
+    expect(loadVeilnetConfig({}).credential).toBeNull();
   });
 
-  it('treats an empty bundle file the same way', () => {
+  it('treats an empty credential file the same way', () => {
     // setup.sh writes an empty one so compose can declare the secret at all.
     expect(
-      loadVeilnetConfig({ GUARDIAN_BUNDLE_FILE: writeBundle('') }).bundle,
+      loadVeilnetConfig({ GUARDIAN_CREDENTIAL_FILE: writeBundle('') })
+        .credential,
     ).toBeNull();
   });
 
-  it('throws when the bundle exists but cannot be read', () => {
+  it('throws when the credential exists but cannot be read', () => {
     expect(() =>
-      loadVeilnetConfig({ GUARDIAN_BUNDLE_FILE: '/nonexistent/bundle.json' }),
+      loadVeilnetConfig({
+        GUARDIAN_CREDENTIAL_FILE: '/nonexistent/credential.json',
+      }),
     ).toThrow(/unreadable/);
   });
 
   it('derives the traveller client endpoint from the leaf endpoint', () => {
     const config = loadVeilnetConfig({
-      GUARDIAN_BUNDLE_FILE: writeBundle(JSON.stringify(VALID)),
+      GUARDIAN_CREDENTIAL_FILE: writeBundle(JSON.stringify(VALID)),
     });
 
     // The leaf URL is where a node bridges; this API is an ordinary client.
@@ -157,7 +169,7 @@ describe('loadVeilnetConfig', () => {
 
   it('lets an explicit traveller URL win over the derived one', () => {
     const config = loadVeilnetConfig({
-      GUARDIAN_BUNDLE_FILE: writeBundle(JSON.stringify(VALID)),
+      GUARDIAN_CREDENTIAL_FILE: writeBundle(JSON.stringify(VALID)),
       VEILNET_TRAVELLER_URL: 'tls://elsewhere.example.gov:4222',
     });
 

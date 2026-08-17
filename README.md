@@ -25,7 +25,7 @@ coturn   4.7      STUN and TURN, so no session needs a third party to form
 | **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, roles and clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
-| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, STUN/TURN, the guardian bundle, conflux credentials |
+| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, STUN/TURN, the guardian credential, conflux credentials |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay
@@ -35,7 +35,7 @@ attention to the known-gaps register.
 
 ```bash
 # 1. Secrets, internal PKI, BCFKS keystores, realm rendering.
-#    Add --bundle ./guardian-bundle.b64 to join VeilNet — see docs/veilnet.md.
+#    Add --credential ./guardian-credential.b64 to join VeilNet — see docs/veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
 # 2. Up.
@@ -111,7 +111,7 @@ functional. Bring the stack up as `postgres keycloak api` until then.
 
 ```
 docker-compose.yml      Six services, two networks, external TLS volumes
-setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian bundle
+setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian credential
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
 build-node-fips.sh      Builds, verifies and pushes that base — a release job
