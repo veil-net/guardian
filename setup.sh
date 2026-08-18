@@ -28,6 +28,8 @@ MODE=""
 FORCE=0
 SKIP_BUILD=0
 CREDENTIAL=""
+NODE_URL=""
+TRAVELLER_URL=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -64,6 +66,18 @@ Options:
                        credential and turns on the `guardian` compose profile.
                        Re-run with a new credential to re-enrol this node.
                        Accepts the base64 artifact or its decoded JSON.
+  --node-url <url>     How a CONFLUX reaches this deployment's own leaf node --
+                       the address this Guardian publishes, written into .env as
+                       VEILNET_NODE_PUBLIC_URL. It cannot be derived: `nats` is
+                       a compose service name that resolves inside the stack and
+                       nowhere else, and only the deployer knows which of this
+                       host's addresses its clients use. Without it, conflux
+                       credentials offer the traveller path only.
+                         e.g. --node-url nats://guardian.example.gov:14222
+  --traveller-url <url>  How a CONFLUX reaches the traveller. Read out of the
+                       credential when not given, which is almost always right;
+                       set it where the traveller's client endpoint is not the
+                       one its credential names.
   --force              Regenerate secrets and PKI even if they already exist.
                        DESTRUCTIVE: invalidates existing sessions and any data
                        encrypted with the current keys.
@@ -82,6 +96,8 @@ while [ $# -gt 0 ]; do
     --profile)    PROFILE="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
     --credential)     CREDENTIAL="${2:-}"; shift 2 ;;
+    --node-url)       NODE_URL="${2:-}"; shift 2 ;;
+    --traveller-url)  TRAVELLER_URL="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -595,17 +611,29 @@ with open(os.path.join(natsdir, os.path.basename(credential["server"]["caPath"])
           encoding="utf-8") as fh:
     fh.write(credential["server"]["ca"])
 
-print("%s|%s|%s|%s" % (
+# The last field is how a CONFLUX reaches the traveller, and it is in the
+# credential rather than derivable from it: `server.leafUrl` is where a *node*
+# bridges, and the two endpoints need not share a host. Empty on a tier with no
+# bridge, which is a credential describing no traveller path at all.
+print("%s|%s|%s|%s|%s" % (
     credential["guardian"]["id"],
     credential["guardian"]["name"],
     credential["guardian"]["tier"],
     credential["node"]["name"],
+    credential.get("conflux", {}).get("url", ""),
 ))
 PY
 )"
   GUARDIAN_ID="${CREDENTIAL_SUMMARY%%|*}"
   GUARDIAN_TIER="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f3)"
   NODE_NAME="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f4)"
+  CREDENTIAL_CONFLUX_URL="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f5)"
+
+  # An explicit --traveller-url wins; otherwise the credential's own answer is
+  # taken. Left to itself the API derives one by swapping the port on the leaf
+  # URL, which is a guess that happens to be right when the traveller serves
+  # both endpoints from one host and silently wrong when it does not.
+  [ -n "$TRAVELLER_URL" ] || TRAVELLER_URL="$CREDENTIAL_CONFLUX_URL"
 
   mv -f "${SECRETS}/guardian_credential.tmp" "${SECRETS}/guardian_credential"
   chmod 444 "${SECRETS}/guardian_credential"
@@ -693,16 +721,76 @@ step "Deployment configuration"
 GUARDIAN_COMPOSE_PROFILE=""
 [ "$VEILNET_ENABLED" -eq 1 ] && GUARDIAN_COMPOSE_PROFILE="guardian"
 
+# Writes one key into an existing .env.
+#
+#   env_put KEY VALUE default|set COMMENT
+#
+# `default` appends the key only when it is absent, so an operator's own value
+# -- including one deliberately emptied -- is never touched. `set` also rewrites
+# an existing line, and is used only where this run was told the answer: a flag,
+# or a field read out of the credential. Exit status says whether anything
+# changed, so the caller can report only what it actually did.
+env_put() {
+  python3 - "${ROOT}/.env" "$1" "$2" "$3" "$4" <<'ENVPUT'
+import sys
+
+path, key, value, mode, comment = sys.argv[1:6]
+lines = open(path, encoding="utf-8").read().splitlines()
+
+for i, line in enumerate(lines):
+    if line.startswith(key + "="):
+        if mode != "set" or line == "%s=%s" % (key, value):
+            sys.exit(1)          # present already, and not ours to rewrite
+        lines[i] = "%s=%s" % (key, value)
+        break
+else:
+    if lines and lines[-1].strip():
+        lines.append("")
+    if comment:
+        lines.append("# " + comment)
+    lines.append("%s=%s" % (key, value))
+
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+ENVPUT
+}
+
 if [ -s "${ROOT}/.env" ]; then
   skip ".env (exists; edit by hand)"
 
-  # One exception to "edit by hand": enrolling turns the guardian profile on, and
-  # an operator who has just supplied a credential should not then have to discover
-  # that the services it configures are gated behind a variable. Appended only
-  # when absent, so a deliberate removal is respected.
-  if [ "$VEILNET_ENABLED" -eq 1 ] && ! grep -q '^COMPOSE_PROFILES=' "${ROOT}/.env"; then
-    printf '\n# Set by setup.sh on enrolment: starts the leaf node.\nCOMPOSE_PROFILES=guardian\n' >> "${ROOT}/.env"
-    info "enabled the guardian compose profile in .env"
+  # One exception to "edit by hand". An operator who has just handed this script
+  # a credential should not then have to discover that the services it
+  # configures are gated behind a variable they have never heard of, nor that
+  # the endpoints inside it want copying somewhere by hand. So enrolment writes
+  # what it knows and nothing else -- see env_put above for what "writes" means.
+  if [ "$VEILNET_ENABLED" -eq 1 ]; then
+    env_put COMPOSE_PROFILES guardian default \
+      "Set by setup.sh on enrolment: starts the leaf node." \
+      && info "enabled the guardian compose profile in .env"
+
+    env_put NATS_BIND_ADDR 0.0.0.0 default \
+      "The leaf node's client port. Conflux clients connect here, so it binds to every interface rather than to loopback -- a node nobody can reach is not one." || true
+    env_put NATS_PORT 14222 default "" || true
+    env_put VEILNET_CONFLUX_AUTH_TTL_SECONDS 300 default \
+      "Worst case for how long revoking a conflux credential takes to bite: a client already connected keeps its connection until its user JWT expires." || true
+
+    # From the credential, so re-enrolling against a traveller that has moved
+    # its client endpoint updates this rather than leaving the old one behind.
+    if [ -n "$TRAVELLER_URL" ]; then
+      env_put VEILNET_TRAVELLER_URL "$TRAVELLER_URL" set \
+        "How a CONFLUX reaches the traveller. Read out of the credential." \
+        && info "traveller endpoint ${TRAVELLER_URL}"
+    fi
+
+    # Only ever from --node-url: nothing in the credential knows which of this
+    # host's addresses this deployment's own clients use.
+    if [ -n "$NODE_URL" ]; then
+      env_put VEILNET_NODE_PUBLIC_URL "$NODE_URL" set \
+        "How a CONFLUX reaches this deployment's own leaf node." \
+        && info "node endpoint      ${NODE_URL}"
+    else
+      env_put VEILNET_NODE_PUBLIC_URL "" default \
+        "How a CONFLUX reaches this deployment's own leaf node. Cannot be derived -- pass --node-url, or set it here." || true
+    fi
   fi
 else
   cat > "${ROOT}/.env" <<EOF
@@ -749,13 +837,15 @@ COMPOSE_PROFILES=${GUARDIAN_COMPOSE_PROFILE}
 NATS_BIND_ADDR=0.0.0.0
 NATS_PORT=14222
 
-# How a conflux reaches the leaf node -- the address this deployment publishes.
-# Cannot be derived, and a conflux credential for the local path needs it.
-VEILNET_NODE_PUBLIC_URL=
+# How a CONFLUX reaches the leaf node -- the address this deployment publishes.
+# Cannot be derived: only the deployer knows which of this host's addresses its
+# clients use. Set it here, or re-run setup.sh with --node-url.
+VEILNET_NODE_PUBLIC_URL=${NODE_URL}
 
-# Set only when the traveller's client endpoint is not on the same host as its
-# leaf endpoint. Otherwise it is derived from the credential.
-VEILNET_TRAVELLER_URL=
+# How a CONFLUX reaches the traveller. Read out of the credential on enrolment;
+# --traveller-url overrides it where the traveller's client endpoint is not the
+# one its credential names.
+VEILNET_TRAVELLER_URL=${TRAVELLER_URL}
 
 # Worst case for how long revoking a conflux credential takes to bite: a client
 # already connected keeps its connection until its user JWT expires.
@@ -780,6 +870,9 @@ ${B}Setup complete.${N}
   realm       runtime/realms/${REALM_TEMPLATE}
   secrets     ./secrets/ (0400, gitignored)
   veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- the leaf node will start" || echo "not enrolled -- pass --credential to join")
+  conflux     $([ "$VEILNET_ENABLED" -ne 1 ] && echo "--" || { \
+                  printf 'node %s' "$(grep '^VEILNET_NODE_PUBLIC_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(unset -- traveller path only)')"; \
+                  printf ', traveller %s' "$(grep '^VEILNET_TRAVELLER_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(none)')"; })
 
 ${B}Next${N}
 

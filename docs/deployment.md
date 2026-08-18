@@ -164,7 +164,9 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    builds that image — see `build-node-fips.sh`
 8. Unpacks the guardian credential when `--credential` is given — validating every
    field before writing any of them, staging the leaf node's config and
-   credential into a volume, and enabling the `guardian` compose profile
+   credential into a volume, and enabling the `guardian` compose profile. Writes
+   the VeilNet keys into `.env` while it is there: the traveller's client
+   endpoint out of the credential, and this deployment's own from `--node-url`
 9. Writes `.env`
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
