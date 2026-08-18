@@ -3,7 +3,7 @@
 # Guardian API -- NestJS OIDC resource server.
 #
 # The API's cryptographic surface is small by design: TLS, JWT signature
-# verification against Keycloak's JWKS, and -- only under the veilnet profile --
+# verification against Keycloak's JWKS, and -- only under the guardian profile --
 # NATS connection authentication. It holds no passwords and stores no keys;
 # Keycloak owns all of that. Keeping the surface that small is what makes the
 # FIPS story auditable rather than sprawling. See docs/fips.md.

@@ -62,7 +62,7 @@ Required:
 Options:
   --credential <path>      Guardian credential, as issued by the traveller when a node
                        is enrolled. Unpacks the leaf node's config and its
-                       credential and turns on the `veilnet` compose profile.
+                       credential and turns on the `guardian` compose profile.
                        Re-run with a new credential to re-enrol this node.
                        Accepts the base64 artifact or its decoded JSON.
   --force              Regenerate secrets and PKI even if they already exist.
@@ -764,19 +764,19 @@ fi
 # --------------------------------------------------------------------------
 step "Deployment configuration"
 
-VEILNET_COMPOSE_PROFILE=""
-[ "$VEILNET_ENABLED" -eq 1 ] && VEILNET_COMPOSE_PROFILE="veilnet"
+GUARDIAN_COMPOSE_PROFILE=""
+[ "$VEILNET_ENABLED" -eq 1 ] && GUARDIAN_COMPOSE_PROFILE="guardian"
 
 if [ -s "${ROOT}/.env" ]; then
   skip ".env (exists; edit by hand)"
 
-  # One exception to "edit by hand": enrolling turns the veilnet profile on, and
+  # One exception to "edit by hand": enrolling turns the guardian profile on, and
   # an operator who has just supplied a credential should not then have to discover
   # that the services it configures are gated behind a variable. Appended only
   # when absent, so a deliberate removal is respected.
   if [ "$VEILNET_ENABLED" -eq 1 ] && ! grep -q '^COMPOSE_PROFILES=' "${ROOT}/.env"; then
-    printf '\n# Set by setup.sh on enrolment: starts the leaf node and coturn.\nCOMPOSE_PROFILES=veilnet\n' >> "${ROOT}/.env"
-    info "enabled the veilnet compose profile in .env"
+    printf '\n# Set by setup.sh on enrolment: starts the leaf node and coturn.\nCOMPOSE_PROFILES=guardian\n' >> "${ROOT}/.env"
+    info "enabled the guardian compose profile in .env"
   fi
 else
   cat > "${ROOT}/.env" <<EOF
@@ -814,9 +814,9 @@ KC_PROXY_HEADERS=
 NODE_BASE=node:24-bookworm-slim
 
 # --- VeilNet ---------------------------------------------------------------
-# Empty unless setup.sh was given --credential. 'veilnet' starts the leaf node and
+# Empty unless setup.sh was given --credential. 'guardian' starts the leaf node and
 # the STUN/TURN server; without it the control plane runs on its own.
-COMPOSE_PROFILES=${VEILNET_COMPOSE_PROFILE}
+COMPOSE_PROFILES=${GUARDIAN_COMPOSE_PROFILE}
 
 # The leaf node's client port. Conflux clients connect here, so it binds to
 # every interface rather than to loopback -- a node nobody can reach is not one.

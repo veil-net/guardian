@@ -14,7 +14,7 @@
 # the internal network (AC-6): a control-plane API with a host-published port is
 # an unnecessary attack surface when every legitimate caller is in-stack.
 #
-# The `veilnet` profile adds two more services -- the leaf node and coturn --
+# The `guardian` profile adds two more services -- the leaf node and coturn --
 # and is turned on by setup.sh when it ingests a guardian credential. A deployment
 # that does not join VeilNet never starts them. See docs/veilnet.md.
 
@@ -314,7 +314,7 @@ services:
 
   # --- VeilNet -------------------------------------------------------------
   #
-  # Both are in the `veilnet` profile, so a Guardian deployment that does not
+  # Both are in the `guardian` profile, so a Guardian deployment that does not
   # join VeilNet simply never starts them. setup.sh writes COMPOSE_PROFILES into
   # .env when it ingests a credential, which is what turns them on -- there is no
   # second switch to forget.
@@ -325,7 +325,7 @@ services:
       args:
         NATS_VERSION: "${NATS_VERSION:-2.14}"
     image: guardian/nats:2.14
-    profiles: ["veilnet"]
+    profiles: ["guardian"]
     <<: *hardening
     logging: *logging
     networks:
@@ -364,7 +364,7 @@ services:
       args:
         COTURN_VERSION: "${COTURN_VERSION:-4.7}"
     image: guardian/coturn:4.7
-    profiles: ["veilnet"]
+    profiles: ["guardian"]
     <<: *hardening
     logging: *logging
     networks:

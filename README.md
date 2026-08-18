@@ -11,7 +11,7 @@ postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 — OIDC resource server, realms, confluxes, transmat
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
 
-profile: veilnet  (only when the deployment has been enrolled)
+profile: guardian (only when the deployment has been enrolled)
 nats     2.14     VeilNet leaf node — config mode, nothing on disk
 coturn   4.7      STUN and TURN, so no session needs a third party to form
 ```

@@ -135,7 +135,7 @@ integration.
 
 ### 6. VeilNet: NATS signing is outside the validated provider — accepted
 
-Applies only when the deployment has been enrolled and the `veilnet` profile is
+Applies only when the deployment has been enrolled and the `guardian` profile is
 running. NATS fixes Ed25519 for its user JWTs and `@nats-io/nkeys` implements it
 in JavaScript, so the algorithm is approved under FIPS 186-5 but the
 implementation is not the validated module. See
@@ -149,7 +149,7 @@ authentication rests on — a worse position on every axis but this one.
 
 **Contained by:** the signatures authenticate NATS connections and protect
 nothing at rest; the transport underneath remains TLS through the validated
-provider; the surface exists only under the `veilnet` profile.
+provider; the surface exists only under the `guardian` profile.
 **Evidence for the package:** the pinned versions of `@nats-io/*` and the
 `nats:2.14-alpine` digest, showing the components are upstream releases rather
 than local forks.

@@ -30,7 +30,7 @@ dials out.
 
 Each is its own module, and the dependencies run one way: conflux needs realm, a
 node needs both, transmat needs nodes, and nothing needs transmat. The two containers live in the
-`veilnet` compose profile — a Guardian that does not join never starts them.
+`guardian` compose profile — a Guardian that does not join never starts them.
 
 ## Access control
 
@@ -657,7 +657,7 @@ Two things it settled that were assumptions until it ran:
 On a running deployment:
 
 ```bash
-docker compose --profile veilnet ps
+docker compose --profile guardian ps
 docker compose exec nats wget -qO- http://127.0.0.1:8222/healthz
 docker compose exec nats wget -qO- http://127.0.0.1:8222/leafz   # the bridge
 docker compose exec nats wget -qO- 'http://127.0.0.1:8222/connz?auth=1'

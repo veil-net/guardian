@@ -119,7 +119,7 @@ than not having one.
 ## Keeping the surface small
 
 The Node layer's cryptographic surface is **two operations**: TLS, and JWT
-signature verification. (A third appears under the `veilnet` profile — see
+signature verification. (A third appears under the `guardian` profile — see
 below.)
 
 That is deliberate. Keycloak owns every credential, so the API never hashes a
@@ -160,7 +160,7 @@ the worse position, not the better one.
 What limits the exposure: these signatures authenticate NATS connections and
 protect nothing at rest. The transport underneath is still TLS through the
 validated provider, no key material Guardian holds is derived from them, and
-the whole surface disappears with the `veilnet` profile.
+the whole surface disappears with the `guardian` profile.
 
 So: do not describe the Node layer as *wholly* validated once VeilNet is
 enabled. Describe it as validated except for NATS connection authentication,

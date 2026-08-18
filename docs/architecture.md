@@ -16,7 +16,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── api          NestJS 11 — OIDC resource server; realms, confluxes, transmat
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 │
-└── profile: veilnet          (only when the deployment has been enrolled)
+└── profile: guardian         (only when the deployment has been enrolled)
     ├── nats     2.14 leaf node, config mode — the local VeilNet fabric
     └── coturn   4.7 STUN/TURN — so no session needs a third party to form
 ```

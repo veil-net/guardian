@@ -123,7 +123,7 @@ is noticeably heavier at startup than in default mode.
 ```bash
 # 1. Secrets, PKI, BCFKS keystores, realm rendering.
 #    Add --credential ./guardian-credential.b64 to join VeilNet: it unpacks the leaf
-#    node's config and turns on the veilnet compose profile. See veilnet.md.
+#    node's config and turns on the guardian compose profile. See veilnet.md.
 ./setup.sh --profile us-dod --mode standalone
 
 # 2. Bring it up.
@@ -167,7 +167,7 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    builds that image — see `build-node-fips.sh`
 8. Unpacks the guardian credential when `--credential` is given — validating every
    field before writing any of them, staging the leaf node's config and
-   credential into a volume, and enabling the `veilnet` compose profile. Renders
+   credential into a volume, and enabling the `guardian` compose profile. Renders
    `turnserver.conf` and issues coturn's certificate either way, so joining
    later is one command rather than two
 9. Writes `.env`
