@@ -215,6 +215,15 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error(`\nfatal ${(err as Error).message}`);
+  // The whole chain, not just the top. Drizzle wraps a driver error in one
+  // naming the statement, and the statement is never the interesting half --
+  // "Failed query: CREATE SCHEMA" says nothing that `permission denied` or
+  // `self-signed certificate` does not say better.
+  const chain: string[] = [];
+  for (let e: unknown = err; e; e = (e as { cause?: unknown }).cause) {
+    const message = (e as Error).message;
+    if (message && !chain.includes(message)) chain.push(message);
+  }
+  console.error(`\nfatal ${chain.join('\n      caused by: ')}`);
   process.exit(1);
 });

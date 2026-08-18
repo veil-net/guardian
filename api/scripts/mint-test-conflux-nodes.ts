@@ -26,7 +26,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { loadConfiguration } from '../src/config/configuration';
 import guardianConfig from '../src/config/guardian.config';
 import { ConfluxModule } from '../src/conflux/conflux.module';
@@ -265,7 +265,10 @@ async function main(): Promise<void> {
         // token and its realm's shared secret. The base64 is packaging.
         writeFileSync(path, credential, { encoding: 'utf8', mode: 0o600 });
         written.push(path);
-        log('', path);
+        // The name only: the directory this lands in is a mount, so the path
+        // here is the container's and naming it would send the caller looking
+        // for a directory that exists nowhere they can see.
+        log('', basename(path));
       }
     }
 
@@ -296,6 +299,15 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error(`\nfatal ${(err as Error).message}`);
+  // The whole chain, not just the top. Drizzle wraps a driver error in one
+  // naming the statement, and the statement is never the interesting half --
+  // "Failed query: CREATE SCHEMA" says nothing that `permission denied` or
+  // `self-signed certificate` does not say better.
+  const chain: string[] = [];
+  for (let e: unknown = err; e; e = (e as { cause?: unknown }).cause) {
+    const message = (e as Error).message;
+    if (message && !chain.includes(message)) chain.push(message);
+  }
+  console.error(`\nfatal ${chain.join('\n      caused by: ')}`);
   process.exit(1);
 });

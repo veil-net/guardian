@@ -194,31 +194,40 @@ step "Enrolling"
 
 # Run as the caller so the credentials land owned by whoever asked for them,
 # rather than by root.
+# The CA path is not arbitrary. `secrets/guardian_database_url` carries
+# `sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt`, and node-postgres reads
+# both out of the connection string — so the anchor has to be at exactly the
+# path the DSN names, which in the API's container is where compose mounts
+# guardian_catls. The repo goes somewhere else for the same reason: mounted over
+# /srv/app it would hide that directory, and the first query would fail with an
+# ENOENT naming a file nobody asked for.
 docker run --rm -i \
   --network "$NETWORK" \
   --user "$(id -u):$(id -g)" \
-  --workdir /srv/app \
+  --workdir /srv/api \
   -e HOME=/tmp \
   -e NODE_ENV=production \
   -e DATABASE_URL_FILE=/run/secrets/guardian_database_url \
   -e SEAL_KEY_FILE=/run/secrets/guardian_seal_key \
   -e "SEAL_KEY_VERSION=${SEAL_KEY_VERSION:-1}" \
   -e GUARDIAN_CREDENTIAL_FILE=/run/secrets/guardian_credential \
-  -e NODE_EXTRA_CA_CERTS=/srv/tls/ca.crt \
+  -e NODE_EXTRA_CA_CERTS=/srv/app/tls/ca.crt \
   -e "OIDC_ISSUER_URL=${KEYCLOAK_PUBLIC_URL:-https://localhost:8443}/realms/guardian" \
   -e OIDC_AUDIENCE=guardian-api \
   -e "VEILNET_LOCAL_URL=${VEILNET_LOCAL_URL:-nats://nats:4222}" \
   -e "VEILNET_NODE_PUBLIC_URL=${NODE_PUBLIC_URL}" \
   -e "VEILNET_TRAVELLER_URL=${TRAVELLER_URL}" \
-  -v "${API}:/srv/app" \
+  -v "${API}:/srv/api" \
   -v "${SECRETS}:/run/secrets:ro" \
-  -v "guardian_catls:/srv/tls:ro" \
+  -v "guardian_catls:/srv/app/tls:ro" \
   -v "${OUT}:/out" \
   "${NODE_BASE:-node:24-bookworm-slim}" \
   node_modules/.bin/ts-node --project tsconfig.json \
     scripts/mint-test-conflux-nodes.ts --out /out "${FORWARD[@]}"
 
 cat <<EOF
+
+${B}Written to${N} ${OUT}
 
 ${B}Connecting with one${N}
 
