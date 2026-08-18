@@ -561,32 +561,53 @@ Two commands, both from `api/`:
 
 ```bash
 pnpm test           # units — pure logic, mocked, no containers
-pnpm run test:e2e   # one suite, against the deployment's own containers
+pnpm run test:e2e   # one suite, against a deployment it brings up
 ```
 
-There is one e2e suite, `api/test/app.e2e-spec.ts`, and it brings the stack up
-itself — `docker compose up -d postgres keycloak api`, idempotent, and left
-running afterwards because it is the deployment's, not the suite's. What it
-creates it removes: a scratch database inside that Postgres, its own leaf-node
-container, and the Keycloak clients it provisions.
+`api/test/app.e2e-spec.ts` deploys a whole Guardian — Postgres, Keycloak in
+strict FIPS, the API, and this deployment's own leaf node — on a private docker
+network that publishes nothing, and removes it afterwards. Everything it creates
+is named `guardian-e2e-*` and labelled `guardian-e2e`; a run killed part-way
+leaves containers no teardown will reach, so the next run sweeps them first. By
+hand: `docker rm -f $(docker ps -aqf name=guardian-e2e)`.
+
+The suite is a client of that deployment. It holds no service objects and boots
+no Nest of its own: it calls the deployed API over HTTP with tokens a real
+Keycloak signed, and connects to NATS as conflux nodes with the credentials
+those calls returned.
 
 | Section | What it exercises |
 |---|---|
-| health | Liveness in-process; readiness against the deployed API, dependencies and all |
-| authentication | Real tokens, against the **deployed** API — deny-by-default, role enforcement, audience binding, a tampered payload |
-| realms, authorisation | The HTTP routes through the real `RolesGuard`, against a scratch database in the deployment's Postgres |
-| conflux node credentials | Connects to NATS with **only** what those routes returned; revocation on the guardian path |
-| the VeilNet fabric | The claim below, against a **real traveller** |
+| health | Liveness and readiness, the latter reaching Postgres over verified TLS and Keycloak's JWKS |
+| authentication | Real tokens — deny-by-default, audience binding, a tampered payload, role mapping |
+| realms, authorisation | The HTTP routes through the real `RolesGuard`, against a database that lives for one run |
+| conflux nodes | The three scenarios below, plus revocation on both paths and second-factor binding |
 
-Two things in the deployment are read rather than reached for: Postgres lives on
-a network marked `internal`, which docker will not publish a port onto, so the
-suite forwards loopback to it in-process — `localhost` specifically, because
-`pg_hba.conf` admits the superuser only over TLS and that is a name in the
-server's certificate.
+Two mechanics are worth knowing. The suite runs on the host and the deployment
+publishes nothing, so it reaches in through loopback forwarders it opens itself
+— ephemeral, bound to 127.0.0.1, closed at teardown, and TLS still verifies
+because every certificate names `localhost` alongside its service. And the leaf
+node and the API are given an `/etc/hosts` in which `localhost` is the network
+gateway, because a credential issued by a traveller on this machine names
+`tls://localhost:7422` and inside a bridge network that would otherwise be the
+container itself.
 
-### The fabric section
+### The three scenarios
 
-It needs a real guardian credential and the traveller that credential names to
+Conflux nodes are code rather than containers: a conflux *is* a NATS client, so
+what is worth testing is whether the credentials admit it and whether the fabric
+carries what it sends. Each scenario ends by proving two nodes can talk — by
+realm subject, by node subject, and by request/reply.
+
+| | Where the nodes connect |
+|---|---|
+| **guardian** | Both to this deployment's own leaf node |
+| **traveller** | Both straight to the traveller |
+| **hybrid** | One of each — the claim nothing single-server can reach |
+
+### The traveller-path scenarios
+
+They need a real guardian credential and the traveller that credential names to
 be reachable. The credential is found without configuration: `GUARDIAN_CREDENTIAL`
 if set, else `secrets/guardian_credential`, else a `*.cred` file in the project
 root. Without one, the suite mints a `free`-tier credential with genuine nkeys —
@@ -621,14 +642,11 @@ Two things it settled that were assumptions until it ran:
 
 ### What is not covered
 
-- **Authentication, in-process.** The VeilNet sections inject a principal and
-  leave `RolesGuard` real, so what they exercise there is authorisation. Tokens,
-  issuers and audiences are asserted against the *deployed* API instead, because
-  `jwks-rsa` pulls in an ESM-only `jose` that jest's CommonJS runtime cannot
-  load at all.
 - **A revoked *guardian* node.** The traveller's own `ghost` admits our leaf, so
   that is a real decision — but the spec never revokes the credential it was
   handed, so that refusal path is unexercised.
+- **The BFF.** `app/` is still the generated scaffold, so nothing drives a
+  browser session through it; the suite talks to the API directly.
 - **coturn.** Its config is verified by booting it, not by relaying a session.
 
 On a running deployment:

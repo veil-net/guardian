@@ -1,105 +1,115 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 
-import { ROOT, secret } from './stack';
+import { secret, type Deployment } from './deployment';
 
 /**
- * Short-lived clients in the deployment's own Keycloak realm.
+ * Short-lived clients in the deployment's own realm, and the tokens they get.
  *
- * The suite drives the API with real bearer tokens rather than an injected
- * principal, so what is under test is the whole path: Keycloak signs, the JWKS
- * endpoint publishes, `JwtStrategy` verifies issuer, audience, algorithm and
- * expiry, and `RolesGuard` decides. Half of that is assertion-free if the
- * principal is handed in.
+ * The suite drives the API with real bearer tokens, so what is under test is
+ * the whole path: Keycloak signs, the JWKS endpoint publishes, `JwtStrategy`
+ * verifies issuer, audience, algorithm and expiry, and `RolesGuard` decides.
+ * Injecting a principal would leave half of that unasserted.
  *
  * The shipped `guardian-app` and `guardian-api` clients deliberately do not
  * enable the client-credentials grant. Rather than weaken them to make testing
- * possible, this creates its own and removes them afterwards.
- *
- * Everything goes through `kcadm` inside the running container, because that is
- * the only client already trusted to reach the admin API over the deployment's
- * internal TLS. It needs the bootstrap admin, which `setup.sh` tells operators
- * to rotate away -- so this reports unavailability rather than failing, and the
- * spec falls back to an injected principal when it cannot log in.
+ * possible, this creates its own -- in a Keycloak that exists for ninety
+ * seconds and is deleted with the rest of the deployment.
  */
 
 const REALM = 'guardian';
 const AUDIENCE = 'guardian-api';
 
-export interface TestClient {
-  clientId: string;
-  secret: string;
-}
+export type Who = 'admin' | 'user' | 'auditor';
 
 export interface Keycloak {
   issuer: string;
-  tokenUrl: string;
-  /** Holds `guardian-admin`. */
-  admin: TestClient;
-  /** Holds `guardian-user`, so the admin-only routes must refuse it. */
-  user: TestClient;
-  /** Holds `guardian-auditor`: reads, and nothing else. */
-  auditor: TestClient;
-  /** Has a role but no audience mapper, so its token must be rejected outright. */
-  noAudience: TestClient;
+  /** A bearer token for each role, fetched once. */
+  tokens: Record<Who, string>;
+  /** Has a Guardian role but no audience mapper, so the API must refuse it. */
+  noAudienceToken: string;
 }
 
-const CLIENTS: {
-  key: keyof Omit<Keycloak, 'issuer' | 'tokenUrl'>;
-  role: string;
-  aud: boolean;
-}[] = [
-  { key: 'admin', role: 'guardian-admin', aud: true },
-  { key: 'user', role: 'guardian-user', aud: true },
-  { key: 'auditor', role: 'guardian-auditor', aud: true },
-  { key: 'noAudience', role: 'guardian-user', aud: false },
+const CLIENTS: { key: Who | 'noaud'; role: string; audience: boolean }[] = [
+  { key: 'admin', role: 'guardian-admin', audience: true },
+  { key: 'user', role: 'guardian-user', audience: true },
+  { key: 'auditor', role: 'guardian-auditor', audience: true },
+  { key: 'noaud', role: 'guardian-user', audience: false },
 ];
 
-const clientId = (key: string) => `guardian-e2e-${key.toLowerCase()}`;
+export async function provision(deployment: Deployment): Promise<Keycloak> {
+  const kc = (...args: string[]) => deployment.kcadm(...args);
 
-function container(): string {
-  return execFileSync('docker', ['compose', 'ps', '-q', 'keycloak'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  }).trim();
-}
+  // kcadm cannot read the server's BCFKS truststore -- it does not register the
+  // BC-FIPS provider -- so setup.sh also emits a PKCS12 copy holding the CA.
+  kc(
+    'config',
+    'truststore',
+    '--trustpass',
+    secret('keycloak_truststore_password') ?? '',
+    '/opt/keycloak/tls/truststore.p12',
+  );
+  kc(
+    'config',
+    'credentials',
+    // Inside the container, where the certificate also names `localhost`.
+    '--server',
+    'https://localhost:8443',
+    '--realm',
+    'master',
+    '--user',
+    process.env.KC_BOOTSTRAP_ADMIN_USERNAME ?? 'bootstrap-admin',
+    '--password',
+    secret('keycloak_bootstrap_password')!,
+  );
 
-const kc = (...args: string[]): string =>
-  execFileSync(
-    'docker',
-    ['exec', '-i', container(), '/opt/keycloak/bin/kcadm.sh', ...args],
-    {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    },
-  ).trim();
-
-function remove(key: string): void {
-  try {
-    const id = kc(
-      'get',
-      'clients',
-      '-r',
-      REALM,
-      '-q',
-      `clientId=${clientId(key)}`,
-      '--fields',
-      'id',
-      '--format',
-      'csv',
-      '--noquotes',
-    ).split('\n')[0];
-    if (id) kc('delete', `clients/${id}`, '-r', REALM);
-  } catch {
-    // Nothing to remove, which is the ordinary case on a first run.
+  // A realm is imported once, on first boot, from the copy setup.sh rendered
+  // into runtime/realms -- so a deployment whose realm was rendered before a
+  // role existed is still running without it. In a Keycloak that lives for the
+  // length of one run, creating what is missing costs nothing and leaves
+  // nothing behind. Attempted rather than checked first, because kcadm's csv
+  // output is not worth parsing to find out.
+  for (const { role } of CLIENTS) {
+    try {
+      kc('create', 'roles', '-r', REALM, '-s', `name=${role}`);
+      console.warn(
+        `realm had no ${role}: runtime/realms is out of date -- re-run ./setup.sh`,
+      );
+    } catch {
+      // Already declared, which is the ordinary case.
+    }
   }
+
+  const secrets: Record<string, string> = {};
+  for (const { key, role, audience } of CLIENTS) {
+    secrets[key] = create(deployment, key, role, audience);
+  }
+
+  const tokenUrl = `${deployment.keycloakUrl}/realms/${REALM}/protocol/openid-connect/token`;
+  const token = (key: string) =>
+    accessToken(tokenUrl, `guardian-e2e-${key}`, secrets[key]);
+
+  return {
+    issuer: deployment.issuer,
+    tokens: {
+      admin: await token('admin'),
+      user: await token('user'),
+      auditor: await token('auditor'),
+    },
+    noAudienceToken: await token('noaud'),
+  };
 }
 
-function create(key: string, role: string, withAudience: boolean): TestClient {
+function create(
+  deployment: Deployment,
+  key: string,
+  role: string,
+  audience: boolean,
+): string {
+  const kc = (...args: string[]) => deployment.kcadm(...args);
+  const clientId = `guardian-e2e-${key}`;
   // Chosen here rather than read back, so the secret is known without a second
-  // round trip and without ever being logged.
+  // round trip and never has to be logged.
   const value = randomBytes(24).toString('hex');
-  remove(key);
 
   kc(
     'create',
@@ -107,7 +117,7 @@ function create(key: string, role: string, withAudience: boolean): TestClient {
     '-r',
     REALM,
     '-s',
-    `clientId=${clientId(key)}`,
+    `clientId=${clientId}`,
     '-s',
     'enabled=true',
     '-s',
@@ -130,7 +140,7 @@ function create(key: string, role: string, withAudience: boolean): TestClient {
     '-r',
     REALM,
     '-q',
-    `clientId=${clientId(key)}`,
+    `clientId=${clientId}`,
     '--fields',
     'id',
     '--format',
@@ -152,9 +162,9 @@ function create(key: string, role: string, withAudience: boolean): TestClient {
 
   kc('add-roles', '-r', REALM, '--uid', serviceAccount, '--rolename', role);
 
-  if (withAudience) {
-    // Without this the token carries no `aud` for the API, which is exactly
-    // what `noAudience` exists to prove is refused.
+  if (audience) {
+    // Without this the token carries no `aud` for the API, which is exactly the
+    // case the fourth client exists to prove is refused.
     kc(
       'create',
       `clients/${id}/protocol-mappers/models`,
@@ -173,121 +183,27 @@ function create(key: string, role: string, withAudience: boolean): TestClient {
     );
   }
 
-  return { clientId: clientId(key), secret: value };
-}
-
-/**
- * Realm roles this suite had to create, so teardown can put the realm back.
- *
- * A realm is imported once, on Keycloak's first boot, and never again -- so a
- * deployment that started before a role was added to `keycloak/realms/*.json`
- * is still running without it. Creating the missing one is convergent with what
- * the shipped realm now declares, and it is removed afterwards either way.
- */
-const created: string[] = [];
-
-function ensureRole(name: string): void {
-  const roles = kc(
-    'get',
-    'roles',
-    '-r',
-    REALM,
-    '--fields',
-    'name',
-    '--format',
-    'csv',
-    '--noquotes',
-  ).split('\n');
-
-  if (roles.includes(name)) return;
-  kc('create', 'roles', '-r', REALM, '-s', `name=${name}`);
-  created.push(name);
-}
-
-/** Provisioned clients, or null when this deployment cannot be administered. */
-export function provision(url: string): Keycloak | null {
-  const password = secret('keycloak_bootstrap_password');
-  if (!password) return null;
-
-  try {
-    // kcadm cannot read the server's BCFKS truststore -- it does not register
-    // the BC-FIPS provider -- so setup.sh also emits a PKCS12 copy of the CA.
-    kc(
-      'config',
-      'truststore',
-      '--trustpass',
-      secret('keycloak_truststore_password') ?? '',
-      '/opt/keycloak/tls/truststore.p12',
-    );
-    kc(
-      'config',
-      'credentials',
-      '--server',
-      'https://localhost:8443',
-      '--realm',
-      'master',
-      '--user',
-      process.env.KC_BOOTSTRAP_ADMIN_USERNAME ?? 'bootstrap-admin',
-      '--password',
-      password,
-    );
-
-    for (const { role } of CLIENTS) ensureRole(role);
-
-    const clients = Object.fromEntries(
-      CLIENTS.map(({ key, role, aud }) => [key, create(key, role, aud)]),
-    ) as Omit<Keycloak, 'issuer' | 'tokenUrl'>;
-
-    return {
-      ...clients,
-      issuer: `${url}/realms/${REALM}`,
-      tokenUrl: `${url}/realms/${REALM}/protocol/openid-connect/token`,
-    };
-  } catch (error) {
-    // The bootstrap admin is rotated away by any deployment that followed the
-    // guide, and that is not a failure -- it is the token path being
-    // unavailable here. Said out loud, because it silences four assertions.
-    console.warn(
-      `Keycloak could not be provisioned, so the token path is skipped: ${
-        error instanceof Error ? error.message.split('\n')[0] : String(error)
-      }`,
-    );
-    teardown();
-    return null;
-  }
-}
-
-export function teardown(): void {
-  for (const { key } of CLIENTS) remove(key);
-  for (const role of created.splice(0)) {
-    try {
-      kc('delete', `roles/${role}`, '-r', REALM);
-    } catch {
-      // Already gone, which is the outcome teardown wanted.
-    }
-  }
+  return value;
 }
 
 /** An access token, fetched the way any confidential client would. */
-export async function accessToken(
-  keycloak: Keycloak,
-  client: TestClient,
+async function accessToken(
+  tokenUrl: string,
+  clientId: string,
+  clientSecret: string,
 ): Promise<string> {
-  const response = await fetch(keycloak.tokenUrl, {
+  const response = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'client_credentials',
-      client_id: client.clientId,
-      client_secret: client.secret,
+      client_id: clientId,
+      client_secret: clientSecret,
     }),
   });
 
   if (!response.ok) {
-    throw new Error(
-      `token request for ${client.clientId} failed: ${response.status}`,
-    );
+    throw new Error(`token request for ${clientId} failed: ${response.status}`);
   }
-  const body = (await response.json()) as { access_token: string };
-  return body.access_token;
+  return ((await response.json()) as { access_token: string }).access_token;
 }

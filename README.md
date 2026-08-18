@@ -86,27 +86,36 @@ pnpm run test:e2e   # one suite, against real containers
 ```
 
 There is one e2e suite — [api/test/app.e2e-spec.ts](api/test/app.e2e-spec.ts) —
-and it brings the stack up itself (`docker compose up -d postgres keycloak api`,
-idempotent, and it leaves the stack running afterwards). It then:
+and it deploys a **whole Guardian** to run against: Postgres, Keycloak in strict
+FIPS, the API, and this deployment's own leaf node, on a private docker network
+that **publishes nothing**, removed when the run ends. Every container is named
+`guardian-e2e-*` and labelled, so a run killed half way through is swept by the
+next one. The API image is rebuilt each run, because it is the thing under test.
 
-- provisions short-lived Keycloak clients and asserts the **real token path**
-  against the deployed API — deny-by-default, role enforcement, audience
-  binding, and a tampered payload — removing the clients on exit, failure
-  included;
-- boots Nest in-process against a **scratch database** in the deployment's own
-  Postgres, over verified TLS, and drives the routes through the real
-  `RolesGuard`;
-- starts this deployment's **leaf node** from the guardian credential in the
-  project root, and connects to NATS using *only* what the credentials the
-  routes returned contain — so a credential naming a subject the callout does
-  not permit fails there rather than in a customer's hands;
-- with that credential's traveller reachable, puts one conflux node on the leaf
-  and one straight at the traveller and proves they are on **one fabric**.
+The suite is a client of that deployment, and only a client. It:
 
-Each of those three degrades rather than fails: no Keycloak admin, no
-credential, or no traveller each skips its own assertions out loud and leaves
-the rest running. The suite prints which mode it is in before the first test.
-What none of it covers is listed in
+- provisions short-lived Keycloak clients and drives every route with **tokens a
+  real Keycloak signed** — deny-by-default, role enforcement, audience binding,
+  and a tampered payload;
+- creates realms and confluxes over the HTTP routes, and takes the conflux node
+  credentials those routes return;
+- connects to NATS as conflux nodes using *only* what those credentials
+  contain, in **three scenarios** — both nodes on this guardian's own leaf, both
+  at the traveller, and one of each — and in every one of them asserts that the
+  two nodes can talk, by realm subject, by node subject, and by request/reply;
+- proves a revoked node is refused on both paths, and that a traveller-path
+  credential is bound to its own node.
+
+Conflux nodes are code, not containers: a conflux is a NATS client, and what is
+worth testing is whether the credentials admit it and whether the fabric carries
+what it sends.
+
+**The traveller is assumed to be on the same machine**, on 4222 and 7422 — that
+is what `localhost` means in a credential it issued. The guardian credential
+comes from a `*.cred` in the project root, which is where enrolling drops one.
+Without a traveller the traveller-path scenarios skip out loud; without a
+credential one is minted and only the guardian path runs. The suite prints which
+of those it is in before the first test. What none of it covers is listed in
 [veilnet.md](docs/veilnet.md#what-is-not-covered).
 
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
