@@ -389,7 +389,7 @@ set -a
 [ -r "${ROOT}/.env" ] && . "${ROOT}/.env"
 set +a
 
-: "${GUARDIAN_PUBLIC_URL:=https://localhost:3000}"
+: "${GUARDIAN_PUBLIC_URL:=https://localhost:3002}"
 : "${KEYCLOAK_PUBLIC_URL:=https://localhost:8443}"
 export GUARDIAN_PUBLIC_URL KEYCLOAK_PUBLIC_URL
 export KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
@@ -792,8 +792,12 @@ KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}
 
 # Bind to loopback by default. Publishing to 0.0.0.0 is a deployment decision
 # that belongs to whoever owns the host firewall -- see docs/deployment.md.
+#
+# 3002 and 14222 rather than 3000 and 4222: a traveller on the same host holds
+# 3000, 3001, 4222 and 7422. Only the published side moves, and the API is
+# never published.
 GUARDIAN_BIND_ADDR=127.0.0.1
-GUARDIAN_PORT=3000
+GUARDIAN_PORT=3002
 KEYCLOAK_BIND_ADDR=127.0.0.1
 KEYCLOAK_PORT=8443
 
@@ -817,7 +821,7 @@ COMPOSE_PROFILES=${VEILNET_COMPOSE_PROFILE}
 # The leaf node's client port. Conflux clients connect here, so it binds to
 # every interface rather than to loopback -- a node nobody can reach is not one.
 NATS_BIND_ADDR=0.0.0.0
-NATS_PORT=4222
+NATS_PORT=14222
 
 # How a conflux reaches the leaf node -- the address this deployment publishes.
 # Cannot be derived, and a conflux credential for the local path needs it.

@@ -273,7 +273,7 @@ services:
     networks:
       - guardian-edge
     ports:
-      - "${GUARDIAN_BIND_ADDR:-127.0.0.1}:${GUARDIAN_PORT:-3000}:3000"
+      - "${GUARDIAN_BIND_ADDR:-127.0.0.1}:${GUARDIAN_PORT:-3002}:3000"
     environment:
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
@@ -339,7 +339,7 @@ services:
       # Conflux clients on the deployment's own network connect here, so this
       # defaults to every interface rather than to loopback like the two
       # browser-facing services. A leaf node nobody can reach is not useful.
-      - "${NATS_BIND_ADDR:-0.0.0.0}:${NATS_PORT:-4222}:4222"
+      - "${NATS_BIND_ADDR:-0.0.0.0}:${NATS_PORT:-14222}:4222"
     volumes:
       # The rendered nats-server.conf and the leaf credential, both unpacked
       # from the guardian credential by setup.sh. The paths inside are fixed by the

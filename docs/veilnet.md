@@ -544,11 +544,16 @@ available on that file.
 
 | | | who reaches it |
 |---|---|---|
-| `4222/tcp` | leaf node, clients | conflux clients on the deployment's network |
+| `14222/tcp` | leaf node, clients | conflux clients on the deployment's network |
 | `3478/udp+tcp` | STUN and TURN | conflux clients, and their peers |
 | `5349/udp+tcp` | TURN over TLS | as above |
 | `49160-49200/udp` | TURN relay | as above |
 | `7422` outbound | leaf to the traveller, TLS | this node dials out; nothing inbound |
+
+The leaf node listens on `4222` inside the stack and is published on `14222`,
+so a traveller on the same host keeps `4222` and `7422` to itself. `NATS_PORT`
+moves the published side; the container port is fixed by the config the
+traveller rendered.
 
 The two browser-facing services bind to loopback by default and these do not: a
 leaf node or a STUN server nobody can reach is not one. `NATS_BIND_ADDR` and
