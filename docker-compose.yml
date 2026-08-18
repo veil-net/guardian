@@ -14,9 +14,9 @@
 # the internal network (AC-6): a control-plane API with a host-published port is
 # an unnecessary attack surface when every legitimate caller is in-stack.
 #
-# The `guardian` profile adds two more services -- the leaf node and coturn --
-# and is turned on by setup.sh when it ingests a guardian credential. A deployment
-# that does not join VeilNet never starts them. See docs/veilnet.md.
+# The `guardian` profile adds one more service -- the leaf node -- and is turned
+# on by setup.sh when it ingests a guardian credential. A deployment that does
+# not join VeilNet never starts it. See docs/veilnet.md.
 
 # --- shared fragments ------------------------------------------------------
 
@@ -229,21 +229,9 @@ services:
       # secret stored in clear would work and be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key
       SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
-      VEILNET_TRAVELLER_STUN: "${VEILNET_TRAVELLER_STUN-stun:stun.cloudflare.com:3478}"
-
-      # --- STUN / TURN ---
-      # The API mints ephemeral TURN credentials against the same secret coturn
-      # verifies them with. It never speaks to coturn.
-      TURN_AUTH_SECRET_FILE: /run/secrets/turn_auth_secret
-      TURN_PUBLIC_HOST: "${TURN_PUBLIC_HOST:-}"
-      TURN_REALM: "${TURN_REALM:-veilnet.local}"
-      TURN_PORT: "${TURN_PORT:-3478}"
-      TURN_TLS_PORT: "${TURN_TLS_PORT:-5349}"
-      TURN_CREDENTIAL_TTL_SECONDS: "${TURN_CREDENTIAL_TTL_SECONDS:-3600}"
     secrets:
       - guardian_database_url
       - guardian_credential
-      - turn_auth_secret
       - guardian_seal_key
     volumes:
       - guardian_catls:/srv/app/tls:ro
@@ -314,9 +302,9 @@ services:
 
   # --- VeilNet -------------------------------------------------------------
   #
-  # Both are in the `guardian` profile, so a Guardian deployment that does not
-  # join VeilNet simply never starts them. setup.sh writes COMPOSE_PROFILES into
-  # .env when it ingests a credential, which is what turns them on -- there is no
+  # In the `guardian` profile, so a Guardian deployment that does not join
+  # VeilNet simply never starts it. setup.sh writes COMPOSE_PROFILES into .env
+  # when it ingests a credential, which is what turns it on -- there is no
   # second switch to forget.
 
   nats:
@@ -358,43 +346,6 @@ services:
         reservations:
           memory: 128M
 
-  coturn:
-    build:
-      context: ./coturn
-      args:
-        COTURN_VERSION: "${COTURN_VERSION:-4.7}"
-    image: guardian/coturn:4.7
-    profiles: ["guardian"]
-    <<: *hardening
-    logging: *logging
-    networks:
-      - guardian-edge
-    ports:
-      # STUN and TURN over both transports, plus the relay range. All default to
-      # every interface: a STUN server reachable only from the host cannot tell
-      # anybody anything they did not already know.
-      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_PORT:-3478}:3478/udp"
-      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_PORT:-3478}:3478/tcp"
-      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_TLS_PORT:-5349}:5349/udp"
-      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_TLS_PORT:-5349}:5349/tcp"
-      # Must match min-port/max-port in turnserver.conf. Kept deliberately small
-      # -- each allocation takes one port, and 41 concurrent relayed sessions is
-      # a great many for a single deployment.
-      - "${TURN_BIND_ADDR:-0.0.0.0}:${TURN_RELAY_MIN_PORT:-49160}-${TURN_RELAY_MAX_PORT:-49200}:${TURN_RELAY_MIN_PORT:-49160}-${TURN_RELAY_MAX_PORT:-49200}/udp"
-    volumes:
-      # Rendered by setup.sh. Holds the shared secret, hence 0600 and a volume
-      # rather than a bind mount.
-      - guardian_turnconf:/etc/coturn:ro
-    read_only: true
-    tmpfs:
-      - /tmp:mode=1777
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-        reservations:
-          memory: 128M
-
 # --- networks --------------------------------------------------------------
 
 networks:
@@ -425,14 +376,11 @@ volumes:
   guardian_catls:
     external: true
 
-  # The leaf node's config and credential, and coturn's config. Same reasoning:
-  # both hold material that must be owned by the in-container uid, and both are
-  # written by setup.sh rather than by anything in the stack. Absent until a
-  # credential has been ingested, which is why the services that mount them are
-  # profile-gated.
+  # The leaf node's config and its credential. Same reasoning: both hold
+  # material that must be owned by the in-container uid, and both are written by
+  # setup.sh rather than by anything in the stack. Absent until a credential has
+  # been ingested, which is why the service that mounts them is profile-gated.
   guardian_natsconf:
-    external: true
-  guardian_turnconf:
     external: true
 
 # --- secrets ---------------------------------------------------------------
@@ -465,10 +413,6 @@ secrets:
   # file is missing, and the API reads an empty file as "not enrolled".
   guardian_credential:
     file: ./secrets/guardian_credential
-  # Shared with coturn through its rendered config rather than through this
-  # mount: coturn cannot read a secret from a file.
-  turn_auth_secret:
-    file: ./secrets/turn_auth_secret
   # AES-256-GCM key for values this deployment seals at rest.
   guardian_seal_key:
     file: ./secrets/guardian_seal_key

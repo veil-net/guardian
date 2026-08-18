@@ -42,10 +42,11 @@
  *
  * ## What is deliberately absent
  *
- * **ICE servers.** A TURN credential expires within the hour and this credential is
- * issued once, so baking one in would hand out a credential that is dead before
- * most clients first use it. Anything with a lifetime shorter than the credential's
- * belongs on the connection, not in the artifact.
+ * **ICE servers.** A conflux node carries its own transport: libp2p does its
+ * own NAT traversal, and what it needs for that is a peer store rather than a
+ * STUN or TURN URL this deployment could put in an artifact. NATS is the
+ * control plane here and nothing else — it carries the conversation, not the
+ * data path — so there is no ICE section and no coturn behind it.
  *
  * **Everything else a conflux eventually wants** — peers, routes, policy. Those
  * are a request over NATS against a schema, once connected. The subjects below
@@ -60,8 +61,10 @@ export interface ConfluxNodeCredentials {
    * Bumped whenever a field changes meaning or disappears, so a conflux running
    * an older build refuses a credential it would misread rather than connecting
    * half-configured.
+   *
+   * 2 dropped `ice`: peer connectivity moved into the node itself with libp2p.
    */
-  formatVersion: 1;
+  formatVersion: 2;
 
   /** Which of the two ways in this artifact describes. */
   kind: ConfluxNodeCredentialsKind;
@@ -176,28 +179,6 @@ export interface ConfluxNodeCredentials {
      * because an anchor fetched over an unverified channel is not an anchor.
      */
     ca: string | null;
-  };
-
-  /**
-   * Where to find peers behind NAT.
-   *
-   * **STUN only, and no TURN.** A TURN credential expires within the hour while
-   * these are issued once, so one baked in here would be dead before most
-   * clients first used it. A STUN binding request needs no credential at all,
-   * which is why it can travel in the artifact — and it is the part that
-   * matters, since relaying is the fallback rather than the path.
-   *
-   * The two kinds get different answers because they describe two positions: a
-   * node on this deployment's own leaf node is inside the deployment and uses
-   * its coturn, while one reaching the traveller is out on the internet and
-   * uses a public resolver.
-   *
-   * Empty is valid and means the client should fall back to whatever it
-   * ordinarily would — an air-gapped deployment that will not talk to a third
-   * party sets the traveller list to nothing on purpose.
-   */
-  ice: {
-    stun: string[];
   };
 
   issuedAt: string;

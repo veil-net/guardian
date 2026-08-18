@@ -96,13 +96,11 @@ The stack binds to `127.0.0.1` by default. Publishing to `0.0.0.0` is a decision
 for whoever owns the host firewall. Change `GUARDIAN_BIND_ADDR` and
 `KEYCLOAK_BIND_ADDR` in `.env` deliberately, not by habit.
 
-**The VeilNet services are the exception, and they bind to `0.0.0.0`.** A leaf
-node conflux clients cannot reach, or a STUN server that can only see the host
-itself, is not one — so the default there is reachability, narrowed with
-`NATS_BIND_ADDR` and `TURN_BIND_ADDR` where the host firewall is not the control
-being relied on. They are also the only services needing outbound access: the
-leaf dials the traveller on 7422, and nothing dials in. See
-[veilnet.md](veilnet.md#ports).
+**The leaf node is the exception, and it binds to `0.0.0.0`.** A leaf node
+conflux clients cannot reach is not one — so the default there is reachability,
+narrowed with `NATS_BIND_ADDR` where the host firewall is not the control being
+relied on. It is also the only service needing outbound access: it dials the
+traveller on 7422, and nothing dials in. See [veilnet.md](veilnet.md#ports).
 
 ### Resource minimums
 
@@ -113,7 +111,6 @@ leaf dials the traveller on 7422, and nothing dials in. See
 | api | 256M | 1G |
 | app | 256M | 1G |
 | nats *(veilnet)* | 128M | 1G |
-| coturn *(veilnet)* | 128M | 512M |
 
 Roughly 2 GB reserved, 6 GB ceiling, plus host overhead. Keycloak in strict FIPS
 is noticeably heavier at startup than in default mode.
@@ -167,9 +164,7 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    builds that image — see `build-node-fips.sh`
 8. Unpacks the guardian credential when `--credential` is given — validating every
    field before writing any of them, staging the leaf node's config and
-   credential into a volume, and enabling the `guardian` compose profile. Renders
-   `turnserver.conf` and issues coturn's certificate either way, so joining
-   later is one command rather than two
+   credential into a volume, and enabling the `guardian` compose profile
 9. Writes `.env`
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
@@ -200,13 +195,12 @@ docker save \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/nats:2.14 \
-  guardian/coturn:4.7 \
   guardian/node-fips:24.19.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
-Include `guardian/node-fips` only where the deployment opts into FIPS, and the
-two VeilNet images only where it joins VeilNet — neither is built by default.
+Include `guardian/node-fips` only where the deployment opts into FIPS, and
+`guardian/nats` only where it joins VeilNet — neither is built by default.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh` and `docker compose up -d` with `--build` omitted.

@@ -340,13 +340,6 @@ describe('Guardian (e2e)', () => {
         .get(`/realms/${other.id}/confluxes/${confluxes[0].id}`)
         .expect(404);
     });
-
-    it('mints an ICE credential for a user and refuses an auditor one', async () => {
-      const ice = await as('user').get('/ice').expect(200);
-      expect(ice.body).toHaveProperty('iceServers');
-
-      await as('auditor').get('/ice').expect(403);
-    });
   });
 
   // ==========================================================================

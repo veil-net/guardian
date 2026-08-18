@@ -1,5 +1,5 @@
-// rootDir is pinned to ./src, and drizzle.config.ts is excluded, because both
-// decide where the output lands. TypeScript infers rootDir from the common
+// rootDir is pinned to ./src, and drizzle.config.ts and scripts/ are excluded,
+// because all three decide where the output lands. TypeScript infers rootDir from the common
 // ancestor of the files it compiles, so a single .ts file at the package root
 // silently moves everything from dist/ to dist/src/ -- which breaks the
 // container's CMD, the migrations path, and every import in the e2e scripts,
@@ -19,6 +19,7 @@
     "test",
     "dist",
     "drizzle.config.ts",
+    "scripts",
     "**/*spec.ts"
   ]
 }

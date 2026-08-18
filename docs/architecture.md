@@ -17,18 +17,19 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 │
 └── profile: guardian         (only when the deployment has been enrolled)
-    ├── nats     2.14 leaf node, config mode — the local VeilNet fabric
-    └── coturn   4.7 STUN/TURN — so no session needs a third party to form
+    └── nats     2.14 leaf node, config mode — the local VeilNet fabric
 ```
 
-Four services, plus two more when the deployment joins VeilNet. Two networks:
+Four services, plus one more when the deployment joins VeilNet. Two networks:
 `guardian-internal` (`internal: true`, carries Postgres and has no route off the
 host) and `guardian-edge` (carries what a browser must reach). The API is
 deliberately not published to the host — every legitimate caller is in-stack.
 
-The VeilNet pair is profile-gated rather than optional-by-configuration: a
-deployment that does not join never starts them, and the control plane is
-unaffected either way. See [veilnet.md](veilnet.md).
+The leaf node is profile-gated rather than optional-by-configuration: a
+deployment that does not join never starts it, and the control plane is
+unaffected either way. Peer connectivity is not this stack's job — a conflux
+node carries libp2p and does its own NAT traversal, so NATS is the control
+plane and nothing here relays data. See [veilnet.md](veilnet.md).
 
 ## Component choices, and what they were chosen against
 
@@ -124,7 +125,6 @@ necessity — Next.js server components cannot read `localStorage`.
 | NestJS / Next.js | MIT | No |
 | Drizzle ORM | Apache 2.0 | No |
 | nats-server + NATS.io clients | Apache 2.0 | No |
-| coturn | BSD 3-clause | No |
 | Docker Engine + Compose | Apache 2.0 | No |
 
 No copyleft, no feature gates, no forks, no paid tiers. Every component shipped
@@ -183,4 +183,4 @@ papered over. See [compliance.md](compliance.md#known-gaps).
 - [fips.md](fips.md) — how FIPS is achieved without a paid subscription
 - [identity.md](identity.md) — brokered vs standalone, break-glass
 - [deployment.md](deployment.md) — the host prerequisites contract
-- [veilnet.md](veilnet.md) — the leaf node, STUN/TURN, and conflux credentials
+- [veilnet.md](veilnet.md) — the leaf node and conflux credentials

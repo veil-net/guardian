@@ -13,7 +13,6 @@ app               Next.js 16 — backend-for-frontend, httpOnly cookies
 
 profile: guardian (only when the deployment has been enrolled)
 nats     2.14     VeilNet leaf node — config mode, nothing on disk
-coturn   4.7      STUN and TURN, so no session needs a third party to form
 ```
 
 ## Documentation
@@ -25,7 +24,7 @@ coturn   4.7      STUN and TURN, so no session needs a third party to form
 | **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, roles and clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
-| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, STUN/TURN, the guardian credential, conflux credentials |
+| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, the guardian credential, conflux credentials |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay
@@ -75,7 +74,6 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 | VeilNet — API, routes and roles | Verified over the HTTP routes, against the deployment's own PostgreSQL 18 and a real nats-server 2.14.5 |
 | VeilNet — architecture | Verified against a **real traveller**, with the guardian credential in the project root |
-| VeilNet — coturn config | Verified: boots, TLS listeners up, ciphers applied |
 
 Run it yourself:
 
@@ -125,8 +123,10 @@ functional. Bring the stack up as `postgres keycloak api` until then.
 ## Layout
 
 ```
-docker-compose.yml      Six services, two networks, external TLS volumes
+docker-compose.yml      Five services, two networks, external TLS volumes
 setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian credential
+script-mint-test-conflux-nodes.sh    Enrols test nodes, writes their credentials
+script-clear-test-conflux-nodes.sh   Revokes and removes what that left behind
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
 build-node-fips.sh      Builds, verifies and pushes that base — a release job
@@ -140,17 +140,14 @@ postgres/
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
 nats/                   Dockerfile    VeilNet leaf node, non-root, read-only
-coturn/
-  Dockerfile            STUN/TURN server
-  turnserver.conf.template   Rendered by setup.sh
 api/
   src/realm/            Virtual networks and their address ranges
   src/conflux/          Addresses handed out of those ranges
   src/conflux-node/     Machines holding an address, and their credentials
   src/transmat/         The auth callout that admits them, on both paths
-  src/turn/             Ephemeral ICE credentials
   src/guardian/         What this deployment is enrolled as
   src/database/         Drizzle schema; drizzle/ holds the migration SQL
+  scripts/              What the two test scripts above run
 app/                    Next.js BFF
   test/                 app.e2e-spec.ts, the one e2e suite; support/ brings up the stack
 docs/                   The documents indexed above

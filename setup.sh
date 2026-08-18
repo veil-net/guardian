@@ -4,9 +4,8 @@
 #
 # Generates secrets, the internal PKI, the BCFKS keystores Keycloak requires
 # under strict FIPS, and renders the realm for the chosen jurisdiction profile.
-# With --credential it also unpacks a guardian credential, which is what joins this
-# deployment to VeilNet: the leaf node's config and credential, and the
-# STUN/TURN server beside it.
+# With --credential it also unpacks a guardian credential, which is what joins
+# this deployment to VeilNet: the leaf node's config and its credential.
 #
 # Idempotent: existing secrets and certificates are left alone unless --force is
 # given. Re-running after a profile change re-renders only the realm.
@@ -158,7 +157,6 @@ for s in \
   keycloak_truststore_password \
   keycloak_app_client_secret \
   session_secret \
-  turn_auth_secret \
   guardian_seal_key
 do
   gen_secret "$s"
@@ -471,7 +469,7 @@ chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
 info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
 
 # --------------------------------------------------------------------------
-# VeilNet: guardian credential, leaf node, STUN/TURN
+# VeilNet: guardian credential and leaf node
 # --------------------------------------------------------------------------
 #
 # The guardian credential is issued by the traveller when this node is enrolled, and
@@ -634,78 +632,6 @@ else
   skip "guardian credential (none given; VeilNet services will not start)"
 fi
 
-# --- STUN / TURN ---
-#
-# Rendered whether or not a credential is present: the material is cheap, and having
-# it ready means enrolling later is one command rather than two.
-mkdir -p "${RUNTIME}/coturn" "${TLS}/coturn"
-
-# .env was already sourced by the realm step above, so any of these the operator
-# has set is in the environment.
-: "${TURN_REALM:=veilnet.local}"
-: "${TURN_PORT:=3478}"
-: "${TURN_TLS_PORT:=5349}"
-: "${TURN_RELAY_MIN_PORT:=49160}"
-: "${TURN_RELAY_MAX_PORT:=49200}"
-
-# The address conflux clients reach this deployment on. Without it coturn
-# advertises its container address and every relayed session fails, so it is
-# named rather than guessed.
-if [ -n "${TURN_PUBLIC_IP:-}" ]; then
-  TURN_EXTERNAL_IP_LINE="external-ip=${TURN_PUBLIC_IP}"
-else
-  TURN_EXTERNAL_IP_LINE="# external-ip is unset: set TURN_PUBLIC_IP in .env before relying on TURN."
-fi
-
-issue_cert "${TLS}/coturn" "turn" "${TURN_PUBLIC_HOST:-localhost}" \
-  "DNS:${TURN_PUBLIC_HOST:-localhost},DNS:coturn,DNS:localhost,IP:127.0.0.1"
-
-TURN_AUTH_SECRET="$(cat "${SECRETS}/turn_auth_secret")"
-
-export TURN_REALM TURN_PORT TURN_TLS_PORT TURN_RELAY_MIN_PORT \
-       TURN_RELAY_MAX_PORT TURN_EXTERNAL_IP_LINE TURN_AUTH_SECRET
-
-python3 - "${ROOT}/coturn/turnserver.conf.template" "${RUNTIME}/coturn/turnserver.conf" <<'PY'
-import os, re, sys
-
-src, dst = sys.argv[1], sys.argv[2]
-raw = open(src, encoding="utf-8").read()
-
-missing = set()
-def sub(m):
-    key = m.group(1)
-    val = os.environ.get(key)
-    if val is None:
-        missing.add(key)
-        return m.group(0)
-    return val
-
-rendered = re.sub(r"\$\{([A-Z0-9_]+)\}", sub, raw)
-
-if missing:
-    print("unresolved placeholders in turnserver.conf.template:", file=sys.stderr)
-    for key in sorted(missing):
-        print("  - %s" % key, file=sys.stderr)
-    sys.exit(1)
-
-with open(dst, "w", encoding="utf-8") as fh:
-    fh.write(rendered)
-PY
-
-# 0600: this file holds the shared secret coturn verifies credentials against.
-chmod 600 "${RUNTIME}/coturn/turnserver.conf"
-cp -f "${TLS}/coturn/turn.crt" "${RUNTIME}/coturn/turn.crt"
-cp -f "${TLS}/coturn/turn.key" "${RUNTIME}/coturn/turn.key"
-
-# coturn's image runs as nobody:nogroup, so the config it must read is staged to
-# that uid. The certificate directory inside is a subdirectory of the same
-# volume because the container is read-only and cannot be given two mounts of
-# material generated together.
-mkdir -p "${RUNTIME}/coturn/tls"
-mv -f "${RUNTIME}/coturn/turn.crt" "${RUNTIME}/coturn/turn.key" "${RUNTIME}/coturn/tls/"
-stage_volume guardian_turnconf "${RUNTIME}/coturn" 65534 65534
-info "rendered coturn configuration (realm ${TURN_REALM})"
-
 # --------------------------------------------------------------------------
 # Node base image
 # --------------------------------------------------------------------------
@@ -775,7 +701,7 @@ if [ -s "${ROOT}/.env" ]; then
   # that the services it configures are gated behind a variable. Appended only
   # when absent, so a deliberate removal is respected.
   if [ "$VEILNET_ENABLED" -eq 1 ] && ! grep -q '^COMPOSE_PROFILES=' "${ROOT}/.env"; then
-    printf '\n# Set by setup.sh on enrolment: starts the leaf node and coturn.\nCOMPOSE_PROFILES=guardian\n' >> "${ROOT}/.env"
+    printf '\n# Set by setup.sh on enrolment: starts the leaf node.\nCOMPOSE_PROFILES=guardian\n' >> "${ROOT}/.env"
     info "enabled the guardian compose profile in .env"
   fi
 else
@@ -814,8 +740,8 @@ KC_PROXY_HEADERS=
 NODE_BASE=node:24-bookworm-slim
 
 # --- VeilNet ---------------------------------------------------------------
-# Empty unless setup.sh was given --credential. 'guardian' starts the leaf node and
-# the STUN/TURN server; without it the control plane runs on its own.
+# Empty unless setup.sh was given --credential. 'guardian' starts the leaf node;
+# without it the control plane runs on its own.
 COMPOSE_PROFILES=${GUARDIAN_COMPOSE_PROFILE}
 
 # The leaf node's client port. Conflux clients connect here, so it binds to
@@ -835,21 +761,6 @@ VEILNET_TRAVELLER_URL=
 # already connected keeps its connection until its user JWT expires.
 VEILNET_CONFLUX_AUTH_TTL_SECONDS=300
 
-# --- STUN / TURN -----------------------------------------------------------
-# How conflux clients reach coturn. TURN_PUBLIC_IP is what coturn advertises in
-# the relay candidates it allocates -- without it every relayed session fails,
-# because it would otherwise advertise its container address.
-TURN_PUBLIC_HOST=
-TURN_PUBLIC_IP=
-TURN_REALM=veilnet.local
-TURN_BIND_ADDR=0.0.0.0
-TURN_PORT=3478
-TURN_TLS_PORT=5349
-# Must match min-port/max-port in the rendered turnserver.conf. Change both by
-# changing these and re-running setup.sh.
-TURN_RELAY_MIN_PORT=49160
-TURN_RELAY_MAX_PORT=49200
-TURN_CREDENTIAL_TTL_SECONDS=3600
 EOF
   chmod 600 "${ROOT}/.env"
   info "wrote .env"
@@ -868,7 +779,7 @@ ${B}Setup complete.${N}
   mode        ${MODE}
   realm       runtime/realms/${REALM_TEMPLATE}
   secrets     ./secrets/ (0400, gitignored)
-  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- leaf node and coturn will start" || echo "not enrolled -- pass --credential to join")
+  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- the leaf node will start" || echo "not enrolled -- pass --credential to join")
 
 ${B}Next${N}
 

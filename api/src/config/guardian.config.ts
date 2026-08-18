@@ -170,21 +170,6 @@ export interface GuardianConfig {
   sealKey: SealKey | null;
 
   /**
-   * The STUN servers a conflux node is told to use, by credential kind.
-   *
-   * Two lists because the two kinds describe two deployments: a node connecting
-   * to this guardian's own leaf node is inside the deployment and uses its
-   * coturn, while one connecting through the traveller is out on the internet
-   * and uses a public resolver.
-   */
-  stun: {
-    /** From this deployment's own coturn. Empty when TURN_PUBLIC_HOST is unset. */
-    guardian: string[];
-    /** Public, and reachable from anywhere. Configurable, including to nothing. */
-    traveller: string[];
-  };
-
-  /**
    * How long the user JWT issued to a conflux client stays valid, in seconds.
    *
    * **This is the worst case for how long a revocation takes to bite.**
@@ -193,18 +178,6 @@ export interface GuardianConfig {
    * callout, and so back through the database.
    */
   confluxAuthTtlSeconds: number;
-
-  turn: {
-    /** Null when no TURN secret is mounted -- STUN still works without it. */
-    authSecret: string | null;
-    realm: string;
-    /** How the outside world reaches coturn. Empty when not configured. */
-    publicHost: string;
-    port: number;
-    tlsPort: number;
-    /** Lifetime of a minted ephemeral TURN credential, in seconds. */
-    credentialTtlSeconds: number;
-  };
 }
 
 function requireString(
@@ -400,29 +373,12 @@ export function loadGuardianConfig(
     10,
   );
   const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
-  const turnPublicHost = env.TURN_PUBLIC_HOST ?? '';
 
   return {
     credential,
     sealKey: sealKeyRaw
       ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
       : null,
-    stun: {
-      // STUN only, and no TURN: a TURN credential expires within the hour while
-      // credentials are issued once, so one baked in would be dead before most
-      // clients first used it. A binding request needs no credential at all,
-      // which is why this one can travel in the artifact.
-      guardian: turnPublicHost
-        ? [`stun:${turnPublicHost}:${env.TURN_PORT ?? '3478'}`]
-        : [],
-      // Cloudflare by default; `stun:stun.l.google.com:19302` is the usual
-      // alternative. Set VEILNET_TRAVELLER_STUN empty to offer none, which is
-      // the right answer where reaching a third party at all is unacceptable.
-      traveller: (env.VEILNET_TRAVELLER_STUN ?? 'stun:stun.cloudflare.com:3478')
-        .split(',')
-        .map((url) => url.trim())
-        .filter(Boolean),
-    },
     localUrl: env.VEILNET_LOCAL_URL ?? 'nats://nats:4222',
     nodePublicUrl: env.VEILNET_NODE_PUBLIC_URL ?? '',
     travellerUrl:
@@ -432,17 +388,6 @@ export function loadGuardianConfig(
     // per client, and below that the fleet spends more time re-attaching than
     // connected.
     confluxAuthTtlSeconds: Number.isFinite(ttl) ? Math.max(60, ttl) : 300,
-    turn: {
-      authSecret: readOptionalFile(env.TURN_AUTH_SECRET_FILE),
-      realm: env.TURN_REALM ?? 'veilnet.local',
-      publicHost: turnPublicHost,
-      port: Number.parseInt(env.TURN_PORT ?? '3478', 10),
-      tlsPort: Number.parseInt(env.TURN_TLS_PORT ?? '5349', 10),
-      credentialTtlSeconds: Number.parseInt(
-        env.TURN_CREDENTIAL_TTL_SECONDS ?? '3600',
-        10,
-      ),
-    },
   };
 }
 
@@ -450,10 +395,9 @@ export function loadGuardianConfig(
  * Registered as a namespace rather than provided by a module of its own.
  *
  * There is no "VeilNet" module because there is no VeilNet domain: there are
- * realms, confluxes, an auth callout and a TURN service, each its own module,
- * and all four need the same handful of values that arrive in the guardian
- * credential. That makes it configuration, and Nest already has a place for
- * configuration.
+ * realms, confluxes and an auth callout, each its own module, and all three
+ * need the same handful of values that arrive in the guardian credential. That
+ * makes it configuration, and Nest already has a place for configuration.
  *
  * Consumers inject it typed:
  *

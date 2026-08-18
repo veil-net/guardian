@@ -134,17 +134,16 @@ can check. A sprawling crypto surface across application code is not.
 
 ### What VeilNet adds to that surface
 
-Enrolling in VeilNet widens it, and the additions are worth stating plainly
-rather than leaving for an assessor to find. Both are confined to the `veilnet`
-profile: a deployment that does not join has the two-operation surface above.
+Enrolling in VeilNet widens it, and the addition is worth stating plainly rather
+than leaving for an assessor to find. It is confined to the `guardian` profile:
+a deployment that does not join has the two-operation surface above.
 
 | | Operation | Position |
 |---|---|---|
 | NATS user JWTs | **Ed25519 signing**, in `@nats-io/nkeys` | Approved under FIPS 186-5, but performed by a pure-JavaScript implementation, so it is **outside** the validated provider |
-| TURN credentials | **HMAC-SHA1**, via `node:crypto` | Approved under SP 800-131A, and inside the validated provider |
 
-The first is an **accepted exception**, and the reasoning is worth stating in
-full because an assessor will ask.
+It is an **accepted exception**, and the reasoning is worth stating in full
+because an assessor will ask.
 
 NATS's protocol fixes the algorithm. An nkey *is* an Ed25519 key pair, the
 server verifies signatures over exactly that, and there is no negotiation to
@@ -165,12 +164,6 @@ the whole surface disappears with the `guardian` profile.
 So: do not describe the Node layer as *wholly* validated once VeilNet is
 enabled. Describe it as validated except for NATS connection authentication,
 which is upstream NATS.io using the algorithm its protocol mandates.
-
-HMAC-SHA1 is the lesser item and is not a defect. coturn's REST credential
-scheme specifies it and both ends must compute the same value; the SHA-1
-weaknesses that retired it for signatures are collision attacks, which do not
-apply to a keyed MAC. SP 800-131A continues to allow HMAC-SHA-1 for
-authentication with a key of at least 112 bits — Guardian's is 256.
 
 ## Password hashing
 

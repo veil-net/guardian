@@ -13,7 +13,6 @@ import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { RealmModule } from './realm/realm.module';
 import { TransmatModule } from './transmat/transmat.module';
-import { TurnModule } from './turn/turn.module';
 
 @Module({
   imports: [
@@ -39,7 +38,6 @@ import { TurnModule } from './turn/turn.module';
     ConfluxModule,
     ConfluxNodeModule,
     TransmatModule,
-    TurnModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard

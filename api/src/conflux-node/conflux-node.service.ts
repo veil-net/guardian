@@ -447,7 +447,7 @@ export class ConfluxNodeService {
     const credential = this.requireCredential();
 
     return {
-      formatVersion: 1,
+      formatVersion: 2,
       kind,
       guardian: { id: credential.guardian.id, name: credential.guardian.name },
       realm: {
@@ -482,12 +482,6 @@ export class ConfluxNodeService {
         // The local listener is plaintext on the deployment's own network; the
         // traveller's is TLS against a CA in no root store.
         ca: kind === 'guardian' ? null : credential.server.ca,
-      },
-      ice: {
-        stun:
-          kind === 'guardian'
-            ? this.config.stun.guardian
-            : this.config.stun.traveller,
       },
       issuedAt: new Date().toISOString(),
     };
