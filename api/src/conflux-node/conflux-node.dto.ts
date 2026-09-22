@@ -118,10 +118,14 @@ export function toNodeView(row: NodeRow): NodeView {
 /**
  * What commissioning returns: the node, and the one file its operator installs.
  *
- * **The manifest is in exactly one response in this API and never again.** It
- * carries the identity seed and the renewal bearer, so anyone holding it *is*
- * that anchor and can keep it current — which is the same statement conflux's
- * own security documentation makes about the file on the machine.
+ * **It carries the identity seed and the renewal bearer**, so anyone holding it
+ * *is* that anchor and can keep it current — the same statement conflux's own
+ * security documentation makes about the file on the machine.
+ *
+ * Two routes return it and both are `admin`: this one, and
+ * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. The
+ * second is why the four columns behind it are sealed rather than hashed, and
+ * why it is logged every time.
  */
 export interface CommissionedNodeView {
   node: NodeView;

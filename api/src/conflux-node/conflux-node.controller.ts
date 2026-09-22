@@ -93,6 +93,30 @@ export class ConfluxNodeController {
     return toNodeView(await this.nodes.findOne(realmId, id));
   }
 
+  /**
+   * The manifest again, for a machine being rebuilt.
+   *
+   * **`admin`, not `user`, and it is the only read on this controller that is.**
+   * Every other route here returns a view derived by omission; this one returns
+   * the identity seed and the renewal bearer — the two things that make whoever
+   * holds the document *be* that anchor and able to keep it current. Commissioning
+   * is `user` because it creates a machine that did not exist; handing out an
+   * existing machine's identity is closer to revoking one.
+   *
+   * It exists because the alternative is worse. Without it a lost manifest costs
+   * a re-commissioning — a new AnchorID and a new overlay address — and every
+   * peer that knew the old one is orphaned, which is exactly the outcome the
+   * renewal design works to avoid.
+   */
+  @Get(':id/manifest')
+  @Roles(GuardianRole.Admin)
+  async manifest(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ): Promise<{ manifest: string }> {
+    return { manifest: await this.nodes.manifest(realmId, id) };
+  }
+
   @Delete(':id')
   @Roles(GuardianRole.Admin)
   async revoke(

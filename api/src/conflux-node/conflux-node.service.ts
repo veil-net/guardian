@@ -162,7 +162,10 @@ export class ConfluxNodeService {
       );
     }
 
-    const guardianRow = await this.guardianRow();
+    // Before an identity is drawn, so a deployment with no realm credential
+    // refuses without having minted a key for a machine that cannot be
+    // admitted. `manifestFor` asks again at the end; this is the early answer.
+    await this.guardianRow();
 
     const identity = await this.anchor.generateIdentity();
     const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
@@ -232,35 +235,101 @@ export class ConfluxNodeService {
       }
     });
 
-    const manifest = buildManifest({
-      node: row,
-      realm: options.realm,
-      genesis: guardianRow.genesis,
-      // utf8, not hex. The value generated at ingestion is already a hex
-      // string; sealing it as bytes and reading it back as hex encodes it
-      // twice, and every node would then hold a 128-character secret that
-      // matches nothing. The e2e caught exactly that.
-      telemetrySecret: this.sealer
-        .open(guardianRow.telemetrySecret)
-        .toString('utf8'),
-      identitySeed: Buffer.from(identity.identity),
-      renewalSecret: `${row.id}.${renewalSecret}`,
-      bootstrap: await this.bootstrap(),
-      publicUrl: this.publicUrl(),
-      exportConfig: exportConfig
-        ? {
-            ...exportConfig,
-            headers: this.collectorHeaders(row.id, collectorSecret),
-          }
-        : null,
-    });
+    const manifest = await this.manifestFor(row, options.realm);
 
     this.logger.log(
       `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
         `${options.realm.name}, until ${row.notAfter.toISOString()}`,
     );
 
-    return { node: row, manifest: encodeManifest(manifest) };
+    return { node: row, manifest };
+  }
+
+  /**
+   * Rebuilds a node's manifest from what is stored, base64.
+   *
+   * **The same document, not a new one.** The identity seed, the chain, the
+   * renewal bearer and the collector credential all come back out of the
+   * database exactly as they went in — which is the whole reason those columns
+   * are *sealed* rather than hashed. A hash is the stronger choice for a value
+   * nothing needs to reproduce; every one of these has to survive the round
+   * trip.
+   *
+   * That is what makes a rebuilt machine possible. Without it, losing a manifest
+   * costs a re-commissioning — a new identity, a new AnchorID and a new overlay
+   * address — which is the outcome the rest of this design works to avoid. The
+   * choice is between handing the same document back to an admin, and making a
+   * lost file cost a machine its place on the network.
+   *
+   * What *is* read fresh on every call is the bootstrap list, so a manifest
+   * downloaded after the genesis tier changed names the current one.
+   */
+  private async manifestFor(node: NodeRow, realm: RealmRow): Promise<string> {
+    const guardianRow = await this.guardianRow();
+    const exportConfig = this.exportConfig();
+
+    return encodeManifest(
+      buildManifest({
+        node,
+        realm,
+        genesis: guardianRow.genesis,
+        // utf8, not hex. The value generated at ingestion is already a hex
+        // string; sealing it as bytes and reading it back as hex encodes it
+        // twice, and every node would then hold a 128-character secret that
+        // matches nothing. The e2e caught exactly that.
+        telemetrySecret: this.sealer
+          .open(guardianRow.telemetrySecret)
+          .toString('utf8'),
+        identitySeed: this.sealer.open(node.identitySeed),
+        renewalSecret: `${node.id}.${this.sealer
+          .open(node.renewalSecret)
+          .toString('utf8')}`,
+        bootstrap: await this.bootstrap(),
+        publicUrl: this.publicUrl(),
+        exportConfig: exportConfig
+          ? {
+              ...exportConfig,
+              headers: this.collectorHeaders(
+                node.id,
+                this.sealer.open(node.collectorSecret).toString('utf8'),
+              ),
+            }
+          : null,
+      }),
+    );
+  }
+
+  /**
+   * Hands an admin the manifest for a machine they are rebuilding.
+   *
+   * Refused for a revoked node. Its credential is no longer renewed, so the
+   * document would install an identity that stops working at its next expiry
+   * and gives no sign of why in the meantime — and handing out the seed of a
+   * machine somebody deliberately removed is the wrong default whatever the
+   * intent.
+   *
+   * Logged at warning every time. It emits an identity seed, and the only
+   * honest way to treat that is as an event worth a record.
+   */
+  async manifest(realmId: string, id: string): Promise<string> {
+    const node = await this.findOne(realmId, id);
+
+    if (node.status !== 'active') {
+      throw new ConflictException(
+        `Node "${node.name}" is revoked. Its credential is not renewed, so this ` +
+          'manifest would install an identity that stops working at its next ' +
+          'expiry. Commission a replacement instead.',
+      );
+    }
+
+    const realm = await this.realms.findActive(node.realmId);
+
+    this.logger.warn(
+      `Re-issued the manifest for ${node.anchorId} (${node.name}); it carries ` +
+        'the identity seed and the renewal bearer',
+    );
+
+    return this.manifestFor(node, realm);
   }
 
   // --- renewal -------------------------------------------------------------

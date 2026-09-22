@@ -305,7 +305,7 @@ export class RealmService {
    * lapses — a cut subtree with nothing in a log connecting it to the renewal
    * that caused it.
    */
-  async renewDelegations(): Promise<number> {
+  async renewDelegations(options: { all?: boolean } = {}): Promise<number> {
     const parent = await this.root();
     const guardianRow = await this.guardianRow();
 
@@ -327,7 +327,10 @@ export class RealmService {
     let renewed = 0;
 
     for (const child of children) {
-      if (child.notAfter > due) continue;
+      // `all` for the case where nothing is due but every chain is stale
+      // anyway: the guardian's own delegation was just replaced, and each
+      // sub-realm's stored chain still embeds the link it replaced.
+      if (!options.all && child.notAfter > due) continue;
 
       const now = new Date();
       const notAfter = new Date(now.getTime() + days * 86_400_000);
@@ -381,17 +384,20 @@ export class RealmService {
       .set({ chain, notAfter, updatedAt: new Date() })
       .where(eq(realms.id, parent.id));
 
-    // Every sub-realm now holds a chain whose top link is the one that just
-    // lapsed or was about to. Re-signing them is cheap and is what carries the
-    // fresh link down to nodes at their own next renewal.
-    await this.db
-      .update(realms)
-      .set({ notAfter: new Date(Math.min(notAfter.getTime(), Date.now())) })
-      .where(
-        and(eq(realms.status, 'active'), eq(realms.parentRealmId, parent.id)),
-      );
-
-    await this.renewDelegations();
+    // Every sub-realm now holds a chain whose top link is the one that was just
+    // replaced, so all of them are re-signed regardless of when they were due.
+    // That is what carries the fresh link down to nodes at their own next
+    // renewal, which is how a renewal reaches a fleet without anything being
+    // gossiped.
+    //
+    // **`{ all: true }`, and never by writing a past expiry to make them look
+    // due.** That is what this did, and it was a way to stop the fleet: a
+    // failure part-way through -- one unreachable daemon, one bad realm --
+    // would leave the remaining sub-realms recorded as already expired, and
+    // `credentialWindow` refuses to issue against a window that has closed. So
+    // an outbound call that failed halfway would have stopped node issuance,
+    // which is the one thing this design exists to make impossible.
+    await this.renewDelegations({ all: true });
   }
 
   /** Renaming. The range is not editable: nodes already hold addresses from it. */

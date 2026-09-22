@@ -465,8 +465,10 @@ export const nodes = pgTable(
      * **Sealed rather than hashed, unlike the token it replaces**, and the
      * reason is worth keeping: the old NATS token was handed over once and
      * nothing ever needed to reproduce it, so a hash was the stronger choice.
-     * This one is written into a manifest an operator may download again for a
-     * machine they are rebuilding, so it has to survive the round trip.
+     * This one is written into a manifest an admin may download again for a
+     * machine they are rebuilding — `GET /realms/:id/nodes/:id/manifest` — so
+     * it has to survive the round trip. Take that route away and this column
+     * should go back to being a hash.
      *
      * The comparison is still constant-time. Sealing changes where the value can
      * be recovered from, not how it is checked.
