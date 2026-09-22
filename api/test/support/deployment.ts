@@ -477,6 +477,8 @@ export interface Deployment {
   realmId: string;
   /** `host:port` of the collector, as a node inside the network dials it. */
   otlpEndpoint: string;
+  /** The private network, for a test that wants to put a machine on it. */
+  network: string;
   /** Runs kcadm inside the deployment's own Keycloak. */
   kcadm(...args: string[]): string;
   stop(): Promise<void>;
@@ -747,7 +749,13 @@ export async function deploy(): Promise<Deployment> {
     // bootstrapping" is a 503 -- so what is waited on is the discovery
     // document, which is the first thing a client actually needs.
     const discovery = `${keycloakUrl}/realms/guardian/.well-known/openid-configuration`;
-    await waitFor('keycloak', async () => (await fetch(discovery)).ok);
+    // Five minutes, not two. Keycloak in strict FIPS imports a realm on first
+    // start -- Liquibase, then the realm document, then the WebAuthn and OTP
+    // policies -- and on a machine that has just built an image it routinely
+    // runs past two minutes. A deadline that is sometimes enough produces a
+    // suite that fails for a reason that has nothing to do with what it tests,
+    // which is worse than one that waits.
+    await waitFor('keycloak', async () => (await fetch(discovery)).ok, 600);
 
     // And read the issuer back rather than assuming it. Keycloak stamps this
     // into the `iss` of every token and the API has to expect the same string,
@@ -794,12 +802,18 @@ export async function deploy(): Promise<Deployment> {
       'NODE_EXTRA_CA_CERTS=/srv/app/tls/ca.crt',
       '-e',
       'GUARDIAN_CREDENTIAL_FILE=/run/secrets/guardian_credential',
-      // What a commissioned machine is told to come back to. The suite plays
-      // those machines from the host, so it is the forwarder -- and it is the
-      // one value in a manifest that nobody but the operator can know, which is
-      // why it is configuration rather than a Host header.
+      // What a commissioned machine is told to come back to: the container
+      // alias, because the machines that use it are containers on this network.
+      //
+      // Not the host forwarder, and the difference matters. conflux checks that
+      // a manifest's renewalUrl names the same host as its own --api, which is
+      // the check that stops a stored field redirecting a POST -- so a manifest
+      // written for `localhost:<ephemeral>` is one no container can install.
+      // The suite's own machine-route tests build their requests against the
+      // forwarder regardless, because they are the client rather than the
+      // document.
       '-e',
-      `GUARDIAN_PUBLIC_URL=http://localhost:${apiPort}`,
+      'GUARDIAN_PUBLIC_URL=http://api:3001',
       // The collector, by container alias, exactly as under compose. Every
       // manifest issued in this run carries it, so the export block and the
       // per-node credential are exercised rather than defaulted away.
@@ -902,6 +916,7 @@ export async function deploy(): Promise<Deployment> {
       issuer,
       realmId: credential.realmId,
       otlpEndpoint: 'collector:4317',
+      network: NETWORK,
       // A leaf dials 7422 and a client dials 4222 on the same host. This
       // process is on the host already, so `localhost` needs no help here.
       kcadm: (...args: string[]) =>
