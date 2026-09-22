@@ -246,15 +246,22 @@ POST /realms/<guardian realm>/nodes
 # 4. Create a sub-realm. Needs pathLen >= 1.
 POST /realms  { "name": "office", "cidr": "10.20.0.0/24" }
 
-# 5. Commission machines into it.
-POST /realms/<office>/nodes  { "name": "gateway-1" }
+# 5. Commission machines into it. `taints` puts them in one compartment --
+#    without it every machine mints its own and none can reach the others.
+POST /realms/<office>/nodes
+     { "name": "gateway-1", "taints": ["office"] }
+
+#    `address` is there too, for a machine already written into a firewall.
+#    Omit it and the realm's range allocates the lowest free one.
+POST /realms/<office>/nodes
+     { "name": "gateway-2", "taints": ["office"], "address": "10.20.0.50" }
 ```
 
 Then, on each machine:
 
 ```console
 $ sudo install -m 0755 conflux /usr/local/bin/conflux
-$ sudo conflux enrol --manifest gateway-1.b64 --api https://guardian.example.gov
+$ sudo conflux enrol --manifest gateway-1.b64
 $ sudo conflux up --subnet 192.168.20.0/24
 ```
 

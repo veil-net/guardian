@@ -444,6 +444,40 @@ export const nodes = pgTable(
      */
     address: inet('address'),
 
+    /**
+     * The compartments this machine sits in, inside its realm. **Sealed.**
+     *
+     * **A realm is not a compartment.** anchor's `MayExchangeData` is
+     * same-realm-only, which is the outer fence; taints are the finer one inside
+     * it, and the rule is containment rather than overlap — two anchors exchange
+     * data only if one carries every taint the other does. So a set here is a
+     * narrowing, and none is the realm's shared compartment.
+     *
+     * **Recorded because the alternative is a fleet of one-machine networks.**
+     * conflux mints a taint for a machine whose configuration has none, on the
+     * argument that "no taint" is not "no restriction" and it will not put a
+     * machine in the commons silently. That is right for a laptop drawing its
+     * own identity from the public realm, and wrong for a machine an operator
+     * commissioned into a fleet: each one would mint a different label, and every
+     * node would come up unable to reach any of the others for no visible reason.
+     * Carrying the decision in the manifest is what stops that.
+     *
+     * **Sealed rather than stored as `text[]`, and it costs a constraint.** This
+     * is the deployment's compartment map: read the column across the fleet and
+     * you know which machines can reach which, which is the one question the
+     * overlay exists to make unanswerable from outside. It is worth as much to
+     * somebody who has got as far as the database as the addresses are, and it
+     * is never queried — written at commissioning, read back into a manifest —
+     * so nothing is given up by making it opaque except a CHECK. Postgres cannot
+     * bound the cardinality of a value it cannot see, so the whole grammar,
+     * anchor's limit of 32 included, is `CommissionNodeDto`'s to enforce.
+     *
+     * Null is a real answer and is the default: this guardian did not decide,
+     * conflux mints one and says so loudly, and nobody has been put anywhere by a
+     * silent default here either.
+     */
+    taints: jsonb('taints').$type<Sealed>(),
+
     /** The current credential chain, base64. Replaced on every renewal. */
     chain: text('chain').notNull(),
 

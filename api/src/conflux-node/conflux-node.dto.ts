@@ -1,9 +1,41 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
+  IsIn,
+  IsIP,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+} from 'class-validator';
 
 import type { NodeRenewalRow, NodeRow } from '../database/schema';
 
 const NAME = /^[A-Za-z0-9 _-]+$/;
+
+/**
+ * What conflux will carry as a compartment label.
+ *
+ * Printable ASCII, no space and no comma: `\x21-\x2b` is `!` to `+`, and
+ * `\x2d-\x7e` is `-` to `~`, so the gap at `\x2c` is the comma and everything
+ * at or below `\x20` and at `\x7f` is out. A comma would split one label into
+ * two compartments on the other side; a space or control character conflux
+ * rejects outright.
+ *
+ * Deliberately a shade stricter than conflux, which checks bytes and therefore
+ * tolerates UTF-8 above `\x7f`. Excluding those keeps `@Length` below exact:
+ * conflux's limit is 64 *bytes*, and a JavaScript string length only equals a
+ * byte count while the characters are ASCII. A wider grammar here would mean two
+ * implementations of one limit disagreeing on a label somebody typed in Cyrillic.
+ *
+ * Restated rather than imported because this is the last point a bad label can
+ * be refused to somebody's face. Past here it reaches a manifest, and the
+ * complaint arrives from anchor at first start, about a value chosen at
+ * commissioning.
+ */
+const TAINT = /^[\x21-\x2b\x2d-\x7e]+$/;
 
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -21,8 +53,13 @@ const trim = () =>
  * guardian realm is a machine in the tier that carries everyone's traffic and
  * can read none of it. Both would mint cleanly and fail as something else.
  *
- * There is no `address` either. The realm's range decides it, lowest free first,
- * inside the transaction that inserts the row.
+ * `address` and `taints` **are** here, and both are optional. The realm's range
+ * still decides an address when none is given — lowest free first, inside the
+ * transaction that inserts the row — and no taint is still a real answer meaning
+ * "this guardian did not decide". What changed is that an operator who has
+ * already written a machine into a routing table, or who runs compartments
+ * inside a realm, can say so at commissioning rather than editing each machine
+ * afterwards.
  */
 export class CommissionNodeDto {
   @IsString()
@@ -51,6 +88,47 @@ export class CommissionNodeDto {
   @Length(1, 255)
   @trim()
   publicAddr?: string;
+
+  /**
+   * The overlay address this machine should hold, out of its realm's range.
+   *
+   * A bare address, not a prefix: the realm's `cidr` decides the prefix and a
+   * caller repeating it could only disagree. Containment and collision are
+   * checked against the realm inside the allocating transaction, so asking for
+   * an address in another realm's range, or one an active node already holds,
+   * is refused rather than written.
+   *
+   * Omit it and the allocator picks the lowest free one, which is what almost
+   * everybody should do. This exists for the machine whose address is already in
+   * somebody's firewall.
+   */
+  @IsOptional()
+  @IsIP()
+  @trim()
+  address?: string;
+
+  /**
+   * The compartments this machine sits in, inside its realm.
+   *
+   * Empty or omitted means this guardian is not deciding: conflux then mints a
+   * taint at first start and says so. That is the right default for one machine
+   * and the wrong one for a fleet — every node would mint a different label and
+   * come up unable to reach any of the others — so a guardian commissioning more
+   * than one machine into the same network should set this.
+   *
+   * anchor's rule is containment rather than overlap: two anchors exchange data
+   * only if one carries every taint the other does. So listing two here narrows
+   * this machine to peers that carry both, which is rarely what somebody means
+   * the first time.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
+  taints?: string[];
 }
 
 export class ListNodesDto {
@@ -134,7 +212,7 @@ export function toNodeView(row: NodeRow): NodeView {
  */
 export interface CommissionedNodeView {
   node: NodeView;
-  /** base64. Install with `sudo conflux enrol --manifest FILE --api <this API>`. */
+  /** base64. Install with `sudo conflux enrol --manifest FILE` — it needs nothing else. */
   manifest: string;
   /** Repeated back so the operator can see the URL that was written into it. */
   renewalUrl: string;

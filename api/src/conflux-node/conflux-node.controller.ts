@@ -61,6 +61,8 @@ export class ConfluxNodeController {
       name: body.name,
       description: body.description ?? '',
       publicAddr: body.publicAddr,
+      address: body.address,
+      taints: body.taints,
       issuedBy: subject,
     });
 

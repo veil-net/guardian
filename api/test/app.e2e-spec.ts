@@ -78,6 +78,7 @@ interface Manifest {
   chain: string;
   notAfter: string;
   bootstrap: string[];
+  taints: string[];
   telemetrySecret: string;
   renewalUrl: string;
   renewalAuth: string;
@@ -565,6 +566,91 @@ describe('Guardian (e2e)', () => {
       // Same address, two realms, and neither is a conflict: an address is only
       // resolved among anchors that may exchange data.
       expect(inField.node.address).toBe(office[0].address);
+    });
+
+    /**
+     * **The whole point of carrying taints at all.**
+     *
+     * conflux mints a taint for a machine whose configuration has none, and says
+     * so, because "no taint" is not "no restriction" — it is the realm's shared
+     * compartment. That is right for a laptop and wrong for a fleet: every
+     * commissioned machine would mint a *different* label and come up unable to
+     * reach any of the others, with nothing anywhere saying why. So the guardian
+     * has to be able to decide, and the decision has to reach the document.
+     */
+    it('carries the compartment a machine was commissioned into', async () => {
+      const taints = ['site-alpha', 'tier-2'];
+
+      const withTaints = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'compartmented-1', taints })
+          .expect(201),
+      );
+
+      expect(openManifest(withTaints.manifest).taints).toEqual(taints);
+
+      // And sealed, so it is not in the response body — same rule as the
+      // identity seed and the renewal bearer, because a compartment map read
+      // across a fleet says which machines can reach which.
+      expect(JSON.stringify(withTaints.node)).not.toContain('site-alpha');
+    });
+
+    it('leaves taints empty when nobody decided, rather than inventing one', async () => {
+      const plain = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'uncompartmented-1' })
+          .expect(201),
+      );
+
+      // Empty reaches conflux as "not my decision", and conflux mints one and
+      // is loud about it. A default chosen here would be a compartment nobody
+      // asked for, decided silently, which is the one thing neither side does.
+      expect(openManifest(plain.manifest).taints).toEqual([]);
+    });
+
+    it('refuses a taint conflux could not carry', async () => {
+      // A comma would split one label into two compartments on the other side.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'bad-taint-1', taints: ['site alpha'] })
+        .expect(400);
+
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'bad-taint-2', taints: ['a,b'] })
+        .expect(400);
+    });
+
+    /**
+     * An operator who has already written a machine into a firewall says which
+     * address it holds, rather than editing every rule around what the allocator
+     * happened to pick.
+     */
+    it('honours an address that was asked for, and refuses two that cannot be', async () => {
+      const pinned = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'pinned-1', address: '10.20.0.200' })
+          .expect(201),
+      );
+
+      expect(pinned.node.address).toBe('10.20.0.200');
+      expect(openManifest(pinned.manifest).ipv4).toBe('10.20.0.200/24');
+
+      // Held by an active node: a caller who has the wrong machine.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'pinned-2', address: '10.20.0.200' })
+        .expect(409);
+
+      // Outside the realm's range: a caller who has the wrong realm. Different
+      // status because it is a different mistake with a different fix.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'pinned-3', address: '192.0.2.5' })
+        .expect(400);
     });
 
     it('clamps a node credential to its realm delegation, never past it', async () => {

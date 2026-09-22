@@ -122,6 +122,15 @@ export interface ManifestInputs {
   telemetrySecret: string;
   identitySeed: Buffer;
   renewalSecret: string;
+  /**
+   * The compartments this machine belongs in, already unsealed.
+   *
+   * Empty is a real answer: conflux reads it as "the issuer did not decide",
+   * keeps no taint in its configuration, and mints one at first start while
+   * saying so. Sending one is how a fleet ends up able to talk to itself — every
+   * machine minting its own would be a set of one-machine networks.
+   */
+  taints: string[];
   /** `host:port` of every active genesis node. */
   bootstrap: string[];
   publicUrl: string;
@@ -144,7 +153,7 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     notAfter: inputs.node.notAfter.toISOString(),
     issuedAt: inputs.node.issuedAt.toISOString(),
     bootstrap: inputs.bootstrap,
-    taints: [],
+    taints: inputs.taints,
     telemetrySecret: inputs.telemetrySecret,
     renewalUrl: renewalUrl(inputs.publicUrl, inputs.node.id),
     renewalAuth: 'node-secret',
