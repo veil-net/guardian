@@ -20,6 +20,8 @@
     "test:e2e": "NODE_EXTRA_CA_CERTS=../secrets/tls/ca-public/ca.crt jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "^2.15.0",
+    "@grpc/grpc-js": "^1.14.5",
     "@nats-io/jwt": "^0.0.10-5",
     "@nats-io/nkeys": "^2.0.3",
     "@nats-io/transport-node": "^3.4.0",

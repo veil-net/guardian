@@ -2,11 +2,15 @@
 #
 # Guardian API -- NestJS OIDC resource server.
 #
-# The API's cryptographic surface is small by design: TLS, JWT signature
-# verification against Keycloak's JWKS, and -- only under the guardian profile --
-# NATS connection authentication. It holds no passwords and stores no keys;
-# Keycloak owns all of that. Keeping the surface that small is what makes the
-# FIPS story auditable rather than sprawling. See docs/fips.md.
+# The API's own cryptographic surface is small by design: TLS, JWT signature
+# verification against Keycloak's JWKS, and AES-256-GCM sealing of the few
+# secrets it holds at rest. It hashes no passwords and stores no user
+# credentials; Keycloak owns all of that.
+#
+# What is not small is the daemon it supervises. anchord signs realm and anchor
+# credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
+# Node against. That is the largest exception in the register and it is stated
+# rather than buried: see docs/fips.md and docs/compliance.md.
 #
 # NODE_BASE defaults to the stock Node image, so this builds on any host without
 # first compiling one. FIPS is opt-in -- setup.sh checks the base when NODE_BASE
@@ -15,6 +19,46 @@
 
 ARG NODE_BASE=node:24-bookworm-slim
 ARG PNPM_VERSION=11.21.0
+
+# ---------------------------------------------------------------------------
+# Stage 0: the anchor binaries, which are GIVEN
+#
+# Copied in, never built. `make release` in the anchor repository produces them
+# -- garbled, and with the genesis realm compiled into anchord -- and they are
+# dropped into ./bin before this builds.
+#
+#   anchord      what this API supervises. Pinned to one genesis, so it refuses
+#                to run an anchor from another tree.
+#   anchorctl    the lockdown build. Not used by the API, which drives the
+#                daemon over gRPC, but present so an operator debugging a chain
+#                inside this container has the tool that reads one.
+#
+# `anchoradmin` is the unrestricted build from the same `make release` and is
+# deliberately absent. It is the only one that can create a realm root from
+# nothing, so it stays with whoever owns the genesis and never reaches a
+# deployment host.
+#
+# ./bin arrives as a NAMED BUILD CONTEXT (`anchorbin`, declared in
+# docker-compose.yml) rather than by widening this one to the repository root --
+# which would sweep ./secrets into every build upload.
+# ---------------------------------------------------------------------------
+FROM ${NODE_BASE} AS anchorbins
+
+COPY --from=anchorbin anchord-linux-amd64   /out/anchord
+COPY --from=anchorbin anchorctl-linux-amd64 /out/anchorctl
+
+RUN set -eu; \
+    chmod 0755 /out/anchord /out/anchorctl; \
+    # A binary that cannot run here fails now rather than at the first boot,
+    # where it presents as an API that cannot spawn its daemon.
+    /out/anchord -h 2>&1 | grep -q -- '-socket'; \
+    # And anchorctl must be the *locked* build. An unrestricted anchoradmin
+    # renamed to anchorctl would ship a realm-root minting tool into every
+    # deployment -- the one mistake with no way back.
+    if /out/anchorctl -h 2>&1 | grep -qE '^ *root '; then \
+      echo "bin/anchorctl-linux-amd64 has a 'root' command: that is anchoradmin, not the lockdown build" >&2; \
+      exit 1; \
+    fi
 
 # ---------------------------------------------------------------------------
 # Stage 1: dependencies
@@ -63,6 +107,24 @@ COPY --from=build --chown=node:node /srv/app/package.json ./package.json
 # the folder exists rather than trusting this line to have been kept.
 COPY --from=build --chown=node:node /srv/app/drizzle      ./drizzle
 
+# Root-owned and not writable by the uid that executes them. This API supervises
+# anchord, so a supervisor that could rewrite its own daemon is one that hands an
+# RCE a persistent foothold for free.
+COPY --from=anchorbins --chown=root:root --chmod=0755 /out/anchord   /usr/local/bin/anchord
+COPY --from=anchorbins --chown=root:root --chmod=0755 /out/anchorctl /usr/local/bin/anchorctl
+
+# The one place this container writes: the daemon's socket, its token, its pid
+# file, and the directory -credentials-dir confines it to.
+#
+# Created here rather than left to the mount, because Docker only inherits
+# ownership onto a fresh named volume from a directory that already exists in the
+# image. Without this the mountpoint is invented root-owned, and an API running as
+# `node` under `read_only: true` cannot create its socket -- which means a clean
+# deployment never boots at all.
+RUN mkdir -p /var/lib/anchor/creds \
+    && chown -R node:node /var/lib/anchor \
+    && chmod 700 /var/lib/anchor /var/lib/anchor/creds
+
 ENV NODE_ENV=production
 ENV PORT=3001
 
@@ -76,7 +138,9 @@ EXPOSE 3001
 # `condition: service_healthy`, and a liveness probe would report healthy while
 # the database or JWKS endpoint was still unreachable, letting dependents start
 # against an API that cannot serve a single authenticated request.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=5 \
+# A longer start-period than the HTTP-only version needed: booting now means
+# spawning anchord and waiting for a socket that answers.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "dist/main"]

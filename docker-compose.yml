@@ -182,6 +182,15 @@ services:
   api:
     build:
       context: ./api
+      # ./bin holds the given anchord-linux-amd64 and anchorctl-linux-amd64,
+      # under the names `make release` in the anchor repository produced them.
+      #
+      # A named context rather than widening the primary one to this directory,
+      # which would sweep ./secrets into every build upload. It is the one thing
+      # here that assumes a layout outside ./api; setup.sh checks for both files
+      # and says so plainly when they are missing.
+      additional_contexts:
+        anchorbin: ./bin
       args:
         NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
     image: guardian/api:0.1.0
@@ -235,15 +244,27 @@ services:
       - guardian_seal_key
     volumes:
       - guardian_catls:/srv/app/tls:ro
+      # anchord's socket, its bearer token and its pid file. A named volume
+      # rather than a tmpfs, because `-credentials-dir` points inside it and the
+      # daemon must find the directory owned by `node` -- which Docker only
+      # inherits from a directory that already exists in the image. See
+      # api/Dockerfile.
+      #
+      # Nothing durable lives here. Every key guardian signs with is sealed in
+      # Postgres and passed to the daemon inline, so this volume holds no key
+      # material at any point and losing it costs a restart.
+      - guardian_anchor:/var/lib/anchor
     read_only: true
     tmpfs:
       - /tmp:mode=1777
     deploy:
       resources:
         limits:
-          memory: 1G
+          # ML-DSA signing and one Go daemon beside Node, rather than Node
+          # alone.
+          memory: 2G
         reservations:
-          memory: 256M
+          memory: 512M
 
   app:
     build:
@@ -382,6 +403,10 @@ volumes:
   # been ingested, which is why the service that mounts them is profile-gated.
   guardian_natsconf:
     external: true
+
+  # Compose-managed rather than external, unlike the TLS volumes above: nothing
+  # is staged into it before the stack starts, and the image owns its layout.
+  guardian_anchor:
 
 # --- secrets ---------------------------------------------------------------
 #
