@@ -1,9 +1,9 @@
 # Observability
 
-Guardian had none. The NATS fabric it replaced made a node's health visible as a
-connection on a server the operator ran — `/connz` answered "who is here" — and
-under the realm tree there is no such server. A machine is up or down and nothing
-in the deployment knew which.
+**A realm tree has no server to ask.** A machine holds a credential and talks to
+its peers; nothing in the middle holds a connection whose existence answers "who
+is here". So a machine is up or down and, without what follows, nothing in the
+deployment knows which.
 
 anchor implements the answer twice, in two mechanisms with different properties.
 Getting the difference wrong is how a privacy claim ends up being false, so it is

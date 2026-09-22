@@ -144,17 +144,17 @@ against — a Go binary has its own crypto, and `node-fips` is Node's.
 |---|---|---|
 | Realm and anchor credentials | **ML-DSA signing**, in Go, in `anchord` | Approved as an algorithm under FIPS 204. The implementation is **not** a validated module and does not run inside one |
 
-### This replaced a smaller exception, and it is worth saying so
+### Why this one cannot be contained
 
-The entry it supersedes was NATS user JWTs: Ed25519 through `@nats-io/nkeys`,
-approved under FIPS 186-5, implemented in JavaScript outside the validated
-provider. That one could be contained by pointing at what sat underneath —
-the signatures authenticated a connection, protected nothing at rest, and the
-transport was still TLS through the validated provider.
+A signing exception is usually argued down by pointing at what sits underneath
+it: a signature that authenticates a *session* protects nothing at rest, and the
+transport carrying it is still TLS through the validated provider. That argument
+is not available here.
 
-**That containment is not available here.** These signatures *are* the control.
-They are what admits a machine to a realm, anchor checks them at every handshake,
-and nothing sits underneath them doing the same job validated.
+**These signatures *are* the control.** They are what admits a machine to a
+realm, anchor checks them at every handshake, and nothing sits underneath them
+doing the same job validated. The exception is therefore stated at its full size
+rather than bounded.
 
 ### Why it is accepted rather than open
 

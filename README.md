@@ -219,8 +219,8 @@ These are covered properly in the docs, but they surprise people:
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs
   credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
-  Node against. It replaces two smaller exceptions that went with NATS, and it
-  cannot be contained the way they were: these signatures *are* the control.
+  Node against, and it cannot be contained the way a smaller exception could be:
+  these signatures *are* the control.
   → [fips.md](docs/fips.md#what-is-not-in-the-node-layer-at-all)
 
 - **The infrastructure tier cannot read what it carries — of traffic.** A

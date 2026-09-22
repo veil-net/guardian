@@ -7,10 +7,11 @@
  * `notAfter`, `bootstrap`, `release`, `issuedAt`. The two the issuing service
  * supplies and anchor's own commands never write are the renewal pair.
  *
- * It replaces an artifact that carried a rendered `nats-server.conf`, a leaf
- * URL, a CA certificate, a `.creds` file, a node token and five pieces of
- * conflux material. All of that is gone. What is here instead is a realm root,
- * the delegation proving that root was blessed, and where to come back.
+ * **One artifact, three things in it**: a realm root, the delegation proving
+ * that root was blessed, and where to come back to renew it. Nothing else — no
+ * broker configuration, no CA bundle, no per-service credential set. A guardian
+ * that holds this can stand its realm up and needs nothing further handed to
+ * it.
  *
  * The private half of the root is handed over, and that is the whole product:
  * with it this deployment admits its own anchors and delegates its own

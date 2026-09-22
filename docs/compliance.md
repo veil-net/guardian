@@ -169,20 +169,18 @@ maintainable. It usually is not, which is why it is not the default.
 
 ### 7. `anchord` signs outside the validated provider — accepted
 
-**This replaces two entries that went with NATS**, and it is larger than either.
-
 `anchord` is a Go binary. It signs realm and anchor credentials with ML-DSA, and
 the validated OpenSSL this image links is Node's — a Go binary does not use it.
 ML-DSA is approved as an algorithm under FIPS 204; anchor's implementation of it
 is not a validated module and does not run inside one.
 
-The entry it replaces could be contained by pointing at the transport underneath:
-NATS signatures authenticated a connection and protected nothing at rest, and TLS
-through the validated provider still carried it. **That containment is not
-available here.** These signatures *are* the control: they are what admits a
+A signing exception is usually contained by pointing at the transport
+underneath: a signature that authenticates a connection protects nothing at rest,
+and TLS through the validated provider still carries it. **That containment is
+not available here.** These signatures *are* the control: they are what admits a
 machine to a realm, and anchor checks them at every handshake.
 
-**Accepted, not open**, for the same reason the entry it replaces was:
+**Accepted, not open**, because
 re-implementing ML-DSA to route through OpenSSL would swap a reviewed
 implementation for a bespoke one, against the mechanism the whole overlay's
 authentication rests on. That is a worse position on every axis but this one.
