@@ -1,0 +1,303 @@
+# The overlay
+
+Guardian runs the operator's own subtree of an [anchor](https://github.com/veil-net/anchor)
+realm tree: a realm root it holds the private half of, the sub-realms it delegates
+beneath that, and the machines it admits to each. It mints their credentials, it
+renews them, and — past the one artifact it is given at deploy time — it does all
+of that without asking anybody.
+
+This page is the model, the three tiers, and who renews what. The exchange between
+guardian and a node is in [contracts/guardian-node.md](contracts/guardian-node.md),
+which conflux implements on the other side.
+
+---
+
+## Two words called "realm"
+
+This deployment has two of them and they have nothing to do with each other.
+
+| | |
+|---|---|
+| **Keycloak realm** | `guardian`, in the identity provider. Where operators sign in, where the three roles live. Never mentioned in this file again. |
+| **overlay realm** | a root key and the credentials it signs. What separates one set of machines from another. Everything below. |
+
+Written out in full, both of them, everywhere in this documentation. "Realm" on its
+own means neither, and the one place the distinction is easy to lose — an operator
+reading about roles and then about sub-realms in the same session — is the one
+place it costs the most.
+
+---
+
+## The three tiers
+
+```
+                        ┌──────────────────────────────────────┐
+   whoever delegated    │   their realm                        │
+   this guardian        │   ── the only edge that leaves here  │
+                        └──────────────────┬───────────────────┘
+                                           │  delegation, renewed by US,
+                                           │  over HTTPS, and allowed to fail
+                                           ▼
+   ┌─────────────────────────────────────────────────────────────────────────┐
+   │  GUARDIAN REALM            root key held here, private half sealed      │
+   │                                                                          │
+   │  genesis nodes             publicly reachable · the bootstrap list in    │
+   │  ● ● ●                     every manifest · relay and collect for        │
+   │                            everything beneath · carry no user data       │
+   └───────┬─────────────────────────┬──────────────────────────┬────────────┘
+           │ delegation              │ delegation               │ delegation
+           │ (renewed HERE)          │                          │
+           ▼                         ▼                          ▼
+   ┌───────────────┐        ┌───────────────┐          ┌───────────────┐
+   │ SUB-REALM     │        │ SUB-REALM     │          │ SUB-REALM     │
+   │ "office"      │        │ "field"       │          │ "lab"         │
+   │  ● ● ● ●      │        │  ● ● ●        │          │  ● ●          │
+   │ member nodes  │        │ member nodes  │          │ member nodes  │
+   └───────────────┘        └───────────────┘          └───────────────┘
+      devices, and the gateways that connect their networks
+```
+
+### What may talk to what
+
+anchor enforces all of this per frame, in
+[`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go).
+Five permissions, and they are deliberately different from each other:
+
+| | Rule |
+|---|---|
+| **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
+| **Relay** — carry a circuit | same realm, or I am anywhere above it |
+| **Collect** — ask for telemetry | same realm, or I am anywhere above it — **and** the anchor asked holds the operator's telemetry secret |
+| **Stop** — make an anchor a realm-wide target | same realm and nothing else — **and** a credential carrying `CapAdmin`, which guardian never issues |
+| **Data** — an end-to-end session | **same realm and nothing else** |
+
+Three consequences run through the whole design:
+
+- **A genesis node carries a sub-realm's traffic without being able to read it or
+  send any.** Relaying runs the length of a line of descent; data does not move one
+  link. That is the privacy property the tier exists for, and it is enforced rather
+  than promised.
+- **Every sub-realm is flat.** A device and the gateway that connects its network
+  must be in the *same* sub-realm, because a gateway that cannot exchange data with
+  the devices it routes for is not a gateway. **That, and not guardian policy, is
+  what decides how an operator carves sub-realms up** — so decide it before
+  commissioning, because moving a machine between realms is a re-commissioning
+  rather than an edit.
+- **Two sub-realms may reuse one address range.** An address is only ever resolved
+  among anchors that may exchange data, so the same `10.20.0.5` in two sub-realms is
+  two addresses that never meet. Guardian used to forbid this with a database
+  constraint and no longer does.
+
+### Who renews what
+
+```
+  them   ──renews──▶  this guardian's delegation          the ONLY inbound edge
+                      POST <renewalUrl>  ·  Bearer <guardianId>.<secret>
+
+  this   ──renews──▶  its own genesis node credentials
+  one    ──renews──▶  every sub-realm delegation
+         ──renews──▶  every sub-realm node credential
+```
+
+**An operator's nodes never call anybody but this guardian.** Their `renewalUrl`
+names it, and it signs fresh chains from a realm root it holds.
+
+**A lapsed delegation from above does not stop any of that.** It cuts the tree at
+that edge and revokes nothing: every anchor beneath keeps its credential, its
+address and its realm; `Chain.CutDepth` records where the still-live subtree begins;
+and `MayExchangeData` consults nothing above, so two anchors in one realm exchange
+data "however badly the tree above them is broken". What a lapse costs is their
+bootstrap, their relays and their anchors as peers — which is exactly why this
+guardian's own genesis nodes are the bootstrap list in every manifest it writes.
+
+That is why a node credential is clamped to its **sub-realm's** delegation and never
+to this guardian's delegation from above. The argument is at the clamp site, in
+`api/src/conflux-node/conflux-node.credential.ts`.
+
+---
+
+## The credential this guardian is given
+
+One base64 artifact, once, at deploy time. `setup.sh --credential <path>` validates
+it and writes it into `./secrets/`; the API reads it at boot, seals the root seed
+into Postgres, and never returns it.
+
+| field | what it is |
+|---|---|
+| `formatVersion` | `1`. Compared for **equality**, refused on mismatch — a field change is a coordinated release, not a shape to sniff at |
+| `kind` | `realm`. Also equality. An `anchor` manifest starts one machine; a `realm` manifest mints them, and both are base64 of JSON holding a private key |
+| `realmId`, `pub`, `key` | this realm, and both halves of its root. `key` is sealed the moment it is read |
+| `genesis` | the root every anchor in the tree pins, and what every chain is verified against |
+| `chain`, `notAfter` | the delegation, and when it lapses |
+| `severedAt` | when the link **above** this realm lapses, if sooner. **Renewing does not move it** and nothing here acts on it |
+| `renewalUrl`, `renewalToken` | the one outbound call |
+| `tier` | display only — see below |
+
+### `pathLen` is signed, and `tier` is not
+
+A tier implies a delegation budget: `tier1` buys 0, `tier2` buys 1, `tier3` buys 2.
+**Guardian does not enforce the tier.** It reads the budget back out of a chain it
+verified, because a number in a JSON document is not the number anchor checks, and a
+disagreement is logged naming both.
+
+**A `pathLen` of 0 means sub-realms are not available at all**, and that is the
+common case rather than an edge one. Guardian says so at `setup.sh`, at ingestion,
+and on the status route — before an operator designs a tree they cannot build. On
+such a tier every node lives in the guardian realm itself, which means every node
+can exchange data with every other; separating them is what a level of delegation
+buys.
+
+### Verifying a chain, which cannot be done directly
+
+`CheckChain` binds a chain to the AnchorID it admits, so **a delegation chain has no
+subject and verifies nothing**. It still parses, and it still reports a `pathLen` —
+which is the trap. Reading that number would be enforcing a budget the document's
+author chose.
+
+So guardian mints one throwaway anchor credential under the realm and inspects
+*that* against the pinned genesis. It ends in an anchor credential, so the daemon
+runs the same `CheckChain` an inbound handshake runs: every signature, every
+issuer-to-subject link, every path-length budget, from the genesis down. One
+signature, at ingestion and at every sub-realm mint.
+
+---
+
+## Nodes
+
+### Commissioned, never enrolled
+
+**Guardian serves no enrolment endpoint.** A machine is commissioned in advance by a
+person holding a role in Keycloak; its identity is drawn here, its credential signed
+here, and its operator is handed one file.
+
+That is the opposite of the public alpha realm conflux also runs against, where
+anyone may POST and receive an identity nobody records. Both are coherent products
+and neither is a configuration of the other: anonymous self-service enrolment has
+nobody to hold accountable and nothing to revoke.
+
+### What a node does follows from where it sits
+
+| | guardian realm | sub-realm |
+|---|---|---|
+| role | `genesis` | `member` |
+| `publicAddr` | **required** | **refused** |
+| in every manifest's bootstrap | yes | no |
+| relays for | everything beneath | its own realm |
+| can exchange data with | other genesis nodes only | its own realm only |
+| carries user data | no — nothing else is in its realm | yes |
+
+Derived rather than accepted, so the combinations that do not exist cannot be asked
+for. A "genesis node" in a sub-realm would be a bootstrap address nothing beneath it
+could use; a "member node" in the guardian realm would be a machine in the tier that
+carries everyone's traffic and can read none of it. Both would mint cleanly and fail
+as something else.
+
+### The manifest
+
+Base64 of JSON, handed over exactly once. It carries the identity seed inline, the
+credential chain, the bootstrap list, the telemetry secret, the renewal URL and the
+per-node renewal bearer — so **anyone holding it is that anchor, and can keep it
+current.** Treat it the way you would treat an SSH host key.
+
+Full field list and the refusals on both sides:
+[contracts/guardian-node.md](contracts/guardian-node.md).
+
+### Renewal, and revocation
+
+A node comes back to `POST /nodes/<id>/credential` with
+`Authorization: Bearer <nodeId>.<secret>` and `{"anchorId": "anchor…"}`. No session,
+no person, and **it works after the credential has expired** — a machine off a shelf
+after a month renews on its next start and keeps its AnchorID and its overlay
+address. There is no window to miss, and that is required rather than convenient:
+the alternative is re-enrolment, which is a new identity, a new address, and every
+peer orphaned with nothing said.
+
+**Revocation is this guardian refusing to renew.** Nothing is pushed and there is no
+list to distribute, so the credential window is the revocation latency and the only
+dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 30 by default, capped at 90 by anchor.
+
+anchor does have something faster. `anchorctl kill` makes an anchor a realm-wide
+target every member enforces, within minutes rather than within a window. Guardian
+does not use it and does not issue the capability it needs, because an order
+**cannot be taken back**: no member may cancel another's, the lifetime is signed in,
+and a mistyped AnchorID is unwelcome for the full term with no remedy. An operator
+who needs one can issue it with the realm root they hold.
+
+---
+
+## The operator flow, end to end
+
+```console
+# 1. Deploy. No credential yet -- the stack comes up and says so.
+$ ./setup.sh --profile uk-mod --mode standalone \
+      --public-url https://guardian.example.gov \
+      --otlp guardian.example.gov:4317
+$ docker compose up -d --build
+
+# 2. Ingest the realm credential.
+$ ./setup.sh --profile uk-mod --mode standalone --credential ./guardian.cred
+$ docker compose up -d api
+
+# 3. Commission the genesis tier, in the guardian realm. Publicly reachable,
+#    because every machine below is told to bootstrap from them.
+POST /realms/<guardian realm>/nodes
+     { "name": "genesis-1", "publicAddr": "guardian.example.gov:4700" }
+
+# 4. Create a sub-realm. Needs pathLen >= 1.
+POST /realms  { "name": "office", "cidr": "10.20.0.0/24" }
+
+# 5. Commission machines into it.
+POST /realms/<office>/nodes  { "name": "gateway-1" }
+```
+
+Then, on each machine:
+
+```console
+$ sudo install -m 0755 conflux /usr/local/bin/conflux
+$ sudo conflux enrol --manifest gateway-1.b64 --api https://guardian.example.gov
+$ sudo conflux up --subnet 192.168.20.0/24
+```
+
+It comes up, renews itself against this guardian on a timer, exports telemetry, and
+returns to the same overlay address after a reboot — because the address is derived
+from an identity that does not change.
+
+### What each kind of machine runs
+
+| Purpose | conflux |
+|---|---|
+| A device on the overlay | `sudo conflux up` — TUN, the kernel owns the address, needs `CAP_NET_ADMIN` |
+| **Connect a network** | `sudo conflux up --subnet 10.0.0.0/24`, repeatable. Private ranges only, TUN only |
+| Internet egress | `--serve-exit` / `--use-exit` — independent, off unless asked, and **never inherited from the manifest** |
+| A service, no privileges | `sudo conflux proxy 8080=127.0.0.1:3000` — userspace; no subnet, no exit |
+| A genesis node | `sudo conflux up`, on a host with the `publicAddr` it was commissioned with |
+| Over a cable | `--uplink /dev/ttyUSB0:115200`, on either verb |
+
+**A subnet gateway and every device that reaches that network must be in the same
+sub-realm.** `MayExchangeData` allows nothing else.
+
+---
+
+## Ports
+
+| | Port | Reached by | Network |
+|---|---|---|---|
+| API | 3001 | operators' browsers (through the BFF) **and every node, to renew** | `guardian-edge` |
+| OTLP/gRPC | 4317 | every node that exports | `guardian-edge` |
+| Keycloak | 8443 | operators' browsers | `guardian-edge` |
+| BFF | 3002 | operators' browsers | `guardian-edge` |
+| Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
+
+**Genesis-node UDP listeners are not this deployment's.** They are on the operator's
+own machines, wherever those are; guardian records a `publicAddr` for each and hands
+it out as the bootstrap list. It does not carry that traffic and opens no port for
+it.
+
+---
+
+## Related
+
+- [contracts/guardian-node.md](contracts/guardian-node.md) — the exchange, in full
+- [observability.md](observability.md) — where telemetry goes, and what it is not
+- [deployment.md](deployment.md) — the host contract, and the destructive upgrade
+- [compliance.md](compliance.md) — what publishing the API costs

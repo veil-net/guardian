@@ -7,7 +7,9 @@ import { JwtStrategy } from './jwt.strategy';
   // No session: every request carries its own bearer token and is validated
   // independently. Server-side session state would be a second source of truth
   // about who the caller is, and the one Keycloak does not know about.
-  imports: [PassportModule.register({ defaultStrategy: 'jwt', session: false })],
+  imports: [
+    PassportModule.register({ defaultStrategy: 'jwt', session: false }),
+  ],
   controllers: [AuthController],
   providers: [JwtStrategy],
 })

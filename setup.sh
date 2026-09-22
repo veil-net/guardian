@@ -4,8 +4,8 @@
 #
 # Generates secrets, the internal PKI, the BCFKS keystores Keycloak requires
 # under strict FIPS, and renders the realm for the chosen jurisdiction profile.
-# With --credential it also unpacks a guardian credential, which is what joins
-# this deployment to VeilNet: the leaf node's config and its credential.
+# With --credential it also validates and installs the realm credential, which is
+# what gives this deployment its own root of the overlay realm tree.
 #
 # Idempotent: existing secrets and certificates are left alone unless --force is
 # given. Re-running after a profile change re-renders only the realm.
@@ -28,8 +28,8 @@ MODE=""
 FORCE=0
 SKIP_BUILD=0
 CREDENTIAL=""
-NODE_URL=""
-TRAVELLER_URL=""
+PUBLIC_URL=""
+OTLP_ENDPOINT=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -61,23 +61,25 @@ Required:
                          brokered   -- Keycloak federates to an agency IdP
 
 Options:
-  --credential <path>      Guardian credential, as issued by the traveller when a node
-                       is enrolled. Unpacks the leaf node's config and its
-                       credential and turns on the `guardian` compose profile.
-                       Re-run with a new credential to re-enrol this node.
-                       Accepts the base64 artifact or its decoded JSON.
-  --node-url <url>     How a CONFLUX reaches this deployment's own leaf node --
-                       the address this Guardian publishes, written into .env as
-                       VEILNET_NODE_PUBLIC_URL. It cannot be derived: `nats` is
-                       a compose service name that resolves inside the stack and
-                       nowhere else, and only the deployer knows which of this
-                       host's addresses its clients use. Without it, conflux
-                       credentials offer the traveller path only.
-                         e.g. --node-url nats://guardian.example.gov:14222
-  --traveller-url <url>  How a CONFLUX reaches the traveller. Read out of the
-                       credential when not given, which is almost always right;
-                       set it where the traveller's client endpoint is not the
-                       one its credential names.
+  --credential <path>  The realm credential issued to this guardian: its own
+                       realm root, the delegation proving that root was blessed,
+                       and where to renew it. Validated and installed into
+                       ./secrets/. Accepts the base64 artifact or its decoded
+                       JSON. A guardian with none still runs -- it just cannot
+                       mint anything yet.
+  --public-url <url>   How a commissioned machine reaches this guardian, written
+                       into .env as GUARDIAN_PUBLIC_URL. **Required before any
+                       node can be commissioned**, because it goes into the
+                       renewalUrl of every manifest and a node checks the host it
+                       names against its own configuration. It cannot be derived:
+                       `api` is a compose service name that resolves inside the
+                       stack and nowhere else.
+                         e.g. --public-url https://guardian.example.gov
+  --otlp <host:port>   Where nodes send telemetry, written into every manifest as
+                       the export endpoint. A host and a port rather than a URL:
+                       anchor decides the scheme from whether TLS is on. Empty
+                       turns export off in every manifest issued.
+                         e.g. --otlp guardian.example.gov:4317
   --force              Regenerate secrets and PKI even if they already exist.
                        DESTRUCTIVE: invalidates existing sessions and any data
                        encrypted with the current keys.
@@ -96,8 +98,8 @@ while [ $# -gt 0 ]; do
     --profile)    PROFILE="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
     --credential)     CREDENTIAL="${2:-}"; shift 2 ;;
-    --node-url)       NODE_URL="${2:-}"; shift 2 ;;
-    --traveller-url)  TRAVELLER_URL="${2:-}"; shift 2 ;;
+    --public-url)     PUBLIC_URL="${2:-}"; shift 2 ;;
+    --otlp)           OTLP_ENDPOINT="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -485,180 +487,149 @@ chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
 info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
 
 # --------------------------------------------------------------------------
-# VeilNet: guardian credential and leaf node
+# The realm credential
 # --------------------------------------------------------------------------
 #
-# The guardian credential is issued by the traveller when this node is enrolled, and
-# it is the only artifact that carries the node's identity. It is unpacked here
-# rather than uploaded to a running API for one reason: the material in it is
-# what a leaf node authenticates with, and a deployment step that writes it to
-# disk once is a smaller surface than a route that accepts it over HTTP for the
-# lifetime of the deployment.
+# One base64 artifact, fed in once. It carries this deployment's own realm root
+# -- the private half -- the delegation proving that root was blessed, and where
+# to come back for a fresh one. With it this guardian admits its own machines and
+# delegates its own sub-realms, offline, at whatever lifetime it chooses, and
+# never asks anybody about any of them.
 #
-# **There is no second copy of a credential.** The traveller mints a fresh secret
-# into a fresh credential every time one is issued, so losing this file costs a
-# re-enrolment -- a new credential id, a new token, and a revocation of the old
-# one -- rather than a re-download.
-step "VeilNet"
+# It is written to ./secrets/ rather than uploaded to a running API, and that is
+# deliberate: the material in it is a realm root seed, and a deployment step that
+# writes it once is a smaller surface than a route accepting it over HTTP for the
+# life of the deployment. The API reads the file at boot, seals the seed into
+# Postgres, and never returns it.
+#
+# **A guardian with no credential still runs.** The stack comes up, Keycloak
+# authenticates, the UI serves, and everything that would mint or renew something
+# refuses with a reason. Stand it up first and feed it a credential second.
+step "Realm credential"
 
-VEILNET_ENABLED=0
-
-# Always present, even when this deployment does not join VeilNet: compose
-# refuses to start when a declared secret's file is missing, and the API reads
-# an empty one as "not enrolled".
-if [ ! -e "${SECRETS}/guardian_credential" ]; then
+# Declared unconditionally so compose can name the secret on a deployment that
+# has not been given one. An empty file reads as "none" rather than as a parse
+# failure -- see api/src/config/guardian.config.ts.
+if [ ! -f "${SECRETS}/guardian_credential" ]; then
   : > "${SECRETS}/guardian_credential"
   chmod 444 "${SECRETS}/guardian_credential"
 fi
 
 if [ -n "$CREDENTIAL" ]; then
-  mkdir -p "${RUNTIME}/nats"
+  # Validated here rather than at the API's first boot. An operator running this
+  # is present to read a message; a container restarting every five seconds is
+  # not a diagnosis.
+  #
+  # formatVersion and kind are compared for EQUALITY and refused on mismatch,
+  # which is the rule anchor's own loader applies. `kind` matters more than it
+  # looks: a realm manifest and an anchor manifest are both base64 of JSON
+  # holding a private key, so handing over the wrong one is indistinguishable at
+  # a glance -- and an anchor manifest ingested here would report thirty missing
+  # fields rather than the one true thing.
+  if ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
+import base64, json, sys
 
-  # Accepts either form. The traveller returns base64 of a JSON document, but an
-  # operator who has already decoded one to read it should not have to encode it
-  # again -- and the check is one command.
-  # `validate=True` is what makes this a test rather than a guess: JSON contains
-  # characters outside the base64 alphabet, so a decoded credential can never be
-  # mistaken for an encoded one. Whitespace is stripped first, because a file
-  # saved from a browser or a terminal almost always ends in a newline and that
-  # alone would fail the check.
-  if python3 -c '
-import base64, sys
-raw = b"".join(open(sys.argv[1], "rb").read().split())
-sys.stdout.buffer.write(base64.b64decode(raw, validate=True))
-' "$CREDENTIAL" > "${SECRETS}/guardian_credential.tmp" 2>/dev/null; then
-    :
-  else
-    cp -f "$CREDENTIAL" "${SECRETS}/guardian_credential.tmp"
-  fi
+path = sys.argv[1]
+raw = open(path, 'rb').read().decode('utf-8', 'replace').strip()
 
-  # Validated before anything is written. A credential that is missing a field is a
-  # node that starts and cannot authenticate, which is a much slower thing to
-  # diagnose than a setup run that stops here and names the field.
-  CREDENTIAL_SUMMARY="$(python3 - "${SECRETS}/guardian_credential.tmp" "${RUNTIME}/nats" <<'PY'
-import json, os, sys
-
-src, natsdir = sys.argv[1], sys.argv[2]
+if raw.startswith('{'):
+    text = raw
+else:
+    try:
+        text = base64.b64decode(''.join(raw.split()), validate=True).decode('utf-8')
+    except Exception as exc:
+        sys.exit(f'{path} is neither base64 nor JSON: {exc}')
 
 try:
-    credential = json.load(open(src, encoding="utf-8"))
-except json.JSONDecodeError as e:
-    sys.exit("guardian credential is not valid JSON: %s" % e)
+    doc = json.loads(text)
+except Exception as exc:
+    sys.exit(f'{path} is not a JSON document: {exc}')
 
-# Version 2 added server.ca / server.caPath, and that was a break rather than an
-# addition: the traveller's leaf listener is TLS, so a reader that ignored those
-# fields would write no CA file and render a node that cannot verify the
-# endpoint it dials. It would enrol successfully and never attach.
-if credential.get("formatVersion") != 2:
+if doc.get('formatVersion') != 1:
     sys.exit(
-        "guardian credential has formatVersion %r; this Guardian reads 2. "
-        "Enrol this node again against a current traveller."
-        % credential.get("formatVersion")
-    )
+        f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
+        'understands 1. The two sides change together: download the credential '
+        'again against a build that knows this version, or upgrade this one.')
 
-REQUIRED = [
-    ("guardian", ("id", "name", "accountPublicKey", "tier")),
-    ("node", ("nodeId", "name", "token", "creds")),
-    ("server", ("leafUrl", "credsPath", "ca", "caPath", "config")),
-    ("conflux", ("entryAccountPublicKey", "serviceCreds", "responseSigningSeed",
-                 "xkeySeed", "localPassword", "clientEntryCreds")),
-    ("clientSigningKey", ("publicKey", "seed")),
-]
+if doc.get('kind') != 'realm':
+    sys.exit(
+        f"{path} is a {doc.get('kind')!r} manifest and this guardian needs a "
+        "'realm' one. An 'anchor' manifest starts a single machine; a 'realm' "
+        'manifest is what mints them. Both are base64 of JSON holding a private '
+        'key, so check which file was downloaded.')
 
-missing = []
-for section, fields in REQUIRED:
-    body = credential.get(section)
-    if not isinstance(body, dict):
-        missing.append(section)
-        continue
-    for field in fields:
-        # leafUrl is blank on a tier that does not relay, and that is a valid
-        # credential describing a node with no bridge into VeilNet.
-        if field == "leafUrl":
-            if not isinstance(body.get(field), str):
-                missing.append("%s.%s" % (section, field))
-        elif not body.get(field):
-            missing.append("%s.%s" % (section, field))
-
+required = ['guardianId', 'guardianName', 'tier', 'realmId', 'genesis', 'parent',
+            'pub', 'key', 'renewalUrl', 'renewalToken', 'issuedAt']
+missing = [f for f in required if not doc.get(f)]
 if missing:
-    sys.exit("guardian credential is missing:\n  - " + "\n  - ".join(missing))
+    sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
+             'truncated download or the wrong file entirely.')
 
-# The config's own credentials path decides where the credential is written, and
-# the compose mount decides where that directory is. They have to agree, and the
-# traveller owns one half -- so this is checked rather than assumed.
-for field in ("credsPath", "caPath"):
-    path = credential["server"][field]
-    if os.path.dirname(path) != "/etc/nats":
-        sys.exit(
-            "guardian credential expects server.%s at %s, but the leaf node mounts "
-            "its config directory at /etc/nats. docker-compose.yml and this "
-            "credential disagree; the mount has to move." % (field, path)
-        )
+if not doc.get('chain') or not doc.get('notAfter'):
+    sys.exit(f'{path} carries no delegation chain. Without one this guardian '
+             'cannot verify where its realm sits and cannot issue anything.')
 
-with open(os.path.join(natsdir, "nats-server.conf"), "w", encoding="utf-8") as fh:
-    fh.write(credential["server"]["config"])
-
-with open(os.path.join(natsdir, os.path.basename(credential["server"]["credsPath"])), "w",
-          encoding="utf-8") as fh:
-    fh.write(credential["node"]["creds"])
-
-# Writing this is not optional. The traveller's leaf listener is TLS, served
-# with a certificate signed by a CA that is in no root store, and the rendered
-# config names this file in its `leafnodes` remote. A node that skips it starts
-# a server which cannot verify the endpoint and never attaches -- which presents
-# as a connection failure rather than as a missing file.
-with open(os.path.join(natsdir, os.path.basename(credential["server"]["caPath"])), "w",
-          encoding="utf-8") as fh:
-    fh.write(credential["server"]["ca"])
-
-# The last field is how a CONFLUX reaches the traveller, and it is in the
-# credential rather than derivable from it: `server.leafUrl` is where a *node*
-# bridges, and the two endpoints need not share a host. Empty on a tier with no
-# bridge, which is a credential describing no traveller path at all.
-print("%s|%s|%s|%s|%s" % (
-    credential["guardian"]["id"],
-    credential["guardian"]["name"],
-    credential["guardian"]["tier"],
-    credential["node"]["name"],
-    credential.get("conflux", {}).get("url", ""),
-))
-PY
-)"
-  GUARDIAN_ID="${CREDENTIAL_SUMMARY%%|*}"
-  GUARDIAN_TIER="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f3)"
-  NODE_NAME="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f4)"
-  CREDENTIAL_CONFLUX_URL="$(printf '%s' "$CREDENTIAL_SUMMARY" | cut -d'|' -f5)"
-
-  # An explicit --traveller-url wins; otherwise the credential's own answer is
-  # taken. Left to itself the API derives one by swapping the port on the leaf
-  # URL, which is a guess that happens to be right when the traveller serves
-  # both endpoints from one host and silently wrong when it does not.
-  [ -n "$TRAVELLER_URL" ] || TRAVELLER_URL="$CREDENTIAL_CONFLUX_URL"
-
-  mv -f "${SECRETS}/guardian_credential.tmp" "${SECRETS}/guardian_credential"
-  chmod 444 "${SECRETS}/guardian_credential"
-  chmod 600 "${RUNTIME}/nats/"*
-
-  # uid 10002 is the account nats/Dockerfile creates. Changing one without the
-  # other leaves the server unable to read its own config.
-  stage_volume guardian_natsconf "${RUNTIME}/nats" 10002 10002
-
-  VEILNET_ENABLED=1
-  info "enrolled as guardian ${GUARDIAN_ID} (${GUARDIAN_TIER}), node '${NODE_NAME}'"
-  if [ "$GUARDIAN_TIER" = "free" ]; then
-    warn "tier is 'free': this node has no bridge into VeilNet. Conflux clients"
-    warn "     still connect to it and still reach each other, but not this"
-    warn "     guardian's other nodes. Upgrade, then enrol this node again."
+tier = doc['tier']
+print('|'.join([
+    doc['guardianName'], tier, doc['realmId'],
+    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '?')),
+    doc['notAfter'],
+]))
+PYEOF
+  )"; then
+    die "the realm credential was refused"
   fi
-elif [ -s "${SECRETS}/guardian_credential" ]; then
-  # Already enrolled by an earlier run. Re-staged rather than skipped, so a
-  # deleted volume is rebuilt by re-running setup.sh.
-  stage_volume guardian_natsconf "${RUNTIME}/nats" 10002 10002
-  VEILNET_ENABLED=1
-  skip "guardian credential (already enrolled; pass --credential to re-enrol)"
+
+  GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
+  GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
+  GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
+  GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
+  GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
+
+  install -m 444 "$CREDENTIAL" "${SECRETS}/guardian_credential"
+
+  info "guardian     ${GUARDIAN_NAME}"
+  info "tier         ${GUARDIAN_TIER}"
+  info "realm        ${GUARDIAN_REALM}"
+  info "delegation   until ${GUARDIAN_NOTAFTER}"
+
+  # Said at setup rather than discovered when an operator has already designed a
+  # tree they cannot build. A pathLen of 0 is the common case, not an edge one.
+  if [ "$GUARDIAN_PATHLEN" = "0" ]; then
+    warn "tier ${GUARDIAN_TIER} is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a tier that buys a level of delegation."
+  fi
 else
-  skip "guardian credential (none given; VeilNet services will not start)"
+  skip "realm credential (none given; nothing can be minted until one is)"
 fi
+
+# --------------------------------------------------------------------------
+# Anchor binaries
+# --------------------------------------------------------------------------
+#
+# Given, never built here. `make release` in the anchor repository produces them
+# -- garbled, with the genesis realm compiled into anchord -- and they are copied
+# into ./bin before the API image is built. docker-compose.yml declares ./bin as
+# a named build context so the image can take them without widening the primary
+# one to this directory, which would sweep ./secrets into every build upload.
+#
+# Checked here rather than at `docker compose build`, where the failure is a COPY
+# that cannot resolve a context and says nothing about what is missing.
+step "Anchor binaries"
+
+ANCHOR_BIN_MISSING=0
+for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
+  if [ ! -f "${ROOT}/bin/${binary}" ]; then
+    warn "bin/${binary} is missing"
+    ANCHOR_BIN_MISSING=1
+  fi
+done
+
+if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
+  die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
+fi
+
+info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
+info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
 
 # --------------------------------------------------------------------------
 # Node base image
@@ -701,10 +672,19 @@ case "$NODE_BASE_IMAGE" in
     ;;
 esac
 
-# Exported because compose reads it as ${NODE_UID} for the app's cache tmpfs.
-# `node` is uid 1000 in the stock image and 10001 in the FIPS one, and a mount
-# owned by the wrong uid fails every Next.js cache write silently -- serving
-# does not depend on it, so the healthcheck stays green.
+# Read off the configured base and written into .env, because compose reads it in
+# two places now and both fail in ways nobody notices.
+#
+# `node` is uid 1000 in the stock image and 10001 in the FIPS one. The app's
+# cache tmpfs owned by the wrong uid fails every Next.js cache write silently --
+# serving does not depend on it, so the healthcheck stays green. The collector
+# runs as this uid to read a 0600 credential file the API wrote, and gets that
+# one wrong loudly: it exits at startup on a file that is there.
+#
+# **Exporting it is not enough**, which is what this used to do. compose reads
+# .env, and this shell exits before the operator runs `docker compose up` -- so
+# an exported value reached nothing and the default of 1000 applied, silently
+# wrong on a FIPS deployment.
 if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
   export NODE_UID
@@ -717,9 +697,6 @@ fi
 # .env
 # --------------------------------------------------------------------------
 step "Deployment configuration"
-
-GUARDIAN_COMPOSE_PROFILE=""
-[ "$VEILNET_ENABLED" -eq 1 ] && GUARDIAN_COMPOSE_PROFILE="guardian"
 
 # Writes one key into an existing .env.
 #
@@ -762,35 +739,21 @@ if [ -s "${ROOT}/.env" ]; then
   # configures are gated behind a variable they have never heard of, nor that
   # the endpoints inside it want copying somewhere by hand. So enrolment writes
   # what it knows and nothing else -- see env_put above for what "writes" means.
-  if [ "$VEILNET_ENABLED" -eq 1 ]; then
-    env_put COMPOSE_PROFILES guardian default \
-      "Set by setup.sh on enrolment: starts the leaf node." \
-      && info "enabled the guardian compose profile in .env"
+  if [ -n "$NODE_UID" ]; then
+    env_put NODE_UID "$NODE_UID" set \
+      "The uid 'node' has in the configured base image. The app's cache mount and the collector both need it -- see docker-compose.yml." || true
+  fi
 
-    env_put NATS_BIND_ADDR 0.0.0.0 default \
-      "The leaf node's client port. Conflux clients connect here, so it binds to every interface rather than to loopback -- a node nobody can reach is not one." || true
-    env_put NATS_PORT 14222 default "" || true
-    env_put VEILNET_CONFLUX_AUTH_TTL_SECONDS 300 default \
-      "Worst case for how long revoking a conflux credential takes to bite: a client already connected keeps its connection until its user JWT expires." || true
+  if [ -n "$PUBLIC_URL" ]; then
+    env_put GUARDIAN_PUBLIC_URL "$PUBLIC_URL" set \
+      "How a commissioned machine reaches this guardian. Written into the renewalUrl of every manifest." \
+      && info "public url   ${PUBLIC_URL}"
+  fi
 
-    # From the credential, so re-enrolling against a traveller that has moved
-    # its client endpoint updates this rather than leaving the old one behind.
-    if [ -n "$TRAVELLER_URL" ]; then
-      env_put VEILNET_TRAVELLER_URL "$TRAVELLER_URL" set \
-        "How a CONFLUX reaches the traveller. Read out of the credential." \
-        && info "traveller endpoint ${TRAVELLER_URL}"
-    fi
-
-    # Only ever from --node-url: nothing in the credential knows which of this
-    # host's addresses this deployment's own clients use.
-    if [ -n "$NODE_URL" ]; then
-      env_put VEILNET_NODE_PUBLIC_URL "$NODE_URL" set \
-        "How a CONFLUX reaches this deployment's own leaf node." \
-        && info "node endpoint      ${NODE_URL}"
-    else
-      env_put VEILNET_NODE_PUBLIC_URL "" default \
-        "How a CONFLUX reaches this deployment's own leaf node. Cannot be derived -- pass --node-url, or set it here." || true
-    fi
+  if [ -n "$OTLP_ENDPOINT" ]; then
+    env_put GUARDIAN_OTLP_ENDPOINT "$OTLP_ENDPOINT" set \
+      "Where nodes send telemetry. host:port -- anchor decides the scheme from whether TLS is on." \
+      && info "otlp         ${OTLP_ENDPOINT}"
   fi
 else
   cat > "${ROOT}/.env" <<EOF
@@ -807,9 +770,13 @@ KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}
 # Bind to loopback by default. Publishing to 0.0.0.0 is a deployment decision
 # that belongs to whoever owns the host firewall -- see docs/deployment.md.
 #
-# 3002 and 14222 rather than 3000 and 4222: a traveller on the same host holds
-# 3000, 3001, 4222 and 7422. Only the published side moves, and the API is
-# never published.
+# 3002 rather than 3000, so a traveller on the same host keeps 3000 and 3001.
+#
+# **The API is published now**, and that is a change worth noticing: nodes reach
+# it over HTTPS to renew, and a node in the field whose credential has already
+# expired has no other route in -- it cannot come over the overlay, because every
+# peer it can still reach is equally stale. See docs/compliance.md, where the
+# AC-6 row no longer claims an unpublished API.
 GUARDIAN_BIND_ADDR=127.0.0.1
 GUARDIAN_PORT=3002
 KEYCLOAK_BIND_ADDR=127.0.0.1
@@ -827,29 +794,32 @@ KC_PROXY_HEADERS=
 #   NODE_BASE=guardian/node-fips:24.19.0
 NODE_BASE=node:24-bookworm-slim
 
-# --- VeilNet ---------------------------------------------------------------
-# Empty unless setup.sh was given --credential. 'guardian' starts the leaf node;
-# without it the control plane runs on its own.
-COMPOSE_PROFILES=${GUARDIAN_COMPOSE_PROFILE}
+# --- The overlay -----------------------------------------------------------
 
-# The leaf node's client port. Conflux clients connect here, so it binds to
-# every interface rather than to loopback -- a node nobody can reach is not one.
-NATS_BIND_ADDR=0.0.0.0
-NATS_PORT=14222
+# How a commissioned machine reaches this guardian. **Required before any node
+# can be commissioned**: it is written into the renewalUrl of every manifest, and
+# a node checks the host it names against its own configuration -- so it has to
+# be the address you published rather than whatever a request arrived on. It
+# cannot be derived: `api` resolves inside the stack and nowhere else.
+GUARDIAN_PUBLIC_URL=${PUBLIC_URL}
 
-# How a CONFLUX reaches the leaf node -- the address this deployment publishes.
-# Cannot be derived: only the deployer knows which of this host's addresses its
-# clients use. Set it here, or re-run setup.sh with --node-url.
-VEILNET_NODE_PUBLIC_URL=${NODE_URL}
+# Where nodes send telemetry: host:port of the OTLP/gRPC collector. anchor
+# decides the scheme from GUARDIAN_OTLP_INSECURE, so this is not a URL. Empty
+# turns export off in every manifest issued.
+GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}
+GUARDIAN_OTLP_INSECURE=false
 
-# How a CONFLUX reaches the traveller. Read out of the credential on enrolment;
-# --traveller-url overrides it where the traveller's client endpoint is not the
-# one its credential names.
-VEILNET_TRAVELLER_URL=${TRAVELLER_URL}
+# How long a node credential is signed for, which is the revocation latency and
+# the only dial on it: revocation here is expiry plus refusing to renew. anchor
+# caps it at 90.
+GUARDIAN_NODE_CREDENTIAL_DAYS=30
 
-# Worst case for how long revoking a conflux credential takes to bite: a client
-# already connected keeps its connection until its user JWT expires.
-VEILNET_CONFLUX_AUTH_TTL_SECONDS=300
+# How long a sub-realm delegation is signed for, and how early both kinds of
+# renewal are attempted. The delegation window is deliberately longer than the
+# node window: node credentials are clamped to their realm's delegation, so a
+# shorter one here would silently shorten every credential beneath it.
+GUARDIAN_DELEGATION_DAYS=90
+GUARDIAN_RENEWAL_LEAD_DAYS=14
 
 EOF
   chmod 600 "${ROOT}/.env"
@@ -869,10 +839,9 @@ ${B}Setup complete.${N}
   mode        ${MODE}
   realm       runtime/realms/${REALM_TEMPLATE}
   secrets     ./secrets/ (0400, gitignored)
-  veilnet     $([ "$VEILNET_ENABLED" -eq 1 ] && echo "enrolled -- the leaf node will start" || echo "not enrolled -- pass --credential to join")
-  conflux     $([ "$VEILNET_ENABLED" -ne 1 ] && echo "--" || { \
-                  printf 'node %s' "$(grep '^VEILNET_NODE_PUBLIC_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(unset -- traveller path only)')"; \
-                  printf ', traveller %s' "$(grep '^VEILNET_TRAVELLER_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(none)')"; })
+  realm       $([ -s "${SECRETS}/guardian_credential" ] && echo "credential installed -- ${GUARDIAN_NAME:-} at ${GUARDIAN_TIER:-}" || echo "no credential -- pass --credential when you have one")
+  public url  $(grep '^GUARDIAN_PUBLIC_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(unset -- nodes cannot be commissioned until it is)')
+  telemetry   $(grep '^GUARDIAN_OTLP_ENDPOINT=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(no collector -- export is off in every manifest)')
 
 ${B}Next${N}
 

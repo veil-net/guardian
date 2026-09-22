@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Pool } from 'pg';
+import { AnchorDaemon } from '../anchor/anchor.daemon';
 import { PG_POOL } from '../database/database.module';
 
 export type CheckState = 'up' | 'down';
@@ -22,8 +23,32 @@ export class HealthService {
 
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly daemon: AnchorDaemon,
     private readonly config: ConfigService,
   ) {}
+
+  /**
+   * Whether the signer has given up.
+   *
+   * `AnchorDaemon` restarts anchord with backoff and stops after enough
+   * consecutive failures, because a daemon that cannot start is not one a
+   * restart loop fixes. **Nothing read that**, which meant a deployment that had
+   * stopped being able to mint or renew anything reported itself ready, and the
+   * first sign of it was a node failing to renew days later.
+   *
+   * Reported here rather than made fatal: the process stays up on purpose, so an
+   * operator can still sign in and read what state their fleet is in. A control
+   * plane that exits because it cannot sign takes the diagnosis with it. What it
+   * must not do is claim to be ready.
+   *
+   * Synchronous, and not a probe. The daemon already knows -- asking it over
+   * gRPC would add a call that hangs in exactly the case this is reporting.
+   */
+  private checkAnchord(): DependencyCheck {
+    const degraded = this.daemon.degraded;
+
+    return degraded ? { status: 'down', error: degraded } : { status: 'up' };
+  }
 
   /**
    * Liveness: is this process able to serve at all.
@@ -43,8 +68,9 @@ export class HealthService {
   /**
    * Readiness: can this instance actually serve requests right now.
    *
-   * Checks the two dependencies without which every meaningful request fails:
-   * the database, and the JWKS endpoint that token validation depends on.
+   * Checks the three dependencies without which every meaningful request
+   * fails: the database, the JWKS endpoint token validation depends on, and the
+   * daemon every credential is signed by.
    */
   async readiness(): Promise<ReadinessReport> {
     const [database, jwks] = await Promise.all([
@@ -52,7 +78,7 @@ export class HealthService {
       this.checkJwks(),
     ]);
 
-    const checks = { database, jwks };
+    const checks = { database, jwks, anchord: this.checkAnchord() };
     const status: CheckState = Object.values(checks).every(
       (c) => c.status === 'up',
     )
@@ -70,7 +96,11 @@ export class HealthService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Database check failed: ${message}`);
-      return { status: 'down', latencyMs: Date.now() - started, error: message };
+      return {
+        status: 'down',
+        latencyMs: Date.now() - started,
+        error: message,
+      };
     }
   }
 
@@ -106,7 +136,11 @@ export class HealthService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`JWKS check failed: ${message}`);
-      return { status: 'down', latencyMs: Date.now() - started, error: message };
+      return {
+        status: 'down',
+        latencyMs: Date.now() - started,
+        error: message,
+      };
     }
   }
 }

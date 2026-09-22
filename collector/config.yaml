@@ -1,0 +1,76 @@
+# What the collector accepts, and from whom.
+#
+# One receiver, one authenticator, one exporter. Traces and logs are deliberately
+# absent: an anchor's logs are already on its own machine's journal, and
+# control-plane spans are a debugging tool rather than something an operator
+# reads. Adding either is a receiver line here and an edit to `conflux.json` on
+# the node -- both deliberate, neither on by default.
+
+extensions:
+  # **Per node, which is what makes revocation possible.**
+  #
+  # A single shared token -- `bearertokenauth`, the obvious choice -- would mean
+  # revoking one machine costs rotating every machine in the fleet. And rotating
+  # means restarting each of them, because an anchor's export block is start-time
+  # configuration with no reload. So one credential per node, in a file guardian
+  # regenerates whenever a node is commissioned or revoked.
+  #
+  # The file holds the secrets **unhashed**, and that is a decision rather than
+  # an omission. Every hash htpasswd understands is bcrypt, md5crypt or SHA-1,
+  # and all three are worse than no hash at all in a deployment built to the FIPS
+  # bar -- none is an approved password-storage function, so each would be an
+  # exception to register in exchange for defending a threshold nothing else here
+  # assumes. What is being stored is not a password: it is 256 bits of CSPRNG
+  # output, so there is no dictionary to run and no guess to make. It lives 0600
+  # in a volume two containers share, and the same value exists in plaintext in
+  # the node's own manifest and config file. See docs/observability.md.
+  basicauth/nodes:
+    htpasswd:
+      file: /etc/otelcol/credentials/nodes.htpasswd
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        auth:
+          authenticator: basicauth/nodes
+        # A node's report is small. This bounds what one machine can make the
+        # collector hold.
+        max_recv_msg_size_mib: 4
+
+processors:
+  # Bounded, because the collector is edge-facing and the machines talking to it
+  # are ones an operator may have lost control of.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 15
+
+  batch:
+    timeout: 10s
+
+exporters:
+  # **The anchor_* metric names are carried through unchanged.**
+  #
+  # anchor exports them under its own names, so the OTLP-to-Prometheus mapping is
+  # the identity and anchor's own documentation describes what an operator is
+  # looking at. A renaming processor here would make every one of those pages
+  # wrong for this deployment only.
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # The resource attributes a node was commissioned with -- its realm and its
+    # name -- become labels, which is what makes a fleet readable.
+    resource_to_telemetry_conversion:
+      enabled: true
+
+service:
+  extensions: [basicauth/nodes]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+  telemetry:
+    logs:
+      level: info

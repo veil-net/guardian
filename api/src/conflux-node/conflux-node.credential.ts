@@ -1,0 +1,182 @@
+import { AnchorClient } from '../anchor/anchor.client';
+import type { RealmRow } from '../database/schema';
+import { inline } from '../realm/realm.chain';
+
+/** What one issuance produced. */
+export interface IssuedCredential {
+  chain: string;
+  issuedAt: string;
+  notAfter: string;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * The window every node credential in this guardian's tree is issued for.
+ *
+ * ```
+ * min(the configured window, the node's own realm's delegation)
+ * ```
+ *
+ * Two clamps, and **the one that is deliberately absent is the point of the
+ * product.**
+ *
+ * ## `days` — the revocation latency, and the only dial on it
+ *
+ * Revocation here is expiry plus this guardian refusing to renew. Nothing is
+ * pushed, there is no list to distribute, and no node consults anything before
+ * using a credential it already holds — so the window *is* the policy. anchor
+ * caps it at ninety days (`MaxCredLifetime`) and refuses anything longer, so
+ * what this expresses is the window an operator chose to be wrong for, not the
+ * longest one available.
+ *
+ * ## The node's own realm's delegation — clamped, and correctly
+ *
+ * A chain is only as valid as its shortest link, so issuing past the delegation
+ * above would record a `notAfter` the holder does not have.
+ *
+ * `traveller/api/src/ghost/ghost.credential.ts` argues this one at length and
+ * the argument carries over unchanged: the subject here is a **leaf credential**,
+ * and the holder's only possible response to either date is to renew. Collapsing
+ * them into one `notAfter` tells the node exactly when to come back and hides
+ * nothing it could have acted on. That is what distinguishes it from a
+ * *delegation*, where the two dates mean different things to different people —
+ * its own expiry, which the holder renews, against a sever date above it that
+ * only the realm above can move.
+ *
+ * It also makes the renewal cycle self-correcting, which is what lets this
+ * guardian's daemon host no anchor at all. A node clamped to its realm's
+ * delegation must come back before that delegation lapses, and when it does it
+ * is handed a chain built from the *current* delegation — so a renewed
+ * delegation reaches the fleet through ordinary node renewals rather than
+ * through `OfferRealmLinks` gossip, which would need a running anchor to offer
+ * it to.
+ *
+ * ## Guardian's own delegation from us — **not clamped, and this is the whole
+ * argument for self-hosting**
+ *
+ * The guardian realm holds a delegation from the realm above it, and that
+ * delegation can lapse. Clamping node credentials to it would be the obvious
+ * consistency — every link in the chain respected — and it would be wrong.
+ *
+ * It would hand whoever issued that delegation a switch that stops an operator's
+ * self-hosted fleet. A billing lapse, a suspended account, an API that is down
+ * for a week: any of those would, a month later, start expiring credentials on
+ * machines in a building the issuer has never seen. That is the opposite of what
+ * a self-hosted deployment is for, and an operator who bought one to be
+ * independent would have bought nothing.
+ *
+ * It is also not what anchor does. A lapsed delegation **cuts** the tree at that
+ * edge and revokes nothing (`anchor/docs/hierarchy.md`). Every anchor beneath
+ * keeps its credential, its address and its realm; `Chain.CutDepth` records
+ * where the still-live subtree begins; and `MayExchangeData` consults nothing
+ * above, so two anchors in one realm "exchange data however badly the tree above
+ * them is broken" (`internal/realm/policy.go`). What a lapse costs is the
+ * issuer's bootstrap, the issuer's relays and the issuer's anchors as peers —
+ * which is why this guardian's genesis nodes are the bootstrap list in every
+ * manifest it writes, and why none of them points upward.
+ *
+ * So a chain issued here may legitimately outlive the link above it. anchor
+ * signs it, verifiers accept it, and the only consequence is a `cutDepth` that
+ * says the branch is running on its own. That is a supported state with a name.
+ *
+ * anchor agrees in one more way worth citing, because it is the strongest form
+ * of the argument: an expiry rule of exactly this kind — refuse a delegation
+ * signed after its parent had lapsed — **was tried in anchor and removed**,
+ * because "signed while its parent was live" is not a property of a chain but of
+ * a chain read at an instant, so the same bytes flipped between accepted and
+ * refused as links above them expired.
+ *
+ * ## `severedAt` is not a third clamp either
+ *
+ * For the same reason and one more: this guardian cannot move it even by
+ * renewing. It is the link between the issuer and the realm above this one. It
+ * is surfaced to the operator as a reachability date and gates nothing.
+ *
+ * ## No subscription clamp
+ *
+ * There is nothing here to lapse. The operator runs this guardian; the only
+ * money in the arrangement is between them and whoever issued the delegation
+ * above, which is the clamp deliberately not applied.
+ *
+ * A window that has already closed is refused rather than issued. The case that
+ * matters is commissioning into a sub-realm whose delegation lapsed while nobody
+ * looked: minting a credential that is dead on arrival would look like success
+ * and fail at the first handshake.
+ */
+export function credentialWindow(options: {
+  /** The realm this node is being admitted to. */
+  realmNotAfter: Date;
+  days: number;
+}): { notBefore: bigint; notAfter: bigint; notAfterIso: string } {
+  const now = Date.now();
+
+  const until = Math.min(
+    now + options.days * DAY_MS,
+    options.realmNotAfter.getTime(),
+  );
+
+  if (until <= now) {
+    throw new Error(
+      "the window for this credential has already closed — the realm's own " +
+        'delegation expired at ' +
+        options.realmNotAfter.toISOString() +
+        '. Renew the sub-realm before commissioning into it.',
+    );
+  }
+
+  return {
+    notBefore: BigInt(now) * 1_000_000n,
+    notAfter: BigInt(until) * 1_000_000n,
+    notAfterIso: new Date(until).toISOString(),
+  };
+}
+
+/**
+ * Admits one anchor to a realm.
+ *
+ * A free function because the node service and its renewal path both need it and
+ * neither owns the other. It takes the realm's root and chain rather than the
+ * realm service, so the dependency stays one-way.
+ */
+export async function issueNodeCredential(options: {
+  client: AnchorClient;
+  realm: RealmRow;
+  rootSeed: Buffer;
+  anchorId: string;
+  days: number;
+}): Promise<IssuedCredential> {
+  const window = credentialWindow({
+    realmNotAfter: options.realm.notAfter,
+    days: options.days,
+  });
+
+  const { chain } = await options.client.issueAnchorCred({
+    root: inline(options.rootSeed),
+    rootPassphrase: undefined,
+    parentChain: Buffer.from(options.realm.chain, 'base64'),
+    member: options.anchorId,
+    notBeforeUnixNanos: window.notBefore,
+    notAfterUnixNanos: window.notAfter,
+
+    /**
+     * Never admin, and this one is not a decision deferred.
+     *
+     * `CapAdmin` lets its holder make any anchor in the same realm a realm-wide
+     * target — published, held by every member, and **impossible to take back**:
+     * there is no `unkill`, no member may cancel another's order, and the
+     * lifetime is signed in. So one stolen credential in a sub-realm would be
+     * able to stop every machine in it for up to ninety days, with no remedy.
+     *
+     * Nothing on this side needs the bit either. Removing a node is refusing to
+     * renew it, which is what the window above is for.
+     */
+    admin: false,
+  });
+
+  return {
+    chain: Buffer.from(chain).toString('base64'),
+    issuedAt: new Date().toISOString(),
+    notAfter: window.notAfterIso,
+  };
+}

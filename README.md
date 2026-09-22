@@ -5,14 +5,21 @@ deployable into defence and government environments under US DoD, Australian
 ISM, and UK NCSC baselines — using only permissively licensed open-source
 components with no paid tier anywhere in the stack.
 
+It runs the operator's **own subtree of an overlay realm tree**: a realm root it
+holds the private half of, the sub-realms it delegates beneath it, and the
+machines it admits to each. It mints their credentials and renews them, with a
+key that never leaves this host — so a deployment goes on running its own fleet
+whatever happens to the one edge that reaches upward.
+
 ```
 keycloak 26.7.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
-api               NestJS 11 — OIDC resource server, realms, confluxes, transmat
+api               NestJS 11 — OIDC resource server; overlay realms and nodes
+  └── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
+                  no anchor: no listener, no membership, no peers
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
-
-profile: guardian (only when the deployment has been enrolled)
-nats     2.14     VeilNet leaf node — config mode, nothing on disk
+collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
+prometheus 3.8    the anchor_* metrics, under anchor's own names
 ```
 
 ## Documentation
@@ -24,7 +31,9 @@ nats     2.14     VeilNet leaf node — config mode, nothing on disk
 | **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, roles and clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
-| **[docs/veilnet.md](docs/veilnet.md)** | The leaf node, the guardian credential, conflux credentials |
+| **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
+| **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
+| **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay
@@ -33,9 +42,14 @@ attention to the known-gaps register.
 ## Quick start
 
 ```bash
-# 1. Secrets, internal PKI, BCFKS keystores, realm rendering.
-#    Add --credential ./guardian-credential.b64 to join VeilNet — see docs/veilnet.md.
-./setup.sh --profile us-dod --mode standalone
+# 0. The anchor pair, given rather than built. The API supervises anchord.
+cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
+
+# 1. Secrets, internal PKI, BCFKS keystores, Keycloak realm rendering.
+#    --public-url is required before any machine can be commissioned; add
+#    --credential ./guardian.cred when you have one. See docs/overlay.md.
+./setup.sh --profile us-dod --mode standalone \
+    --public-url https://guardian.example.gov
 
 # 2. Up.
 docker compose up -d --build
@@ -65,68 +79,54 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 
 | Piece | State |
 |---|---|
-| `setup.sh` — secrets, PKI, BCFKS keystores, realm rendering | Verified, idempotent |
+| `setup.sh` — secrets, PKI, BCFKS keystores, Keycloak realm rendering, credential validation | Verified, idempotent |
 | Postgres — TLS enforced, plaintext rejected, pgaudit + pgcrypto, least-privilege roles | Verified healthy |
 | Keycloak — strict FIPS (`BCFIPS 2.1 Approved Mode`), BCFKS TLS, realm import | Verified healthy |
-| Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected realm |
+| Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
-| `app` Dockerfile | Builds clean |
+| `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and `MaxCredLifetime` is ninety days and enforced |
+| Overlay — ingestion, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, against a realm credential minted with a real `anchord` |
+| Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
-| VeilNet — API, routes and roles | Verified over the HTTP routes, against the deployment's own PostgreSQL 18 and a real nats-server 2.14.5 |
-| VeilNet — architecture | Verified against a **real traveller**, with the guardian credential in the project root |
 
 Run it yourself:
 
 ```bash
 cd api
-pnpm test           # units, mocked, no containers
+pnpm test           # units — including six against a real anchord
 pnpm run test:e2e   # one suite, against real containers
 ```
 
 There is one e2e suite — [api/test/app.e2e-spec.ts](api/test/app.e2e-spec.ts) —
 and it deploys a **whole Guardian** to run against: Postgres, Keycloak in strict
-FIPS, the API, and this deployment's own leaf node, on a private docker network
-that **publishes nothing**, removed when the run ends. Every container is named
+FIPS, the API with a real `anchord` inside it, and the collector, on a private
+docker network that **publishes nothing**, removed when the run ends. Postgres
+has no volume, so every run starts from an empty database and the single
+bootstrap migration is exercised on each one. Everything is named
 `guardian-e2e-*` and labelled, so a run killed half way through is swept by the
-next one. The API image is rebuilt each run, because it is the thing under test.
+next one.
 
-The suite is a client of that deployment, and only a client. It:
+**The realm credential is minted with a real `anchord`** — a genesis root, a
+realm root, and a genuine delegation between them — so what the API verifies is a
+chain that was actually signed rather than a document shaped like one. Its
+renewal URL points at a host that does not resolve, deliberately: a failed
+delegation renewal is *required* not to stop anything, and a suite that never
+exercises the failing path never checks it.
 
-- provisions short-lived Keycloak clients and drives every route with **tokens a
-  real Keycloak signed** — deny-by-default, role enforcement, audience binding,
-  and a tampered payload;
-- creates realms and confluxes over the HTTP routes, and takes the conflux node
-  credentials those routes return;
-- connects to NATS as conflux nodes using *only* what those credentials
-  contain, in **three scenarios** — both nodes on this guardian's own leaf, both
-  at the traveller, and one of each — and in every one of them asserts that the
-  two nodes can talk, by realm subject, by node subject, and by request/reply;
-- proves a revoked node is refused on both paths, and that a traveller-path
-  credential is bound to its own node.
-
-Conflux nodes are code, not containers: a conflux is a NATS client, and what is
-worth testing is whether the credentials admit it and whether the fabric carries
-what it sends.
-
-**The traveller is assumed to be on the same machine**, on 4222 and 7422 — that
-is what `localhost` means in a credential it issued. The guardian credential
-comes from a `*.cred` in the project root, which is where enrolling drops one.
-Without a traveller the traveller-path scenarios skip out loud; without a
-credential one is minted and only the guardian path runs. The suite prints which
-of those it is in before the first test. What none of it covers is listed in
-[veilnet.md](docs/veilnet.md#what-is-not-covered).
+It found two bugs on its first outing: a telemetry secret encoded twice, so every
+node would have held a value matching nothing; and an address range with host
+bits set escaping as a 500 instead of naming the character to change.
 
 **Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
 and needs its OIDC callback route and session cookie handling before the BFF is
-functional. Bring the stack up as `postgres keycloak api` until then.
+functional — and then the per-node state pages telemetry is collected for. Bring
+the stack up as `postgres keycloak api` until then.
 
 ## Layout
 
 ```
-docker-compose.yml      Five services, two networks, external TLS volumes
-setup.sh                Secrets, PKI, BCFKS keystores, realm, guardian credential
-script-mint-test-conflux-nodes.sh    Enrols test nodes, writes their credentials
-script-clear-test-conflux-nodes.sh   Revokes and removes what that left behind
+docker-compose.yml      Six services, two networks, external TLS volumes
+setup.sh                Secrets, PKI, BCFKS keystores, Keycloak realm, credential
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
 build-node-fips.sh      Builds, verifies and pushes that base — a release job
@@ -139,15 +139,16 @@ postgres/
   Dockerfile            Stock PostgreSQL + pgaudit
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
-nats/                   Dockerfile    VeilNet leaf node, non-root, read-only
+bin/                    given         anchord + anchorctl, gitignored, ~40 MB
+collector/              Dockerfile    OTLP collector, one credential per node
+prometheus/             Dockerfile    the anchor_* metrics, anchor's own names
 api/
-  src/realm/            Virtual networks and their address ranges
-  src/conflux/          Addresses handed out of those ranges
-  src/conflux-node/     Machines holding an address, and their credentials
-  src/transmat/         The auth callout that admits them, on both paths
-  src/guardian/         What this deployment is enrolled as
-  src/database/         Drizzle schema; drizzle/ holds the migration SQL
-  scripts/              What the two test scripts above run
+  src/anchor/           The daemon supervisor and its gRPC client
+  src/realm/            The overlay realm tree
+  src/conflux-node/     Commissioning, manifests, renewal, revocation
+  src/guardian/         The ingested realm credential, and the one outbound call
+  src/crypto/           AES-256-GCM sealing, and the refusal without a key
+  src/database/         Drizzle schema; drizzle/ holds the one migration
 app/                    Next.js BFF
   test/                 app.e2e-spec.ts, the one e2e suite; support/ brings up the stack
 docs/                   The documents indexed above
@@ -180,31 +181,54 @@ These are covered properly in the docs, but they surprise people:
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
 
-- **A conflux node calls no API.** It is handed base64 credentials at
-  enrolment, connects to NATS with what is inside, and asks for anything further
-  over that connection. Two are issued — one per way in — and both land in the
-  same account. They are issued **once**: the token is stored hashed and the
-  NATS seed not at all, so saving them is the operator's job.
-  → [veilnet.md](docs/veilnet.md#conflux-node-credentials)
+- **A machine is commissioned, never enrolled.** Guardian serves no enrolment
+  route at all: an operator commissions a node in advance, its identity is drawn
+  here, and they are handed one file to install with `conflux enrol`. Anonymous
+  self-service enrolment is the public realm's product and the opposite of this
+  one — there would be nobody to hold accountable and nothing to revoke.
+  → [overlay.md](docs/overlay.md#commissioned-never-enrolled)
 
-- **A conflux is an address; the machines holding it are nodes.** The same split
-  the traveller makes between a guardian account and its guardian nodes, so one
-  address can be run by several machines and a stolen box costs that machine
-  alone.
-  → [veilnet.md](docs/veilnet.md#confluxes-and-their-nodes)
+- **What a node does follows from where it sits.** A node in the guardian realm
+  is a genesis node: publicly reachable, in the bootstrap list of every manifest,
+  relaying for and collecting from everything beneath, and carrying no user data
+  because nothing else is in its realm. A node in a sub-realm is a member. It is
+  derived rather than accepted, so a genesis node in a sub-realm — a bootstrap
+  address nothing can use — is not a thing that can be asked for.
+  → [overlay.md](docs/overlay.md#what-a-node-does-follows-from-where-it-sits)
 
-- **Isolation is the NATS account, not the subject.** A guardian's account
-  declares no imports or exports, so every one of its nodes is sealed from every
-  other customer by the server. Realm and node subjects are addressing on top of
-  that — a documented convention a client follows, not a fence.
-  → [veilnet.md](docs/veilnet.md#what-isolation-actually-rests-on)
+- **A node credential is never clamped to this guardian's own delegation**, and
+  that is the whole argument for self-hosting. Clamping to it would hand whoever
+  delegated this realm a switch that stops an operator's fleet a month after a
+  billing lapse. anchor cuts rather than revokes: every anchor beneath keeps its
+  credential, its address and its realm, and two anchors in one realm exchange
+  data however badly the tree above them is broken.
+  → [overlay.md](docs/overlay.md#who-renews-what)
 
-- **Enrolling in VeilNet widens the FIPS surface, deliberately.** NATS fixes
-  Ed25519 and its official library implements it in JavaScript, outside the
-  validated provider. Accepted as an exception — the algorithm is the protocol's
-  and the implementation is upstream NATS.io, which is the right component to be
-  running.
-  → [fips.md](docs/fips.md#what-veilnet-adds-to-that-surface)
+- **Two sub-realms may use the same address range.** An address is only ever
+  resolved among anchors that may exchange data, and that set is one realm — so
+  the same `10.20.0.5` in two sub-realms is two addresses that never meet.
+  Guardian used to forbid this with a database constraint and no longer does.
+  → [overlay.md](docs/overlay.md#what-may-talk-to-what)
+
+- **Revocation is refusing to renew.** Nothing is pushed and there is no list to
+  distribute, so the credential window is the revocation latency and the only
+  dial on it. anchor has something faster — a realm-wide stop order — and
+  guardian deliberately issues no credential carrying the capability it needs,
+  because an order cannot be taken back.
+  → [compliance.md](docs/compliance.md)
+
+- **The FIPS surface got worse, and it is written down.** `anchord` signs
+  credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
+  Node against. It replaces two smaller exceptions that went with NATS, and it
+  cannot be contained the way they were: these signatures *are* the control.
+  → [fips.md](docs/fips.md#what-is-not-in-the-node-layer-at-all)
+
+- **The infrastructure tier cannot read what it carries — of traffic.** A
+  genesis node relays a sub-realm's circuits without being able to read them or
+  send any, enforced per frame. It is not true of operational metrics: OTLP
+  export leaves the daemon over the IP network and the realm policy never sees
+  it. The narrower claim is the one written down.
+  → [observability.md](docs/observability.md#the-privacy-claim-stated-narrowly-because-the-wide-one-is-false)
 
 ## Licence position
 

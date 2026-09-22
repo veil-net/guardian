@@ -5,6 +5,13 @@
 # build script it needs links its prebuilt binary.
 #
 # unrs-resolver is eslint's module resolver, on the same footing.
+#
+# protobufjs is denied. Its postinstall only regenerates a bundled descriptor for
+# its own reflection API, which nothing here uses -- the anchor client is
+# generated ahead of time by ts-proto and reads no .proto at run time. Denying it
+# keeps the install free of arbitrary code on a build host, which is the whole
+# point of the default this file overrides one package at a time.
 allowBuilds:
   esbuild: true
+  protobufjs: false
   unrs-resolver: true

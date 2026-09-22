@@ -1,7 +1,24 @@
 # Identity
 
 Guardian supports two identity postures from one codebase. Which one is active
-is a Keycloak realm configuration, not an application concern.
+is a **Keycloak realm** configuration, not an application concern.
+
+> ## Two words called "realm", and they are unrelated
+>
+> This deployment has both, and confusing them is the easiest mistake to make
+> while reading about either.
+>
+> | | |
+> |---|---|
+> | **Keycloak realm** | `guardian`, in the identity provider. Where *people* sign in; where the three roles below live. This page. |
+> | **overlay realm** | a root key and the credentials it signs. What separates one set of *machines* from another. [overlay.md](overlay.md). |
+>
+> The convention across this documentation and the code is to write both out in
+> full, always. "Realm" on its own means neither. Where they appear together —
+> an operator holding a role in a Keycloak realm, commissioning a machine into
+> an overlay realm — the sentence says which each time, even when it reads
+> heavily, because the reader who has to re-derive it is the reader who gets it
+> wrong.
 
 ## The key property
 
@@ -92,8 +109,38 @@ Three realm roles, emitted in the access token as a `guardian_roles` claim:
 | `guardian-auditor` | Read-only access to audit records and system state |
 
 The API enforces these with a `RolesGuard` against its own resource model.
-Authorisation for control-plane resources — "this service account may restart
-node X" — is Guardian's, not Keycloak's.
+Authorisation for control-plane resources is Guardian's, not Keycloak's.
+
+Where they bite, concretely:
+
+| | admin | user | auditor |
+|---|---|---|---|
+| read the guardian's status, overlay realms, nodes | ✓ | ✓ | ✓ |
+| commission a node | ✓ | ✓ | |
+| mint an overlay sub-realm | ✓ | | |
+| revoke a node, archive a sub-realm | ✓ | | |
+
+Additive against destructive, as elsewhere — with one exception worth naming.
+**Minting a sub-realm is `admin` rather than `user`**, because it spends a level
+of a signed delegation budget that archiving the sub-realm does not give back:
+`pathLen` is signed into a chain, and this guardian cannot re-sign its own.
+
+## Machines are not people, and are authenticated somewhere else entirely
+
+One route in this API is `@Public()` to the session guard: where a commissioned
+machine comes back for a fresh credential. It has no session, no Keycloak
+subject, and routinely an expired credential.
+
+`@Public()` is **not the same as unauthenticated.** It is public to
+`JwtAuthGuard`, which knows only about people. The bearer it presents —
+`<nodeId>.<secret>` — is checked in the service, in constant time, against a
+per-node secret sealed in the database, together with the node id in the path and
+the AnchorID in the body.
+
+Keeping the two mechanisms visibly separate is the point: a machine route sitting
+among session-authenticated ones invites somebody to assume it is one. It has its
+own controller for that reason. See
+[contracts/guardian-node.md](contracts/guardian-node.md).
 
 ## Clients
 

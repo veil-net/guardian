@@ -1,77 +1,93 @@
-CREATE TABLE "conflux_nodes" (
+CREATE TABLE "guardian" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"conflux_id" uuid NOT NULL,
-	"name" text NOT NULL,
-	"description" text DEFAULT '' NOT NULL,
-	"token_hash" text NOT NULL,
-	"nats_user_public_key" text NOT NULL,
-	"status" text DEFAULT 'active' NOT NULL,
-	"issued_by" text NOT NULL,
-	"issued_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"revoked_by" text,
-	"revoked_at" timestamp with time zone,
-	"last_admitted_at" timestamp with time zone,
-	CONSTRAINT "conflux_nodes_status_valid" CHECK ("conflux_nodes"."status" IN ('active', 'revoked')),
-	CONSTRAINT "conflux_nodes_revocation_consistent" CHECK (("conflux_nodes"."status" = 'revoked') = ("conflux_nodes"."revoked_at" IS NOT NULL))
+	"guardian_id" text NOT NULL,
+	"guardian_name" text NOT NULL,
+	"tier" text NOT NULL,
+	"genesis" text NOT NULL,
+	"parent" text NOT NULL,
+	"severed_at" timestamp with time zone,
+	"renewal_url" text NOT NULL,
+	"renewal_token" jsonb NOT NULL,
+	"telemetry_secret" jsonb NOT NULL,
+	"release" jsonb NOT NULL,
+	"issued_at" timestamp with time zone NOT NULL,
+	"ingested_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"last_renewal_at" timestamp with time zone,
+	"last_renewal_error" text,
+	CONSTRAINT "guardian_tier_valid" CHECK ("guardian"."tier" IN ('tier0','tier1','tier2','tier3'))
 );
 --> statement-breakpoint
-CREATE TABLE "confluxes" (
+CREATE TABLE "node_renewals" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"node_id" uuid NOT NULL,
+	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"outcome" text NOT NULL,
+	"reason" text,
+	"source_addr" text,
+	"presented_anchor_id" text,
+	CONSTRAINT "node_renewals_outcome_valid" CHECK ("node_renewals"."outcome" IN ('renewed', 'refused'))
+);
+--> statement-breakpoint
+CREATE TABLE "nodes" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"realm_id" uuid NOT NULL,
 	"name" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
-	"address" "inet" NOT NULL,
+	"anchor_id" text NOT NULL,
+	"identity_seed" jsonb NOT NULL,
+	"role" text NOT NULL,
+	"public_addr" text,
+	"address" "inet",
+	"chain" text NOT NULL,
+	"not_after" timestamp with time zone NOT NULL,
+	"renewal_secret" jsonb NOT NULL,
+	"collector_secret" jsonb NOT NULL,
+	"exports" boolean DEFAULT false NOT NULL,
 	"status" text DEFAULT 'active' NOT NULL,
 	"issued_by" text NOT NULL,
 	"issued_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"revoked_by" text,
 	"revoked_at" timestamp with time zone,
-	CONSTRAINT "confluxes_status_valid" CHECK ("confluxes"."status" IN ('active', 'revoked')),
-	CONSTRAINT "confluxes_revocation_consistent" CHECK (("confluxes"."status" = 'revoked') = ("confluxes"."revoked_at" IS NOT NULL))
+	"last_renewed_at" timestamp with time zone,
+	CONSTRAINT "nodes_status_valid" CHECK ("nodes"."status" IN ('active', 'revoked')),
+	CONSTRAINT "nodes_revocation_consistent" CHECK (("nodes"."status" = 'revoked') = ("nodes"."revoked_at" IS NOT NULL)),
+	CONSTRAINT "nodes_role_valid" CHECK ("nodes"."role" IN ('genesis', 'member')),
+	CONSTRAINT "nodes_public_addr_matches_role" CHECK (("nodes"."role" = 'genesis') = ("nodes"."public_addr" IS NOT NULL))
 );
 --> statement-breakpoint
 CREATE TABLE "realms" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"parent_realm_id" uuid,
 	"name" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
+	"realm_id" text NOT NULL,
+	"root_public_key" text NOT NULL,
+	"root_seed" jsonb NOT NULL,
+	"chain" text NOT NULL,
+	"not_after" timestamp with time zone NOT NULL,
+	"path_len" integer NOT NULL,
+	"depth" integer DEFAULT 0 NOT NULL,
 	"cidr" "cidr" NOT NULL,
-	"secret" jsonb NOT NULL,
 	"status" text DEFAULT 'active' NOT NULL,
 	"created_by" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"archived_at" timestamp with time zone,
 	CONSTRAINT "realms_status_valid" CHECK ("realms"."status" IN ('active', 'archived')),
-	CONSTRAINT "realms_archival_consistent" CHECK (("realms"."status" = 'archived') = ("realms"."archived_at" IS NOT NULL))
+	CONSTRAINT "realms_archival_consistent" CHECK (("realms"."status" = 'archived') = ("realms"."archived_at" IS NOT NULL)),
+	CONSTRAINT "realms_root_is_the_only_orphan" CHECK (("realms"."parent_realm_id" IS NULL) = ("realms"."depth" = 0))
 );
 --> statement-breakpoint
-ALTER TABLE "conflux_nodes" ADD CONSTRAINT "conflux_nodes_conflux_id_confluxes_id_fk" FOREIGN KEY ("conflux_id") REFERENCES "public"."confluxes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "confluxes" ADD CONSTRAINT "confluxes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-CREATE UNIQUE INDEX "conflux_nodes_active_name" ON "conflux_nodes" USING btree ("conflux_id",lower("name")) WHERE "conflux_nodes"."status" = 'active';--> statement-breakpoint
-CREATE INDEX "conflux_nodes_conflux_issued_at" ON "conflux_nodes" USING btree ("conflux_id","issued_at" DESC NULLS LAST);--> statement-breakpoint
-CREATE UNIQUE INDEX "confluxes_active_name" ON "confluxes" USING btree ("realm_id",lower("name")) WHERE "confluxes"."status" = 'active';--> statement-breakpoint
-CREATE UNIQUE INDEX "confluxes_active_address" ON "confluxes" USING btree ("realm_id","address") WHERE "confluxes"."status" = 'active';--> statement-breakpoint
-CREATE INDEX "confluxes_realm_issued_at" ON "confluxes" USING btree ("realm_id","issued_at" DESC NULLS LAST);--> statement-breakpoint
-CREATE UNIQUE INDEX "realms_active_name" ON "realms" USING btree (lower("name")) WHERE "realms"."status" = 'active';
-
---> statement-breakpoint
--- ---------------------------------------------------------------------------
--- Hand-written: no Drizzle builder exists for an exclusion constraint.
---
--- Overlapping ranges are refused rather than merely discouraged. Two virtual
--- networks sharing addresses would make an address ambiguous, and every
--- question asked of it afterwards would have two answers -- so this is a rule
--- the database holds, not a check the API has to remember to run.
---
--- Scoped to active realms, so archiving frees the range for reuse: an archived
--- realm is a record, not a reservation, and holding its range forever would
--- leak address space out of a deployment that never gets it back.
---
--- 'inet_ops' is the GiST opclass Postgres ships for inet and cidr. No extension
--- is created, which matters: the role this runs as is deliberately not a
--- superuser and could not create one.
---
--- Recorded in src/database/schema.ts beside the realms table, because the
--- generator does not know this exists and will never reproduce it.
-ALTER TABLE "realms" ADD CONSTRAINT "realms_active_ranges_disjoint"
-  EXCLUDE USING gist ("cidr" inet_ops WITH &&) WHERE ("status" = 'active');
+ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "nodes" ADD CONSTRAINT "nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIGN KEY ("parent_realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint
+CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST);--> statement-breakpoint
+CREATE UNIQUE INDEX "nodes_active_name" ON "nodes" USING btree ("realm_id",lower("name")) WHERE "nodes"."status" = 'active';--> statement-breakpoint
+CREATE UNIQUE INDEX "nodes_active_anchor_id" ON "nodes" USING btree ("anchor_id") WHERE "nodes"."status" = 'active';--> statement-breakpoint
+CREATE UNIQUE INDEX "nodes_active_address" ON "nodes" USING btree ("realm_id","address") WHERE "nodes"."status" = 'active' AND "nodes"."address" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "nodes_realm_issued_at" ON "nodes" USING btree ("realm_id","issued_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE UNIQUE INDEX "realms_realm_id" ON "realms" USING btree ("realm_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "realms_single_root" ON "realms" USING btree ((true)) WHERE "realms"."parent_realm_id" IS NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "realms_active_name" ON "realms" USING btree (lower("name")) WHERE "realms"."status" = 'active';--> statement-breakpoint
+CREATE INDEX "realms_parent" ON "realms" USING btree ("parent_realm_id");

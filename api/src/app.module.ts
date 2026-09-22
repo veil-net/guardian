@@ -1,18 +1,20 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
+import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
-import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
+import { ObservabilityModule } from './observability/observability.module';
 import { RealmModule } from './realm/realm.module';
-import { TransmatModule } from './transmat/transmat.module';
 
 @Module({
   imports: [
@@ -24,25 +26,61 @@ import { TransmatModule } from './transmat/transmat.module';
       load: [loadConfiguration, guardianConfig],
       cache: true,
     }),
+    /**
+     * A ceiling on every route, and a tighter one on the machine route.
+     *
+     * Global because the alternative is remembering to decorate each new route
+     * that ever becomes reachable without a session, and the one that is
+     * reachable today was added as a second controller precisely so nobody
+     * would confuse it with the session-authenticated ones. A default this high
+     * is not a security control on the operator routes -- those need a Keycloak
+     * token with an audience and a role -- it is a backstop.
+     *
+     * In-process, which is what a single-instance deployment needs. Running two
+     * of these behind a load balancer would want a shared store, and would want
+     * several other things first.
+     */
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+
     DatabaseModule,
+    CryptoModule,
     AuthModule,
     HealthModule,
 
-    // VeilNet. Each is its own module with its own table or its own job, and
-    // the dependencies between them run one way: conflux needs realm, a node
-    // needs both, transmat needs nodes, and nothing needs transmat. The
-    // guardian credential they all read is configuration rather than a module --
-    // see config/guardian.config.
-    GuardianModule,
+    // The signer. Global, and imported here rather than by each module that
+    // mints something, because three of them do -- realms, sub-realms and
+    // nodes -- and threading one provider through that chain of imports says
+    // nothing about the dependency. DatabaseModule already makes the same
+    // argument for the same reason.
+    AnchorModule,
+
+    // The overlay. Two modules with two tables, and the dependency runs one
+    // way: a node needs a realm, and a realm needs nothing. GuardianModule sits
+    // above both because ingestion creates the root realm and the scheduler
+    // renews every delegation beneath it.
+    //
+    // There is no third module for the machine-facing renewal route. It is a
+    // second controller inside ConfluxNodeModule, because it is the same table
+    // and the same service reached by a different kind of caller -- and a
+    // separate module would have made it look like a separate authority.
     RealmModule,
-    ConfluxModule,
     ConfluxNodeModule,
-    TransmatModule,
+    GuardianModule,
+
+    // A view over the tree rather than part of it, so it depends on both and
+    // nothing depends on it. A node that could not be commissioned because a
+    // metrics store was down would be a fleet held hostage by a dashboard.
+    ObservabilityModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard
     // reads it. Registered the other way round, every role check would run
     // against an unauthenticated request.
+    // Before the other two. A request that is over the limit should cost a
+    // counter increment rather than a JWKS lookup and a database read, and a
+    // throttle that runs after authentication is one an unauthenticated flood
+    // never reaches.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

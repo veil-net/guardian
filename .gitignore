@@ -18,3 +18,11 @@
 
 # guardian credentials
 *.cred
+
+# The given anchor binaries. Copied in from the anchor repository's `make release`
+# output -- 40 MB of opaque, garbled binary that does not belong in git, and that
+# a deployment host is handed rather than building. docker-compose.yml declares
+# ./bin as a named build context so the API image can take them without widening
+# the primary context to this directory, which would sweep ./secrets into every
+# build upload. See docs/deployment.md.
+/bin/

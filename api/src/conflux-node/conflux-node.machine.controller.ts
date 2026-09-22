@@ -1,0 +1,97 @@
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Req,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
+
+import { Public } from '../auth/decorators';
+import { parseMachineToken } from '../auth/machine.token';
+import { RenewNodeDto } from './conflux-node.dto';
+import { ConfluxNodeService } from './conflux-node.service';
+
+/**
+ * Where a commissioned machine comes back for a fresh credential.
+ *
+ * **Its own controller, not a route on the operator one, because the caller is a
+ * different kind of thing.** Every other route in this API is reached by a
+ * person holding a role in Keycloak, through a bearer token that names a
+ * subject, nested under a realm they were shown in a UI. This one is reached by
+ * an unattended process on a machine in a cupboard that has no session, no
+ * person, and — routinely — an expired credential. Putting it beside routes that
+ * are session-authenticated would invite somebody to assume it was.
+ *
+ * It is the only `@Public()` route in this API that is not a health probe, and
+ * `@Public()` is **not the same as unauthenticated**: the bearer presented is
+ * checked in the service, in constant time, against a per-node secret sealed in
+ * the database. What it is public *to* is `JwtAuthGuard`, which knows only about
+ * people.
+ *
+ * Three things are checked and all three are about the same machine: the
+ * bearer's id equals the `:id` in the path, the secret matches, and the
+ * `anchorId` in the body equals the row's. The third is what stops a valid token
+ * being used to mint a chain for a different anchor.
+ *
+ * **It works after the credential has expired**, and that is a requirement
+ * rather than an accident. A machine off a shelf after a month renews on its
+ * next start and keeps its AnchorID and its overlay address. The alternative —
+ * refusing, and re-enrolling — is a new identity, a new address, and every peer
+ * that had the old one orphaned with nothing said, so conflux will not do it and
+ * this must not make it necessary.
+ *
+ * The request and response shapes are `docs/contracts/guardian-node.md`, which
+ * conflux implements on the other side. `{"anchorId": "anchor…"}` in,
+ * `{"chain": "<base64>", "notAfter": "<timestamp>"}` out.
+ *
+ * **Throttled, and not because the secret is guessable.** It is 256 bits of
+ * CSPRNG output compared in constant time, so a brute force is not the threat.
+ * What is left is the cost of being asked: this is the one route an
+ * unauthenticated caller on the internet can reach, and each request is a
+ * database read, an unseal and — when it succeeds — an ML-DSA signature. The
+ * limit is generous against honest traffic and bounds the rest.
+ *
+ * It also bounds how fast the renewal audit table can grow, which is the other
+ * reason a refusal is only recorded for a node that exists.
+ */
+@Controller('nodes/:id/credential')
+export class ConfluxNodeMachineController {
+  constructor(private readonly nodes: ConfluxNodeService) {}
+
+  /**
+   * Ten a minute per address.
+   *
+   * A machine renews at two thirds of its window — once every twenty days on
+   * the default — and retries a failure with backoff, so an honest caller is
+   * nowhere near this. Ten leaves room for a NAT with a rack of machines behind
+   * it to come back together after an outage, which is the one legitimate burst
+   * this route sees.
+   */
+  @Post()
+  @HttpCode(HttpStatus.OK)
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  renew(
+    @Req() request: Request,
+    @Param('id') id: string,
+    @Body() body: RenewNodeDto,
+  ): Promise<{ chain: string; notAfter: string }> {
+    const { id: nodeId, secret } = parseMachineToken(
+      request.headers.authorization,
+      id,
+    );
+
+    // What was observed rather than what was claimed. Behind a reverse proxy
+    // this is the proxy unless it sets a forwarded header and Express is
+    // configured to trust it, which is a decision this code cannot make for an
+    // operator -- so the audit records the address the API actually saw and
+    // says so.
+    const sourceAddr = request.ip ?? request.socket.remoteAddress ?? null;
+
+    return this.nodes.renew(nodeId, secret, body.anchorId, sourceAddr);
+  }
+}
