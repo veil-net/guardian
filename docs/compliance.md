@@ -242,6 +242,41 @@ accumulating history. drizzle records a hash per migration file, so a rewritten
 [deployment.md](deployment.md#upgrades) rather than left to be discovered.**
 Guardian is pre-release; the position changes at 1.0.
 
+### 11. A renewal is one overwritten timestamp, not a record
+
+Commissioning and revocation each write the Keycloak subject that did it, which
+is a real audit trail. **A renewal does not.** `nodes.last_renewed_at` is
+overwritten on every successful renewal, so what survives is when a machine last
+came back and nothing else — not how often, not from which address, not the
+failures in between.
+
+That is the same shape as the gap this register used to carry about NATS
+admissions, and the Phase 1 evaluation predicted it would close. It did not, and
+saying so here is better than leaving it off the list.
+
+**Contained by:** every renewal is authenticated against a per-node secret and
+bound to that node's AnchorID, so the authorisation trail — who was allowed to
+connect — is complete and durable. What is missing is the record of who actually
+did.
+**Against:** AU-3 for the machine surface. The operator surface is unaffected.
+**To close:** an append-only table written on each renewal, carrying the node,
+the time and the source address, with a retention policy of its own. It is a
+table and a write, not a redesign.
+
+### 12. The machine route is not rate limited
+
+`POST /nodes/:id/credential` is `@Public()` to the session guard, internet-facing,
+and has no throttling in front of it.
+
+**Contained by:** the secret it checks is 256 bits of CSPRNG output compared in
+constant time, so there is nothing to guess — a brute force is not the threat.
+What is left is the cost of being asked: an unauthenticated caller can make this
+deployment do a database read per request.
+**Against:** SC-5. It is a resource-exhaustion exposure rather than an access one.
+**To close:** a throttle in front of that one route, or a rate limit at whatever
+terminates TLS — which most deployments will have anyway, and which is the right
+layer for it.
+
 ## Evidence to collect
 
 `pnpm run test:e2e` in `api/` produces a transcript for the access control
