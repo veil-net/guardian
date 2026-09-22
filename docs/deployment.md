@@ -92,15 +92,30 @@ implies, is your integration.
 
 ### 6. Ingress
 
-The stack binds to `127.0.0.1` by default. Publishing to `0.0.0.0` is a decision
-for whoever owns the host firewall. Change `GUARDIAN_BIND_ADDR` and
-`KEYCLOAK_BIND_ADDR` in `.env` deliberately, not by habit.
+The two browser-facing services bind `127.0.0.1` by default. Publishing them to
+`0.0.0.0` is a decision for whoever owns the host firewall: change
+`GUARDIAN_BIND_ADDR` and `KEYCLOAK_BIND_ADDR` in `.env` deliberately, not by
+habit.
 
-**The leaf node is the exception, and it binds to `0.0.0.0`.** A leaf node
-conflux clients cannot reach is not one — so the default there is reachability,
-narrowed with `NATS_BIND_ADDR` where the host firewall is not the control being
-relied on. It is also the only service needing outbound access: it dials the
-traveller on 7422, and nothing dials in. See [veilnet.md](veilnet.md#ports).
+**Two services default to `0.0.0.0`, and both have to.**
+
+| | Port | Why |
+|---|---|---|
+| api | 3001 | every machine this deployment commissions renews over it, and one whose credential has already expired has no other route in — it cannot come over the overlay, because every peer it can still reach is equally stale |
+| collector | 4317 | a node reporting telemetry reaches it over the IP network; the realm hierarchy is not in that path at all |
+
+Narrow them with `API_BIND_ADDR` and `OTLP_BIND_ADDR` where the host firewall is
+not the control being relied on — but a control plane its own fleet cannot reach
+is not one. Put a reverse proxy that terminates TLS in front of both; the
+deployment does not do it for you.
+
+**Outbound**: exactly one call, to whoever delegated this realm, to renew the
+delegation. It is allowed to fail — a lapse cuts this tree from theirs and stops
+nothing inside it. An air-gapped deployment simply never makes it.
+
+**Genesis-node UDP listeners are not this host's.** They are on the operator's
+own machines, and this stack opens no port for them. See
+[overlay.md](overlay.md#ports).
 
 ### Resource minimums
 
@@ -108,24 +123,50 @@ traveller on 7422, and nothing dials in. See [veilnet.md](veilnet.md#ports).
 |---|---|---|
 | postgres | 512M | 2G |
 | keycloak | 768M | 2G |
-| api | 256M | 1G |
+| api *(plus `anchord`)* | 512M | 2G |
 | app | 256M | 1G |
-| nats *(veilnet)* | 128M | 1G |
+| collector | 128M | 1G |
+| prometheus | 512M | 2G |
 
-Roughly 2 GB reserved, 6 GB ceiling, plus host overhead. Keycloak in strict FIPS
-is noticeably heavier at startup than in default mode.
+Roughly 2.7 GB reserved, 10 GB ceiling, plus host overhead. Keycloak in strict
+FIPS is noticeably heavier at startup than in default mode, and the API now
+carries a Go daemon beside Node.
+
+**Prometheus wants disk rather than memory.** It is configured for 90 days on a
+compose-managed volume; size that against the fleet and put it on the encrypted
+storage this page already assumes. See
+[observability.md](observability.md#retention-sizing-and-what-stays-the-operators).
 
 ## First run
 
 ```bash
-# 1. Secrets, PKI, BCFKS keystores, realm rendering.
-#    Add --credential ./guardian-credential.b64 to join VeilNet: it unpacks the leaf
-#    node's config and turns on the guardian compose profile. See veilnet.md.
-./setup.sh --profile us-dod --mode standalone
+# 0. The anchor pair. Given, never built here -- the API supervises anchord and
+#    the image will not build without it. `anchorctl` must be the lockdown
+#    build; one with a `root` command is refused at build time, because an
+#    unrestricted anchoradmin renamed would ship a realm-root minting tool into
+#    this deployment.
+cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 2. Bring it up.
+# 1. Secrets, PKI, BCFKS keystores, Keycloak realm rendering.
+#
+#    --public-url is REQUIRED before any machine can be commissioned: it goes
+#    into the renewalUrl of every manifest issued, and the node checks the host
+#    it names against its own configuration. It cannot be derived.
+./setup.sh --profile us-dod --mode standalone \
+    --public-url https://guardian.example.gov \
+    --otlp guardian.example.gov:4317
+
+# 2. Bring it up. It runs without a realm credential -- Keycloak authenticates,
+#    the UI serves, and everything that would mint or renew says why it cannot.
 docker compose up -d --build
+
+# 3. Ingest the realm credential when you have one, and restart the API.
+./setup.sh --profile us-dod --mode standalone --credential ./guardian.cred
+docker compose up -d api
 ```
+
+Then commission the genesis tier and carve up sub-realms:
+[overlay.md](overlay.md#the-operator-flow-end-to-end).
 
 **FIPS is opt-in and the default base is stock Node**, so the stack builds on
 any host without first compiling one. Opting in is a separate release job,
@@ -162,12 +203,16 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
 7. Checks the image `NODE_BASE` names is present or pullable when it opts into
    FIPS, and reads the `node` uid off it for the app's cache mount. It never
    builds that image — see `build-node-fips.sh`
-8. Unpacks the guardian credential when `--credential` is given — validating every
-   field before writing any of them, staging the leaf node's config and
-   credential into a volume, and enabling the `guardian` compose profile. Writes
-   the VeilNet keys into `.env` while it is there: the traveller's client
-   endpoint out of the credential, and this deployment's own from `--node-url`
-9. Writes `.env`
+8. Checks `./bin` for the anchor pair, and refuses without it — at setup rather
+   than at `docker compose build`, where the failure is a `COPY` that reads as a
+   registry pull and says nothing about what is missing
+9. Validates the realm credential when `--credential` is given — `formatVersion`
+   and `kind` by **equality**, then every required field, before installing it
+   into `./secrets/`. Warns loudly when the tier's `pathLen` is 0, because
+   sub-realms are then unavailable and that is better learned now than after a
+   tree has been designed
+10. Writes `.env`, including `GUARDIAN_PUBLIC_URL` and `GUARDIAN_OTLP_ENDPOINT`
+   when the flags were given
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI, which invalidates existing sessions.
@@ -196,20 +241,29 @@ docker save \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
-  guardian/nats:2.14 \
+  guardian/collector:0.144.0 \
+  guardian/prometheus:3.8.1 \
   guardian/node-fips:24.19.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
-Include `guardian/node-fips` only where the deployment opts into FIPS, and
-`guardian/nats` only where it joins VeilNet — neither is built by default.
+Include `guardian/node-fips` only where the deployment opts into FIPS; it is not
+built by default.
+
+**The anchor binaries travel inside `guardian/api`**, baked in at build time from
+`./bin`. Nothing is fetched on the target host — which was already the rule, and
+is why the credential's `release` block (a manifest URL and a digest per binary)
+is carried for an operator to read rather than acted on.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh` and `docker compose up -d` with `--build` omitted.
 
-**The guardian credential transfers separately, and by hand.** It is the deployment's
-enrolment and carries live key material, so it belongs with the secrets rather
-than with the images — see [veilnet.md](veilnet.md#the-guardian-credential).
+**The realm credential transfers separately, and by hand.** It carries this
+deployment's realm root — the private half — so it belongs with the secrets
+rather than with the images. Whoever issued it has held it at least once, and
+once it is handed over it cannot be taken back: revocation is the delegation
+expiring, never the key. See
+[overlay.md](overlay.md#the-credential-this-guardian-is-given).
 
 Generate an SBOM per image at build time and transfer it with the credential —
 `docker sbom` or `syft`. An air-gapped site cannot regenerate it later.
@@ -252,13 +306,44 @@ compromise.
 
 ## Upgrades
 
+> ### Upgrading guardian's own schema **drops the database**
+>
+> Read this before planning an upgrade, not during one.
+>
+> Guardian ships **one** migration, `drizzle/0000_initial_schema.sql`, and
+> rewrites it in place rather than accumulating `0001_*` files. drizzle records
+> a hash per migration file in `__drizzle_migrations`; a rewritten `0000` has a
+> new hash, so drizzle applies it to a database that already has those tables,
+> and it fails.
+>
+> **There is no upgrade path for an existing deployment across a schema change.**
+> Drop the database and recreate it. Every realm, every sub-realm, every
+> commissioned node and every sealed key goes with it — which means **every
+> machine in the fleet has to be re-commissioned**, with new identities and new
+> overlay addresses, because the seeds that derived the old ones were in the
+> table that was dropped.
+>
+> This is deliberate, and it is the right call while guardian is pre-release:
+> carrying migration history for a schema that is still being designed means
+> carrying a path through every shape it ever had. It is stated here rather than
+> discovered during an accreditation. **The position changes at 1.0**, after
+> which `0000` is frozen and changes arrive as `0001` onward.
+>
+> Practically: keep the realm credential (`./secrets/guardian_credential`) and
+> the sealing key (`./secrets/guardian_seal_key`), because a fresh database
+> re-ingests the first with the second. Everything below the realm is remade.
+
+For everything else:
+
 1. Read the upstream release notes, particularly Keycloak's — realm migrations
    are one-way
 2. Back up `pgdata` and `./secrets/`
 3. Update the pinned **digest** in the relevant Dockerfile, not just the tag
-4. Rebuild, bring up one service at a time, verify health
-5. Regenerate the SBOM
+4. Refresh `./bin` if the anchor pair changed — the image will not build without
+   it, and an `anchorctl` with a `root` command is refused at build time
+5. Rebuild, bring up one service at a time, verify health
+6. Regenerate the SBOM
 
 Keycloak runs Liquibase migrations on first start after an upgrade. The
-healthcheck allows a 120-second start period for this; a large realm may need
-more.
+healthcheck allows a 120-second start period for this; a large Keycloak realm may
+need more.

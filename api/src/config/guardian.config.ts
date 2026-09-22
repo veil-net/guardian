@@ -55,6 +55,14 @@ export interface GuardianConfig {
   otlpInsecure: boolean;
 
   /**
+   * Where the collector's per-node credential file is written.
+   *
+   * Empty turns the whole mechanism off, which is what a deployment with no
+   * collector wants: there is nothing to authenticate to.
+   */
+  collectorHtpasswd: string;
+
+  /**
    * How long a node credential is signed for.
    *
    * **This is the revocation latency and the only dial on it.** Revocation here
@@ -138,6 +146,7 @@ export function loadGuardianConfig(
     publicUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
+    collectorHtpasswd: env.GUARDIAN_COLLECTOR_HTPASSWD ?? '',
     nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 30, 90),
     delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 90, 3650),
     renewalLeadDays: positiveInt(env.GUARDIAN_RENEWAL_LEAD_DAYS, 14, 365),

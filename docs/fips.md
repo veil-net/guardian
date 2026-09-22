@@ -116,54 +116,82 @@ makes loading `fips.so` possible at all. An image failing that check is refused
 rather than pushed: an ordinary Node image wearing the `node-fips` name is worse
 than not having one.
 
-## Keeping the surface small
+## Keeping the Node surface small
 
-The Node layer's cryptographic surface is **two operations**: TLS, and JWT
-signature verification. (A third appears under the `guardian` profile — see
-below.)
+The Node layer's cryptographic surface is **three operations**: TLS, JWT
+signature verification, and AES-256-GCM sealing of the handful of secrets this
+deployment holds at rest. All three run inside the validated provider.
 
 That is deliberate. Keycloak owns every credential, so the API never hashes a
-password, never runs a KDF, never stores a key. Password hashing — the operation
-where FIPS actually bites, because argon2 and bcrypt are *not* approved and
-PBKDF2 is the only sanctioned option — happens entirely inside Keycloak, where
-BC-FIPS handles it.
+password, never runs a KDF, never stores a user key. Password hashing — the
+operation where FIPS actually bites, because argon2 and bcrypt are *not*
+approved and PBKDF2 is the only sanctioned option — happens entirely inside
+Keycloak, where BC-FIPS handles it.
 
-A small surface is what makes this auditable. "Our Node services do TLS and
-verify signatures, both through a validated provider" is a sentence an assessor
-can check. A sprawling crypto surface across application code is not.
+A small surface is what makes this auditable. "Our Node services do TLS, verify
+signatures and seal with AES-GCM, all through a validated provider" is a
+sentence an assessor can check.
 
-### What VeilNet adds to that surface
+## What is not in the Node layer at all
 
-Enrolling in VeilNet widens it, and the addition is worth stating plainly rather
-than leaving for an assessor to find. It is confined to the `guardian` profile:
-a deployment that does not join has the two-operation surface above.
+**The largest exception in this deployment is a process, not a library.**
+
+`anchord` is a Go binary the API supervises. It signs realm and anchor
+credentials with ML-DSA, and it does not use the OpenSSL this image links Node
+against — a Go binary has its own crypto, and `node-fips` is Node's.
 
 | | Operation | Position |
 |---|---|---|
-| NATS user JWTs | **Ed25519 signing**, in `@nats-io/nkeys` | Approved under FIPS 186-5, but performed by a pure-JavaScript implementation, so it is **outside** the validated provider |
+| Realm and anchor credentials | **ML-DSA signing**, in Go, in `anchord` | Approved as an algorithm under FIPS 204. The implementation is **not** a validated module and does not run inside one |
 
-It is an **accepted exception**, and the reasoning is worth stating in full
-because an assessor will ask.
+### This replaced a smaller exception, and it is worth saying so
 
-NATS's protocol fixes the algorithm. An nkey *is* an Ed25519 key pair, the
-server verifies signatures over exactly that, and there is no negotiation to
-steer toward the validated module — the choice is to speak NATS or not to. The
-implementation is likewise not Guardian's: `@nats-io/nkeys`, `@nats-io/jwt` and
-`@nats-io/transport-node` are the official NATS.io client libraries, and the
-leaf node is the official `nats-server` image. Substituting a bespoke
-implementation to route the signature through OpenSSL would trade a supported
-upstream component for one this project maintains alone, against an
-authentication mechanism whose correctness the whole fabric depends on. That is
-the worse position, not the better one.
+The entry it supersedes was NATS user JWTs: Ed25519 through `@nats-io/nkeys`,
+approved under FIPS 186-5, implemented in JavaScript outside the validated
+provider. That one could be contained by pointing at what sat underneath —
+the signatures authenticated a connection, protected nothing at rest, and the
+transport was still TLS through the validated provider.
 
-What limits the exposure: these signatures authenticate NATS connections and
-protect nothing at rest. The transport underneath is still TLS through the
-validated provider, no key material Guardian holds is derived from them, and
-the whole surface disappears with the `guardian` profile.
+**That containment is not available here.** These signatures *are* the control.
+They are what admits a machine to a realm, anchor checks them at every handshake,
+and nothing sits underneath them doing the same job validated.
 
-So: do not describe the Node layer as *wholly* validated once VeilNet is
-enabled. Describe it as validated except for NATS connection authentication,
-which is upstream NATS.io using the algorithm its protocol mandates.
+### Why it is accepted rather than open
+
+The algorithm is not negotiable: anchor's protocol fixes ML-DSA, an anchor
+identity *is* an ML-DSA key pair, and there is no mode that steers the signature
+toward a different module — the choice is to run this overlay or not to.
+
+Re-implementing it to route through OpenSSL would trade a reviewed upstream
+implementation for one this project maintains alone, against the mechanism the
+whole overlay's authentication rests on. That is the worse position, not the
+better one — the same argument the entry it replaces made, and the same
+conclusion.
+
+### What limits the exposure
+
+- The key material it signs with is **sealed at rest with AES-256-GCM through
+  the validated provider**. The unvalidated code sees a seed for the length of
+  one signature, inline over a socket, and writes it nowhere.
+- The daemon hosts **no anchor**: spawned with `-allow-observability=false`,
+  never `Start`ed, so it binds no network port, joins no realm and has no peers.
+  Its whole surface is a `0600` Unix socket behind a token regenerated on every
+  spawn.
+- Its binaries are **root-owned and not writable by the uid that supervises
+  them**, and the image build refuses an `anchorctl` that has a `root` command —
+  the unrestricted `anchoradmin` renamed would ship a realm-root minting tool
+  into every deployment.
+
+### Say it precisely
+
+Do not describe this deployment as wholly validated. Describe it as: the Node
+layer is validated for TLS, signature verification and sealing; credential
+signing is FIPS 204 ML-DSA in an unvalidated Go implementation, by design and
+without an alternative.
+
+> **Ask an accreditor about this before deploying, not after.** It is the one
+> item in the stack where the answer might genuinely be no, and no configuration
+> change moves it.
 
 ## Password hashing
 

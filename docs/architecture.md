@@ -11,25 +11,33 @@ licensed open-source components with no paid tier anywhere in the stack.
 [ host: FIPS mode, encrypted volumes, PKI, time sync, log sink ]
 │                                          (deployer's responsibility)
 ├── keycloak     26.7.1, upstream + BC-FIPS jars, --fips-mode=strict
-│                OIDC issuer, x509 CAC/PIV, brokered or standalone realm
+│                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
-├── api          NestJS 11 — OIDC resource server; realms, confluxes, transmat
+├── api          NestJS 11 — OIDC resource server; overlay realms and nodes
+│   └── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
+│                hosts no anchor: no UDP listener, no membership, no peers
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
-│
-└── profile: guardian         (only when the deployment has been enrolled)
-    └── nats     2.14 leaf node, config mode — the local VeilNet fabric
+├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
+│                credential per node
+└── prometheus   3.8 — the anchor_* metrics, under anchor's own names
 ```
 
-Four services, plus one more when the deployment joins VeilNet. Two networks:
-`guardian-internal` (`internal: true`, carries Postgres and has no route off the
-host) and `guardian-edge` (carries what a browser must reach). The API is
-deliberately not published to the host — every legitimate caller is in-stack.
+Six services. Two networks: `guardian-internal` (`internal: true`, carrying
+Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
-The leaf node is profile-gated rather than optional-by-configuration: a
-deployment that does not join never starts it, and the control plane is
-unaffected either way. Peer connectivity is not this stack's job — a conflux
-node carries libp2p and does its own NAT traversal, so NATS is the control
-plane and nothing here relays data. See [veilnet.md](veilnet.md).
+**Three things are published, and one of them did not used to be.** Keycloak and
+the BFF, as before — and now the API, because every machine this deployment
+commissions renews over it, and a node whose credential has already expired has
+no other route in: it cannot come over the overlay, because every peer it can
+still reach is equally stale. The collector joins it for the same reason. What
+that costs is set out in [compliance.md](compliance.md); what contains it is that
+the API's unauthenticated surface is two health probes and exactly one machine
+route, which authenticates in its service against a sealed per-node secret.
+
+Peer connectivity is not this stack's job. anchor does its own NAT traversal and
+relaying, and the relaying is done by the operator's **own** genesis nodes rather
+than by anything here — which is the point of the tier. See
+[overlay.md](overlay.md).
 
 ## Component choices, and what they were chosen against
 
@@ -87,18 +95,32 @@ Percona would only become correct if an accreditor rules **in writing** that
 LUKS is insufficient and database-level TDE is required. Ask that question early;
 do not assume the answer is yes.
 
+### Telemetry: OpenTelemetry Collector + Prometheus
+
+The full table, and why **Grafana, Loki and Tempo are disqualified by the same
+argument that rejected Zitadel above**, is in
+[observability.md](observability.md#what-was-chosen-and-what-it-was-chosen-against).
+It is worth naming here because the obvious stack for this job is all three, and
+all three are AGPLv3.
+
 ### Application layer: NestJS + Next.js
 
-The API is an OIDC resource server. It validates JWTs against Keycloak's JWKS
-and reads claims. It hashes no passwords and stores no user credentials —
-Keycloak owns all of that — so on a deployment that does not join VeilNet its
-entire cryptographic surface is TLS plus signature verification. See
-[fips.md](fips.md) for why that smallness is load-bearing.
+The API is an OIDC resource server. It validates JWTs against Keycloak's JWKS and
+reads claims. It hashes no passwords and stores no user credentials — Keycloak
+owns all of that.
 
-Joining VeilNet adds one thing to that surface and it is worth naming: the API
-signs a NATS user JWT per conflux connection, and holds the scoped signing key
-for the life of the process. It still stores no seed — what it persists is a
-hash and a public key. See [veilnet.md](veilnet.md).
+**Its own cryptographic surface is still small**: TLS, JWT signature
+verification, and AES-256-GCM sealing of the handful of secrets it holds at rest.
+What is not small is the daemon beside it. `anchord` signs realm and anchor
+credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
+Node against — and that is the largest exception in the register. It replaces two
+that went with NATS and is bigger than either, because these signatures are what
+admit a machine to a realm rather than what authenticate a transport session. See
+[fips.md](fips.md).
+
+The API drives that daemon over gRPC rather than by running `anchorctl`, and
+there was no choice to make: every `anchorctl` credential subcommand takes
+`-socket`, because `anchorctl` is itself a client of the same interface.
 
 Persistence is **Drizzle**: the schema is TypeScript, the migrations it
 generates are plain SQL, and both are committed. That pairing is the reason for
@@ -124,7 +146,10 @@ necessity — Next.js server components cannot read `localStorage`.
 | pgaudit / pgcrypto | PostgreSQL | No |
 | NestJS / Next.js | MIT | No |
 | Drizzle ORM | Apache 2.0 | No |
-| nats-server + NATS.io clients | Apache 2.0 | No |
+| anchord / anchorctl | proprietary, ours | No |
+| @grpc/grpc-js | Apache 2.0 | No |
+| OpenTelemetry Collector (contrib) | Apache 2.0 | No |
+| Prometheus | Apache 2.0 | No |
 | Docker Engine + Compose | Apache 2.0 | No |
 
 No copyleft, no feature gates, no forks, no paid tiers. Every component shipped
@@ -146,10 +171,14 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
                                   │
                                   └──TLS(verify-full)──> postgres
 
-conflux ──token──────────> nats (leaf) ──callout, internal net──> api
-conflux ──creds + token──> the traveller ──callout──────────────> api
-                     │
-     nats (leaf) ────┘  outbound, TLS, token in the URL
+                                                 api ──unix 0600──> anchord
+                                                       (signs; hosts no anchor)
+
+node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
+node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus
+
+api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
+        the ONE outbound call, and it is allowed to fail
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network
@@ -157,16 +186,24 @@ conflux ──creds + token──> the traveller ──callout──────
   implicit deny, so refusals appear in the audit log.
 - Keycloak reaches Postgres with `sslmode=verify-full` against the internal CA.
 - The API and BFF trust the internal CA via `NODE_EXTRA_CA_CERTS`.
-- **A conflux holds no lasting NATS credential.** It presents a token, and the
-  API answers the server's authorization callout with a user JWT valid for that
-  one connection. The account is the isolation boundary and the server enforces
-  it; nothing durable is issued, so nothing has to be revoked.
-- Reaching the traveller it presents a credential **unique to it** as well, and
-  the server proves possession of that seed before the callout is asked — so on
-  that path a stolen token alone admits nobody.
-- The leaf node's bridge is **outbound only**, TLS-verified against a CA that
-  arrives in the guardian credential. Nothing at the traveller can reach into this
-  deployment.
+- **A node holds a durable credential, and that is the change.** It is admitted
+  by a signature chain anchor checks at every handshake, not by a token this API
+  answers a callout about. So the isolation boundary moved from a NATS account
+  this deployment owned to an overlay realm anchor enforces per frame — and
+  sub-realms, which the old model could not separate at all, are now separated by
+  something that does not depend on a client following a convention.
+- **Revocation is refusing to renew.** Nothing is pushed and there is no list to
+  distribute, so the credential window is the revocation latency. It is slower
+  than a callout that could refuse the next connection, and that trade is stated
+  rather than hidden.
+- **The daemon's socket is the trust boundary that matters inside the API
+  container.** It is `0600` in a `0700` directory with a bearer token regenerated
+  on every spawn, and the binaries it runs are root-owned and not writable by the
+  uid that supervises them — a supervisor that could rewrite its own daemon hands
+  an RCE a persistent foothold for free.
+- **The one outbound call is allowed to fail.** A delegation that lapses cuts
+  this tree from the one above and stops nothing inside it: sub-realms and nodes
+  go on being issued and renewed with a root key held here.
 
 ### Known gap
 
@@ -183,4 +220,6 @@ papered over. See [compliance.md](compliance.md#known-gaps).
 - [fips.md](fips.md) — how FIPS is achieved without a paid subscription
 - [identity.md](identity.md) — brokered vs standalone, break-glass
 - [deployment.md](deployment.md) — the host prerequisites contract
-- [veilnet.md](veilnet.md) — the leaf node and conflux credentials
+- [overlay.md](overlay.md) — the realm tree, the three tiers, and who renews what
+- [observability.md](observability.md) — telemetry, and the claim that is narrower than it looks
+- [contracts/guardian-node.md](contracts/guardian-node.md) — the guardian/conflux exchange

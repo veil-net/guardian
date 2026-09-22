@@ -672,10 +672,19 @@ case "$NODE_BASE_IMAGE" in
     ;;
 esac
 
-# Exported because compose reads it as ${NODE_UID} for the app's cache tmpfs.
-# `node` is uid 1000 in the stock image and 10001 in the FIPS one, and a mount
-# owned by the wrong uid fails every Next.js cache write silently -- serving
-# does not depend on it, so the healthcheck stays green.
+# Read off the configured base and written into .env, because compose reads it in
+# two places now and both fail in ways nobody notices.
+#
+# `node` is uid 1000 in the stock image and 10001 in the FIPS one. The app's
+# cache tmpfs owned by the wrong uid fails every Next.js cache write silently --
+# serving does not depend on it, so the healthcheck stays green. The collector
+# runs as this uid to read a 0600 credential file the API wrote, and gets that
+# one wrong loudly: it exits at startup on a file that is there.
+#
+# **Exporting it is not enough**, which is what this used to do. compose reads
+# .env, and this shell exits before the operator runs `docker compose up` -- so
+# an exported value reached nothing and the default of 1000 applied, silently
+# wrong on a FIPS deployment.
 if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
   export NODE_UID
@@ -730,6 +739,11 @@ if [ -s "${ROOT}/.env" ]; then
   # configures are gated behind a variable they have never heard of, nor that
   # the endpoints inside it want copying somewhere by hand. So enrolment writes
   # what it knows and nothing else -- see env_put above for what "writes" means.
+  if [ -n "$NODE_UID" ]; then
+    env_put NODE_UID "$NODE_UID" set \
+      "The uid 'node' has in the configured base image. The app's cache mount and the collector both need it -- see docker-compose.yml." || true
+  fi
+
   if [ -n "$PUBLIC_URL" ]; then
     env_put GUARDIAN_PUBLIC_URL "$PUBLIC_URL" set \
       "How a commissioned machine reaches this guardian. Written into the renewalUrl of every manifest." \

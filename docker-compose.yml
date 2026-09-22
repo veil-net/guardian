@@ -251,6 +251,7 @@ services:
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_OTLP_INSECURE: "${GUARDIAN_OTLP_INSECURE:-false}"
 
+      GUARDIAN_COLLECTOR_HTPASSWD: /srv/app/collector/nodes.htpasswd
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-90}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
@@ -277,6 +278,11 @@ services:
       # Postgres and passed to the daemon inline, so this volume holds no key
       # material at any point and losing it costs a restart.
       - guardian_anchor:/var/lib/anchor
+      # One credential per node, for the collector to check. Written here and
+      # read there, which is why it is a volume rather than a file in either
+      # image: it changes whenever a node is commissioned or revoked, and
+      # neither container can be rebuilt for that.
+      - guardian_collector:/srv/app/collector
     read_only: true
     tmpfs:
       - /tmp:mode=1777
@@ -285,6 +291,90 @@ services:
         limits:
           # ML-DSA signing and one Go daemon beside Node, rather than Node
           # alone.
+          memory: 2G
+        reservations:
+          memory: 512M
+
+  # --- observability ---------------------------------------------------------
+  #
+  # **Two mechanisms exist and only one of them is here.** anchor also carries
+  # in-band telemetry -- one anchor asking a peer for its own report, over the
+  # overlay, gated on the realm hierarchy and on the operator's telemetry secret.
+  # Guardian cannot use it: a sub-realm node cannot reach a guardian-realm
+  # collector over the overlay, because data is same-realm-and-nothing-else, and
+  # this deployment's anchord hosts no anchor to ask from anyway.
+  #
+  # So telemetry arrives by OTLP over the IP network, beside the API, on a host
+  # every node already reaches to renew. Which has a consequence worth stating
+  # rather than burying: **OTLP export bypasses the realm hierarchy entirely.**
+  # The genesis tier cannot read a sub-realm's traffic and cannot send it any,
+  # and that separation is real and enforced per frame -- but it is a statement
+  # about traffic, not about operational metrics. See docs/observability.md.
+
+  collector:
+    build:
+      context: ./collector
+      args:
+        COLLECTOR_VERSION: "${COLLECTOR_VERSION:-0.144.0}"
+    image: guardian/collector:0.144.0
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    ports:
+      # Published, like the API and for the same reason: nodes in the field
+      # report over the IP network, and a collector they cannot reach collects
+      # nothing.
+      - "${OTLP_BIND_ADDR:-0.0.0.0}:${OTLP_PORT:-4317}:4317"
+    volumes:
+      # Read-only here. The API writes it; this only checks against it.
+      - guardian_collector:/etc/otelcol/credentials:ro
+    # **As the same uid the API writes that file with**, which is the whole
+    # reason this line exists. The credential file is 0600 and owned by the uid
+    # that created it; the upstream collector image runs as 10001, so without
+    # this it fails at startup with "permission denied" on a file that is
+    # perfectly present -- and takes the rest of telemetry with it.
+    #
+    # `NODE_UID` rather than a literal, because `node` is uid 1000 on the stock
+    # base and 10001 on the FIPS one. setup.sh reads it off whichever base is
+    # configured and writes it into .env, for the app's cache mount; this is the
+    # second reader of the same fact.
+    #
+    # The alternative -- widening the file to 0644 -- was rejected: the mode is
+    # the only thing standing between a credential and anything else that ends
+    # up in this volume, and matching uids costs one line.
+    user: "${NODE_UID:-1000}:${NODE_UID:-1000}"
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 128M
+
+  prometheus:
+    build:
+      context: ./prometheus
+      args:
+        PROMETHEUS_VERSION: "${PROMETHEUS_VERSION:-3.8.1}"
+    image: guardian/prometheus:3.8.1
+    <<: *hardening
+    logging: *logging
+    networks:
+      # Internal only. It holds every node's operational detail and has no
+      # authentication of its own, so nothing outside the stack reaches it --
+      # guardian's own app is what an operator reads it through.
+      - guardian-internal
+    volumes:
+      - promdata:/prometheus
+    user: "65534:65534"
+    deploy:
+      resources:
+        limits:
           memory: 2G
         reservations:
           memory: 512M
@@ -330,7 +420,7 @@ services:
       #
       # The uid has to be whatever `node` is in NODE_BASE, and that differs by
       # base: 1000 in the stock image, 10001 in the FIPS one. setup.sh reads it
-      # off the image and exports NODE_UID; the default matches the default
+      # off the image and writes NODE_UID into .env; the default matches the default
       # base, so `docker compose up` on its own is still correct.
       #
       # Getting this wrong is quiet rather than loud: the mount lands owned by
@@ -380,8 +470,10 @@ volumes:
   # been ingested, which is why the service that mounts them is profile-gated.
 
   # Compose-managed rather than external, unlike the TLS volumes above: nothing
-  # is staged into it before the stack starts, and the image owns its layout.
+  # is staged into them before the stack starts, and the images own their layout.
   guardian_anchor:
+  guardian_collector:
+  promdata:
 
 # --- secrets ---------------------------------------------------------------
 #

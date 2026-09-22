@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdtempSync,
@@ -72,16 +72,44 @@ const NETWORK = PREFIX;
 const PG_CONTAINER = `${PREFIX}-postgres`;
 const KC_CONTAINER = `${PREFIX}-keycloak`;
 const API_CONTAINER = `${PREFIX}-api`;
+const COLLECTOR_CONTAINER = `${PREFIX}-collector`;
+
+/**
+ * The volume the API writes node credentials into and the collector reads.
+ *
+ * Named for the prefix so `sweep()` finds it: a killed run otherwise leaves one
+ * fleet's credentials where the next run's collector reads them, and a node
+ * that should be refused would be admitted by a file nobody meant to keep.
+ */
+const COLLECTOR_VOLUME = `${PREFIX}-collector-credentials`;
 
 const PG_IMAGE = 'guardian/postgres:18.6';
 const KC_IMAGE = 'guardian/keycloak:26.7.1';
 const API_IMAGE = 'guardian/api:0.1.0';
+const COLLECTOR_IMAGE = 'guardian/collector:0.144.0';
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
+
+/**
+ * A container's output, **both streams**.
+ *
+ * `docker logs` puts container stdout on stdout and container stderr on stderr,
+ * and `docker()` above reads only the first. Anything that logs to stderr --
+ * which is most things, the collector and anchord included -- comes back empty
+ * through it, so a readiness check written on `docker('logs', …)` waits the full
+ * two minutes and then reports that a perfectly healthy container never became
+ * ready. That is exactly what happened, and it is why this exists separately
+ * rather than as a flag on the one above.
+ */
+const dockerLogs = (container: string): string => {
+  const result = spawnSync('docker', ['logs', container], { encoding: 'utf8' });
+
+  return `${result.stdout ?? ''}${result.stderr ?? ''}`;
+};
 
 const quietly = (...args: string[]): void => {
   try {
@@ -98,8 +126,13 @@ async function sweep(): Promise<void> {
   // By label and by name. The label survives a rename; the name catches
   // anything left by a build of this file that predates the label, and is what
   // a person greps for.
-  const find = (kind: 'container' | 'network'): string[] => {
-    const base = kind === 'container' ? ['ps', '-aq'] : ['network', 'ls', '-q'];
+  const find = (kind: 'container' | 'network' | 'volume'): string[] => {
+    const base =
+      kind === 'container'
+        ? ['ps', '-aq']
+        : kind === 'network'
+          ? ['network', 'ls', '-q']
+          : ['volume', 'ls', '-q'];
     const ids = new Set<string>();
     for (const filter of [`label=${PREFIX}`, `name=${PREFIX}`]) {
       for (const id of docker(...base, '--filter', filter).split('\n')) {
@@ -129,6 +162,13 @@ async function sweep(): Promise<void> {
       }
     }
   }
+
+  // Volumes last, because a container holding one refuses the removal. This is
+  // the collector's credential file: left behind, the next run's collector
+  // would start against a previous fleet's credentials and admit machines this
+  // deployment has never heard of.
+  const volumes = find('volume');
+  if (volumes.length > 0) quietly('volume', 'rm', '-f', ...volumes);
 }
 
 /** The names docker still believes are attached to a network. */
@@ -435,6 +475,8 @@ export interface Deployment {
   issuer: string;
   /** The realm the ingested credential delegated, as anchor names it. */
   realmId: string;
+  /** `host:port` of the collector, as a node inside the network dials it. */
+  otlpEndpoint: string;
   /** Runs kcadm inside the deployment's own Keycloak. */
   kcadm(...args: string[]): string;
   stop(): Promise<void>;
@@ -493,6 +535,9 @@ export async function deploy(): Promise<Deployment> {
         PG_IMAGE,
         join(ROOT, 'postgres'),
       );
+    }
+    if (!imageExists(COLLECTOR_IMAGE)) {
+      docker('build', '-q', '-t', COLLECTOR_IMAGE, join(ROOT, 'collector'));
     }
     if (!imageExists(KC_IMAGE)) {
       docker('build', '-q', '-t', KC_IMAGE, join(ROOT, 'keycloak'));
@@ -755,12 +800,15 @@ export async function deploy(): Promise<Deployment> {
       // why it is configuration rather than a Host header.
       '-e',
       `GUARDIAN_PUBLIC_URL=http://localhost:${apiPort}`,
-      // No collector unless a test starts one. An anchor exports nothing until
-      // its operator says where, and the default has to be that.
+      // The collector, by container alias, exactly as under compose. Every
+      // manifest issued in this run carries it, so the export block and the
+      // per-node credential are exercised rather than defaulted away.
       '-e',
-      `GUARDIAN_OTLP_ENDPOINT=${process.env.E2E_OTLP_ENDPOINT ?? ''}`,
+      'GUARDIAN_OTLP_ENDPOINT=collector:4317',
       '-e',
       'GUARDIAN_OTLP_INSECURE=true',
+      '-e',
+      'GUARDIAN_COLLECTOR_HTPASSWD=/srv/app/collector/nodes.htpasswd',
       '-e',
       'SEAL_KEY_FILE=/run/secrets/guardian_seal_key',
       '-e',
@@ -773,6 +821,11 @@ export async function deploy(): Promise<Deployment> {
       `${join(work, 'credential')}:/run/secrets/guardian_credential:ro`,
       '-v',
       'guardian_catls:/srv/app/tls:ro',
+      // Shared with the collector, and written from this side. Named for the
+      // run so a killed suite does not leave one fleet's credentials where the
+      // next run's collector will read them.
+      '-v',
+      `${COLLECTOR_VOLUME}:/srv/app/collector`,
       '--tmpfs',
       '/tmp:mode=1777',
       API_IMAGE,
@@ -783,12 +836,72 @@ export async function deploy(): Promise<Deployment> {
     );
     await waitFor('api', healthy(API_CONTAINER));
 
+    // --- the collector -----------------------------------------------------
+    //
+    // Read off the image rather than assumed: `node` is uid 1000 on the stock
+    // base and 10001 on the FIPS one, and setup.sh does exactly this for the
+    // same reason.
+    const nodeUid = docker(
+      'run',
+      '--rm',
+      '--entrypoint',
+      'id',
+      API_IMAGE,
+      '-u',
+    );
+
+    //
+    // After the API, because the API writes the credential file the collector
+    // reads at startup. A collector started first refuses every node until it
+    // is restarted, which is a real ordering constraint rather than a test
+    // detail -- compose expresses it as `depends_on: api: service_healthy`.
+    docker(
+      'run',
+      '-d',
+      '--name',
+      COLLECTOR_CONTAINER,
+      '--label',
+      LABEL,
+      '--network',
+      NETWORK,
+      '--network-alias',
+      'collector',
+      '-v',
+      `${COLLECTOR_VOLUME}:/etc/otelcol/credentials:ro`,
+      // The same uid the API wrote that file with. It is 0600 and owned by the
+      // writer, and the upstream collector image runs as 10001 -- so without
+      // this it exits at startup with "permission denied" on a file that is
+      // there. compose expresses the same thing as `user: ${NODE_UID}`.
+      '--user',
+      `${nodeUid}:${nodeUid}`,
+      COLLECTOR_IMAGE,
+    );
+
+    await waitFor('collector', () => {
+      const logs = dockerLogs(COLLECTOR_CONTAINER);
+
+      // It exits rather than retrying when its credential file is missing, so a
+      // dead container has to be reported as dead rather than waited out for
+      // two minutes. `basicauth` refuses to start without an htpasswd, which is
+      // the right behaviour and the reason the API creates the directory in its
+      // own image -- see api/Dockerfile.
+      if (
+        docker('inspect', '-f', '{{ .State.Running }}', COLLECTOR_CONTAINER) ===
+        'false'
+      ) {
+        throw new Error(`the collector exited:\n${logs}`);
+      }
+
+      return logs.includes('Everything is ready');
+    });
+
     return {
       staged,
       apiUrl: `http://localhost:${apiPort}`,
       keycloakUrl,
       issuer,
       realmId: credential.realmId,
+      otlpEndpoint: 'collector:4317',
       // A leaf dials 7422 and a client dials 4222 on the same host. This
       // process is on the host already, so `localhost` needs no help here.
       kcadm: (...args: string[]) =>
@@ -803,10 +916,15 @@ export async function deploy(): Promise<Deployment> {
     };
   } catch (error) {
     // Whatever came up before the failure still has to come down.
-    const logs = [PG_CONTAINER, KC_CONTAINER, API_CONTAINER]
+    const logs = [
+      PG_CONTAINER,
+      KC_CONTAINER,
+      API_CONTAINER,
+      COLLECTOR_CONTAINER,
+    ]
       .map((c) => {
         try {
-          return `\n--- ${c} ---\n${docker('logs', '--tail', '15', c)}`;
+          return `\n--- ${c} ---\n${dockerLogs(c).split('\n').slice(-15).join('\n')}`;
         } catch {
           return '';
         }

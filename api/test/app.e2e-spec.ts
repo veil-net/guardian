@@ -494,6 +494,85 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // the collector
+  // ==========================================================================
+
+  describe('telemetry', () => {
+    let realmId: string;
+    let manifest: Manifest;
+
+    beforeAll(async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+
+      const node = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'reporter' })
+          .expect(201),
+      );
+      manifest = openManifest(node.manifest);
+    });
+
+    it('tells a node where to report, in the shape anchor parses', () => {
+      expect(manifest.export).toBeDefined();
+
+      const config = manifest.export!;
+
+      expect(config.enabled).toBe(true);
+      expect(config.endpoint).toBe(deployment.otlpEndpoint);
+      expect(config.metrics).toBe(true);
+
+      // host:port, never a URL. anchor decides the scheme from `insecure`, and
+      // a URL here would reach every node in a manifest and fail on each of
+      // them, weeks apart.
+      expect(String(config.endpoint)).not.toContain('://');
+    });
+
+    it('gives each node its own collector credential, not the fleet one', async () => {
+      const second = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'reporter-2' })
+          .expect(201),
+      );
+
+      const headers = manifest.export!.headers as Record<string, string>;
+      const theirs = openManifest(second.manifest).export!.headers as Record<
+        string,
+        string
+      >;
+
+      expect(headers.authorization).toMatch(/^Basic /);
+      // Per node is what makes revoking one machine possible: a shared token
+      // would cost rotating every machine, and rotating means restarting each
+      // of them, because the export block is start-time configuration.
+      expect(theirs.authorization).not.toBe(headers.authorization);
+    });
+
+    it('is a credential this collector would actually accept', () => {
+      const headers = manifest.export!.headers as Record<string, string>;
+      const [nodeId, secret] = Buffer.from(
+        headers.authorization.replace('Basic ', ''),
+        'base64',
+      )
+        .toString('utf8')
+        .split(':');
+
+      // The username is the node id, which is what the htpasswd line is keyed
+      // on, and the secret is the sealed per-node one -- not the renewal
+      // bearer. Two secrets, deliberately: the collector is the edge-facing
+      // service every machine talks to, and one secret for both would mean its
+      // compromise yields chain-minting authority.
+      expect(nodeId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(secret).not.toBe(manifest.renewalSecret);
+      expect(secret.length).toBeGreaterThan(20);
+    });
+  });
+
+  // ==========================================================================
   // renewal, which is a machine talking
   // ==========================================================================
 

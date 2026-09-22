@@ -54,7 +54,9 @@ re-import.
 | AC-2 | Account lifecycle in Keycloak; brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here | `brokered.json` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
-| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; API not published to host; internal-only network for Postgres | `01-init-databases.sh`, `docker-compose.yml` |
+| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. **The API is now published — see gap 6** | `01-init-databases.sh`, `docker-compose.yml` |
+| AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
+| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data, same-or-above for relaying and telemetry | `anchor/internal/realm/policy.go` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | Login banner (jurisdiction-specific text) | `profiles/*.env` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
@@ -133,38 +135,112 @@ Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
-### 6. VeilNet: NATS signing is outside the validated provider — accepted
+### 6. The API and the collector are published to the network
 
-Applies only when the deployment has been enrolled and the `guardian` profile is
-running. NATS fixes Ed25519 for its user JWTs and `@nats-io/nkeys` implements it
-in JavaScript, so the algorithm is approved under FIPS 186-5 but the
-implementation is not the validated module. See
-[fips.md](fips.md#what-veilnet-adds-to-that-surface).
+The API used to be reachable only by the BFF over the internal network, and this
+register claimed that as an AC-6 control. It is no longer true and the claim is
+withdrawn rather than left standing.
 
-**Accepted, not open.** The algorithm is mandated by the NATS protocol and the
-implementation is the official NATS.io client library and server image.
-Replacing it to route signatures through OpenSSL would swap a supported upstream
-component for a bespoke one, against the mechanism the whole fabric's
-authentication rests on — a worse position on every axis but this one.
+Both listeners are published because **provisioning, renewal and telemetry are
+inbound calls from machines in the field**. A node whose credential has already
+expired has no other route in: it cannot come over the overlay, because every
+peer it can still reach is equally stale. A control plane its own fleet cannot
+reach is not one.
 
-**Contained by:** the signatures authenticate NATS connections and protect
-nothing at rest; the transport underneath remains TLS through the validated
-provider; the surface exists only under the `guardian` profile.
-**Evidence for the package:** the pinned versions of `@nats-io/*` and the
-`nats:2.14-alpine` digest, showing the components are upstream releases rather
-than local forks.
+**Contained by:** the API's unauthenticated surface is two health probes and
+exactly one machine route, which is `@Public()` to the session guard and
+authenticated in its service by constant-time comparison against a sealed
+per-node secret. Every other route needs a Keycloak token with an audience and a
+role. The collector accepts only OTLP/gRPC behind a per-node credential and
+exports to Prometheus, which is not published at all.
+**Against:** a strict reading of SC-7 — the surface reachable from an untrusted
+network went from one service to three.
+**To close:** terminate both at a reverse proxy with an allow-list of the
+deployment's own node addresses, where the fleet is static enough for that to be
+maintainable. It usually is not, which is why it is not the default.
 
-### 7. VeilNet: no audit of conflux node admissions
+### 7. `anchord` signs outside the validated provider — accepted
 
-Issuing and revoking a conflux, and enrolling and revoking a node, are each
-recorded with the Keycloak subject that did it. An *admission* — the callout
-answering when a machine connects — writes one timestamp and no record of which
-address, which server, or from where. So there is a trail of who was authorised to connect and none of
-who actually did. See [veilnet.md](veilnet.md#known-rough-edges).
+**This replaces two entries that went with NATS**, and it is larger than either.
 
-**Against:** AU-3 for the connection event specifically.
-**To close:** write an admission record from `TransmatService`, accepting one
-insert per connection per auth TTL.
+`anchord` is a Go binary. It signs realm and anchor credentials with ML-DSA, and
+the validated OpenSSL this image links is Node's — a Go binary does not use it.
+ML-DSA is approved as an algorithm under FIPS 204; anchor's implementation of it
+is not a validated module and does not run inside one.
+
+The entry it replaces could be contained by pointing at the transport underneath:
+NATS signatures authenticated a connection and protected nothing at rest, and TLS
+through the validated provider still carried it. **That containment is not
+available here.** These signatures *are* the control: they are what admits a
+machine to a realm, and anchor checks them at every handshake.
+
+**Accepted, not open**, for the same reason the entry it replaces was:
+re-implementing ML-DSA to route through OpenSSL would swap a reviewed
+implementation for a bespoke one, against the mechanism the whole overlay's
+authentication rests on. That is a worse position on every axis but this one.
+
+**Contained by:** the algorithm is FIPS 204; the implementation is an upstream
+release rather than a local fork; the key material it signs with is sealed at
+rest with AES-256-GCM **through** the validated provider; the daemon is spawned
+with `-allow-observability=false` and never hosts an anchor, so its surface is a
+`0600` Unix socket behind a token regenerated on every spawn.
+**Evidence for the package:** the pinned `anchord` and `anchorctl` digests, the
+build-time proof in `api/Dockerfile` that the shipped `anchorctl` is the lockdown
+build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
+`api/src/crypto/seal.ts`.
+
+> **Ask an accreditor about this early.** It is the one item in the stack where
+> the answer might genuinely be no, and it is not something a configuration
+> change can move.
+
+### 8. Collector credentials are stored unhashed — by design
+
+The collector authenticates each node against an htpasswd file guardian writes.
+The secrets in it are not hashed.
+
+`basicauthextension` understands bcrypt, md5crypt and SHA-1, and **all three are
+worse than no hash at all here**: none is an approved password-storage function,
+so each would add an exception to this register in exchange for defending a
+threshold nothing else in the design assumes. What is stored is not a password —
+it is 256 bits of CSPRNG output, so there is no dictionary to run and nothing to
+guess.
+
+**Contained by:** `0600` in a volume exactly two containers see; the same value
+exists in plaintext in the node's own manifest and in the `conflux.json` on its
+disk; an attacker who can read the volume already has the collector, which is
+what these credentials authenticate to. Revoking a node removes its line
+immediately.
+**Recorded as a design position rather than a gap**, because it is one. See
+[observability.md](observability.md#per-node-credentials-and-why-they-are-not-hashed).
+
+### 9. Revocation latency is a credential window
+
+Removing a machine is this guardian refusing to renew it. Nothing is pushed and
+there is no list to distribute, so the machine keeps working until its credential
+lapses — 30 days by default, capped at 90 by anchor.
+
+The collector half is immediate: the node's line is removed and it stops being
+able to report. The overlay half is not.
+
+**Contained by:** the window is the only dial and it is configuration
+(`GUARDIAN_NODE_CREDENTIAL_DAYS`); a deployment that needs faster sets it
+shorter, at the cost of more renewal traffic.
+**Not closed by** anchor's stop orders, deliberately. `anchorctl kill` makes an
+anchor a realm-wide target every member enforces within minutes — and it
+**cannot be taken back**: no member may cancel another's, the lifetime is signed
+in, and a mistyped AnchorID is unwelcome for the full term with no remedy.
+Guardian issues no credential carrying the capability it needs. An operator who
+accepts that trade can issue one with the realm root they hold.
+
+### 10. Upgrading the schema drops the database
+
+Guardian ships one bootstrap migration and rewrites it in place rather than
+accumulating history. drizzle records a hash per migration file, so a rewritten
+`0000` has a new hash, is applied over tables that already exist, and fails.
+
+**This is a destructive reset, and it is stated in
+[deployment.md](deployment.md#upgrades) rather than left to be discovered.**
+Guardian is pre-release; the position changes at 1.0.
 
 ## Evidence to collect
 
@@ -173,15 +249,13 @@ claims above — deny-by-default, role enforcement, audience binding and signatu
 tampering, asserted against the deployed API with tokens a live Keycloak signed,
 rather than against mocks. Capture its output for the package.
 
-Where the deployment joins VeilNet, `pnpm run test:e2e` in `api/` is the
-equivalent transcript for its half. It starts a real PostgreSQL and a real
-nats-server, drives realms, confluxes and nodes **over the HTTP routes through
-the real `RolesGuard`**, and then connects to NATS with the credentials those
-routes returned — so what is evidenced is the artifact a client is actually
-handed, not a reconstruction of it. Given a real guardian credential
-(`GUARDIAN_CREDENTIAL=...`), a second spec runs the same against a real
-traveller and asserts that a node on the leaf and a node at the traveller share
-one fabric.
+`pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
+Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
+empty database, mints a realm credential with a real `anchord`, and drives the
+whole surface **over the HTTP routes through the real `RolesGuard`**: credential
+ingestion, sub-realm minting, node commissioning, manifest issuance, machine
+renewal without a session, and revocation. It publishes nothing and labels
+everything, so a killed run leaves nothing behind.
 
 The rest an assessor will ask for:
 

@@ -19,6 +19,7 @@ import {
   type CommissionedNodeView,
   type NodeView,
 } from './conflux-node.dto';
+import { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -38,6 +39,7 @@ export class ConfluxNodeController {
   constructor(
     private readonly nodes: ConfluxNodeService,
     private readonly realms: RealmService,
+    private readonly collector: CollectorCredentials,
   ) {}
 
   @Post()
@@ -56,6 +58,12 @@ export class ConfluxNodeController {
       publicAddr: body.publicAddr,
       issuedBy: subject,
     });
+
+    // After the row exists, so the file is a projection of the table. Failure
+    // here is logged and not thrown: the machine has been commissioned and its
+    // manifest is about to be handed over, and refusing the response now would
+    // leave a node that exists and an operator who never saw its identity.
+    await this.collector.rewrite();
 
     return {
       node: toNodeView(node),
@@ -92,6 +100,13 @@ export class ConfluxNodeController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser('subject') subject: string,
   ): Promise<NodeView> {
-    return toNodeView(await this.nodes.revoke(realmId, id, subject));
+    const node = await this.nodes.revoke(realmId, id, subject);
+
+    // The revoked node's line disappears here, which is the half of revocation
+    // that bites immediately. The other half -- its anchor credential -- lapses
+    // on its own schedule, because there is nothing to push.
+    await this.collector.rewrite();
+
+    return toNodeView(node);
   }
 }
