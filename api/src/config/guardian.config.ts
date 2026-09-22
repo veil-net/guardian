@@ -55,6 +55,16 @@ export interface GuardianConfig {
   otlpInsecure: boolean;
 
   /**
+   * Where the metrics store is, as this API reaches it.
+   *
+   * Empty is a supported deployment — one with no collector — and the telemetry
+   * routes then say so rather than returning an empty fleet, because "nothing
+   * is configured" and "nothing is reporting" are different answers and only
+   * one of them is a problem.
+   */
+  prometheusUrl: string;
+
+  /**
    * Where the collector's per-node credential file is written.
    *
    * Empty turns the whole mechanism off, which is what a deployment with no
@@ -147,6 +157,7 @@ export function loadGuardianConfig(
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorHtpasswd: env.GUARDIAN_COLLECTOR_HTPASSWD ?? '',
+    prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
     nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 30, 90),
     delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 90, 3650),
     renewalLeadDays: positiveInt(env.GUARDIAN_RENEWAL_LEAD_DAYS, 14, 365),

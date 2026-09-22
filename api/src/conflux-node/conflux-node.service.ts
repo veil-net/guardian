@@ -18,7 +18,9 @@ import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   guardian,
+  nodeRenewals,
   nodes,
+  type NodeRenewalRow,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
@@ -193,7 +195,13 @@ export class ConfluxNodeService {
     const renewalSecret = randomBytes(32).toString('base64url');
     const collectorSecret = randomBytes(32).toString('base64url');
 
-    const exportConfig = this.exportConfig();
+    // Whether a collector is configured at all, which is what the column
+    // records. The block itself is built per node, once the row exists.
+    const exports = Boolean(
+      this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
+        'guardian.otlpEndpoint',
+      ),
+    );
 
     const row = await this.db.transaction(async (tx) => {
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
@@ -217,7 +225,7 @@ export class ConfluxNodeService {
             collectorSecret: this.sealer.seal(
               Buffer.from(collectorSecret, 'utf8'),
             ),
-            exports: exportConfig !== null,
+            exports,
             issuedBy: options.issuedBy,
           })
           .returning();
@@ -266,7 +274,7 @@ export class ConfluxNodeService {
    */
   private async manifestFor(node: NodeRow, realm: RealmRow): Promise<string> {
     const guardianRow = await this.guardianRow();
-    const exportConfig = this.exportConfig();
+    const exportConfig = this.exportConfig(node, realm);
 
     return encodeManifest(
       buildManifest({
@@ -362,17 +370,38 @@ export class ConfluxNodeService {
     nodeId: string,
     secret: string,
     anchorId: string,
+    sourceAddr: string | null = null,
   ): Promise<{ chain: string; notAfter: string }> {
-    const refuse = () => new ForbiddenException('Not renewable');
-
     const [row] = await this.db
       .select()
       .from(nodes)
       .where(eq(nodes.id, nodeId))
       .limit(1);
 
-    if (!row) throw refuse();
-    if (row.status !== 'active') throw refuse();
+    /**
+     * Every refusal is recorded, and none of them is explained to the caller.
+     *
+     * The answer is the same status and the same body whatever went wrong:
+     * which nodes exist, and whether one was revoked rather than never created,
+     * are not things a token holder learns from it. The operator does need to
+     * know -- a node refused every six hours for a week and a node renewing
+     * normally are the two states that most need telling apart, and one
+     * overwritten timestamp cannot.
+     *
+     * **Nothing is written when the node id names nothing.** There is no row to
+     * attach it to, and writing one anyway would let an unauthenticated caller
+     * grow the table without bound. A request naming a real node is bounded by
+     * the fleet size and, because the route is throttled, by a rate.
+     */
+    const refuse = async (reason: string) => {
+      if (row)
+        await this.record(row.id, 'refused', reason, sourceAddr, anchorId);
+
+      return new ForbiddenException('Not renewable');
+    };
+
+    if (!row) throw new ForbiddenException('Not renewable');
+    if (row.status !== 'active') throw await refuse('the node is revoked');
 
     if (
       !secretMatches(
@@ -380,17 +409,23 @@ export class ConfluxNodeService {
         secret,
       )
     ) {
-      throw refuse();
+      throw await refuse('the presented secret did not match');
     }
 
     // Not constant-time, and does not need to be: an AnchorID is public, it is
     // in the manifest the caller already holds, and the token above has already
     // been proven. What this stops is a good token being pointed at a different
     // anchor.
-    if (row.anchorId !== anchorId) throw refuse();
+    if (row.anchorId !== anchorId) {
+      throw await refuse(
+        `the token is this node's but named anchor ${anchorId}`,
+      );
+    }
 
     const realm = await this.realms.findOne(row.realmId);
-    if (realm.status !== 'active') throw refuse();
+    if (realm.status !== 'active') {
+      throw await refuse(`realm "${realm.name}" is archived`);
+    }
 
     const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
       'guardian.nodeCredentialDays',
@@ -411,6 +446,11 @@ export class ConfluxNodeService {
       .set({ chain: credential.chain, notAfter, lastRenewedAt: new Date() })
       .where(eq(nodes.id, row.id));
 
+    // `lastRenewedAt` is kept as well as this, deliberately: a listing wants one
+    // column rather than a correlated subquery over a table that only grows, and
+    // the history answers the questions the column cannot.
+    await this.record(row.id, 'renewed', null, sourceAddr, anchorId);
+
     this.logger.log(
       `Renewed ${row.anchorId} in realm ${realm.name} until ${notAfter.toISOString()}`,
     );
@@ -421,6 +461,49 @@ export class ConfluxNodeService {
       chain: credential.chain,
       notAfter: notAfter.toISOString().replace(/\.\d{3}Z$/, '.000Z'),
     };
+  }
+
+  /**
+   * One line of a node's renewal history.
+   *
+   * Never allowed to fail the request it describes. A renewal that succeeded and
+   * then could not be written down is still a renewal, and throwing here would
+   * turn an audit problem into a machine that cannot get a credential -- which
+   * is the wrong way round for both.
+   */
+  private async record(
+    nodeId: string,
+    outcome: 'renewed' | 'refused',
+    reason: string | null,
+    sourceAddr: string | null,
+    presentedAnchorId: string | null,
+  ): Promise<void> {
+    try {
+      await this.db
+        .insert(nodeRenewals)
+        .values({ nodeId, outcome, reason, sourceAddr, presentedAnchorId });
+    } catch (error) {
+      this.logger.error(
+        `Could not record a ${outcome} renewal for ${nodeId}: ` +
+          `${(error as Error).message}`,
+      );
+    }
+  }
+
+  /** A node's renewal history, most recent first. */
+  async renewals(
+    realmId: string,
+    id: string,
+    limit = 50,
+  ): Promise<NodeRenewalRow[]> {
+    const node = await this.findOne(realmId, id);
+
+    return this.db
+      .select()
+      .from(nodeRenewals)
+      .where(eq(nodeRenewals.nodeId, node.id))
+      .orderBy(desc(nodeRenewals.at))
+      .limit(limit);
   }
 
   // --- revocation ----------------------------------------------------------
@@ -527,7 +610,10 @@ export class ConfluxNodeService {
    * either on is an edit to `conflux.json` on the node, which the operator makes
    * deliberately.
    */
-  private exportConfig(): Record<string, unknown> | null {
+  private exportConfig(
+    node: NodeRow,
+    realm: RealmRow,
+  ): Record<string, unknown> | null {
     const endpoint = this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
       'guardian.otlpEndpoint',
     );
@@ -539,6 +625,31 @@ export class ConfluxNodeService {
       endpoint,
       insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
       metrics: true,
+
+      /**
+       * **Without these, every node's metrics are indistinguishable.**
+       *
+       * anchor exports the `anchor_*` series under its own names and nothing
+       * else; the collector turns resource attributes into labels, and they are
+       * the only thing that says which machine a series came from. A fleet
+       * reporting into one Prometheus with no labels is one time series per
+       * metric, overwritten by whichever node scraped last — which looks like
+       * working telemetry right up until somebody asks about a specific
+       * machine.
+       *
+       * Underscored keys rather than the dotted convention OpenTelemetry
+       * prefers, because these become Prometheus label names directly and a
+       * dot is not one. Letting the exporter sanitise them would work and would
+       * mean the name an operator queries is not the name written here.
+       */
+      serviceName: 'anchord',
+      resourceAttributes: {
+        guardian_node: node.id,
+        guardian_node_name: node.name,
+        guardian_realm: realm.realmId,
+        guardian_realm_name: realm.name,
+        guardian_role: node.role,
+      },
     };
   }
 

@@ -7,6 +7,7 @@ import {
   Post,
   Req,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
 import { Public } from '../auth/decorators';
@@ -46,14 +47,34 @@ import { ConfluxNodeService } from './conflux-node.service';
  * The request and response shapes are `docs/contracts/guardian-node.md`, which
  * conflux implements on the other side. `{"anchorId": "anchor…"}` in,
  * `{"chain": "<base64>", "notAfter": "<timestamp>"}` out.
+ *
+ * **Throttled, and not because the secret is guessable.** It is 256 bits of
+ * CSPRNG output compared in constant time, so a brute force is not the threat.
+ * What is left is the cost of being asked: this is the one route an
+ * unauthenticated caller on the internet can reach, and each request is a
+ * database read, an unseal and — when it succeeds — an ML-DSA signature. The
+ * limit is generous against honest traffic and bounds the rest.
+ *
+ * It also bounds how fast the renewal audit table can grow, which is the other
+ * reason a refusal is only recorded for a node that exists.
  */
 @Controller('nodes/:id/credential')
 export class ConfluxNodeMachineController {
   constructor(private readonly nodes: ConfluxNodeService) {}
 
+  /**
+   * Ten a minute per address.
+   *
+   * A machine renews at two thirds of its window — once every twenty days on
+   * the default — and retries a failure with backoff, so an honest caller is
+   * nowhere near this. Ten leaves room for a NAT with a rack of machines behind
+   * it to come back together after an outage, which is the one legitimate burst
+   * this route sees.
+   */
   @Post()
   @HttpCode(HttpStatus.OK)
   @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   renew(
     @Req() request: Request,
     @Param('id') id: string,
@@ -64,6 +85,13 @@ export class ConfluxNodeMachineController {
       id,
     );
 
-    return this.nodes.renew(nodeId, secret, body.anchorId);
+    // What was observed rather than what was claimed. Behind a reverse proxy
+    // this is the proxy unless it sets a forwarded header and Express is
+    // configured to trust it, which is a decision this code cannot make for an
+    // operator -- so the audit records the address the API actually saw and
+    // says so.
+    const sourceAddr = request.ip ?? request.socket.remoteAddress ?? null;
+
+    return this.nodes.renew(nodeId, secret, body.anchorId, sourceAddr);
   }
 }

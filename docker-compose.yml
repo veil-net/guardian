@@ -252,6 +252,13 @@ services:
       GUARDIAN_OTLP_INSECURE: "${GUARDIAN_OTLP_INSECURE:-false}"
 
       GUARDIAN_COLLECTOR_HTPASSWD: /srv/app/collector/nodes.htpasswd
+
+      # Where per-node state is read from. Internal-only, and the only thing
+      # that talks to it -- Prometheus has no authentication of its own and
+      # holds every node's operational detail. Empty is supported: the telemetry
+      # routes then say a store is not configured, which is a different answer
+      # from a fleet that is silent.
+      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL:-http://prometheus:9090}"
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-90}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"

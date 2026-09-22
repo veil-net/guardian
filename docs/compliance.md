@@ -242,41 +242,39 @@ accumulating history. drizzle records a hash per migration file, so a rewritten
 [deployment.md](deployment.md#upgrades) rather than left to be discovered.**
 Guardian is pre-release; the position changes at 1.0.
 
-### 11. A renewal is one overwritten timestamp, not a record
+### 11. Renewal history grows without a retention policy
 
-Commissioning and revocation each write the Keycloak subject that did it, which
-is a real audit trail. **A renewal does not.** `nodes.last_renewed_at` is
-overwritten on every successful renewal, so what survives is when a machine last
-came back and nothing else — not how often, not from which address, not the
-failures in between.
+`node_renewals` records every renewal attempt — the node, the time, the source
+address as the API observed it, the AnchorID presented, and the reason for a
+refusal. That closed the gap this entry used to carry, which was that
+`last_renewed_at` recorded one overwritten timestamp and could not tell a node
+renewing normally from one refused every six hours for a week.
 
-That is the same shape as the gap this register used to carry about NATS
-admissions, and the Phase 1 evaluation predicted it would close. It did not, and
-saying so here is better than leaving it off the list.
+What replaces it is a smaller thing: **the table only grows.** A refusal is
+recorded only for a node that exists, and the route is throttled, so the rate is
+bounded by the fleet size rather than open — but nothing expires it.
 
-**Contained by:** every renewal is authenticated against a per-node secret and
-bound to that node's AnchorID, so the authorisation trail — who was allowed to
-connect — is complete and durable. What is missing is the record of who actually
-did.
-**Against:** AU-3 for the machine surface. The operator surface is unaffected.
-**To close:** an append-only table written on each renewal, carrying the node,
-the time and the source address, with a retention policy of its own. It is a
-table and a write, not a redesign.
+**Contained by:** the bound above, and the same reasoning that already applies
+to Keycloak's own audit records.
+**Against:** AU-11, which wants a retention period rather than an absence of one.
+**To close:** the same integration that ships Keycloak's audit records to a SIEM,
+plus a delete. It is deliberately not automatic: an operator who has not yet
+shipped these records should not have them quietly deleted, which is the wrong
+default for an audit table.
 
-### 12. The machine route is not rate limited
+### 12. Source addresses are what was observed, not what was claimed
 
-`POST /nodes/:id/credential` is `@Public()` to the session guard, internet-facing,
-and has no throttling in front of it.
+`node_renewals.source_addr` is the peer address Express saw. Behind a reverse
+proxy that is the proxy, unless it sets a forwarded header **and** the deployment
+configures Express to trust it — which this code deliberately does not do on an
+operator's behalf, because a trusted forwarded header from an untrusted hop is a
+spoofable audit record that looks authoritative.
 
-**Contained by:** the secret it checks is 256 bits of CSPRNG output compared in
-constant time, so there is nothing to guess — a brute force is not the threat.
-What is left is the cost of being asked: an unauthenticated caller can make this
-deployment do a database read per request.
-**Against:** SC-5. It is a resource-exhaustion exposure rather than an access one.
-**To close:** a throttle in front of that one route, or a rate limit at whatever
-terminates TLS — which most deployments will have anyway, and which is the right
-layer for it.
-
+**Contained by:** the record is honest about what it is. Nothing derives a
+decision from it; it is read by people.
+**To close:** set `trust proxy` in `main.ts` to the number of hops the deployment
+actually has, in the same change that puts a proxy in front of the API. Guessing
+it here would be worse than leaving it.
 ## Evidence to collect
 
 `pnpm run test:e2e` in `api/` produces a transcript for the access control

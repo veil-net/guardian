@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -12,6 +13,7 @@ import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
+import { ObservabilityModule } from './observability/observability.module';
 import { RealmModule } from './realm/realm.module';
 
 @Module({
@@ -24,6 +26,22 @@ import { RealmModule } from './realm/realm.module';
       load: [loadConfiguration, guardianConfig],
       cache: true,
     }),
+    /**
+     * A ceiling on every route, and a tighter one on the machine route.
+     *
+     * Global because the alternative is remembering to decorate each new route
+     * that ever becomes reachable without a session, and the one that is
+     * reachable today was added as a second controller precisely so nobody
+     * would confuse it with the session-authenticated ones. A default this high
+     * is not a security control on the operator routes -- those need a Keycloak
+     * token with an audience and a role -- it is a backstop.
+     *
+     * In-process, which is what a single-instance deployment needs. Running two
+     * of these behind a load balancer would want a shared store, and would want
+     * several other things first.
+     */
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+
     DatabaseModule,
     CryptoModule,
     AuthModule,
@@ -48,11 +66,21 @@ import { RealmModule } from './realm/realm.module';
     RealmModule,
     ConfluxNodeModule,
     GuardianModule,
+
+    // A view over the tree rather than part of it, so it depends on both and
+    // nothing depends on it. A node that could not be commissioned because a
+    // metrics store was down would be a fleet held hostage by a dashboard.
+    ObservabilityModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard
     // reads it. Registered the other way round, every role check would run
     // against an unauthenticated request.
+    // Before the other two. A request that is over the limit should cost a
+    // counter increment rather than a JWKS lookup and a database read, and a
+    // throttle that runs after authentication is one an unauthenticated flood
+    // never reaches.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

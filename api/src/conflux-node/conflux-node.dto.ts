@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
 
-import type { NodeRow } from '../database/schema';
+import type { NodeRenewalRow, NodeRow } from '../database/schema';
 
 const NAME = /^[A-Za-z0-9 _-]+$/;
 
@@ -133,4 +133,29 @@ export interface CommissionedNodeView {
   manifest: string;
   /** Repeated back so the operator can see the URL that was written into it. */
   renewalUrl: string;
+}
+
+/**
+ * One renewal attempt, as an operator reads it.
+ *
+ * Built field by field like everything else here, though there is nothing
+ * sealed on this row — the habit is the protection, because the next column
+ * somebody adds is the one that would have been leaked by a spread.
+ */
+export interface RenewalView {
+  at: string;
+  outcome: string;
+  reason: string | null;
+  sourceAddr: string | null;
+  presentedAnchorId: string | null;
+}
+
+export function toRenewalView(row: NodeRenewalRow): RenewalView {
+  return {
+    at: row.at.toISOString(),
+    outcome: row.outcome,
+    reason: row.reason,
+    sourceAddr: row.sourceAddr,
+    presentedAnchorId: row.presentedAnchorId,
+  };
 }

@@ -557,6 +557,92 @@ export const nodes = pgTable(
   ],
 );
 
+/**
+ * Every time a machine came back for a credential, and what it was told.
+ *
+ * **Append-only, because the alternative was one overwritten timestamp.**
+ * `nodes.last_renewed_at` records when a node last succeeded and nothing else —
+ * not how often, not from where, and not the refusals in between. That is the
+ * same shape as the audit gap the NATS callout used to carry, which this design
+ * was supposed to close and did not.
+ *
+ * What it buys is the difference between "this node is renewing normally" and
+ * "this node has been refused every six hours for a week", which are the two
+ * states an operator most needs to tell apart and which look identical through
+ * a single timestamp.
+ *
+ * **Refusals are recorded, successes are recorded, and unknown nodes are not.**
+ * A request naming a node id that does not exist has nothing to attach a row
+ * to, and writing one anyway would let an unauthenticated caller grow this
+ * table without bound. A request naming a real node is bounded by the fleet
+ * size and, since the route is throttled, by a rate — so the worst case is
+ * known rather than open.
+ *
+ * It grows forever by design. Shipping it to a SIEM and expiring it are the
+ * deployer's, exactly as the Keycloak audit records already are; see
+ * docs/compliance.md.
+ */
+export const nodeRenewals = pgTable(
+  'node_renewals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * RESTRICT, like every other relation here. A node is revoked rather than
+     * deleted, and a delete that took its renewal history with it would remove
+     * the record of a machine at exactly the moment somebody is asking about it.
+     */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'restrict' }),
+
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+
+    /** `renewed`, or `refused`. */
+    outcome: text('outcome').notNull(),
+
+    /**
+     * Why it was refused, for an operator rather than for a parser.
+     *
+     * **Recorded here and never returned to the caller.** Every refusal answers
+     * with the same status and the same body, deliberately: which nodes exist,
+     * and whether one was revoked rather than never created, are not things a
+     * token holder learns from the answer. They are things the operator needs.
+     */
+    reason: text('reason'),
+
+    /**
+     * Where the request came from, as the API saw it.
+     *
+     * Behind a reverse proxy this is the proxy unless it sets a forwarded
+     * header and the deployment trusts it — which is a decision this code
+     * cannot make for an operator, so what is recorded is what was observed
+     * rather than what was claimed.
+     */
+    sourceAddr: text('source_addr'),
+
+    /**
+     * The AnchorID the caller presented, which may not be the node's.
+     *
+     * Stored as presented rather than as a boolean, because a token pointed at
+     * the wrong anchor is the interesting case and the id it named is the whole
+     * of what makes it interesting.
+     */
+    presentedAnchorId: text('presented_anchor_id'),
+  },
+  (table) => [
+    check(
+      'node_renewals_outcome_valid',
+      sql`${table.outcome} IN ('renewed', 'refused')`,
+    ),
+
+    // The query this table exists to answer: what has this machine been doing,
+    // most recent first.
+    index('node_renewals_node_at').on(table.nodeId, table.at.desc()),
+  ],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
+export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;

@@ -1,5 +1,5 @@
 {
-  "id": "29cfebbb-a537-4db2-8939-b2040de1ca3e",
+  "id": "ab45a8f3-b47c-4836-be33-cc37d22b5b4f",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -126,6 +126,104 @@
         "guardian_tier_valid": {
           "name": "guardian_tier_valid",
           "value": "\"guardian\".\"tier\" IN ('tier0','tier1','tier2','tier3')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.node_renewals": {
+      "name": "node_renewals",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "node_id": {
+          "name": "node_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_addr": {
+          "name": "source_addr",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "presented_anchor_id": {
+          "name": "presented_anchor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "node_renewals_node_at": {
+          "name": "node_renewals_node_at",
+          "columns": [
+            {
+              "expression": "node_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "node_renewals_node_id_nodes_id_fk": {
+          "name": "node_renewals_node_id_nodes_id_fk",
+          "tableFrom": "node_renewals",
+          "tableTo": "nodes",
+          "columnsFrom": [
+            "node_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "node_renewals_outcome_valid": {
+          "name": "node_renewals_outcome_valid",
+          "value": "\"node_renewals\".\"outcome\" IN ('renewed', 'refused')"
         }
       },
       "isRLSEnabled": false

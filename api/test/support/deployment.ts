@@ -73,6 +73,7 @@ const PG_CONTAINER = `${PREFIX}-postgres`;
 const KC_CONTAINER = `${PREFIX}-keycloak`;
 const API_CONTAINER = `${PREFIX}-api`;
 const COLLECTOR_CONTAINER = `${PREFIX}-collector`;
+const PROMETHEUS_CONTAINER = `${PREFIX}-prometheus`;
 
 /**
  * The volume the API writes node credentials into and the collector reads.
@@ -87,6 +88,7 @@ const PG_IMAGE = 'guardian/postgres:18.6';
 const KC_IMAGE = 'guardian/keycloak:26.7.1';
 const API_IMAGE = 'guardian/api:0.1.0';
 const COLLECTOR_IMAGE = 'guardian/collector:0.144.0';
+const PROMETHEUS_IMAGE = 'guardian/prometheus:3.8.1';
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -541,6 +543,9 @@ export async function deploy(): Promise<Deployment> {
     if (!imageExists(COLLECTOR_IMAGE)) {
       docker('build', '-q', '-t', COLLECTOR_IMAGE, join(ROOT, 'collector'));
     }
+    if (!imageExists(PROMETHEUS_IMAGE)) {
+      docker('build', '-q', '-t', PROMETHEUS_IMAGE, join(ROOT, 'prometheus'));
+    }
     if (!imageExists(KC_IMAGE)) {
       docker('build', '-q', '-t', KC_IMAGE, join(ROOT, 'keycloak'));
     }
@@ -823,6 +828,13 @@ export async function deploy(): Promise<Deployment> {
       'GUARDIAN_OTLP_INSECURE=true',
       '-e',
       'GUARDIAN_COLLECTOR_HTPASSWD=/srv/app/collector/nodes.htpasswd',
+      // A real Prometheus, queried by container alias exactly as under compose.
+      // No node is exporting in this suite, so what it answers is an empty
+      // result -- which is the interesting case: "nothing is reporting" and
+      // "the store is unreachable" have to be distinguishable, and only a real
+      // store on the other end proves they are.
+      '-e',
+      'GUARDIAN_PROMETHEUS_URL=http://prometheus:9090',
       '-e',
       'SEAL_KEY_FILE=/run/secrets/guardian_seal_key',
       '-e',
@@ -849,6 +861,32 @@ export async function deploy(): Promise<Deployment> {
       await forward(apiPort, () => `${containerAddress(API_CONTAINER)}:3001`),
     );
     await waitFor('api', healthy(API_CONTAINER));
+
+    // --- Prometheus --------------------------------------------------------
+    //
+    // Before the API, because the API queries it. Internal-only under compose
+    // and unpublished here for the same reason: it holds every node's
+    // operational detail and has no authentication of its own.
+    docker(
+      'run',
+      '-d',
+      '--name',
+      PROMETHEUS_CONTAINER,
+      '--label',
+      LABEL,
+      '--network',
+      NETWORK,
+      '--network-alias',
+      'prometheus',
+      PROMETHEUS_IMAGE,
+    );
+
+    await waitFor('prometheus', async () => {
+      const address = containerAddress(PROMETHEUS_CONTAINER);
+      if (!address) return false;
+
+      return (await fetch(`http://${address}:9090/-/ready`)).ok;
+    });
 
     // --- the collector -----------------------------------------------------
     //

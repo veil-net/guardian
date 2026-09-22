@@ -20,8 +20,13 @@ COPY prometheus.yml /etc/prometheus/prometheus.yml
 
 EXPOSE 9090
 
+# The lifecycle and admin APIs are off by default and are deliberately not
+# turned on: they can delete series and reload configuration over HTTP, and
+# nothing here needs either. Passing `--web.enable-lifecycle=false` to say so
+# explicitly is not an option -- Prometheus's flag parser refuses `=false` on a
+# boolean and exits with "unexpected false", which is a container that never
+# starts for a flag that was trying to state the default.
 CMD [ "--config.file=/etc/prometheus/prometheus.yml", \
       "--storage.tsdb.path=/prometheus", \
       "--storage.tsdb.retention.time=90d", \
-      "--web.listen-address=0.0.0.0:9090", \
-      "--web.enable-lifecycle=false" ]
+      "--web.listen-address=0.0.0.0:9090" ]

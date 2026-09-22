@@ -56,6 +56,13 @@ interface CommissionedNodeView {
   renewalUrl: string;
 }
 
+interface NodeTelemetryView {
+  reporting: boolean;
+  lastSeen: string | null;
+  connections: number | null;
+  peersKnown: number | null;
+}
+
 interface Manifest {
   formatVersion: number;
   kind: string;
@@ -71,6 +78,14 @@ interface Manifest {
   renewalSecret: string;
   ipv4?: string;
   export?: Record<string, unknown>;
+}
+
+interface RenewalView {
+  at: string;
+  outcome: string;
+  reason: string | null;
+  sourceAddr: string | null;
+  presentedAnchorId: string | null;
 }
 
 const body = <T>(response: request.Response): T => response.body as T;
@@ -573,6 +588,72 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // reading what the fleet reports
+  // ==========================================================================
+
+  describe('telemetry', () => {
+    let realmId: string;
+
+    beforeAll(async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+    });
+
+    /**
+     * **Nodes come from the database; telemetry is joined onto them.**
+     *
+     * Nothing is exporting in this suite, so every node reports nothing — and
+     * every node still has to appear, because the one an operator is looking
+     * for is the one that is silent. A listing built from the metrics store
+     * would contain exactly the machines that are fine.
+     */
+    it('lists every node in a realm, including the ones saying nothing', async () => {
+      const fleet = body<{
+        configured: boolean;
+        nodes: { node: NodeView; telemetry: NodeTelemetryView }[];
+      }>(await as('admin').get(`/realms/${realmId}/telemetry`).expect(200));
+
+      // A real Prometheus answered, so this is "nothing is reporting" rather
+      // than "there is nowhere to ask" -- which is the distinction the route
+      // exists to keep.
+      expect(fleet.configured).toBe(true);
+      expect(fleet.nodes.length).toBeGreaterThan(0);
+
+      for (const entry of fleet.nodes) {
+        expect(entry.node.anchorId).toMatch(/^anchor/);
+        expect(entry.telemetry.reporting).toBe(false);
+
+        // Null rather than zero. A node that has never reported has no value,
+        // and a zero would say "connected to nobody" where the truth is "we
+        // have not heard from it" -- which look identical on a dashboard and
+        // mean opposite things.
+        expect(entry.telemetry.connections).toBeNull();
+        expect(entry.telemetry.peersKnown).toBeNull();
+        expect(entry.telemetry.lastSeen).toBeNull();
+      }
+    });
+
+    it('answers for one node, and lets an auditor read it', async () => {
+      const nodes = body<NodeView[]>(
+        await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
+      );
+
+      const one = body<{ configured: boolean; node: NodeView }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/nodes/${nodes[0].id}/telemetry`)
+          .expect(200),
+      );
+
+      // Counters and a reachability class, never peers or traffic -- so there
+      // is nothing here an auditor should not see.
+      expect(one.configured).toBe(true);
+      expect(one.node.id).toBe(nodes[0].id);
+    });
+  });
+
+  // ==========================================================================
   // renewal, which is a machine talking
   // ==========================================================================
 
@@ -643,6 +724,45 @@ describe('Guardian (e2e)', () => {
         .set('Authorization', `Bearer 00000000-0000-4000-8000-000000000000.x`)
         .send({ anchorId: node.node.anchorId })
         .expect(400);
+    });
+
+    /**
+     * **The audit this deployment used to keep as one overwritten timestamp.**
+     *
+     * `lastRenewedAt` said when a machine last succeeded and nothing else — not
+     * how often, not from where, and not the refusals in between. A node
+     * refused every six hours for a week and a node renewing normally looked
+     * identical through it.
+     */
+    it('records every renewal attempt, successes and refusals alike', async () => {
+      const history = body<RenewalView[]>(
+        await as('auditor')
+          .get(`/realms/${realmId}/nodes/${node.node.id}/renewals`)
+          .expect(200),
+      );
+
+      expect(history.length).toBeGreaterThanOrEqual(2);
+
+      const renewed = history.filter((r) => r.outcome === 'renewed');
+      const refused = history.filter((r) => r.outcome === 'refused');
+
+      expect(renewed.length).toBeGreaterThanOrEqual(1);
+      expect(refused.length).toBeGreaterThanOrEqual(2);
+
+      // The reason is recorded and is never in the answer the machine got:
+      // every refusal is the same status and the same body, so a token holder
+      // learns nothing. The operator is who needs to know.
+      expect(refused.every((r) => (r.reason ?? '').length > 0)).toBe(true);
+      expect(
+        refused.some((r) => /secret did not match/.test(r.reason ?? '')),
+      ).toBe(true);
+      expect(refused.some((r) => /named anchor/.test(r.reason ?? ''))).toBe(
+        true,
+      );
+
+      // What was observed rather than what was claimed.
+      expect(history[0].sourceAddr).toBeTruthy();
+      expect(history[0].presentedAnchorId).toBeTruthy();
     });
 
     it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {

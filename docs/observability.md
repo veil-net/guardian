@@ -182,6 +182,57 @@ compose-managed volume. That is a starting point rather than a recommendation:
 
 ---
 
+## Reading it back
+
+Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
+holds every node's operational detail and has no authentication of its own. The
+API is the only thing that queries it, over two routes readable by every role
+including auditor.
+
+```
+GET /realms/:realmId/telemetry            every active node, and what it reports
+GET /realms/:realmId/nodes/:id/telemetry  one of them
+```
+
+Three things about the shape are deliberate.
+
+**Nodes come from the database and telemetry is joined onto them**, never the
+other way round. A node that has never reported has to appear — it is the one an
+operator is looking for — and a listing built from the metrics store would
+contain exactly the machines that are fine.
+
+**Every field is nullable and a silent node reads as `null`, not zero.** "Zero
+connections" and "we have not heard from it" look identical on a dashboard and
+mean opposite things.
+
+**"No store configured" and "the store is down" are different answers.** A
+deployment with no collector is supported and says so; a Prometheus that cannot
+be reached is a 503. Collapsing them would eventually tell an operator their
+fleet is dark when the truth is that the metrics store is.
+
+Seven gauges are read — connections, peers known, neighbours, reachability,
+overlay MTU, routes served, relay circuits — because those answer "what is this
+machine doing now". The rest are counters that answer "how often" and belong on
+a graph, and they are all in Prometheus reachable with PromQL. **Guardian does
+not proxy queries**: a passthrough endpoint would put an unauthenticated
+expression language behind an authenticated route.
+
+### The labels that make any of it possible
+
+anchor exports the `anchor_*` series under its own names and nothing else, so
+the only thing saying which machine a series came from is the resource
+attributes guardian writes into each node's export block: `guardian_node`,
+`guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`.
+
+Underscored rather than the dotted convention OpenTelemetry prefers, because
+they become Prometheus label names directly and a dot is not one — letting the
+exporter sanitise them would mean the name an operator queries is not the name
+written in the manifest.
+
+Without them a whole fleet is one time series per metric, overwritten by
+whichever node reported last. That looks like working telemetry right up until
+somebody asks about a specific machine.
+
 ## The conflux side
 
 An export set over the socket — `conflux anchorctl export -endpoint …` — configures
