@@ -53,6 +53,8 @@ re-import.
 |---|---|---|
 | AC-2 | Account lifecycle in Keycloak; brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here | `brokered.json` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
+| AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
+| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, and the node write surface is `manager` | `docs/identity.md#where-they-bite` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. **The API is now published — see gap 6** | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
@@ -150,8 +152,10 @@ reach is not one.
 **Contained by:** the API's unauthenticated surface is two health probes and
 exactly one machine route, which is `@Public()` to the session guard and
 authenticated in its service by constant-time comparison against a sealed
-per-node secret. Every other route needs a Keycloak token with an audience and a
-role. The collector accepts only OTLP/gRPC behind a per-node credential and
+per-node secret. Every other route needs a Keycloak token with an audience, and
+all but one need a role — `GET /auth/me` echoes the caller's own principal and
+deliberately requires none, so that "which roles did my token actually carry" is
+answerable without decoding a JWT by hand. The collector accepts only OTLP/gRPC behind a per-node credential and
 exports to Prometheus, which is not published at all.
 **Against:** a strict reading of SC-7 — the surface reachable from an untrusted
 network went from one service to three.

@@ -333,6 +333,55 @@ compromise.
 > the sealing key (`./secrets/guardian_seal_key`), because a fresh database
 > re-ingests the first with the second. Everything below the realm is remade.
 
+> ### Changing the Keycloak realm needs its database dropped
+>
+> `--import-realm` imports **once**, into an empty Keycloak store, and does
+> nothing at all on a Keycloak realm that already exists. So an edit to
+> `keycloak/realms/*.json` — a new role, a new identity-provider mapper, a changed
+> password policy — does not reach a deployment that has already run.
+>
+> Re-running `setup.sh` re-renders `runtime/realms/` and is **not** enough on its
+> own. That is the step people stop at, and the symptom is silent: the operator
+> tier that was just added does not exist, so everybody who should hold it is
+> refused with a 403 and nothing in any log says why.
+>
+> The Keycloak realm is **not** in the `keycloak-data` volume — that holds the
+> image's own working directory. Keycloak keeps its realms, users, clients and
+> role assignments in the `keycloak` database on the Postgres service, so this is
+> what re-imports it:
+>
+> ```bash
+> docker compose stop keycloak
+> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+> DROP DATABASE keycloak;
+> CREATE DATABASE keycloak OWNER keycloak ENCODING 'UTF8';
+> REVOKE ALL ON DATABASE keycloak FROM PUBLIC;
+> GRANT CONNECT ON DATABASE keycloak TO keycloak;
+> SQL
+> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d keycloak <<'SQL'
+> REVOKE ALL ON SCHEMA public FROM PUBLIC;
+> GRANT ALL ON SCHEMA public TO keycloak;
+> SQL
+> docker compose start keycloak
+> ```
+>
+> Those are the statements `postgres/init/01-init-databases.sh` runs on a first
+> boot, minus the `pgaudit.log` setting, which is per-database and survives the
+> drop only if the `ALTER DATABASE` at the end of that script is re-run too.
+> Keycloak rebuilds its schema with Liquibase on the next start.
+>
+> **That database is the local user store.** Brokered deployments keep no users
+> in it — the agency identity provider is the store — so there this costs a
+> restart and nothing else. Standalone deployments lose their local accounts,
+> including the break-glass one: export the Keycloak realm first
+> (`kcadm get realms/guardian`) or be ready to recreate those accounts from
+> `docs/identity.md`.
+>
+> The alternative, for a deployment that cannot afford to lose them, is to apply
+> the change by hand with `kcadm` — which for a composite role is `create roles`
+> followed by `add-roles --rname`, and is easy to get half-right. A composite
+> created without its `add-roles` leaves the tier present and conferring nothing.
+
 For everything else:
 
 1. Read the upstream release notes, particularly Keycloak's — realm migrations

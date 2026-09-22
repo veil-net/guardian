@@ -19,7 +19,7 @@ import { secret, type Deployment } from './deployment';
 const REALM = 'guardian';
 const AUDIENCE = 'guardian-api';
 
-export type Who = 'admin' | 'user' | 'auditor';
+export type Who = 'admin' | 'manager' | 'auditor' | 'user';
 
 export interface Keycloak {
   issuer: string;
@@ -29,10 +29,21 @@ export interface Keycloak {
   noAudienceToken: string;
 }
 
+/**
+ * One service account per tier, each granted **exactly one** Keycloak realm role.
+ *
+ * That is the whole point of the fixture. The roles are composites — admin
+ * contains manager contains auditor contains user — so a client granted only
+ * `guardian-manager` proves the hierarchy resolves if it can reach a
+ * `@Roles(User)` route, and proves it does not if it cannot. Granting each
+ * client the roles below it as well would make every tier test pass whether the
+ * composites worked or not, which is the one thing worth checking here.
+ */
 const CLIENTS: { key: Who | 'noaud'; role: string; audience: boolean }[] = [
   { key: 'admin', role: 'guardian-admin', audience: true },
-  { key: 'user', role: 'guardian-user', audience: true },
+  { key: 'manager', role: 'guardian-manager', audience: true },
   { key: 'auditor', role: 'guardian-auditor', audience: true },
+  { key: 'user', role: 'guardian-user', audience: true },
   { key: 'noaud', role: 'guardian-user', audience: false },
 ];
 
@@ -62,20 +73,26 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
     secret('keycloak_bootstrap_password')!,
   );
 
-  // A realm is imported once, on first boot, from the copy setup.sh rendered
-  // into runtime/realms -- so a deployment whose realm was rendered before a
-  // role existed is still running without it. In a Keycloak that lives for the
-  // length of one run, creating what is missing costs nothing and leaves
-  // nothing behind. Attempted rather than checked first, because kcadm's csv
-  // output is not worth parsing to find out.
+  // A Keycloak realm is imported once, on first boot, from the copy setup.sh
+  // rendered into runtime/realms -- so a deployment whose realm was rendered
+  // before a role existed is still running without it.
+  //
+  // **This used to create the missing role and warn, and that has to stop.** A
+  // role created by `kcadm create roles` has no composites, so the suite would
+  // manufacture a flat `guardian-manager`, pass every tier test that only needs
+  // the role to exist, and fail to notice that the hierarchy the whole model
+  // rests on was never imported. A stale realm now fails the run.
   for (const { role } of CLIENTS) {
     try {
-      kc('create', 'roles', '-r', REALM, '-s', `name=${role}`);
-      console.warn(
-        `realm had no ${role}: runtime/realms is out of date -- re-run ./setup.sh`,
-      );
+      kc('get', `roles/${role}`, '-r', REALM, '--fields', 'name');
     } catch {
-      // Already declared, which is the ordinary case.
+      throw new Error(
+        `the Keycloak realm has no ${role}. runtime/realms is out of date -- ` +
+          're-run ./setup.sh. On a deployment that has already booted, that is ' +
+          'not enough on its own: --import-realm does nothing over a Keycloak ' +
+          'realm that exists, and the realm lives in the keycloak database on ' +
+          'postgres rather than in a volume. See docs/deployment.md#upgrades.',
+      );
     }
   }
 
@@ -92,8 +109,9 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
     issuer: deployment.issuer,
     tokens: {
       admin: await token('admin'),
-      user: await token('user'),
+      manager: await token('manager'),
       auditor: await token('auditor'),
+      user: await token('user'),
     },
     noAudienceToken: await token('noaud'),
   };

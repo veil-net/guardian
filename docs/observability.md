@@ -186,8 +186,9 @@ compose-managed volume. That is a starting point rather than a recommendation:
 
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
-API is the only thing that queries it, over two routes readable by every role
-including auditor.
+API is the only thing that queries it, over two routes at the `guardian-user`
+tier — which through the composites is every role, and which is the tier they are
+for: somebody who deployed a machine needs to see whether it came up.
 
 ```
 GET /realms/:realmId/telemetry            every active node, and what it reports

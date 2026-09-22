@@ -414,7 +414,8 @@ if [ "$MODE" = "brokered" ]; then
   missing=()
   for v in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
            AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
+           AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
     [ -n "${!v:-}" ] || missing+=("$v")
   done
   if [ "${#missing[@]}" -gt 0 ]; then

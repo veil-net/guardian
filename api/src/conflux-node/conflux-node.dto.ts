@@ -122,10 +122,15 @@ export function toNodeView(row: NodeRow): NodeView {
  * *is* that anchor and can keep it current — the same statement conflux's own
  * security documentation makes about the file on the machine.
  *
- * Two routes return it and both are `admin`: this one, and
+ * Two routes return it and both are `manager`: this one, and
  * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. The
  * second is why the four columns behind it are sealed rather than hashed, and
  * why it is logged every time.
+ *
+ * `manager` rather than `user` because this is the tier that *hands credentials
+ * out*; a user is who receives one. (This sentence said "both are `admin`" while
+ * commissioning was in fact open to `user` — the kind of drift a tier model with
+ * no hierarchy invites, and one reason there is one now.)
  */
 export interface CommissionedNodeView {
   node: NodeView;

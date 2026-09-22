@@ -42,21 +42,36 @@
   "adminEventsEnabled": true,
   "adminEventsDetailsEnabled": true,
 
+  "_comment_roles": "Four tiers, as composites: admin contains manager, manager contains auditor, auditor contains user. Granting one grants everything below it, which is why a route names only the lowest tier that may reach it rather than enumerating three. Composites also mean an agency grants ONE upstream group per person in brokered mode. These are Keycloak realm roles held by people; they have nothing to do with the overlay realms those people administer -- see docs/identity.md.",
   "roles": {
     "realm": [
       {
         "name": "guardian-admin",
-        "description": "Full administrative control over the Guardian control plane",
-        "composite": false
+        "description": "Shapes the deployment: the overlay realm tree, and anything irreversible. Contains guardian-manager.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-manager"]
+        }
       },
       {
-        "name": "guardian-user",
-        "description": "Day-to-day use: enrol clients, read state. No identity or policy changes",
-        "composite": false
+        "name": "guardian-manager",
+        "description": "Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all. Contains guardian-auditor.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-auditor"]
+        }
       },
       {
         "name": "guardian-auditor",
-        "description": "Read-only access to audit records and system state",
+        "description": "Reads everything, including the renewal record. Acts on nothing. Contains guardian-user.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-user"]
+        }
+      },
+      {
+        "name": "guardian-user",
+        "description": "Deploys machines with credentials handed to them, and reads enough to see whether it worked",
         "composite": false
       }
     ]
@@ -93,7 +108,7 @@
     }
   ],
 
-  "_comment_mappers": "Upstream group membership drives Guardian roles. Authorisation stays a Guardian decision -- the agency IdP asserts who you are and what groups you hold; this realm decides what that means here.",
+  "_comment_mappers": "Upstream group membership drives Guardian roles. Authorisation stays a Guardian decision -- the agency IdP asserts who you are and what groups you hold; this Keycloak realm decides what that means here. One mapper per tier, and because the roles are composites an agency grants exactly ONE group per person: GUARDIAN-MANAGERS confers manager, auditor and user together. Granting somebody two groups is harmless and redundant rather than wrong.",
   "identityProviderMappers": [
     {
       "name": "agency-admins-to-guardian-admin",
@@ -104,6 +119,17 @@
         "claim": "groups",
         "claim.value": "${AGENCY_GROUP_ADMIN}",
         "role": "guardian-admin"
+      }
+    },
+    {
+      "name": "agency-managers-to-guardian-manager",
+      "identityProviderAlias": "agency-idp",
+      "identityProviderMapper": "oidc-role-idp-mapper",
+      "config": {
+        "syncMode": "FORCE",
+        "claim": "groups",
+        "claim.value": "${AGENCY_GROUP_MANAGER}",
+        "role": "guardian-manager"
       }
     },
     {

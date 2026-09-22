@@ -10,7 +10,7 @@ is a **Keycloak realm** configuration, not an application concern.
 >
 > | | |
 > |---|---|
-> | **Keycloak realm** | `guardian`, in the identity provider. Where *people* sign in; where the three roles below live. This page. |
+> | **Keycloak realm** | `guardian`, in the identity provider. Where *people* sign in; where the four roles below live. This page. |
 > | **overlay realm** | a root key and the credentials it signs. What separates one set of *machines* from another. [overlay.md](overlay.md). |
 >
 > The convention across this documentation and the code is to write both out in
@@ -58,6 +58,7 @@ AGENCY_IDP_TOKEN_URL=https://idp.agency.gov/.../token
 AGENCY_IDP_JWKS_URL=https://idp.agency.gov/.../keys
 AGENCY_IDP_ISSUER=https://idp.agency.gov/...
 AGENCY_GROUP_ADMIN=GUARDIAN-ADMINS
+AGENCY_GROUP_MANAGER=GUARDIAN-MANAGERS
 AGENCY_GROUP_USER=GUARDIAN-USERS
 AGENCY_GROUP_AUDITOR=GUARDIAN-AUDITORS
 ```
@@ -79,8 +80,12 @@ Three settings in `brokered.json` are non-negotiable and worth understanding:
 
 The agency IdP asserts *who you are* and *what groups you hold*. This realm
 decides what that means here, via `identityProviderMappers` that translate
-upstream group membership into `guardian-admin`, `guardian-user`, and
-`guardian-auditor`.
+upstream group membership into `guardian-admin`, `guardian-manager`,
+`guardian-auditor` and `guardian-user`.
+
+Put each person in **one** group. The roles are composites, so
+`GUARDIAN-MANAGERS` confers manager, auditor and user together; two groups is
+redundant rather than wrong, but it says something the model does not mean.
 
 Keep it that way. Pushing Guardian's authorisation model into the agency's
 directory couples your release cycle to their change process.
@@ -100,30 +105,67 @@ is configured separately (below) and is the preferred factor where cards exist.
 
 ## Roles
 
-Three realm roles, emitted in the access token as a `guardian_roles` claim:
+Four tiers, declared in the **Keycloak realm** and emitted in the access token as
+a `guardian_roles` claim. They govern what a person may do to the **overlay
+realm** tree and the machines in it — two different things called "realm", as the
+box at the top of this page says.
 
-| Role | Intent |
+| Keycloak realm role | What it is |
 |---|---|
-| `guardian-admin` | Full administrative control |
-| `guardian-user` | Day-to-day use: enrol clients, read state. No identity or policy changes |
-| `guardian-auditor` | Read-only access to audit records and system state |
+| `guardian-admin` | Shapes the deployment: the overlay realm tree, and anything irreversible |
+| `guardian-manager` | Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all |
+| `guardian-auditor` | Reads everything, including the renewal record. Acts on nothing |
+| `guardian-user` | Deploys machines with credentials handed to them, and reads enough to see whether it worked |
 
-The API enforces these with a `RolesGuard` against its own resource model.
-Authorisation for control-plane resources is Guardian's, not Keycloak's.
+### They are a ladder, and Keycloak holds it
 
-Where they bite, concretely:
+```
+guardian-admin  ⊃  guardian-manager  ⊃  guardian-auditor  ⊃  guardian-user
+```
 
-| | admin | user | auditor |
-|---|---|---|---|
-| read the guardian's status, overlay realms, nodes | ✓ | ✓ | ✓ |
-| commission a node | ✓ | ✓ | |
-| mint an overlay sub-realm | ✓ | | |
-| revoke a node, archive a sub-realm | ✓ | | |
+Each is a Keycloak **composite** containing the one below, so a route declares
+only the lowest tier that may reach it and the token carries the effective set.
+`@Roles(GuardianRole.User)` admits all four.
 
-Additive against destructive, as elsewhere — with one exception worth naming.
-**Minting a sub-realm is `admin` rather than `user`**, because it spends a level
-of a signed delegation budget that archiving the sub-realm does not give back:
-`pathLen` is signed into a chain, and this guardian cannot re-sign its own.
+The API does not expand the hierarchy — if it did there would be two
+descriptions of it, and the one in the identity provider is the one that decides
+who gets a token. The e2e proves the composites resolve rather than assuming it:
+each fixture client holds exactly one role, so a manager-only token reaching a
+user-level route can only have got there through Keycloak.
+
+**Grant one role per person.** `guardian-manager` confers auditor and user with
+it. In brokered mode that means one upstream group.
+
+The API reads the claim and enforces it with a `RolesGuard` against its own
+resource model. Keycloak says which tiers a person holds; what a tier may do to
+an overlay realm or a node is Guardian's decision and is made in Guardian.
+
+### Where they bite
+
+| | admin | manager | auditor | user |
+|---|---|---|---|---|
+| read the deployment, overlay realms, nodes, telemetry | ✓ | ✓ | ✓ | ✓ |
+| read the renewal record (refusal reasons, source addresses) | ✓ | ✓ | ✓ | |
+| commission a node | ✓ | ✓ | | |
+| **download a node's manifest** | ✓ | ✓ | | |
+| revoke a node | ✓ | ✓ | | |
+| mint, rename or archive an overlay realm | ✓ | | | |
+
+Two of those are worth the sentence they cost.
+
+**Every overlay realm write is `admin`, including the rename.** Minting an
+overlay sub-realm spends a `pathLen` level that archiving does not give back —
+`pathLen` is signed into a chain this guardian cannot re-sign, and on tier2 there
+is exactly one to spend. So creating is closer to irreversible than deleting, and
+a tier boundary an operator can state in one sentence is worth more than a
+route-by-route judgement about how much damage each does.
+
+**The manifest is `manager`, not `user`.** It carries the identity seed and the
+renewal bearer, so whoever holds it *is* that anchor and can keep it current. A
+user is somebody a manager gave one to; letting the lowest tier fetch any
+machine's would make it able to walk off with the fleet. There is no user-facing
+renewal route either, and none is needed: the machine renews itself over the
+`@Public()` route below, with the bearer inside the file it was given.
 
 ## Machines are not people, and are authenticated somewhere else entirely
 

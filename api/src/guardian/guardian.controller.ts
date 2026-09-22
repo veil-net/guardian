@@ -7,8 +7,9 @@ import { GuardianService, type GuardianStatus } from './guardian.service';
 /**
  * What this deployment was given, and how its one relationship upward is doing.
  *
- * Readable by every role, including auditor: it carries public identifiers, two
- * dates and the reason the last renewal failed, and none of that is a secret.
+ * `user`, which through the composites is every tier: it carries public
+ * identifiers, two dates and the reason the last renewal failed, and none of
+ * that is a secret.
  * Nothing sealed is reachable from here — the response is built field by field
  * rather than spread out of a row, so a column added later is absent by default.
  */
@@ -24,7 +25,7 @@ export class GuardianController {
    * the normal first boot indistinguishable from a fault.
    */
   @Get()
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   status(): Promise<GuardianStatus> {
     return this.guardian.status();
   }

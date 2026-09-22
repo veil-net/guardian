@@ -25,16 +25,19 @@ import { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
- * Commissioning, listing and revoking the machines in one realm.
+ * Commissioning, listing and revoking the machines in one overlay realm.
  *
- * Nested under the realm because a node has no meaning outside one: its
+ * Nested under the overlay realm because a node has no meaning outside one: its
  * credential is signed by that realm's root, its address comes out of that
- * realm's range, and reading it through the wrong realm is a 404 rather than a
- * hit. Which realm a node is in is not something a caller learns by guessing at
- * ids.
+ * realm's range, and reading it through the wrong one is a 404 rather than a
+ * hit. Which overlay realm a node is in is not something a caller learns by
+ * guessing at ids.
  *
- * Commissioning is `user` and revoking is `admin` — additive against
- * destructive, the same split the rest of this API uses.
+ * **The whole write surface here is `manager`, and reading is `user`.** That is
+ * the tier's definition rather than a split between additive and destructive:
+ * a manager runs the fleet, and every credential this controller hands out or
+ * withdraws belongs to a machine rather than to the tree above it. Nothing here
+ * touches an overlay realm, which is why nothing here is `admin`.
  */
 @Controller('realms/:realmId/nodes')
 export class ConfluxNodeController {
@@ -45,7 +48,7 @@ export class ConfluxNodeController {
   ) {}
 
   @Post()
-  @Roles(GuardianRole.Admin, GuardianRole.User)
+  @Roles(GuardianRole.Manager)
   async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Body() body: CommissionNodeDto,
@@ -75,7 +78,7 @@ export class ConfluxNodeController {
   }
 
   @Get()
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async list(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: ListNodesDto,
@@ -87,7 +90,7 @@ export class ConfluxNodeController {
   }
 
   @Get(':id')
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async findOne(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -98,12 +101,16 @@ export class ConfluxNodeController {
   /**
    * The manifest again, for a machine being rebuilt.
    *
-   * **`admin`, not `user`, and it is the only read on this controller that is.**
-   * Every other route here returns a view derived by omission; this one returns
+   * **`manager`, and it is the only read on this controller above `user`.**
+   * Every other read here returns a view derived by omission; this one returns
    * the identity seed and the renewal bearer — the two things that make whoever
-   * holds the document *be* that anchor and able to keep it current. Commissioning
-   * is `user` because it creates a machine that did not exist; handing out an
-   * existing machine's identity is closer to revoking one.
+   * holds the document *be* that anchor and able to keep it current.
+   *
+   * So it sits at the tier that hands credentials out, not the tier that
+   * receives them. A `user` is somebody given a manifest by a manager; letting
+   * them fetch any machine's would make the lowest tier able to walk off with
+   * the fleet, and "handing out an existing machine's identity is closer to
+   * revoking one" — which is also `manager`.
    *
    * It exists because the alternative is worse. Without it a lost manifest costs
    * a re-commissioning — a new AnchorID and a new overlay address — and every
@@ -111,7 +118,7 @@ export class ConfluxNodeController {
    * renewal design works to avoid.
    */
   @Get(':id/manifest')
-  @Roles(GuardianRole.Admin)
+  @Roles(GuardianRole.Manager)
   async manifest(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -122,12 +129,18 @@ export class ConfluxNodeController {
   /**
    * A node's renewal history, most recent first.
    *
-   * **Auditor can read it**, and that is the point of it existing: it is the
-   * record of what a machine has actually been doing, as opposed to what it was
-   * authorised to do. Commissioning and revocation already carry the Keycloak
-   * subject that performed them; this is the other half, and without it a node
-   * refused every six hours for a week and a node renewing normally look
-   * identical through one timestamp.
+   * **`auditor`, which is the tier this route exists for** — and, through the
+   * composites, every tier above it. It is the record of what a machine has
+   * actually been doing, as opposed to what it was authorised to do.
+   * Commissioning and revocation already carry the Keycloak subject that
+   * performed them; this is the other half, and without it a node refused every
+   * six hours for a week and a node renewing normally look identical through one
+   * timestamp.
+   *
+   * Not `user`. Somebody deploying a machine needs to know whether it came up,
+   * which telemetry answers; the refusal reasons, the source addresses and the
+   * attempts of every other machine in the realm are an audit surface rather
+   * than an operational one.
    *
    * It carries the refusal reasons, which the machine itself is never told —
    * every refusal answers with the same status and the same body so that a
@@ -135,7 +148,7 @@ export class ConfluxNodeController {
    * know why.
    */
   @Get(':id/renewals')
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor)
   async renewals(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -146,7 +159,7 @@ export class ConfluxNodeController {
   }
 
   @Delete(':id')
-  @Roles(GuardianRole.Admin)
+  @Roles(GuardianRole.Manager)
   async revoke(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

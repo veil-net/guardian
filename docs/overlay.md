@@ -18,7 +18,7 @@ This deployment has two of them and they have nothing to do with each other.
 
 | | |
 |---|---|
-| **Keycloak realm** | `guardian`, in the identity provider. Where operators sign in, where the three roles live. Never mentioned in this file again. |
+| **Keycloak realm** | `guardian`, in the identity provider. Where operators sign in, where the four roles live. Never mentioned in this file again. |
 | **overlay realm** | a root key and the credentials it signs. What separates one set of machines from another. Everything below. |
 
 Written out in full, both of them, everywhere in this documentation. "Realm" on its
