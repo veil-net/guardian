@@ -168,10 +168,11 @@
     }
   ],
 
-  "_comment_required_actions": "CONFIGURE_TOTP is enabled by default so a newly created local account cannot reach the console with a password alone.",
+  "_comment_required_actions": "CONFIGURE_TOTP is enabled by default so a newly created local account cannot reach the console with a password alone. providerId is NOT optional and is not defaulted from alias: Keycloak resolves the action factory by providerId, and a null one makes every single authentication against this realm throw a 500 out of AuthenticationManager.evaluateRequiredActionTriggers -- browser logins included. setup.sh refuses to render a realm whose required actions are missing it.",
   "requiredActions": [
     {
       "alias": "CONFIGURE_TOTP",
+      "providerId": "CONFIGURE_TOTP",
       "name": "Configure OTP",
       "enabled": true,
       "defaultAction": true,
@@ -179,6 +180,7 @@
     },
     {
       "alias": "UPDATE_PASSWORD",
+      "providerId": "UPDATE_PASSWORD",
       "name": "Update Password",
       "enabled": true,
       "defaultAction": false,

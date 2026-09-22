@@ -29,6 +29,10 @@ Two of those are worth explaining rather than just tabulating:
   periodic expiry, holding that it drives predictable user behaviour and weakens
   security. MFA and monitoring carry the load instead. If a local assessor
   overrides this, change the profile — not the realm templates.
+  `setup.sh` renders 0 by **omitting** `forceExpiredPasswordChange` from the
+  policy string, which is the only way Keycloak expresses "never": the term with
+  a zero argument means every password is already expired, and the realm shipped
+  that way until a seeded account could not complete a single login.
 - **AU favours length over churn.** ACSC guidance prefers longer passphrases to
   frequent rotation, hence the longer maximum age with a higher history depth.
 
@@ -45,7 +49,7 @@ re-import.
 | IA-2 | Keycloak as OIDC issuer; brokered to agency IdP where one exists | `keycloak/realms/*.json` |
 | IA-2(1)(2) | MFA — x509 smartcard (CAC/PIV/MOD), or TOTP-SHA256 / WebAuthn standalone | `configure-x509.sh`, realm `otpPolicy` |
 | IA-5 | PBKDF2-HMAC-SHA512 @ 210k iterations; policy from profile | realm `passwordPolicy` |
-| IA-5(1) | Complexity, history, expiry per profile | `profiles/*.env` |
+| IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero | `profiles/*.env`, `setup.sh` |
 
 ### Access control
 

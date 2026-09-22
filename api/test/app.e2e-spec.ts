@@ -1,7 +1,13 @@
 import request from 'supertest';
 
 import { blocker, deploy, type Deployment } from './support/deployment';
-import { provision, type Keycloak, type Who } from './support/keycloak';
+import {
+  claims,
+  GUARDIAN_AUDIENCE,
+  provision,
+  type Keycloak,
+  type Who,
+} from './support/keycloak';
 
 /**
  * The deployment, end to end, against its own images.
@@ -194,14 +200,58 @@ describe('Guardian (e2e)', () => {
     });
 
     /**
-     * **The assumption the whole tier model rests on.**
+     * **What is actually in an operator's token**, asserted before anything is
+     * concluded from a status code.
+     *
+     * `jwt.strategy.ts` reads `guardian_roles` and falls back to
+     * `realm_access.roles`. Keycloak puts the latter in every token it issues,
+     * already resolved through composites — so a token with no `guardian_roles`
+     * claim at all authorises perfectly, and every role test below would pass
+     * without the protocol mapper existing. That is not hypothetical: this
+     * suite used to take `client_credentials` tokens from fixture clients that
+     * had no such mapper, and spent its whole life on the fallback path.
+     *
+     * These are seeded *users*, signing in through a client carrying
+     * `guardian-app`'s own mappers, so the claim asserted here is the one a real
+     * operator gets.
+     */
+    it('puts the effective role set in the guardian_roles claim', () => {
+      const manager = claims(keycloak.tokens.manager);
+
+      expect(manager.preferred_username).toBe(keycloak.usernames.manager);
+      expect(manager.aud).toEqual(expect.arrayContaining([GUARDIAN_AUDIENCE]));
+
+      // Granted guardian-manager and nothing else. The other two are the
+      // composites resolving, in the claim rather than in a 200.
+      expect(manager.guardian_roles).toEqual(
+        expect.arrayContaining([
+          'guardian-manager',
+          'guardian-auditor',
+          'guardian-user',
+        ]),
+      );
+      expect(manager.guardian_roles).not.toContain('guardian-admin');
+
+      // And the bottom of the ladder confers nothing but itself. Asserted by
+      // exclusion because the claim also carries Keycloak's own defaults --
+      // default-roles-guardian, offline_access, uma_authorization -- which
+      // jwt.strategy.ts drops because they are not Guardian roles.
+      const user = claims(keycloak.tokens.user).guardian_roles as string[];
+      expect(user).toContain('guardian-user');
+      expect(user).not.toContain('guardian-auditor');
+      expect(user).not.toContain('guardian-manager');
+      expect(user).not.toContain('guardian-admin');
+    });
+
+    /**
+     * **The assumption the whole tier model rests on**, now at the guard.
      *
      * The four Keycloak realm roles are composites — admin ⊃ manager ⊃ auditor
      * ⊃ user — and every route declares only the lowest tier that may reach it.
-     * That works if and only if `oidc-usermodel-realm-role-mapper` emits the
-     * *effective* role set rather than the directly-assigned one.
+     * That works if and only if the realm resolves composites into the token,
+     * which the test above establishes, and `RolesGuard` then honours.
      *
-     * Each fixture client holds exactly one role, so this is a real test of
+     * Each seeded operator holds exactly one role, so this is a real test of
      * that: a token granted only `guardian-manager` reaching a
      * `@Roles(GuardianRole.User)` route can only have got there through the
      * composites. If it were not so, every manager would get 403 on every

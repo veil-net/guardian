@@ -103,6 +103,60 @@ MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
 created account cannot reach the console with a password alone. x509 smartcard
 is configured separately (below) and is the preferred factor where cards exist.
 
+> **Two things about the required actions block are load-bearing and were
+> wrong.** `providerId` must be given on every entry — Keycloak resolves the
+> action factory by it and does not default it from `alias`, and a null one
+> makes *every* authentication against the Keycloak realm throw a 500 from
+> `AuthenticationManager.evaluateRequiredActionTriggers`, browser logins
+> included. And a password policy carrying `forceExpiredPasswordChange(0)`
+> expires every password the instant it is set, so `UPDATE_PASSWORD` comes back
+> on every login and no account can ever complete one — the break-glass account
+> least of all. Both shipped. `setup.sh` now refuses to render a realm missing a
+> `providerId`, and drops a zero-valued expiry term rather than passing it
+> through, because "0 means off" is what the jurisdiction profiles mean by it.
+
+### Seeded test operators
+
+A standalone deployment has exactly one human in it — the bootstrap admin, in
+the `master` Keycloak realm — and no way to see what a manager or a user
+actually gets. `--seed-test-users` adds one local account per tier:
+
+```bash
+./setup.sh --profile uk-mod --mode standalone --seed-test-users
+```
+
+| Account | Keycloak realm role | Reaches |
+|---|---|---|
+| `test-admin` | `guardian-admin` | everything |
+| `test-manager` | `guardian-manager` | the fleet; no overlay realm writes |
+| `test-auditor` | `guardian-auditor` | every read, including renewals |
+| `test-user` | `guardian-user` | reads, and nothing else |
+
+Each holds **one** role — the composites supply the tiers below, which is the
+part worth checking by hand. Passwords are generated into
+`./secrets/test-users.env` (0400, gitignored).
+
+**Not for an accredited deployment.** These accounts are the one thing in this
+stack that does not satisfy the realm's own policy: they are seeded with no
+required actions, so they bypass `CONFIGURE_TOTP`. Seeding is refused in
+brokered mode outright — there the agency IdP is the user store and four local
+accounts outside its joiner/leaver process are exactly what brokering exists to
+prevent.
+
+They are written into `runtime/realms/` and never into `keycloak/realms/`, so
+the seeding cannot reach a deployment by being committed — only by somebody
+typing the flag. Because a Keycloak realm is imported once, the flag has no
+effect on a stack that has already booted; see
+[deployment.md](deployment.md#upgrades). To remove them later:
+
+```bash
+for u in test-admin test-manager test-auditor test-user; do
+  docker compose exec keycloak /opt/keycloak/bin/kcadm.sh delete \
+    "users/$(docker compose exec keycloak /opt/keycloak/bin/kcadm.sh get users \
+      -r guardian -q username=$u --fields id --format csv --noquotes)" -r guardian
+done
+```
+
 ## Roles
 
 Four tiers, declared in the **Keycloak realm** and emitted in the access token as

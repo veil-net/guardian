@@ -198,8 +198,15 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    provider (the host's `keytool` has no such provider). Also emits a PKCS12
    copy of the truststore for the `kcadm` CLI, which does not register the
    BC-FIPS provider and cannot read a BCFKS store
-6. Renders the realm from the chosen profile, failing hard on any unresolved
-   placeholder, and validating the JSON before writing it
+6. Renders the Keycloak realm from the chosen profile, failing hard on any
+   unresolved placeholder, validating the JSON before writing it, refusing a
+   required action with no `providerId` — which Keycloak resolves the action
+   factory by, and which makes every login against the realm a 500 when it is
+   absent — and dropping `forceExpiredPasswordChange(0)`, because a profile
+   saying "0" means never and Keycloak reads it as "already expired".
+   With `--seed-test-users`, also seeds one local account per operator tier;
+   standalone only, and see [identity.md](identity.md#seeded-test-operators)
+   for what that costs
 7. Checks the image `NODE_BASE` names is present or pullable when it opts into
    FIPS, and reads the `node` uid off it for the app's cache mount. It never
    builds that image — see `build-node-fips.sh`
