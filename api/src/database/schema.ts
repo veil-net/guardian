@@ -1,8 +1,11 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
+  type AnyPgColumn,
   customType,
   index,
+  integer,
   jsonb,
   pgTable,
   text,
@@ -15,18 +18,25 @@ import type { Sealed } from '../crypto/seal';
 /**
  * The database, as TypeScript.
  *
- * This file is the single description of the schema: `drizzle-kit generate`
- * turns it into the SQL under `api/drizzle/`, and that SQL is what actually
- * runs. Both are committed, deliberately — an accreditation reviewer reads the
- * SQL rather than trusting a generator, and a diff between the two is a review
- * finding rather than a mystery.
+ * This file is the single description of the schema: `pnpm db:generate` turns it
+ * into the SQL under `api/drizzle/`, and that SQL is what actually runs. Both
+ * are committed, deliberately — an accreditation reviewer reads the SQL rather
+ * than trusting a generator, and a diff between the two is a review finding
+ * rather than a mystery.
  *
- * Two Postgres features carry real weight here and neither has a Drizzle
- * builder, so both are hand-written into the generated migration and recorded
- * in the comments below: the exclusion constraint that keeps realm ranges
- * disjoint, and the `host(address)` projection the services read. Editing this
- * file without regenerating leaves them out of step; regenerating without
- * re-applying the hand-written parts drops them.
+ * **One migration, no history.** Guardian is pre-release, so the schema is
+ * rewritten in place rather than accumulating `0001_*` files: edit this, run
+ * `pnpm db:generate`, overwrite `drizzle/0000_initial_schema.sql`. What that
+ * costs is stated in docs/deployment.md and is not small — drizzle records a
+ * hash per migration file, a rewritten `0000` has a new one, and it is applied
+ * over tables that already exist and fails. **Upgrading an existing deployment
+ * means dropping the database.**
+ *
+ * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
+ * indexes over active rows, all of which Drizzle emits. The one thing that used
+ * to be hand-written into the migration — a gist exclusion constraint keeping
+ * realm ranges disjoint — has been **removed rather than regenerated**; see
+ * `realms.cidr`.
  */
 
 /**
@@ -48,49 +58,257 @@ const inet = customType<{ data: string; driverData: string }>({
 });
 
 /**
- * A realm — one virtual network: a name and an address range.
+ * What this deployment was given, and its one relationship with us.
  *
- * **A realm is a NATS subject, and addressing is built on it** — `realm.<id>`
- * for the realm and `realm.<id>.node.<id>` for one machine. It is a convention
- * a client follows, not a fence: nodes are admitted with `>` and nothing
- * narrows them. See `conflux-node/conflux-node.subjects`.
+ * **Exactly one row, ever.** A guardian runs one realm; a second row would be a
+ * second tree with the same database behind it, and every question about "the"
+ * realm root would have two answers. The unique index on a constant is the
+ * cheapest way to make that a rule the database holds rather than a convention
+ * three services remember.
  *
- * **Isolation is per guardian, and the NATS account provides it.** Every node
- * of this deployment lands in the one account it owns, which declares no
- * imports and no exports — so no realm's traffic can reach another customer,
- * and realms do not separate traffic from each other within this one.
+ * Everything here comes out of one base64 artifact fed in at deploy time. See
+ * `guardian/guardian.credential.ts` for the shape and the refusals.
+ *
+ * **A guardian with no row still runs.** The API boots, Keycloak authenticates,
+ * the UI serves, and every route that would mint or renew something refuses with
+ * a reason. That is a supported state and not a broken one: an operator stands
+ * the stack up, sees it healthy, and then feeds it a credential.
+ */
+export const guardian = pgTable(
+  'guardian',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /** Our identifier for this guardian, and the `:id` its renewal URL names. */
+    guardianId: text('guardian_id').notNull(),
+    guardianName: text('guardian_name').notNull(),
+
+    /**
+     * The tier the artifact claims, kept for display and for nothing else.
+     *
+     * It implies a `pathLen` — tier1 buys 0, tier2 buys 1, tier3 buys 2 — and
+     * that is exactly why it is not what gets enforced. A number in a JSON
+     * document this deployment was handed is not the number anchor checks; the
+     * signed one is on `realms.pathLen`, read back from a verified chain. A
+     * disagreement between the two is logged loudly, because it means the
+     * artifact and the signature say different things.
+     */
+    tier: text('tier').notNull(),
+
+    /**
+     * The genesis realm every anchor in the tree pins, hex.
+     *
+     * Also the root every credential guardian issues is ultimately checked
+     * against, which is what makes it the right operand for `InspectCredential`
+     * — see `realms.chain`.
+     */
+    genesis: text('genesis').notNull(),
+
+    /** The realm ours was delegated from. Ours bootstraps and relays through it. */
+    parent: text('parent').notNull(),
+
+    /**
+     * When the delegation **above** this guardian first lapses, if sooner than
+     * its own `notAfter`. Null when nothing above lapses first.
+     *
+     * A different date and a different remedy, which is why it is not folded
+     * into the realm's own expiry. Renewing does not move it: it is the link
+     * between us and the realm above this one, and only we can renew that. Past
+     * it this realm is cut off from ours and **keeps running within itself**, so
+     * it is a reachability date rather than an outage, and nothing on this side
+     * acts on it. It is surfaced to the operator and gates nothing.
+     */
+    severedAt: timestamp('severed_at', { withTimezone: true }),
+
+    /** Where this stack comes back for a fresh delegation. The one outbound call. */
+    renewalUrl: text('renewal_url').notNull(),
+
+    /**
+     * The `<guardianId>.<secret>` bearer presented to that URL, sealed.
+     *
+     * Sealed rather than hashed, because it has to be *presented* rather than
+     * merely recognised — the opposite of a node's renewal secret one table
+     * down, which this deployment only ever compares against.
+     */
+    renewalToken: jsonb('renewal_token').$type<Sealed>().notNull(),
+
+    /**
+     * The secret every anchor in this tree answers in-band telemetry under, hex,
+     * sealed.
+     *
+     * **Generated once and never again**, which the single-row rule above
+     * already enforces and which is worth saying out loud anyway. It is
+     * start-time configuration in anchor with no `renew` for it, so a second
+     * value is not a rotation: it leaves every node commissioned before it
+     * answering under a secret nothing proves, until each of them is restarted.
+     * The only symptom is a fleet that reports nothing.
+     */
+    telemetrySecret: jsonb('telemetry_secret').$type<Sealed>().notNull(),
+
+    /**
+     * Where to fetch the binaries this tree runs, and the digests to check them
+     * against. Carried for the operator to read; nothing here acts on it, because
+     * an air-gapped deployment bakes the binaries into the image instead.
+     */
+    release: jsonb('release').$type<unknown>().notNull(),
+
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    ingestedAt: timestamp('ingested_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+
+    /**
+     * The last time the delegation renewal ran, and what went wrong if it did.
+     *
+     * Recorded rather than thrown, because **a failed renewal must not stop this
+     * guardian issuing or renewing its own nodes.** What a lapse costs is our
+     * bootstrap, our relays and our anchors as peers; the operator's own tree
+     * goes on working, and a control plane that refused to sign because it could
+     * not reach us would be the outage the tree is designed not to have.
+     */
+    lastRenewalAt: timestamp('last_renewal_at', { withTimezone: true }),
+    lastRenewalError: text('last_renewal_error'),
+  },
+  (table) => [
+    // One row. `(true)` is constant, so a second insert collides with the first
+    // whatever it contains.
+    uniqueIndex('guardian_singleton').on(sql`(true)`),
+    check(
+      'guardian_tier_valid',
+      sql`${table.tier} IN ('tier0','tier1','tier2','tier3')`,
+    ),
+  ],
+);
+
+/**
+ * A realm — one node of the operator's own subtree of the anchor realm tree.
+ *
+ * **Not a name and a range any more.** A realm is a root key, a delegation chain
+ * proving where it sits, an expiry this guardian itself renews, and a signed
+ * budget saying how much further it may delegate. The flat model it replaces was
+ * a NATS subject convention that separated nothing: `realm.<id>` was something a
+ * client followed rather than a fence, and isolation came from the account
+ * around all of them. Here the separation is what anchor enforces per frame —
+ * `MayExchangeData` is same-realm-and-nothing-else.
+ *
+ * `parentRealmId` is null for exactly one row: the realm the ingested credential
+ * delegated, which is this guardian's own. Its nodes are the **genesis tier** —
+ * publicly reachable, and the bootstrap list in every manifest this guardian
+ * issues. Everything else is a sub-realm beneath it.
  */
 export const realms = pgTable(
   'realms',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * Null for the guardian's own realm, set for every sub-realm.
+     *
+     * RESTRICT rather than CASCADE, matching every other relation here: a realm
+     * with children is archived and never deleted, and a delete that took the
+     * subtree with it would take the record of who was admitted to what.
+     */
+    parentRealmId: uuid('parent_realm_id').references(
+      (): AnyPgColumn => realms.id,
+      { onDelete: 'restrict' },
+    ),
+
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
+
+    /**
+     * anchor's own name for this realm — the `realm…` string its root key
+     * derives. **An anchor's realm is the issuer of its anchor credential**, so
+     * this is the value a peer reads back off the overlay, and the value
+     * `InspectCredential` returns in a realm path.
+     */
+    realmId: text('realm_id').notNull(),
+
+    /** Hex, the public half. Safe to show, and what a node pins nothing against. */
+    rootPublicKey: text('root_public_key').notNull(),
+
+    /**
+     * The private half, sealed.
+     *
+     * This is what makes the deployment self-hosting: with it this guardian
+     * admits its own anchors and delegates its own sub-realms without asking
+     * anybody, for as long as it likes, whatever happens to the link above it.
+     * It is passed to the daemon **inline** on every signature and written to no
+     * filesystem at any point.
+     */
+    rootSeed: jsonb('root_seed').$type<Sealed>().notNull(),
+
+    /**
+     * The chain from the genesis down to this realm, base64.
+     *
+     * For the guardian's own realm this is what the ingested credential carried.
+     * For a sub-realm it is that chain plus the delegation this guardian signed,
+     * and it is the `parentChain` every node credential in that realm is issued
+     * against.
+     *
+     * **It cannot be verified on its own**, and that is anchor's design rather
+     * than a gap: `CheckChain` binds a chain to the AnchorID it admits, so one
+     * ending in a realm credential has no subject and the daemon says exactly
+     * that. It still parses and still reports a `pathLen`, which is the trap.
+     * Guardian therefore validates a chain by minting one throwaway anchor
+     * credential under it and checking *that* against `guardian.genesis` — see
+     * `realm.service.ts`.
+     */
+    chain: text('chain').notNull(),
+
+    /**
+     * When this realm's own delegation lapses.
+     *
+     * Guardian renews it, on its own schedule, with its own key. Past it the
+     * realm is cut from the one above and keeps running within itself — but
+     * every node credential here is clamped to this date, so in practice nodes
+     * come back for a fresh chain before it arrives and carry the renewed
+     * delegation with them.
+     */
+    notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
+
+    /**
+     * How many further levels this realm may delegate, read back from a chain
+     * that was actually verified.
+     *
+     * Zero means it may admit anchors and delegate no further, and **zero is the
+     * common case**: a tier1 guardian is delegated at 0 and cannot create a
+     * sub-realm at all. Guardian says so before an operator designs a tree it
+     * cannot build.
+     *
+     * Never narrowed on a renewal. A replacement delegation carrying a smaller
+     * number is refused by any anchor offered it, which then keeps the one it
+     * has until it lapses — a cut subtree with nothing in a log connecting it to
+     * the renewal that caused it.
+     */
+    pathLen: integer('path_len').notNull(),
+
+    /** 0 for the guardian's own realm. Denormalised so a listing needs no recursion. */
+    depth: integer('depth').notNull().default(0),
+
+    /**
+     * The range this realm's operator-assigned overlay IPv4 addresses come out
+     * of.
+     *
+     * **Two realms may use the same range, and there is deliberately no
+     * constraint stopping them.** This used to carry
+     * `EXCLUDE USING gist (cidr inet_ops WITH &&) WHERE (status = 'active')`,
+     * hand-written into the migration, under a comment arguing that two virtual
+     * networks sharing addresses would make an address ambiguous. That was true
+     * of one flat NATS fabric and is false here: an anchor only ever resolves
+     * the addresses of anchors it may exchange data with, and that set is one
+     * realm — so the same 10.20.0.5 in two sub-realms is two addresses that
+     * never meet. anchor's own container tests exercise exactly that, on purpose.
+     *
+     * Keeping the constraint would have forbidden an arrangement the overlay
+     * supports, which is a worse failure than the one it prevented.
+     */
     cidr: cidr('cidr').notNull(),
 
     /**
-     * The realm's shared secret, sealed with AES-256-GCM.
-     *
-     * Generated when the realm is created and handed to every conflux node in
-     * it, which use it to encrypt message headers between themselves. So it is
-     * **sealed rather than hashed**: everything in the realm has to be given the
-     * same value, which means it must survive the round trip — unlike a node's
-     * token, which nothing ever needs to reproduce.
-     *
-     * Never returned by any read of a realm. Its only exit is a node's
-     * credentials, the same rule the traveller applies to the signing seed in a
-     * guardian credential.
-     *
-     * Rotating it is not implemented, and would mean re-enrolling every node in
-     * the realm — the value is baked into credentials that are issued once. A
-     * realm that needs a new secret is a new realm.
-     */
-    secret: jsonb('secret').$type<Sealed>().notNull(),
-
-    /**
-     * Archived rather than deleted. A realm's confluxes reference it, and their
-     * rows are the record of who was admitted to what — withdrawing a realm
-     * must not take that with it.
+     * Archived rather than deleted. A realm's nodes reference it, and their rows
+     * are the record of which machines were admitted to what — withdrawing a
+     * realm must not take that with it.
      */
     status: text('status').notNull().default('active'),
 
@@ -113,43 +331,54 @@ export const realms = pgTable(
       sql`(${table.status} = 'archived') = (${table.archivedAt} IS NOT NULL)`,
     ),
 
+    // The root has no parent and sits at depth 0; everything else has both. Two
+    // halves of one fact, so a row that satisfies one and not the other cannot
+    // exist rather than being caught by whichever service happened to look.
+    check(
+      'realms_root_is_the_only_orphan',
+      sql`(${table.parentRealmId} IS NULL) = (${table.depth} = 0)`,
+    ),
+
+    // anchor names a realm by its root key, so two rows sharing one would be one
+    // realm wearing two names. Not scoped to active rows: the key still exists.
+    uniqueIndex('realms_realm_id').on(table.realmId),
+
+    // Exactly one root, for the same reason `guardian` has exactly one row.
+    uniqueIndex('realms_single_root')
+      .on(sql`(true)`)
+      .where(sql`${table.parentRealmId} IS NULL`),
+
     // Scoped to active realms, so archiving frees the name for reuse. An
     // archived realm is a record, not a reservation.
     uniqueIndex('realms_active_name')
       .on(sql`lower(${table.name})`)
       .where(sql`${table.status} = 'active'`),
 
-    // The range exclusion — `EXCLUDE USING gist (cidr inet_ops WITH &&)
-    // WHERE (status = 'active')` — has no Drizzle builder and lives in the
-    // migration SQL. It is what makes non-overlapping ranges a rule the
-    // database holds rather than a check the API has to remember to run: two
-    // virtual networks sharing addresses would make an address ambiguous, and
-    // every question asked of it afterwards would have two answers.
+    index('realms_parent').on(table.parentRealmId),
   ],
 );
 
 /**
- * A conflux — **one address** in a realm, run by one or more nodes.
+ * A node — one machine, one identity, one credential.
  *
- * The split mirrors the one above it exactly: a guardian is a NATS account run
- * by many guardian nodes, and a conflux is an address run by many conflux
- * nodes. In both cases the upper row is the identity and the lower rows are the
- * machines holding it, each with its own credential and each revocable without
- * touching the others.
+ * **The conflux/conflux-node split is gone, and it had to be.** It existed
+ * because "a conflux is an address run by many nodes, exactly as a guardian is a
+ * NATS account run by many guardian nodes" — and neither half of that analogy
+ * survives the fabric changing. An anchor's overlay address is derived from its
+ * identity, so two machines cannot share one without being the same anchor
+ * twice, which anchor reports as a conflict rather than as redundancy. What is
+ * left is one row per machine, which is what a machine always was.
  *
- * So this table holds **no credential at all**. It owns a name and an address;
- * `conflux_nodes` owns everything a machine presents.
+ * **What a node does follows from where it sits**, and is derived rather than
+ * accepted from a caller, so the combinations that do not exist cannot be asked
+ * for. A node in the guardian's own realm is a `genesis` node; a node in a
+ * sub-realm is a `member`. See `role`.
  */
-export const confluxes = pgTable(
-  'confluxes',
+export const nodes = pgTable(
+  'nodes',
   {
     id: uuid('id').primaryKey().defaultRandom(),
 
-    /**
-     * RESTRICT rather than CASCADE: a realm with confluxes in it is archived,
-     * never deleted, and this is what makes that structural rather than
-     * conventional.
-     */
     realmId: uuid('realm_id')
       .notNull()
       .references(() => realms.id, { onDelete: 'restrict' }),
@@ -158,153 +387,174 @@ export const confluxes = pgTable(
     description: text('description').notNull().default(''),
 
     /**
-     * The address this conflux consumes out of its realm's range, and the thing
-     * its nodes are addressed by: the subject they all listen on is built from
-     * the realm and this.
+     * anchor's name for this machine, derived from the identity seed below.
      *
-     * Allocated at issue and kept on the row after revocation, so the record
-     * still says which address was held. Reusable immediately, because the
-     * uniqueness index below covers active rows only — holding a revoked
-     * conflux's address would exhaust a small realm over time.
+     * The thing a renewal is checked against, and the reason renewal never falls
+     * back to enrolment: a fresh identity is a fresh AnchorID and a fresh overlay
+     * address, and every peer that had the old one is orphaned with nothing said.
      */
-    address: inet('address').notNull(),
+    anchorId: text('anchor_id').notNull(),
+
+    /**
+     * The 32-byte identity seed, sealed.
+     *
+     * Drawn with no `savePath`, so it comes back in the daemon's reply and the
+     * daemon keeps nothing. It leaves here exactly once, inside the manifest
+     * handed to the operator at commissioning, and is never in a response body
+     * again — which is also why the manifest is the machine, and why conflux's
+     * security documentation says anyone holding it *is* that anchor.
+     */
+    identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
+
+    /**
+     * `genesis` or `member`, derived from the realm this node is in.
+     *
+     * Not a field a caller sets. A genesis node is publicly reachable, relays
+     * for and collects from everything beneath it, and is in the bootstrap list
+     * of every manifest this guardian issues — and it carries no user data,
+     * because `MayExchangeData` is same-realm-only and nothing else is in its
+     * realm. A member node is in a sub-realm and is where devices and networks
+     * actually connect.
+     *
+     * Deriving it is what makes the impossible combinations unrepresentable. A
+     * genesis node in a sub-realm would be a bootstrap address nothing beneath it
+     * can use; a member node in the guardian realm would be a machine in the tier
+     * that carries everyone's traffic and can read none of it.
+     */
+    role: text('role').notNull(),
+
+    /**
+     * `host:port`, as a client dials it. Genesis nodes only.
+     *
+     * Required there and forbidden elsewhere, and the check below makes that a
+     * rule rather than a convention: a genesis node exists to be reachable, and
+     * one without an address is a bootstrap entry that answers nothing.
+     */
+    publicAddr: text('public_addr'),
+
+    /**
+     * The operator-assigned overlay IPv4, out of the realm's range.
+     *
+     * Optional. anchor derives an IPv6 address from the identity and needs no
+     * allocator; this is the planned IPv4 an operator writes into a routing
+     * table in advance, which is the only reason `realms.cidr` exists.
+     *
+     * It reaches the machine in the manifest, and conflux copies it into its own
+     * configuration once at import. Kept on the row after revocation so the
+     * record still says which address was held, and reusable immediately because
+     * the index below covers active rows only.
+     */
+    address: inet('address'),
+
+    /** The current credential chain, base64. Replaced on every renewal. */
+    chain: text('chain').notNull(),
+
+    /**
+     * When this node's credential stops verifying.
+     *
+     * `min(the configured window, the realm's own delegation)` — and **not** the
+     * guardian's delegation from us. See `conflux-node.credential.ts`, which
+     * argues that at length, because it is the decision the whole product turns
+     * on.
+     */
+    notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
+
+    /**
+     * The `<nodeId>.<secret>` bearer this machine presents to renew, sealed.
+     *
+     * **Sealed rather than hashed, unlike the token it replaces**, and the
+     * reason is worth keeping: the old NATS token was handed over once and
+     * nothing ever needed to reproduce it, so a hash was the stronger choice.
+     * This one is written into a manifest an operator may download again for a
+     * machine they are rebuilding, so it has to survive the round trip.
+     *
+     * The comparison is still constant-time. Sealing changes where the value can
+     * be recovered from, not how it is checked.
+     */
+    renewalSecret: jsonb('renewal_secret').$type<Sealed>().notNull(),
+
+    /**
+     * A second per-node secret, for the OTLP collector, sealed.
+     *
+     * **Deliberately not the renewal one.** The collector is the edge-facing
+     * service every node in the fleet talks to, and one secret for both would
+     * mean a compromise of it yields credentials that mint anchor chains. Two
+     * secrets cost one more column and make that impossible.
+     *
+     * Per node rather than per realm, because per realm makes revoking one
+     * machine mean rotating every machine in its realm — and rotating means
+     * restarting each of them, since the export block is start-time
+     * configuration.
+     */
+    collectorSecret: jsonb('collector_secret').$type<Sealed>().notNull(),
+
+    /**
+     * Whether this node's manifest carried an export block.
+     *
+     * Read by the collector's credential file generator, which must not have to
+     * unseal a secret to find out whether a row is supposed to have one.
+     */
+    exports: boolean('exports').notNull().default(false),
 
     status: text('status').notNull().default('active'),
 
-    // Keycloak subjects, not usernames: stable across a rename, which is what
-    // an audit record needs.
+    // Keycloak subjects, not usernames: stable across a rename, which is what an
+    // audit record needs.
     issuedBy: text('issued_by').notNull(),
     issuedAt: timestamp('issued_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
     revokedBy: text('revoked_by'),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+
+    /**
+     * When this node last came back for a fresh chain.
+     *
+     * The closest thing to liveness this table holds, and it is not liveness: a
+     * node renews at two thirds of its window, so a healthy machine touches this
+     * rarely. What is up and what is not comes from telemetry.
+     */
+    lastRenewedAt: timestamp('last_renewed_at', { withTimezone: true }),
   },
   (table) => [
+    check('nodes_status_valid', sql`${table.status} IN ('active', 'revoked')`),
     check(
-      'confluxes_status_valid',
-      sql`${table.status} IN ('active', 'revoked')`,
-    ),
-    check(
-      'confluxes_revocation_consistent',
+      'nodes_revocation_consistent',
       sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
     ),
+    check('nodes_role_valid', sql`${table.role} IN ('genesis', 'member')`),
 
-    // Both scoped to active rows: revoking a conflux frees its name and its
-    // address for whatever replaces it.
-    uniqueIndex('confluxes_active_name')
+    // A genesis node is reachable or it is not a genesis node. Both directions,
+    // so neither "a genesis node nobody can dial" nor "a member node advertising
+    // a public address" is a row that can exist.
+    check(
+      'nodes_public_addr_matches_role',
+      sql`(${table.role} = 'genesis') = (${table.publicAddr} IS NOT NULL)`,
+    ),
+
+    // Unique among a realm's *active* nodes only, so a revoked name is free for
+    // the machine that replaces it.
+    uniqueIndex('nodes_active_name')
       .on(table.realmId, sql`lower(${table.name})`)
       .where(sql`${table.status} = 'active'`),
 
-    // The allocator picks the lowest free address inside a transaction that has
-    // the realm row locked, so this is a backstop rather than the primary
-    // control — but it is the one that holds if the lock is ever lost.
-    uniqueIndex('confluxes_active_address')
+    // An AnchorID is one machine. Two active rows sharing one would be an anchor
+    // existing twice, which anchor reports as an address conflict.
+    uniqueIndex('nodes_active_anchor_id')
+      .on(table.anchorId)
+      .where(sql`${table.status} = 'active'`),
+
+    // Per realm, and only where an address was assigned. Two realms holding the
+    // same address is the arrangement above; two nodes in one realm holding it
+    // is a collision.
+    uniqueIndex('nodes_active_address')
       .on(table.realmId, table.address)
-      .where(sql`${table.status} = 'active'`),
+      .where(sql`${table.status} = 'active' AND ${table.address} IS NOT NULL`),
 
-    index('confluxes_realm_issued_at').on(table.realmId, table.issuedAt.desc()),
+    index('nodes_realm_issued_at').on(table.realmId, table.issuedAt.desc()),
   ],
 );
 
+export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
-export type ConfluxRow = typeof confluxes.$inferSelect;
-
-/**
- * A conflux node — one machine holding a conflux's address.
- *
- * **Many nodes may share one address**, exactly as many guardian nodes share
- * one guardian account at the traveller. Each holds its own token and its own
- * NATS user, so a stolen machine costs that node rather than the address, and
- * revoking one leaves the others connected.
- *
- * All of a conflux's nodes subscribe to the same address subject, so a message
- * sent to the address reaches every one of them. Whether that is fan-out or
- * one-of-N is the client's decision — a queue group makes it the second — and
- * nothing here forces either.
- */
-export const confluxNodes = pgTable(
-  'conflux_nodes',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-
-    /**
-     * RESTRICT, matching the realm relation above: a conflux with nodes is
-     * revoked rather than deleted, and its rows stay as the record of which
-     * machines held its address.
-     */
-    confluxId: uuid('conflux_id')
-      .notNull()
-      .references(() => confluxes.id, { onDelete: 'restrict' }),
-
-    name: text('name').notNull(),
-    description: text('description').notNull().default(''),
-
-    /**
-     * SHA-256 of the secret half of the token, never the secret itself.
-     *
-     * **Hashed rather than sealed, which is the stronger of the two.** Nothing
-     * needs to reproduce a token: credentials are handed over once, at
-     * enrolment, and saving them is the operator's job. So there is no path
-     * back from this table to a working credential — not for an attacker, and
-     * not for us.
-     *
-     * Plain SHA-256 without a KDF is sufficient: the input is 256 bits of
-     * CSPRNG output, so there is no dictionary to run against it.
-     */
-    tokenHash: text('token_hash').notNull(),
-
-    /**
-     * The public half of the NATS user minted for *this node*.
-     *
-     * Unique per node, which is what makes the credential in its credential more
-     * than packaging: connecting through the traveller, the server has already
-     * proven the client holds the matching seed by the time the callout is
-     * asked, so requiring this key to be the one presented turns the token into
-     * a second factor rather than the only one.
-     *
-     * Only the public half is stored. The seed exists in the credential handed over
-     * at issue and nowhere else.
-     */
-    natsUserPublicKey: text('nats_user_public_key').notNull(),
-
-    status: text('status').notNull().default('active'),
-
-    issuedBy: text('issued_by').notNull(),
-    issuedAt: timestamp('issued_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    revokedBy: text('revoked_by'),
-    revokedAt: timestamp('revoked_at', { withTimezone: true }),
-
-    /**
-     * When the callout last admitted a connection for this node. Sampled rather
-     * than authoritative: a node that stays connected does not refresh it until
-     * its user JWT expires and it comes back through.
-     */
-    lastAdmittedAt: timestamp('last_admitted_at', { withTimezone: true }),
-  },
-  (table) => [
-    check(
-      'conflux_nodes_status_valid',
-      sql`${table.status} IN ('active', 'revoked')`,
-    ),
-    check(
-      'conflux_nodes_revocation_consistent',
-      sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
-    ),
-
-    // Unique among a conflux's *active* nodes only, so a revoked name is free
-    // for the machine that replaces it.
-    uniqueIndex('conflux_nodes_active_name')
-      .on(table.confluxId, sql`lower(${table.name})`)
-      .where(sql`${table.status} = 'active'`),
-
-    index('conflux_nodes_conflux_issued_at').on(
-      table.confluxId,
-      table.issuedAt.desc(),
-    ),
-  ],
-);
-
-export type ConfluxNodeRow = typeof confluxNodes.$inferSelect;
+export type NodeRow = typeof nodes.$inferSelect;

@@ -7,16 +7,20 @@
 # Network posture:
 #   guardian-internal  -- internal: true. No route off the host. Postgres lives
 #                         here only; nothing outside the stack can reach it.
-#   guardian-edge      -- carries the two services a browser must reach, and
-#                         the leaf node's outbound bridge to the traveller.
+#   guardian-edge      -- carries everything reached from outside the host: the
+#                         BFF a browser loads, Keycloak, and the API.
 #
-# The API is deliberately not published. It is reachable only by the BFF over
-# the internal network (AC-6): a control-plane API with a host-published port is
-# an unnecessary attack surface when every legitimate caller is in-stack.
+# **The API is published, and it did not used to be.** It is reachable from the
+# internet on purpose now, because provisioning, renewal and telemetry are all
+# inbound calls from machines in the field -- and a node whose credential has
+# already expired has no other route in: it cannot come over the overlay,
+# because every peer it can still reach is equally stale.
 #
-# The `guardian` profile adds one more service -- the leaf node -- and is turned
-# on by setup.sh when it ingests a guardian credential. A deployment that does
-# not join VeilNet never starts it. See docs/veilnet.md.
+# That costs the AC-6 claim this file used to carry ("API not published to
+# host") and widens SC-7. Both are rewritten rather than left standing; see
+# docs/compliance.md. What contains it is that the API's unauthenticated surface
+# is two health probes and exactly one machine route, which authenticates in its
+# service against a sealed per-node secret.
 
 # --- shared fragments ------------------------------------------------------
 
@@ -204,6 +208,16 @@ services:
     networks:
       - guardian-internal
       - guardian-edge
+    ports:
+      # **Published, and it did not used to be.** Every node this guardian
+      # commissions renews over this port, and a node whose credential has
+      # already expired has no other way in -- it cannot come over the overlay,
+      # because every peer it can still reach is equally stale.
+      #
+      # 0.0.0.0 by default rather than loopback, unlike the two below: a control
+      # plane its own fleet cannot reach is not one. Put it behind whatever
+      # terminates TLS for the deployment; see docs/deployment.md.
+      - "${API_BIND_ADDR:-0.0.0.0}:${API_PORT:-3001}:3001"
     environment:
       NODE_ENV: production
       PORT: "3001"
@@ -216,26 +230,35 @@ services:
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
 
-      # --- VeilNet ---
-      # Absent when this deployment has not been enrolled, and that is a
-      # supported state: the API starts, the control plane works, and the
-      # VeilNet routes answer 503. setup.sh writes this file only when given
-      # --credential, so the secret below resolves to an empty file otherwise.
+      # --- the overlay ---
+      #
+      # Absent when this deployment has not been given a realm credential, and
+      # that is a supported state: the API starts, Keycloak authenticates, the
+      # UI serves, and everything that would mint or renew something refuses
+      # with a reason. setup.sh writes an empty file when it has none, so the
+      # secret below always resolves.
       GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
-      VEILNET_LOCAL_URL: "nats://nats:4222"
-      # How a conflux reaches the node from outside the stack. Empty is valid
-      # and means "offer the traveller path only" -- see docs/veilnet.md.
-      VEILNET_NODE_PUBLIC_URL: "${VEILNET_NODE_PUBLIC_URL:-}"
-      # Only needed when the traveller's client endpoint is not on the same host
-      # as its leaf endpoint; otherwise derived from the credential.
-      VEILNET_TRAVELLER_URL: "${VEILNET_TRAVELLER_URL:-}"
-      # Worst case for how long revoking a conflux credential takes to bite --
-      # see docs/veilnet.md before raising it.
-      VEILNET_CONFLUX_AUTH_TTL_SECONDS: "${VEILNET_CONFLUX_AUTH_TTL_SECONDS:-300}"
 
-      # Seals what this deployment holds at rest -- today, a realm's shared
-      # secret. Without it a realm cannot be created, which is deliberate: a
-      # secret stored in clear would work and be quietly worthless.
+      # How a commissioned machine reaches this guardian. It goes into the
+      # renewalUrl of every manifest issued, and the node checks the host it
+      # names against its own configuration -- so it is the address the operator
+      # published, never a Host header.
+      GUARDIAN_PUBLIC_URL: "${GUARDIAN_PUBLIC_URL}"
+
+      # Where nodes send telemetry: host:port, because anchor decides the scheme
+      # from the flag below rather than from a URL. Empty turns export off in
+      # every manifest issued.
+      GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
+      GUARDIAN_OTLP_INSECURE: "${GUARDIAN_OTLP_INSECURE:-false}"
+
+      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
+      GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-90}"
+      GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
+
+      # Seals what this deployment holds at rest: a realm root seed, and every
+      # node's identity seed, renewal secret and collector secret. Without it
+      # nothing can be minted, which is deliberate -- a secret stored in clear
+      # would work and be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key
       SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
     secrets:
@@ -321,52 +344,6 @@ services:
         reservations:
           memory: 256M
 
-  # --- VeilNet -------------------------------------------------------------
-  #
-  # In the `guardian` profile, so a Guardian deployment that does not join
-  # VeilNet simply never starts it. setup.sh writes COMPOSE_PROFILES into .env
-  # when it ingests a credential, which is what turns it on -- there is no
-  # second switch to forget.
-
-  nats:
-    build:
-      context: ./nats
-      args:
-        NATS_VERSION: "${NATS_VERSION:-2.14}"
-    image: guardian/nats:2.14
-    profiles: ["guardian"]
-    <<: *hardening
-    logging: *logging
-    networks:
-      # internal: the API's auth callout reaches it here, over a network with no
-      # route off the host.
-      # edge: the outbound leaf connection to the traveller, and the published
-      # port conflux clients arrive on.
-      - guardian-internal
-      - guardian-edge
-    ports:
-      # Conflux clients on the deployment's own network connect here, so this
-      # defaults to every interface rather than to loopback like the two
-      # browser-facing services. A leaf node nobody can reach is not useful.
-      - "${NATS_BIND_ADDR:-0.0.0.0}:${NATS_PORT:-14222}:4222"
-    volumes:
-      # The rendered nats-server.conf and the leaf credential, both unpacked
-      # from the guardian credential by setup.sh. The paths inside are fixed by the
-      # config the traveller rendered -- see docs/veilnet.md.
-      - guardian_natsconf:/etc/nats:ro
-    read_only: true
-    # Config mode with no JetStream: the server keeps nothing on disk. /tmp is
-    # provided because the process expects somewhere to write, not because
-    # anything durable lives there.
-    tmpfs:
-      - /tmp:mode=1777
-    deploy:
-      resources:
-        limits:
-          memory: 1G
-        reservations:
-          memory: 128M
-
 # --- networks --------------------------------------------------------------
 
 networks:
@@ -401,8 +378,6 @@ volumes:
   # material that must be owned by the in-container uid, and both are written by
   # setup.sh rather than by anything in the stack. Absent until a credential has
   # been ingested, which is why the service that mounts them is profile-gated.
-  guardian_natsconf:
-    external: true
 
   # Compose-managed rather than external, unlike the TLS volumes above: nothing
   # is staged into it before the stack starts, and the image owns its layout.

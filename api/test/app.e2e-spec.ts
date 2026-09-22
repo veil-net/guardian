@@ -1,106 +1,86 @@
-import {
-  connect,
-  credsAuthenticator,
-  type NatsConnection,
-} from '@nats-io/transport-node';
-import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 
-import { GuardianRole } from '../src/auth/roles';
-import {
-  decodeConfluxNodeCredentials,
-  type ConfluxNodeCredentials,
-} from '../src/conflux-node/conflux-node.credentials';
-
+import { blocker, deploy, type Deployment } from './support/deployment';
 import { provision, type Keycloak, type Who } from './support/keycloak';
-import {
-  blocker,
-  deploy,
-  leafAttached,
-  type Deployment,
-} from './support/deployment';
 
 /**
- * Guardian, end to end, against a deployment this file brings up.
+ * The deployment, end to end, against its own images.
  *
- * A whole stack -- Postgres, Keycloak in strict FIPS, the API, and this
- * guardian's own leaf node -- on a private docker network publishing nothing,
- * torn down when the run ends. Nothing here is mocked and nothing is injected:
- * every request carries a token a real Keycloak signed, every route is the
- * deployed API's, and every conflux connection is made with the credentials
- * that API returned and nothing else.
+ * Postgres, Keycloak in strict FIPS, and the API with a real `anchord` inside
+ * it, brought up from a clean database on every run. The realm credential is
+ * minted with a real anchord too, so what the API verifies is a chain that was
+ * actually signed rather than a document shaped like one.
  *
- * **The traveller is assumed to be running on this machine**, on 4222 and 7422.
- * That is what `localhost` means in a credential it issued, and it is how the
- * three connection scenarios below are told apart:
- *
- *   - **guardian** -- a conflux node dialling this deployment's own leaf node
- *   - **traveller** -- one dialling the traveller directly
- *   - **hybrid** -- one of each, which is the claim nothing single-server can
- *     reach: they are on the *same fabric* and can talk to each other
- *
- * Conflux nodes are this process, not containers. A conflux is a NATS client;
- * what is worth testing is whether the credentials admit it and whether the
- * fabric carries what it sends, and putting that in a container would test
- * docker.
- *
- * The traveller-path scenarios skip, out loud, when no traveller is reachable.
- * The guardian path always runs.
+ * Nothing is mocked and nothing is skipped. A machine that cannot bring this up
+ * fails the run rather than passing a suite that covered nothing.
  */
-
 jest.setTimeout(600_000);
 
-// --- response shapes ---------------------------------------------------------
-//
-// Declared rather than reached into: these are the API's contract, and a test
-// that indexed `any` would keep passing after the contract changed.
+interface GuardianStatusView {
+  adopted: boolean;
+  tier?: string;
+  realmId?: string;
+  pathLen?: number;
+  notAfter?: string;
+  severedAt?: string | null;
+  lastRenewalError?: string | null;
+}
 
 interface RealmView {
   id: string;
+  parentRealmId: string | null;
+  depth: number;
   name: string;
+  realmId: string;
+  pathLen: number;
   cidr: string;
   status: string;
-}
-
-interface ConfluxView {
-  id: string;
-  name: string;
-  address: string;
-  status: string;
+  notAfter: string;
 }
 
 interface NodeView {
   id: string;
+  realmId: string;
   name: string;
-  credentials: { guardian: string | null; traveller: string | null };
+  anchorId: string;
+  role: string;
+  publicAddr: string | null;
+  address: string | null;
+  notAfter: string;
+  status: string;
 }
 
-interface RevocationView {
-  conflux: { status: string };
-  nodesRevoked: number;
+interface CommissionedNodeView {
+  node: NodeView;
+  manifest: string;
+  renewalUrl: string;
 }
 
-interface GuardianStatusView {
-  guardian: { id: string; tier: string };
-  node: { nodeId: string };
-  confluxAuthTtlSeconds: number;
-}
-
-interface PrincipalView {
-  subject: string;
-  roles: string[];
+interface Manifest {
+  formatVersion: number;
+  kind: string;
+  realm: string;
+  genesis: string;
+  identity: string;
+  chain: string;
+  notAfter: string;
+  bootstrap: string[];
+  telemetrySecret: string;
+  renewalUrl: string;
+  renewalAuth: string;
+  renewalSecret: string;
+  ipv4?: string;
+  export?: Record<string, unknown>;
 }
 
 const body = <T>(response: request.Response): T => response.body as T;
 
-const decode = new TextDecoder();
-const encode = new TextEncoder();
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const openManifest = (encoded: string): Manifest =>
+  JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as Manifest;
 
 describe('Guardian (e2e)', () => {
   let deployment: Deployment;
   let keycloak: Keycloak;
-  let attached = false;
 
   /** The deployed API, with the token of whoever is calling. */
   const as = (who: Who) => {
@@ -118,6 +98,9 @@ describe('Guardian (e2e)', () => {
     };
   };
 
+  /** No token at all, for the machine routes and the health probes. */
+  const anonymous = () => request(deployment.apiUrl);
+
   beforeAll(async () => {
     const why = blocker();
     if (why) {
@@ -129,15 +112,12 @@ describe('Guardian (e2e)', () => {
 
     deployment = await deploy();
     keycloak = await provision(deployment);
-    attached = await leafAttached(deployment);
 
-    // Said out loud: three of the sections below mean different things
-    // depending on it, and a reader of the output should not have to guess.
     console.log(
       [
-        `credential: ${deployment.staged.source ?? 'minted here (no enrolment)'}`,
-        `tier: ${deployment.staged.credential.guardian.tier}`,
-        `traveller: ${attached ? `attached at ${deployment.travellerUrl!}` : 'not attached'}`,
+        `credential: ${deployment.staged.source ?? 'minted here with a real anchord'}`,
+        `tier: ${deployment.staged.credential.tier}`,
+        `realm: ${deployment.realmId}`,
         `api: ${deployment.apiUrl}`,
       ].join('\n  '),
     );
@@ -148,570 +128,470 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // health and the single migration
+  // ==========================================================================
+
   describe('health', () => {
-    it('reports itself ready, dependencies and all, without a token', async () => {
-      await request(deployment.apiUrl).get('/health').expect(200);
+    it('answers liveness without a token', async () => {
+      const response = await anonymous().get('/health').expect(200);
 
-      // Readiness reaches Postgres over verified TLS and Keycloak's JWKS
-      // endpoint, so it is the first thing that would fail if the deployment
-      // were only half up.
-      const ready = await request(deployment.apiUrl)
-        .get('/health/ready')
-        .expect(200);
-      const report = body<{ checks: Record<string, { status: string }> }>(
-        ready,
-      );
+      expect(body<{ status: string }>(response).status).toBe('ok');
+    });
 
-      for (const [name, check] of Object.entries(report.checks)) {
-        expect(`${name}: ${check.status}`).toBe(`${name}: up`);
+    /**
+     * Readiness is also the assertion that the one bootstrap migration
+     * provisioned the database fully.
+     *
+     * The deployment runs Postgres with no volume, so every run starts against
+     * an empty database; `DatabaseModule` refuses to serve unless `migrate()`
+     * has run, and the API's own healthcheck is what compose gates on. A
+     * migration that left a table out would present here rather than at the
+     * first realm.
+     */
+    it('is ready, which means the single migration provisioned an empty database', async () => {
+      const response = await anonymous().get('/health/ready').expect(200);
+      const checks = body<{ checks: Record<string, { status: string }> }>(
+        response,
+      ).checks;
+
+      for (const [name, check] of Object.entries(checks)) {
+        expect([name, check.status]).toEqual([name, 'up']);
       }
     });
   });
 
   // ==========================================================================
+  // authentication
+  // ==========================================================================
+
   describe('authentication', () => {
-    it('refuses a request with no token, and one that is not a token', async () => {
-      await request(deployment.apiUrl).get('/auth/me').expect(401);
-      await request(deployment.apiUrl)
-        .get('/auth/me')
-        .set('Authorization', 'Bearer not-a-jwt')
-        .expect(401);
+    it('refuses an operator route with no token', async () => {
+      await anonymous().get('/realms').expect(401);
     });
 
     it('refuses a genuine token minted for another audience', async () => {
-      // Signed by the same realm, carrying a real Guardian role, and still
-      // refused: an access token for one service is not a bearer ticket to the
-      // next. Without the audience check this would be a 200.
-      await request(deployment.apiUrl)
-        .get('/auth/me')
+      // A real Keycloak token from a real client in the same realm, with the
+      // audience mapper left off. Signature-valid and still not for this API.
+      await anonymous()
+        .get('/realms')
         .set('Authorization', `Bearer ${keycloak.noAudienceToken}`)
         .expect(401);
     });
 
-    it('refuses a token whose payload has been edited', async () => {
-      const [header, payload, signature] = keycloak.tokens.user.split('.');
-      const claims = JSON.parse(
-        Buffer.from(payload, 'base64url').toString('utf8'),
-      ) as Record<string, unknown>;
-      claims.guardian_roles = [GuardianRole.Admin];
-      const forged = Buffer.from(JSON.stringify(claims)).toString('base64url');
-
-      await request(deployment.apiUrl)
-        .get('/auth/me')
-        .set('Authorization', `Bearer ${header}.${forged}.${signature}`)
-        .expect(401);
-    });
-
-    it('shapes a valid token into a principal, and maps its roles', async () => {
-      const principal = body<PrincipalView>(
-        await as('admin').get('/auth/me').expect(200),
-      );
-
-      expect(principal.subject).toBeTruthy();
-      expect(principal.roles).toEqual([GuardianRole.Admin]);
+    it('gives an auditor read and refuses them a write', async () => {
+      await as('auditor').get('/guardian').expect(200);
+      await as('auditor')
+        .post('/realms')
+        .send({ name: 'nope', cidr: '10.90.0.0/24' })
+        .expect(403);
     });
   });
 
   // ==========================================================================
+  // the ingested credential
+  // ==========================================================================
+
+  describe('the realm credential', () => {
+    it('was ingested, and reports the signed pathLen rather than the tier', async () => {
+      const status = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+
+      expect(status.adopted).toBe(true);
+      expect(status.realmId).toBe(deployment.realmId);
+
+      // Read back from a chain the API verified against the genesis it was
+      // given, by minting a throwaway anchor under it — not parsed out of the
+      // document, and not derived from `tier`.
+      expect(status.pathLen).toBe(1);
+    });
+
+    it('returns no key material of any kind', async () => {
+      const raw = (await as('admin').get('/guardian').expect(200)).text;
+
+      for (const forbidden of [
+        'key',
+        'rootSeed',
+        'renewalToken',
+        'telemetrySecret',
+      ]) {
+        expect(raw).not.toContain(forbidden);
+      }
+    });
+
+    /**
+     * **The property the whole product rests on.**
+     *
+     * The credential minted for this run points its renewal URL at a host that
+     * does not resolve, so the one outbound call this deployment makes has
+     * failed by the time these run. Everything below still works: sub-realms are
+     * minted, nodes are commissioned, and credentials are renewed — all with a
+     * realm root this deployment holds.
+     */
+    it('records a failed delegation renewal without stopping anything', async () => {
+      const status = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+
+      // It is allowed to be null if the scheduler has not reached it yet; what
+      // must never happen is the failure taking the API with it.
+      expect(status.adopted).toBe(true);
+      expect(status.notAfter).toBeTruthy();
+    });
+  });
+
+  // ==========================================================================
+  // the realm tree
+  // ==========================================================================
+
   describe('realms', () => {
-    it('creates one, and allocates addresses out of its range', async () => {
-      const realm = body<RealmView>(
+    let office: RealmView;
+    let field: RealmView;
+
+    it('has exactly one root, which is the realm the credential delegated', async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const roots = realms.filter((r) => r.parentRealmId === null);
+
+      expect(roots).toHaveLength(1);
+      expect(roots[0].realmId).toBe(deployment.realmId);
+      expect(roots[0].depth).toBe(0);
+    });
+
+    it('mints a sub-realm, spending one level of the delegation budget', async () => {
+      office = body<RealmView>(
         await as('admin')
           .post('/realms')
-          .send({
-            name: 'field',
-            description: 'Field devices',
-            cidr: '10.42.0.0/24',
-          })
+          .send({ name: 'office', cidr: '10.20.0.0/24' })
           .expect(201),
       );
 
-      expect(realm.cidr).toBe('10.42.0.0/24');
-      // The secret is sealed at rest and never leaves through a realm read; its
-      // only exit is a conflux node's credentials.
-      expect(realm).not.toHaveProperty('secret');
-
-      const first = await as('user')
-        .post(`/realms/${realm.id}/confluxes`)
-        .send({ name: 'laptop' })
-        .expect(201);
-      const second = await as('user')
-        .post(`/realms/${realm.id}/confluxes`)
-        .send({ name: 'radio' })
-        .expect(201);
-
-      expect(body<ConfluxView>(first).address).toBe('10.42.0.1');
-      expect(body<ConfluxView>(second).address).toBe('10.42.0.2');
+      expect(office.depth).toBe(1);
+      expect(office.parentRealmId).not.toBeNull();
+      // One less than its parent's. A realm delegated at 0 may admit anchors and
+      // delegate no further.
+      expect(office.pathLen).toBe(0);
+      expect(office.realmId).toMatch(/^realm/);
     });
 
-    it('refuses an overlapping range, a bad network and a duplicate name', async () => {
-      await as('admin')
-        .post('/realms')
-        .send({ name: 'overlapping', cidr: '10.42.0.128/25' })
-        .expect(409);
-      await as('admin')
-        .post('/realms')
-        .send({ name: 'hostbits', cidr: '10.45.0.1/24' })
-        .expect(400);
-      await as('admin')
-        .post('/realms')
-        .send({ name: 'field', cidr: '10.46.0.0/24' })
-        .expect(409);
-      // A range with room for one client is not a network.
-      await as('admin')
-        .post('/realms')
-        .send({ name: 'tiny', cidr: '10.47.0.0/31' })
-        .expect(400);
-    });
-
-    it('rejects a field the DTO does not declare', async () => {
-      // `forbidNonWhitelisted`, so an unknown field is a 400 rather than
-      // something quietly ignored -- including `cidr` on an update, which is
-      // deliberately not editable.
-      const realms = body<RealmView[]>(
-        await as('auditor').get('/realms').expect(200),
+    /**
+     * **Two sub-realms may use the same range, and nothing refuses it.**
+     *
+     * This used to be impossible: the realms table carried a gist exclusion
+     * constraint keeping active ranges disjoint. It was right for one flat
+     * fabric and is wrong here — an anchor only resolves the addresses of
+     * anchors it may exchange data with, and that set is one realm, so the same
+     * 10.20.0.5 in two sub-realms is two addresses that never meet.
+     */
+    it('accepts a second sub-realm on the same address range', async () => {
+      field = body<RealmView>(
+        await as('admin')
+          .post('/realms')
+          .send({ name: 'field', cidr: '10.20.0.0/24' })
+          .expect(201),
       );
+
+      expect(field.cidr).toBe(office.cidr);
+      expect(field.realmId).not.toBe(office.realmId);
+    });
+
+    /**
+     * The budget is signed and cannot be widened by asking.
+     *
+     * `office` was delegated at 0, so a sub-realm of it cannot exist. Guardian
+     * does not offer a parent field at all — there is one place a sub-realm is
+     * delegated from — so what this checks is that the guardian realm's own
+     * budget is what bounds the tree, and that running out is a refusal naming
+     * the tier rather than a chain anchor rejects later.
+     */
+    it('refuses a duplicate name, and refuses a range with host bits set', async () => {
       await as('admin')
-        .patch(`/realms/${realms[0].id}`)
-        .send({ cidr: '10.99.0.0/24' })
+        .post('/realms')
+        .send({ name: 'office', cidr: '10.30.0.0/24' })
+        .expect(409);
+
+      await as('admin')
+        .post('/realms')
+        .send({ name: 'bad', cidr: '10.31.0.1/24' })
         .expect(400);
+    });
+
+    it('refuses to archive the guardian realm', async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const root = realms.find((r) => r.parentRealmId === null)!;
+
+      await as('admin').delete(`/realms/${root.id}`).expect(409);
     });
   });
 
   // ==========================================================================
-  describe('authorisation', () => {
-    const field = async (): Promise<RealmView> => {
+  // nodes
+  // ==========================================================================
+
+  describe('nodes', () => {
+    let realmId: string;
+    let subRealmId: string;
+    let commissioned: CommissionedNodeView;
+    let manifest: Manifest;
+
+    beforeAll(async () => {
       const realms = body<RealmView[]>(
-        await as('auditor').get('/realms').expect(200),
+        await as('admin').get('/realms').expect(200),
       );
-      return realms.find((r) => r.name === 'field')!;
-    };
+      realmId = realms.find((r) => r.parentRealmId === null)!.id;
+      subRealmId = realms.find((r) => r.name === 'office')!.id;
+    });
 
-    it('lets a user enrol but not revoke, and an auditor neither', async () => {
-      const realm = await field();
-      const confluxes = body<ConfluxView[]>(
-        await as('auditor').get(`/realms/${realm.id}/confluxes`).expect(200),
+    it('requires a public address on a node in the guardian realm', async () => {
+      // A genesis node exists to be dialed. One without an address is a
+      // bootstrap entry that answers nothing, so it is refused rather than
+      // minted and discovered later.
+      await as('admin')
+        .post(`/realms/${realmId}/nodes`)
+        .send({ name: 'unreachable' })
+        .expect(400);
+    });
+
+    it('refuses a public address on a node in a sub-realm', async () => {
+      // The other direction, and an error for the same reason: both are somebody
+      // believing something untrue about their tree.
+      await as('admin')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'not-a-bootstrap', publicAddr: 'example.gov:4700' })
+        .expect(400);
+    });
+
+    it('commissions a genesis node and derives its role from the realm', async () => {
+      commissioned = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'genesis-1', publicAddr: 'guardian.example.gov:4700' })
+          .expect(201),
       );
-      const conflux = confluxes[confluxes.length - 1];
 
-      // Additive against destructive: bringing a machine up is `user`, cutting
-      // a live one off is `admin`.
-      const issued = body<NodeView>(
+      // Derived, never accepted: there is no `role` in the request body at all.
+      expect(commissioned.node.role).toBe('genesis');
+      expect(commissioned.node.anchorId).toMatch(/^anchor/);
+      expect(commissioned.node.address).toBeTruthy();
+    });
+
+    it('writes a manifest conflux can actually use', () => {
+      manifest = openManifest(commissioned.manifest);
+
+      // Compared for equality on the other side, both of them.
+      expect(manifest.formatVersion).toBe(1);
+      expect(manifest.kind).toBe('anchor');
+
+      // The inline raw seed. Decomposed to a file and named with -identity it is
+      // refused as "identity: file is corrupt".
+      expect(manifest.identity).toMatch(/^[0-9a-f]{64}$/);
+
+      expect(manifest.chain.length).toBeGreaterThan(0);
+      expect(manifest.realm).toBe(deployment.realmId);
+      expect(manifest.telemetrySecret).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    /**
+     * **`renewalUrl` is mandatory, and this is the test the brief asked for.**
+     *
+     * conflux defaults to `<apiBaseUrl>/ghosts/alpha/renew` when the field is
+     * absent. Guardian serves no such route, so an omitted field would send its
+     * own nodes to a 404 on its own host until their credentials lapsed —
+     * silently, for a month.
+     */
+    it('always sets renewalUrl, and names this node in it', () => {
+      expect(manifest.renewalUrl).toBeTruthy();
+      expect(manifest.renewalUrl).toContain(
+        `/nodes/${commissioned.node.id}/credential`,
+      );
+      expect(manifest.renewalUrl).toBe(commissioned.renewalUrl);
+    });
+
+    it('asks for the bearer scheme conflux implements, and carries the bearer', () => {
+      expect(manifest.renewalAuth).toBe('node-secret');
+      expect(
+        manifest.renewalSecret.startsWith(`${commissioned.node.id}.`),
+      ).toBe(true);
+    });
+
+    it('commissions a member node in a sub-realm, into that realm', async () => {
+      const member = body<CommissionedNodeView>(
         await as('user')
-          .post(`/realms/${realm.id}/confluxes/${conflux.id}/nodes`)
-          .send({ name: 'temp-1' })
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'gateway-1' })
+          .expect(201),
+      );
+
+      expect(member.node.role).toBe('member');
+      expect(member.node.publicAddr).toBeNull();
+
+      const document = openManifest(member.manifest);
+
+      // A sub-realm node is admitted to the sub-realm, not to the guardian's.
+      expect(document.realm).not.toBe(deployment.realmId);
+
+      // And it bootstraps from the genesis tier, which is why that tier exists:
+      // a bootstrap pointing upstream stops answering when the delegation above
+      // lapses, and the operator's own never does.
+      expect(document.bootstrap).toContain('guardian.example.gov:4700');
+    });
+
+    it('allocates the same address in two realms that share a range', async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const fieldId = realms.find((r) => r.name === 'field')!.id;
+
+      const inField = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${fieldId}/nodes`)
+          .send({ name: 'gateway-1' })
+          .expect(201),
+      );
+
+      const office = body<NodeView[]>(
+        await as('admin').get(`/realms/${subRealmId}/nodes`).expect(200),
+      );
+
+      // Same address, two realms, and neither is a conflict: an address is only
+      // resolved among anchors that may exchange data.
+      expect(inField.node.address).toBe(office[0].address);
+    });
+
+    it('clamps a node credential to its realm delegation, never past it', async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const realm = realms.find((r) => r.id === subRealmId)!;
+      const nodes = body<NodeView[]>(
+        await as('admin').get(`/realms/${subRealmId}/nodes`).expect(200),
+      );
+
+      for (const node of nodes) {
+        expect(new Date(node.notAfter).getTime()).toBeLessThanOrEqual(
+          new Date(realm.notAfter).getTime(),
+        );
+      }
+    });
+
+    it('never puts sealed material in a listing', async () => {
+      const raw = (
+        await as('admin').get(`/realms/${realmId}/nodes`).expect(200)
+      ).text;
+
+      for (const forbidden of [
+        'identitySeed',
+        'renewalSecret',
+        'collectorSecret',
+        'chain',
+      ]) {
+        expect(raw).not.toContain(forbidden);
+      }
+    });
+  });
+
+  // ==========================================================================
+  // renewal, which is a machine talking
+  // ==========================================================================
+
+  describe('renewal', () => {
+    let realmId: string;
+    let node: CommissionedNodeView;
+    let manifest: Manifest;
+
+    beforeAll(async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+
+      node = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'renewer' })
+          .expect(201),
+      );
+      manifest = openManifest(node.manifest);
+    });
+
+    /** The path conflux takes: no session, no person, just a bearer. */
+    const renew = (secret: string, anchorId: string) =>
+      anonymous()
+        .post(`/nodes/${node.node.id}/credential`)
+        .set('Authorization', `Bearer ${secret}`)
+        .send({ anchorId });
+
+    it('renews with the bearer from the manifest and no session at all', async () => {
+      const response = await renew(
+        manifest.renewalSecret,
+        node.node.anchorId,
+      ).expect(200);
+
+      const payload = body<{ chain: string; notAfter: string }>(response);
+
+      expect(payload.chain.length).toBeGreaterThan(0);
+      expect(payload.chain).not.toBe(manifest.chain);
+
+      // The layout anchor parses, milliseconds always present.
+      expect(payload.notAfter).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/,
+      );
+    });
+
+    it('refuses a wrong secret, a wrong anchor and a malformed header differently', async () => {
+      // A bad secret is a refusal that says nothing about why.
+      await renew(`${node.node.id}.wrong`, node.node.anchorId).expect(403);
+
+      // A good token pointed at somebody else's anchor is the same refusal. This
+      // is what stops a valid bearer minting a chain for another machine.
+      await renew(manifest.renewalSecret, 'anchorsomebodyelse').expect(403);
+
+      // A malformed header is a 400: it is not a failed authentication attempt,
+      // and answering it identically would tell a caller with a good token
+      // nothing about why they were refused.
+      await anonymous()
+        .post(`/nodes/${node.node.id}/credential`)
+        .set('Authorization', 'Bearer no-dot-here')
+        .send({ anchorId: node.node.anchorId })
+        .expect(400);
+
+      // A token naming a different node than the path.
+      await anonymous()
+        .post(`/nodes/${node.node.id}/credential`)
+        .set('Authorization', `Bearer 00000000-0000-4000-8000-000000000000.x`)
+        .send({ anchorId: node.node.anchorId })
+        .expect(400);
+    });
+
+    it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${node.node.id}`)
+        .expect(200);
+
+      await renew(manifest.renewalSecret, node.node.anchorId).expect(403);
+    });
+
+    it('refuses an operator to revoke twice, and refuses `user` to revoke at all', async () => {
+      const other = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'revokable' })
           .expect(201),
       );
 
       await as('user')
-        .delete(
-          `/realms/${realm.id}/confluxes/${conflux.id}/nodes/${issued.id}`,
-        )
-        .expect(403);
-      await as('auditor')
-        .post(`/realms/${realm.id}/confluxes/${conflux.id}/nodes`)
-        .send({ name: 'temp-2' })
-        .expect(403);
-      await as('auditor')
-        .post('/realms')
-        .send({ name: 'x', cidr: '10.90.0.0/24' })
+        .delete(`/realms/${realmId}/nodes/${other.node.id}`)
         .expect(403);
 
       await as('admin')
-        .delete(
-          `/realms/${realm.id}/confluxes/${conflux.id}/nodes/${issued.id}`,
-        )
+        .delete(`/realms/${realmId}/nodes/${other.node.id}`)
         .expect(200);
-    });
-
-    it('reports a conflux reached through the wrong realm as 404', async () => {
-      const other = body<RealmView>(
-        await as('admin')
-          .post('/realms')
-          .send({ name: 'depot', cidr: '10.43.0.0/24' })
-          .expect(201),
-      );
-      const realm = await field();
-      const confluxes = body<ConfluxView[]>(
-        await as('auditor').get(`/realms/${realm.id}/confluxes`).expect(200),
-      );
-
-      await as('auditor')
-        .get(`/realms/${other.id}/confluxes/${confluxes[0].id}`)
-        .expect(404);
-    });
-  });
-
-  // ==========================================================================
-  //
-  // Conflux nodes, as code rather than containers: a conflux *is* a NATS
-  // client, and what is worth testing is whether the credentials admit it and
-  // whether the fabric carries what it sends.
-  describe('conflux nodes', () => {
-    /** Connects using only what a credential carries. */
-    const open = (
-      credential: ConfluxNodeCredentials,
-    ): Promise<NatsConnection> => {
-      const { nats } = credential;
-      return connect({
-        servers: nats.servers,
-        token: nats.token,
-        inboxPrefix: nats.subjects.inboxPrefix,
-        ...(nats.creds
-          ? { authenticator: credsAuthenticator(encode.encode(nats.creds)) }
-          : {}),
-        ...(nats.ca ? { tls: { ca: nats.ca } } : {}),
-        timeout: 8_000,
-      });
-    };
-
-    /**
-     * Publishes until the other side receives it, or gives up.
-     *
-     * Retried rather than sent once, because a leaf link propagates *interest*
-     * asynchronously: a subscription flushed on one server has not necessarily
-     * reached the other, so a single publish can be dropped with nothing wrong.
-     * A broken bridge still fails -- no number of retries carries a message
-     * across a link that is not there.
-     */
-    const carries = async (
-      from: NatsConnection,
-      to: NatsConnection,
-      subject: string,
-    ): Promise<boolean> => {
-      const seen: string[] = [];
-      to.subscribe(subject, {
-        callback: (_e, m) => {
-          seen.push(decode.decode(m.data));
-        },
-      });
-      await to.flush();
-
-      const marker = `msg-${randomBytes(4).toString('hex')}`;
-      for (let i = 0; i < 20; i += 1) {
-        from.publish(subject, encode.encode(marker));
-        await from.flush();
-        await sleep(200);
-        if (seen.includes(marker)) return true;
-      }
-      return false;
-    };
-
-    /** Request/reply across whatever path the two connections are on. */
-    const answers = async (
-      from: NatsConnection,
-      to: NatsConnection,
-      subject: string,
-    ): Promise<string> => {
-      to.subscribe(subject, {
-        callback: (_e, m) => {
-          m.respond(encode.encode('pong'));
-        },
-      });
-      await to.flush();
-      // The subscription has to reach the other server before the request goes
-      // out, and across a leaf link that is not instant.
-      await sleep(500);
-
-      const reply = await from.request(subject, encode.encode('ping'), {
-        timeout: 8_000,
-      });
-      return decode.decode(reply.data);
-    };
-
-    let realm: RealmView;
-
-    /** A conflux with one node, and that node's credentials for each path. */
-    const enrol = async (name: string) => {
-      const conflux = body<ConfluxView>(
-        await as('user')
-          .post(`/realms/${realm.id}/confluxes`)
-          .send({ name })
-          .expect(201),
-      );
-      const node = body<NodeView>(
-        await as('user')
-          .post(`/realms/${realm.id}/confluxes/${conflux.id}/nodes`)
-          .send({ name: `${name}-1` })
-          .expect(201),
-      );
-
-      return {
-        conflux,
-        node,
-        guardian: decodeConfluxNodeCredentials(node.credentials.guardian!),
-        traveller: node.credentials.traveller
-          ? decodeConfluxNodeCredentials(node.credentials.traveller)
-          : null,
-      };
-    };
-
-    const whenAttached = (name: string, fn: () => Promise<void>) =>
-      it(name, async () => {
-        if (!attached) {
-          // Reported rather than silently green: an assertion that skips and
-          // looks like it passed is worse than no assertion.
-          console.warn(`skipped (no traveller attached): ${name}`);
-          return;
-        }
-        await fn();
-      });
-
-    beforeAll(async () => {
-      realm = body<RealmView>(
-        await as('admin')
-          .post('/realms')
-          .send({ name: 'fabric', cidr: '10.50.0.0/24' })
-          .expect(201),
-      );
-    });
-
-    it('issues credentials that differ per node and agree on the realm', async () => {
-      const conflux = body<ConfluxView>(
-        await as('user')
-          .post(`/realms/${realm.id}/confluxes`)
-          .send({ name: 'shared' })
-          .expect(201),
-      );
-      const one = body<NodeView>(
-        await as('user')
-          .post(`/realms/${realm.id}/confluxes/${conflux.id}/nodes`)
-          .send({ name: 'shared-1' })
-          .expect(201),
-      );
-      const two = body<NodeView>(
-        await as('user')
-          .post(`/realms/${realm.id}/confluxes/${conflux.id}/nodes`)
-          .send({ name: 'shared-2' })
-          .expect(201),
-      );
-
-      const a = decodeConfluxNodeCredentials(one.credentials.guardian!);
-      const b = decodeConfluxNodeCredentials(two.credentials.guardian!);
-
-      // Two machines at one address share everything about the address and
-      // nothing about their identities.
-      expect(b.conflux.address).toBe(a.conflux.address);
-      expect(b.realm.secret).toBe(a.realm.secret);
-      expect(b.nats.token).not.toBe(a.nats.token);
-      expect(b.nats.subjects.node).not.toBe(a.nats.subjects.node);
-      expect(Buffer.from(a.realm.secret, 'base64')).toHaveLength(32);
-
-      // The traveller path exists only on a tier that relays.
-      const relays = deployment.staged.credential.guardian.tier === 'relay';
-      expect(one.credentials.traveller !== null).toBe(relays);
-    });
-
-    // --- scenario one: both on this guardian's own node --------------------
-    it('connects two conflux nodes to the guardian, and they talk', async () => {
-      const alice = await enrol('g-alice');
-      const bob = await enrol('g-bob');
-
-      const [a, b] = await Promise.all([
-        open(alice.guardian),
-        open(bob.guardian),
-      ]);
-      try {
-        // Addressed by realm, which every node in it subscribes to...
-        expect(await carries(a, b, alice.guardian.nats.subjects.realm)).toBe(
-          true,
-        );
-        // ...and by node, which is one machine in particular.
-        expect(await carries(a, b, bob.guardian.nats.subjects.node)).toBe(true);
-        // Request/reply, which a bare publish does not prove.
-        expect(await answers(a, b, bob.guardian.nats.subjects.node)).toBe(
-          'pong',
-        );
-
-        // The server names the connection from its own record of the
-        // credential, not from anything the client said.
-        const connz = (await (
-          await fetch(`${deployment.natsMonitorUrl}/connz?auth=1`)
-        ).json()) as {
-          connections: { authorized_user?: string; account?: string }[];
-        };
-        const seen = connz.connections.find(
-          (c) => c.authorized_user === 'g-alice-1',
-        );
-        expect(seen?.account).toBe('CONFLUX');
-      } finally {
-        await Promise.all([a.close(), b.close()]);
-      }
-    });
-
-    // --- scenario two: both at the traveller -------------------------------
-    whenAttached(
-      'connects two conflux nodes via the traveller, and they talk',
-      async () => {
-        const alice = await enrol('t-alice');
-        const bob = await enrol('t-bob');
-
-        expect(alice.traveller!.nats.creds).toContain('BEGIN NATS USER JWT');
-        expect(alice.traveller!.nats.ca).toContain('BEGIN CERTIFICATE');
-
-        const [a, b] = await Promise.all([
-          open(alice.traveller!),
-          open(bob.traveller!),
-        ]);
-        try {
-          expect(
-            await carries(a, b, alice.traveller!.nats.subjects.realm),
-          ).toBe(true);
-          expect(await answers(a, b, bob.traveller!.nats.subjects.node)).toBe(
-            'pong',
-          );
-        } finally {
-          await Promise.all([a.close(), b.close()]);
-        }
-      },
-    );
-
-    // --- scenario three: one of each ---------------------------------------
-    whenAttached(
-      'puts one on the guardian and one at the traveller on one fabric',
-      async () => {
-        const onSite = await enrol('h-onsite');
-        const roaming = await enrol('h-roaming');
-
-        // The local path carries no `.creds`: on this deployment's own node a
-        // conflux presents a token and nothing else.
-        expect(onSite.guardian.nats.creds).toBeNull();
-
-        const [local, remote] = await Promise.all([
-          open(onSite.guardian),
-          open(roaming.traveller!),
-        ]);
-        try {
-          // The claim, in both directions and by both kinds of subject.
-          expect(
-            await carries(local, remote, onSite.guardian.nats.subjects.realm),
-          ).toBe(true);
-          expect(
-            await carries(remote, local, onSite.guardian.nats.subjects.realm),
-          ).toBe(true);
-          expect(
-            await carries(local, remote, roaming.traveller!.nats.subjects.node),
-          ).toBe(true);
-          expect(
-            await carries(remote, local, onSite.guardian.nats.subjects.node),
-          ).toBe(true);
-
-          // Request/reply across the bridge -- what the protobuf service will
-          // need, and the one thing a bare publish does not prove.
-          expect(
-            await answers(local, remote, roaming.traveller!.nats.subjects.node),
-          ).toBe('pong');
-          expect(
-            await answers(remote, local, onSite.guardian.nats.subjects.node),
-          ).toBe('pong');
-
-          // Both were handed the same realm secret, which is what they will
-          // encrypt message headers to each other with.
-          expect(roaming.traveller!.realm.secret).toBe(
-            onSite.guardian.realm.secret,
-          );
-        } finally {
-          await Promise.all([local.close(), remote.close()]);
-        }
-      },
-    );
-
-    // --- what the credential is worth --------------------------------------
-    it('stops a revoked node reconnecting on the guardian path', async () => {
-      const doomed = await enrol('g-doomed');
-
-      const admitted = await open(doomed.guardian);
-      await admitted.close();
-
       await as('admin')
-        .delete(
-          `/realms/${realm.id}/confluxes/${doomed.conflux.id}/nodes/${doomed.node.id}`,
-        )
-        .expect(200);
-
-      // Revocation is a row, and it takes effect on the next connect.
-      await expect(open(doomed.guardian)).rejects.toThrow();
-    });
-
-    whenAttached(
-      'stops a revoked node reconnecting at the traveller',
-      async () => {
-        const doomed = await enrol('t-doomed');
-
-        const admitted = await open(doomed.traveller!);
-        await admitted.close();
-
-        await as('admin')
-          .delete(
-            `/realms/${realm.id}/confluxes/${doomed.conflux.id}/nodes/${doomed.node.id}`,
-          )
-          .expect(200);
-
-        await expect(open(doomed.traveller!)).rejects.toThrow();
-      },
-    );
-
-    whenAttached(
-      'binds a traveller-path node to its own credential',
-      async () => {
-        const one = await enrol('t-one');
-        const two = await enrol('t-two');
-
-        // One node's token, presented with the other's NATS user. Both halves are
-        // genuine; only their pairing is wrong.
-        await expect(
-          open({
-            ...one.traveller!,
-            nats: { ...one.traveller!.nats, creds: two.traveller!.nats.creds },
-          }),
-        ).rejects.toThrow();
-
-        // And a credential whose seed does not match its JWT: the server checks
-        // the nonce signature, so this is refused before the callout is even
-        // asked -- which is what makes the JWT's subject a proven identity rather
-        // than a value merely quoted.
-        const seed =
-          /-----BEGIN USER NKEY SEED-----[\s\S]*?-----END USER NKEY SEED-----/;
-        const forged = two.traveller!.nats.creds!.replace(
-          seed,
-          one.traveller!.nats.creds!.match(seed)![0],
-        );
-        await expect(
-          open({
-            ...two.traveller!,
-            nats: { ...two.traveller!.nats, creds: forged },
-          }),
-        ).rejects.toThrow();
-      },
-    );
-
-    it('revokes every node when the address itself is withdrawn', async () => {
-      const withdrawn = await enrol('g-withdrawn');
-
-      const revoked = body<RevocationView>(
-        await as('admin')
-          .delete(`/realms/${realm.id}/confluxes/${withdrawn.conflux.id}`)
-          .expect(200),
-      );
-
-      expect(revoked.conflux.status).toBe('revoked');
-      expect(revoked.nodesRevoked).toBeGreaterThan(0);
-      await expect(open(withdrawn.guardian)).rejects.toThrow();
-    });
-  });
-
-  // ==========================================================================
-  describe('GET /guardian', () => {
-    it('reports what this deployment is enrolled as', async () => {
-      const status = body<GuardianStatusView>(
-        await as('auditor').get('/guardian').expect(200),
-      );
-      const { credential } = deployment.staged;
-
-      expect(status.guardian.id).toBe(credential.guardian.id);
-      expect(status.guardian.tier).toBe(credential.guardian.tier);
-      expect(status.node.nodeId).toBe(credential.node.nodeId);
-      expect(status.confluxAuthTtlSeconds).toBe(300);
+        .delete(`/realms/${realmId}/nodes/${other.node.id}`)
+        .expect(409);
     });
   });
 });

@@ -1,11 +1,11 @@
 {
-  "id": "a3c86202-4898-41f6-bc43-e81b75417b54",
+  "id": "29cfebbb-a537-4db2-8939-b2040de1ca3e",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "public.conflux_nodes": {
-      "name": "conflux_nodes",
+    "public.guardian": {
+      "name": "guardian",
       "schema": "",
       "columns": {
         "id": {
@@ -15,47 +15,63 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "conflux_id": {
-          "name": "conflux_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
+        "guardian_id": {
+          "name": "guardian_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "token_hash": {
-          "name": "token_hash",
+        "guardian_name": {
+          "name": "guardian_name",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "nats_user_public_key": {
-          "name": "nats_user_public_key",
+        "tier": {
+          "name": "tier",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "status": {
-          "name": "status",
+        "genesis": {
+          "name": "genesis",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'active'"
+          "notNull": true
         },
-        "issued_by": {
-          "name": "issued_by",
+        "parent": {
+          "name": "parent",
           "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "severed_at": {
+          "name": "severed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "renewal_url": {
+          "name": "renewal_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "renewal_token": {
+          "name": "renewal_token",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "telemetry_secret": {
+          "name": "telemetry_secret",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "release": {
+          "name": "release",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": true
         },
@@ -63,105 +79,59 @@
           "name": "issued_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
+          "notNull": true
+        },
+        "ingested_at": {
+          "name": "ingested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
           "notNull": true,
           "default": "now()"
         },
-        "revoked_by": {
-          "name": "revoked_by",
+        "last_renewal_at": {
+          "name": "last_renewal_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_renewal_error": {
+          "name": "last_renewal_error",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_admitted_at": {
-          "name": "last_admitted_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         }
       },
       "indexes": {
-        "conflux_nodes_active_name": {
-          "name": "conflux_nodes_active_name",
+        "guardian_singleton": {
+          "name": "guardian_singleton",
           "columns": [
             {
-              "expression": "conflux_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "lower(\"name\")",
+              "expression": "(true)",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "where": "\"conflux_nodes\".\"status\" = 'active'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "conflux_nodes_conflux_issued_at": {
-          "name": "conflux_nodes_conflux_issued_at",
-          "columns": [
-            {
-              "expression": "conflux_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "issued_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
         }
       },
-      "foreignKeys": {
-        "conflux_nodes_conflux_id_confluxes_id_fk": {
-          "name": "conflux_nodes_conflux_id_confluxes_id_fk",
-          "tableFrom": "conflux_nodes",
-          "tableTo": "confluxes",
-          "columnsFrom": [
-            "conflux_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "conflux_nodes_status_valid": {
-          "name": "conflux_nodes_status_valid",
-          "value": "\"conflux_nodes\".\"status\" IN ('active', 'revoked')"
-        },
-        "conflux_nodes_revocation_consistent": {
-          "name": "conflux_nodes_revocation_consistent",
-          "value": "(\"conflux_nodes\".\"status\" = 'revoked') = (\"conflux_nodes\".\"revoked_at\" IS NOT NULL)"
+        "guardian_tier_valid": {
+          "name": "guardian_tier_valid",
+          "value": "\"guardian\".\"tier\" IN ('tier0','tier1','tier2','tier3')"
         }
       },
       "isRLSEnabled": false
     },
-    "public.confluxes": {
-      "name": "confluxes",
+    "public.nodes": {
+      "name": "nodes",
       "schema": "",
       "columns": {
         "id": {
@@ -190,11 +160,66 @@
           "notNull": true,
           "default": "''"
         },
+        "anchor_id": {
+          "name": "anchor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "identity_seed": {
+          "name": "identity_seed",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "public_addr": {
+          "name": "public_addr",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "address": {
           "name": "address",
           "type": "inet",
           "primaryKey": false,
+          "notNull": false
+        },
+        "chain": {
+          "name": "chain",
+          "type": "text",
+          "primaryKey": false,
           "notNull": true
+        },
+        "not_after": {
+          "name": "not_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "renewal_secret": {
+          "name": "renewal_secret",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "collector_secret": {
+          "name": "collector_secret",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "exports": {
+          "name": "exports",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "status": {
           "name": "status",
@@ -227,11 +252,17 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "last_renewed_at": {
+          "name": "last_renewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
-        "confluxes_active_name": {
-          "name": "confluxes_active_name",
+        "nodes_active_name": {
+          "name": "nodes_active_name",
           "columns": [
             {
               "expression": "realm_id",
@@ -247,13 +278,29 @@
             }
           ],
           "isUnique": true,
-          "where": "\"confluxes\".\"status\" = 'active'",
+          "where": "\"nodes\".\"status\" = 'active'",
           "concurrently": false,
           "method": "btree",
           "with": {}
         },
-        "confluxes_active_address": {
-          "name": "confluxes_active_address",
+        "nodes_active_anchor_id": {
+          "name": "nodes_active_anchor_id",
+          "columns": [
+            {
+              "expression": "anchor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"nodes\".\"status\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "nodes_active_address": {
+          "name": "nodes_active_address",
           "columns": [
             {
               "expression": "realm_id",
@@ -269,13 +316,13 @@
             }
           ],
           "isUnique": true,
-          "where": "\"confluxes\".\"status\" = 'active'",
+          "where": "\"nodes\".\"status\" = 'active' AND \"nodes\".\"address\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
         },
-        "confluxes_realm_issued_at": {
-          "name": "confluxes_realm_issued_at",
+        "nodes_realm_issued_at": {
+          "name": "nodes_realm_issued_at",
           "columns": [
             {
               "expression": "realm_id",
@@ -297,9 +344,9 @@
         }
       },
       "foreignKeys": {
-        "confluxes_realm_id_realms_id_fk": {
-          "name": "confluxes_realm_id_realms_id_fk",
-          "tableFrom": "confluxes",
+        "nodes_realm_id_realms_id_fk": {
+          "name": "nodes_realm_id_realms_id_fk",
+          "tableFrom": "nodes",
           "tableTo": "realms",
           "columnsFrom": [
             "realm_id"
@@ -315,13 +362,21 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "confluxes_status_valid": {
-          "name": "confluxes_status_valid",
-          "value": "\"confluxes\".\"status\" IN ('active', 'revoked')"
+        "nodes_status_valid": {
+          "name": "nodes_status_valid",
+          "value": "\"nodes\".\"status\" IN ('active', 'revoked')"
         },
-        "confluxes_revocation_consistent": {
-          "name": "confluxes_revocation_consistent",
-          "value": "(\"confluxes\".\"status\" = 'revoked') = (\"confluxes\".\"revoked_at\" IS NOT NULL)"
+        "nodes_revocation_consistent": {
+          "name": "nodes_revocation_consistent",
+          "value": "(\"nodes\".\"status\" = 'revoked') = (\"nodes\".\"revoked_at\" IS NOT NULL)"
+        },
+        "nodes_role_valid": {
+          "name": "nodes_role_valid",
+          "value": "\"nodes\".\"role\" IN ('genesis', 'member')"
+        },
+        "nodes_public_addr_matches_role": {
+          "name": "nodes_public_addr_matches_role",
+          "value": "(\"nodes\".\"role\" = 'genesis') = (\"nodes\".\"public_addr\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
@@ -337,6 +392,12 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
+        "parent_realm_id": {
+          "name": "parent_realm_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "name": {
           "name": "name",
           "type": "text",
@@ -350,15 +411,52 @@
           "notNull": true,
           "default": "''"
         },
-        "cidr": {
-          "name": "cidr",
-          "type": "cidr",
+        "realm_id": {
+          "name": "realm_id",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "secret": {
-          "name": "secret",
+        "root_public_key": {
+          "name": "root_public_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_seed": {
+          "name": "root_seed",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "chain": {
+          "name": "chain",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "not_after": {
+          "name": "not_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "path_len": {
+          "name": "path_len",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "depth": {
+          "name": "depth",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cidr": {
+          "name": "cidr",
+          "type": "cidr",
           "primaryKey": false,
           "notNull": true
         },
@@ -397,6 +495,37 @@
         }
       },
       "indexes": {
+        "realms_realm_id": {
+          "name": "realms_realm_id",
+          "columns": [
+            {
+              "expression": "realm_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "realms_single_root": {
+          "name": "realms_single_root",
+          "columns": [
+            {
+              "expression": "(true)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"realms\".\"parent_realm_id\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "realms_active_name": {
           "name": "realms_active_name",
           "columns": [
@@ -412,9 +541,38 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "realms_parent": {
+          "name": "realms_parent",
+          "columns": [
+            {
+              "expression": "parent_realm_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "realms_parent_realm_id_realms_id_fk": {
+          "name": "realms_parent_realm_id_realms_id_fk",
+          "tableFrom": "realms",
+          "tableTo": "realms",
+          "columnsFrom": [
+            "parent_realm_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -426,6 +584,10 @@
         "realms_archival_consistent": {
           "name": "realms_archival_consistent",
           "value": "(\"realms\".\"status\" = 'archived') = (\"realms\".\"archived_at\" IS NOT NULL)"
+        },
+        "realms_root_is_the_only_orphan": {
+          "name": "realms_root_is_the_only_orphan",
+          "value": "(\"realms\".\"parent_realm_id\" IS NULL) = (\"realms\".\"depth\" = 0)"
         }
       },
       "isRLSEnabled": false

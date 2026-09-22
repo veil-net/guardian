@@ -7,6 +7,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "build": "nest build",
+    "db:generate": "drizzle-kit generate --name initial_schema",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
     "start:dev": "nest start --watch",
@@ -22,9 +23,6 @@
   "dependencies": {
     "@bufbuild/protobuf": "^2.15.0",
     "@grpc/grpc-js": "^1.14.5",
-    "@nats-io/jwt": "^0.0.10-5",
-    "@nats-io/nkeys": "^2.0.3",
-    "@nats-io/transport-node": "^3.4.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "4.0.4",
     "@nestjs/core": "^11.0.1",

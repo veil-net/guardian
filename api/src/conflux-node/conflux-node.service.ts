@@ -1,489 +1,544 @@
 import {
+  BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
-import type { ConfigType } from '@nestjs/config';
-import { createUser, encodeUser, fmtCreds, fromSeed } from '@nats-io/jwt';
-import { and, desc, eq } from 'drizzle-orm';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import guardianConfig from '../config/guardian.config';
-import type { Conflux } from '../conflux/conflux.service';
+import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'node:crypto';
+import { and, desc, eq, sql } from 'drizzle-orm';
+
+import { AnchorClient } from '../anchor/anchor.client';
+import { secretMatches } from '../auth/machine.token';
+import type { GuardianConfig } from '../config/guardian.config';
+import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { confluxNodes, confluxes, realms } from '../database/schema';
-import { RealmService, type Realm } from '../realm/realm.service';
 import {
-  encodeConfluxNodeCredentials,
-  type ConfluxNodeCredentials,
-  type ConfluxNodeCredentialsKind,
-} from './conflux-node.credentials';
+  guardian,
+  nodes,
+  type NodeRow,
+  type RealmRow,
+} from '../database/schema';
+import { RealmService } from '../realm/realm.service';
 import {
-  inboxPrefix,
-  nodeSubject,
-  realmSubject,
-} from './conflux-node.subjects';
+  issueNodeCredential,
+  type IssuedCredential,
+} from './conflux-node.credential';
+import {
+  buildManifest,
+  encodeManifest,
+  renewalUrl,
+} from './conflux-node.manifest';
 
-/**
- * Conflux nodes — the machines holding a conflux's address.
- *
- * **Many nodes may share one address**, exactly as many guardian nodes share
- * one guardian account at the traveller. Each holds two things unique to it: a
- * token, and a NATS user. Both are minted here, handed over once in its
- * credentials, and never reproducible.
- *
- * **Nothing durable is issued to NATS.** The token is a secret this service
- * hashes; the NATS user grants nothing on its own. What a node actually
- * connects with is a user JWT that `TransmatService` signs per connection,
- * after resolving the token against this table — so revoking is a row, and no
- * credential anywhere has to be rotated, expired, or listed.
- *
- * **The token works on both paths.** Connected to this deployment's own leaf
- * node it is resolved by the local callout; connected straight to the traveller
- * it is resolved by the traveller-facing one. Both land in the same account, so
- * the two are one fabric.
- */
-
-export type ConfluxNodeStatus = 'active' | 'revoked';
-
-export interface ConfluxNode {
-  id: string;
-  confluxId: string;
-  name: string;
-  description: string;
-  /** Public half only. The seed left in the credentials and nowhere else. */
-  natsUserPublicKey: string;
-  status: ConfluxNodeStatus;
-  issuedBy: string;
-  issuedAt: Date;
-  revokedBy: string | null;
-  revokedAt: Date | null;
-  lastAdmittedAt: Date | null;
+/** A node, plus the one-time material, as commissioning returns it. */
+export interface CommissionedNode {
+  node: NodeRow;
+  /** The base64 manifest. The only time any of this leaves the database. */
+  manifest: string;
 }
 
 /**
- * What the callout needs to answer for a connection: the machine, and the realm
- * whose subject scheme its permissions are built from.
+ * Commissioning, renewing and revoking the machines in this guardian's tree.
+ *
+ * **There is no enrolment route here, and that is the product.** A machine is
+ * commissioned in advance by a person holding a role in Keycloak, its identity
+ * is drawn here, and its operator is handed one file to install with
+ * `conflux enrol`. Anonymous self-service enrolment is the public realm's
+ * arrangement and is the opposite of what a self-hosted control plane is for —
+ * there would be nobody to hold accountable and nothing to revoke.
+ *
+ * The two things a machine can do afterwards are renew (§ renew) and be refused
+ * (§ revoke), and refusing to renew is the whole of revocation. Nothing is
+ * pushed and there is no list to distribute.
  */
-export interface ResolvedConfluxNode extends ConfluxNode {
-  realmId: string;
-  /** The address its conflux holds. Carried for logging and telemetry only. */
-  address: string;
-}
-
-/** The issue response: the record, plus the only copies of its credentials. */
-export interface IssuedConfluxNode extends ConfluxNode {
-  credentials: {
-    /**
-     * For connecting to this deployment's own leaf node. Null only when the
-     * deployment has not published an address for that node — see
-     * `GuardianConfig.nodePublicUrl`.
-     */
-    guardian: string | null;
-    /**
-     * For connecting straight to the traveller. Null when this deployment does
-     * not relay, because there is then no such path to describe.
-     */
-    traveller: string | null;
-  };
-}
-
-const UNIQUE_VIOLATION = '23505';
-
-/** Drizzle wraps driver errors, so the Postgres code may be one level down. */
-function pgErrorCode(err: unknown): string | undefined {
-  const direct = (err as { code?: string }).code;
-  if (typeof direct === 'string') return direct;
-
-  return (err as { cause?: { code?: string } }).cause?.code;
-}
-
-const selection = {
-  id: confluxNodes.id,
-  confluxId: confluxNodes.confluxId,
-  name: confluxNodes.name,
-  description: confluxNodes.description,
-  natsUserPublicKey: confluxNodes.natsUserPublicKey,
-  status: confluxNodes.status,
-  issuedBy: confluxNodes.issuedBy,
-  issuedAt: confluxNodes.issuedAt,
-  revokedBy: confluxNodes.revokedBy,
-  revokedAt: confluxNodes.revokedAt,
-  lastAdmittedAt: confluxNodes.lastAdmittedAt,
-};
-
-function toNode(row: Record<string, unknown>): ConfluxNode {
-  return { ...(row as unknown as ConfluxNode) };
-}
-
 @Injectable()
 export class ConfluxNodeService {
   private readonly logger = new Logger(ConfluxNodeService.name);
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
-    @Inject(guardianConfig.KEY)
-    private readonly config: ConfigType<typeof guardianConfig>,
+    private readonly anchor: AnchorClient,
     private readonly realms: RealmService,
+    private readonly sealer: SealService,
+    private readonly config: ConfigService,
   ) {}
 
-  /**
-   * Enrols one machine against a conflux and returns its credentials.
-   *
-   * **Every call mints a new node and there is no re-issue.** The token, the
-   * NATS user seed and both credentials exist in this response and nowhere
-   * else.
-   * Replacing a machine's enrolment is a rotation: enrol a second, install it,
-   * then revoke the first — and because the address belongs to the conflux
-   * rather than to the node, that rotation never disturbs the address or the
-   * siblings holding it.
-   */
-  async issue(
-    realm: Realm,
-    conflux: Conflux,
-    name: string,
-    description: string,
-    issuedBy: string,
-  ): Promise<IssuedConfluxNode> {
-    const credential = this.requireCredential();
+  // --- reading -------------------------------------------------------------
 
-    // 256 bits of CSPRNG output. base64url so the token survives being carried
-    // in a URL, a header, or a NATS connect option without escaping.
-    const secret = randomBytes(32).toString('base64url');
-    const tokenHash = createHash('sha256').update(secret, 'utf8').digest('hex');
-
-    // This node's own NATS user, minted against the entry account the traveller
-    // gave this guardian. The seed goes into the credentials and is not kept;
-    // only
-    // the public half is stored, which is all the callout needs to recognise
-    // the connection later.
-    const keyPair = createUser();
-    const natsUserPublicKey = keyPair.getPublicKey();
-    const userJwt = await encodeUser(
-      name,
-      natsUserPublicKey,
-      fromSeed(
-        new TextEncoder().encode(credential.conflux.responseSigningSeed),
-      ),
-      // Required, and its absence is silent: signed by a *signing* key, a user
-      // that names no account cannot be routed to one, and the traveller
-      // refuses it before asking anybody.
-      { issuer_account: credential.conflux.entryAccountPublicKey },
-      {},
-    );
-    const creds = new TextDecoder().decode(fmtCreds(userJwt, keyPair));
-    keyPair.clear();
-
-    let node: ConfluxNode;
-    try {
-      const [row] = await this.db
-        .insert(confluxNodes)
-        .values({
-          confluxId: conflux.id,
-          name,
-          description,
-          tokenHash,
-          natsUserPublicKey,
-          issuedBy,
-        })
-        .returning(selection);
-      node = toNode(row);
-    } catch (err) {
-      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
-        throw new ConflictException(
-          `Conflux "${conflux.name}" already has an active node named "${name}"`,
-        );
-      }
-      throw err;
-    }
-
-    const token = `${node.id}.${secret}`;
-    // Read once and used for both kinds: it is the realm's, not the node's, and
-    // every node in the realm is handed the same value.
-    const realmSecret = (await this.realms.secretFor(realm)).toString('base64');
-
-    return {
-      ...node,
-      credentials: {
-        guardian: this.guardianServers().length
-          ? encodeConfluxNodeCredentials(
-              this.build(
-                'guardian',
-                realm,
-                realmSecret,
-                conflux,
-                node,
-                token,
-                null,
-              ),
-            )
-          : null,
-        traveller: this.travellerServers().length
-          ? encodeConfluxNodeCredentials(
-              this.build(
-                'traveller',
-                realm,
-                realmSecret,
-                conflux,
-                node,
-                token,
-                creds,
-              ),
-            )
-          : null,
-      },
-    };
-  }
-
-  /** Newest first. Revoked nodes are included — the row is the record. */
   async findAll(
-    confluxId: string,
-    status?: ConfluxNodeStatus,
-  ): Promise<ConfluxNode[]> {
-    const rows = await this.db
-      .select(selection)
-      .from(confluxNodes)
+    realmId: string,
+    status?: 'active' | 'revoked',
+  ): Promise<NodeRow[]> {
+    return this.db
+      .select()
+      .from(nodes)
       .where(
         status
-          ? and(
-              eq(confluxNodes.confluxId, confluxId),
-              eq(confluxNodes.status, status),
-            )
-          : eq(confluxNodes.confluxId, confluxId),
+          ? and(eq(nodes.realmId, realmId), eq(nodes.status, status))
+          : eq(nodes.realmId, realmId),
       )
-      .orderBy(desc(confluxNodes.issuedAt));
-
-    return rows.map(toNode);
+      .orderBy(desc(nodes.issuedAt));
   }
 
-  /**
-   * Scoped by conflux, not just by id — a caller who reached this through the
-   * wrong conflux should be told the node is not there rather than handed it.
-   */
-  async findOne(confluxId: string, id: string): Promise<ConfluxNode> {
+  async findOne(realmId: string, id: string): Promise<NodeRow> {
     const [row] = await this.db
-      .select(selection)
-      .from(confluxNodes)
-      .where(
-        and(eq(confluxNodes.id, id), eq(confluxNodes.confluxId, confluxId)),
-      );
+      .select()
+      .from(nodes)
+      .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
+      .limit(1);
 
-    if (!row) throw new NotFoundException('Conflux node not found');
+    // Scoped by realm, so asking for a node through the wrong realm is a 404
+    // rather than a hit. Which realm a node is in is not something a caller
+    // learns by guessing at ids.
+    if (!row) throw new NotFoundException('Node not found');
 
-    return toNode(row);
+    return row;
   }
 
-  /**
-   * Revokes one machine, leaving its siblings — and the address — alone.
-   *
-   * That is the whole reason for the split: a stolen box costs you that node,
-   * not the conflux and not the other machines holding the same address.
-   *
-   * It does not drop a live connection. Authorization is asked when a
-   * connection opens, so a revoked node stays attached until its user JWT
-   * expires and it comes back through the callout.
-   */
-  async revoke(
-    confluxId: string,
-    id: string,
-    revokedBy: string,
-  ): Promise<ConfluxNode> {
+  /** Every active genesis node, as `host:port`. The bootstrap list. */
+  async bootstrap(): Promise<string[]> {
     const rows = await this.db
-      .update(confluxNodes)
-      .set({ status: 'revoked', revokedAt: new Date(), revokedBy })
-      .where(
-        and(
-          eq(confluxNodes.id, id),
-          eq(confluxNodes.confluxId, confluxId),
-          eq(confluxNodes.status, 'active'),
-        ),
-      )
-      .returning(selection);
+      .select({ publicAddr: nodes.publicAddr })
+      .from(nodes)
+      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
+      .orderBy(nodes.issuedAt);
 
-    if (rows.length === 0) {
-      const existing = await this.findOne(confluxId, id);
-      throw new ConflictException(
-        `Conflux node "${existing.name}" is already revoked`,
+    return rows.map((r) => r.publicAddr!).filter(Boolean);
+  }
+
+  // --- commissioning -------------------------------------------------------
+
+  /**
+   * Draws an identity, admits it, and returns the one file its operator installs.
+   *
+   * **Role is derived from where the node sits, never taken from the caller.** A
+   * node in the guardian's own realm is a genesis node — publicly reachable, in
+   * the bootstrap list of every manifest, relaying for and collecting from
+   * everything beneath, and carrying no user data because nothing else is in its
+   * realm. A node in a sub-realm is a member, which is where devices and
+   * networks actually connect.
+   *
+   * Deriving it makes the combinations that do not exist unrepresentable. A
+   * "genesis node" in a sub-realm would be a bootstrap address nothing beneath it
+   * could use; a "member node" in the guardian realm would be a machine in the
+   * tier that carries everyone's traffic and can read none of it. Both would mint
+   * cleanly and fail as something else.
+   *
+   * The refusals around `publicAddr` are symmetric for the same reason: required
+   * on a genesis node, forbidden on a member. A genesis node exists to be dialed,
+   * and one without an address is a bootstrap entry that answers nothing.
+   */
+  async commission(options: {
+    realm: RealmRow;
+    name: string;
+    description: string;
+    publicAddr?: string;
+    issuedBy: string;
+  }): Promise<CommissionedNode> {
+    const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
+
+    if (role === 'genesis' && !options.publicAddr) {
+      throw new BadRequestException(
+        'A node in the guardian realm is a genesis node: it is the bootstrap ' +
+          'address every other machine in this tree is given, so it needs a ' +
+          'publicAddr of host:port as clients dial it.',
       );
     }
 
-    return toNode(rows[0]);
+    if (role === 'member' && options.publicAddr) {
+      throw new BadRequestException(
+        `Nodes in sub-realm "${options.realm.name}" are member nodes and are not ` +
+          'bootstrap addresses. Only the guardian realm has those, because ' +
+          'reaching a sub-realm from outside it is what the genesis tier is for.',
+      );
+    }
+
+    if (options.publicAddr && !/^[^\s:]+:\d{1,5}$/.test(options.publicAddr)) {
+      throw new BadRequestException(
+        `${options.publicAddr} is not host:port as a client would dial it.`,
+      );
+    }
+
+    const guardianRow = await this.guardianRow();
+
+    const identity = await this.anchor.generateIdentity();
+    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+      'guardian.nodeCredentialDays',
+    );
+
+    let credential: IssuedCredential;
+    try {
+      credential = await issueNodeCredential({
+        client: this.anchor,
+        realm: options.realm,
+        rootSeed: this.realms.rootSeed(options.realm),
+        anchorId: identity.id,
+        days,
+      });
+    } catch (error) {
+      throw new ConflictException((error as Error).message);
+    }
+
+    // 32 bytes of CSPRNG output, base64url, in two independent values. The
+    // renewal one mints credentials; the collector one only identifies this node
+    // to a telemetry endpoint — and the collector is the edge-facing service
+    // every machine in the fleet talks to, so one secret for both would mean its
+    // compromise yields chain-minting authority.
+    const renewalSecret = randomBytes(32).toString('base64url');
+    const collectorSecret = randomBytes(32).toString('base64url');
+
+    const exportConfig = this.exportConfig();
+
+    const row = await this.db.transaction(async (tx) => {
+      const locked = await this.realms.lockForAllocation(tx, options.realm.id);
+      const address = await this.allocateAddress(tx, locked);
+
+      try {
+        const [inserted] = await tx
+          .insert(nodes)
+          .values({
+            realmId: options.realm.id,
+            name: options.name,
+            description: options.description,
+            anchorId: identity.id,
+            identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+            role,
+            publicAddr: options.publicAddr ?? null,
+            address,
+            chain: credential.chain,
+            notAfter: new Date(credential.notAfter),
+            renewalSecret: this.sealer.seal(Buffer.from(renewalSecret, 'utf8')),
+            collectorSecret: this.sealer.seal(
+              Buffer.from(collectorSecret, 'utf8'),
+            ),
+            exports: exportConfig !== null,
+            issuedBy: options.issuedBy,
+          })
+          .returning();
+
+        return inserted;
+      } catch (error) {
+        if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+          throw new ConflictException(
+            `Realm "${options.realm.name}" already has an active node named ` +
+              `"${options.name}"`,
+          );
+        }
+
+        throw error;
+      }
+    });
+
+    const manifest = buildManifest({
+      node: row,
+      realm: options.realm,
+      genesis: guardianRow.genesis,
+      // utf8, not hex. The value generated at ingestion is already a hex
+      // string; sealing it as bytes and reading it back as hex encodes it
+      // twice, and every node would then hold a 128-character secret that
+      // matches nothing. The e2e caught exactly that.
+      telemetrySecret: this.sealer
+        .open(guardianRow.telemetrySecret)
+        .toString('utf8'),
+      identitySeed: Buffer.from(identity.identity),
+      renewalSecret: `${row.id}.${renewalSecret}`,
+      bootstrap: await this.bootstrap(),
+      publicUrl: this.publicUrl(),
+      exportConfig: exportConfig
+        ? {
+            ...exportConfig,
+            headers: this.collectorHeaders(row.id, collectorSecret),
+          }
+        : null,
+    });
+
+    this.logger.log(
+      `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
+        `${options.realm.name}, until ${row.notAfter.toISOString()}`,
+    );
+
+    return { node: row, manifest: encodeManifest(manifest) };
   }
 
+  // --- renewal -------------------------------------------------------------
+
   /**
-   * Resolves a presented token to the node it names, or null.
+   * Signs a fresh chain for a machine that already exists.
    *
-   * **The hot path of the callout**, so it is one read by primary key rather
-   * than a scan. The id half says which row to read and is not a secret; the
-   * secret half proves the caller holds the credential, compared in constant
-   * time so a caller cannot learn a token by measuring how long a wrong guess
-   * takes to be refused.
+   * **No session, no person, and it works after the credential has expired.** A
+   * node that was switched off for a month renews on its next start and keeps
+   * its AnchorID and its overlay address; there is no window to miss. Refusing an
+   * expired credential here would mean a machine coming back from a shelf could
+   * never rejoin, and the only remedy would be re-enrolment — which is a new
+   * identity, a new address, and every peer orphaned with nothing said.
    *
-   * A revoked node, a revoked conflux and an archived realm all resolve to null
-   * here rather than being filtered by the caller — so there is one place a
-   * token is judged, and revoking an address really does stop its machines.
+   * Three things are checked and all three are about the same machine: the
+   * bearer's id matches the path, the secret matches in constant time, and the
+   * AnchorID in the body matches the row. The third is what stops a valid token
+   * being used to mint a chain for somebody else's anchor.
+   *
+   * **Every refusal is the same 403 with the same body.** Which nodes exist, and
+   * whether one was revoked rather than never created, are not things a token
+   * holder learns from the answer.
+   *
+   * It re-issues into the **same realm**, always. anchor refuses a replacement
+   * that would move an anchor's realm path — "re-delegating an anchor is a
+   * restart, not a renewal" — because where an anchor sits is what its peers'
+   * access decisions were made against.
    */
-  async resolveToken(
-    token: string | undefined,
-  ): Promise<ResolvedConfluxNode | null> {
-    if (!token) return null;
+  async renew(
+    nodeId: string,
+    secret: string,
+    anchorId: string,
+  ): Promise<{ chain: string; notAfter: string }> {
+    const refuse = () => new ForbiddenException('Not renewable');
 
-    const separator = token.indexOf('.');
-    if (separator <= 0) return null;
+    const [row] = await this.db
+      .select()
+      .from(nodes)
+      .where(eq(nodes.id, nodeId))
+      .limit(1);
 
-    const id = token.slice(0, separator);
-    const secret = token.slice(separator + 1);
-    if (!secret) return null;
+    if (!row) throw refuse();
+    if (row.status !== 'active') throw refuse();
 
-    // A malformed id would make Postgres raise on the uuid cast rather than
-    // return no rows, and an unauthenticated caller must not be able to turn a
-    // guess into an exception inside the callout loop.
     if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        id,
+      !secretMatches(
+        this.sealer.open(row.renewalSecret).toString('utf8'),
+        secret,
       )
     ) {
-      return null;
+      throw refuse();
     }
 
-    const [row] = await this.db
-      .select({
-        ...selection,
-        tokenHash: confluxNodes.tokenHash,
-        realmId: confluxes.realmId,
-        address: confluxes.address,
-        confluxStatus: confluxes.status,
-        realmStatus: realms.status,
-      })
-      .from(confluxNodes)
-      .innerJoin(confluxes, eq(confluxes.id, confluxNodes.confluxId))
-      .innerJoin(realms, eq(realms.id, confluxes.realmId))
-      .where(eq(confluxNodes.id, id));
+    // Not constant-time, and does not need to be: an AnchorID is public, it is
+    // in the manifest the caller already holds, and the token above has already
+    // been proven. What this stops is a good token being pointed at a different
+    // anchor.
+    if (row.anchorId !== anchorId) throw refuse();
 
-    if (!row) return null;
-    if (row.status !== 'active') return null;
-    if (row.confluxStatus !== 'active') return null;
-    if (row.realmStatus !== 'active') return null;
+    const realm = await this.realms.findOne(row.realmId);
+    if (realm.status !== 'active') throw refuse();
 
-    const presented = createHash('sha256').update(secret, 'utf8').digest('hex');
-    // Both are hex SHA-256 digests, so the lengths always match — but
-    // timingSafeEqual throws rather than returning false on a mismatch, and a
-    // corrupt row must not take the callout loop down.
-    const a = Buffer.from(presented, 'utf8');
-    const b = Buffer.from(row.tokenHash, 'utf8');
-    if (a.length !== b.length) return null;
-    if (!timingSafeEqual(a, b)) return null;
+    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+      'guardian.nodeCredentialDays',
+    );
 
+    const credential = await issueNodeCredential({
+      client: this.anchor,
+      realm,
+      rootSeed: this.realms.rootSeed(realm),
+      anchorId: row.anchorId,
+      days,
+    });
+
+    const notAfter = new Date(credential.notAfter);
+
+    await this.db
+      .update(nodes)
+      .set({ chain: credential.chain, notAfter, lastRenewedAt: new Date() })
+      .where(eq(nodes.id, row.id));
+
+    this.logger.log(
+      `Renewed ${row.anchorId} in realm ${realm.name} until ${notAfter.toISOString()}`,
+    );
+
+    // The layout conflux expects, and the timestamp layout anchor parses. See
+    // docs/contracts/guardian-node.md.
     return {
-      ...toNode(row),
-      realmId: row.realmId,
-      address: row.address,
+      chain: credential.chain,
+      notAfter: notAfter.toISOString().replace(/\.\d{3}Z$/, '.000Z'),
     };
   }
 
+  // --- revocation ----------------------------------------------------------
+
   /**
-   * Records that a node was just admitted.
+   * Refuses this machine from now on.
    *
-   * Best effort and deliberately not awaited by the callout: this is
-   * operational telemetry, and a database hiccup should not turn into a refused
-   * connection. One write per admission, which the auth TTL bounds.
+   * **This is the whole revocation mechanism.** Nothing is pushed, no list is
+   * distributed, and the credential the machine already holds goes on working
+   * until it lapses — so the configured window is the revocation latency and the
+   * only dial on it.
+   *
+   * anchor does have something faster: a stop order makes an anchor a realm-wide
+   * target that every member enforces. It is not used here, and deliberately —
+   * it needs a credential issued with `CapAdmin`, which nothing this guardian
+   * issues carries, and it **cannot be taken back**: no member may cancel
+   * another's order and the lifetime is signed in, so a mistyped id is unwelcome
+   * for the full term with no remedy. An operator who needs one can issue it
+   * themselves with the realm root they hold.
    */
-  markAdmitted(id: string): void {
-    this.db
-      .update(confluxNodes)
-      .set({ lastAdmittedAt: new Date() })
-      .where(eq(confluxNodes.id, id))
-      .catch((err: Error) => {
-        this.logger.warn(
-          `Could not record admission for ${id}: ${err.message}`,
-        );
-      });
+  async revoke(
+    realmId: string,
+    id: string,
+    revokedBy: string,
+  ): Promise<NodeRow> {
+    const node = await this.findOne(realmId, id);
+
+    if (node.status === 'revoked') {
+      throw new ConflictException('Node is already revoked');
+    }
+
+    const now = new Date();
+    const [row] = await this.db
+      .update(nodes)
+      .set({ status: 'revoked', revokedAt: now, revokedBy })
+      .where(eq(nodes.id, id))
+      .returning();
+
+    this.logger.log(
+      `Revoked ${row.anchorId}; its credential stops verifying at ` +
+        `${row.notAfter.toISOString()} and will not be renewed`,
+    );
+
+    return row;
   }
 
-  // ==========================================================================
-  // credentials
-  // ==========================================================================
+  // --- allocation ----------------------------------------------------------
 
-  private requireCredential() {
-    const credential = this.config.credential;
-    if (!credential) {
-      throw new ServiceUnavailableException(
-        'This Guardian is not enrolled in VeilNet. Re-run setup.sh with --credential.',
+  /**
+   * The lowest free address in the realm's range, gap-filling.
+   *
+   * Unchanged from the flat model — the arithmetic did not change, only what an
+   * address means. Both families, entirely in host space, inside a transaction
+   * that has the realm row locked.
+   *
+   * `host(x)::inet` normalisation is load-bearing and both ways of getting it
+   * wrong are silent: a `cidr` compared against an `inet` never matches, and an
+   * address with a prefix on it sorts differently from one without.
+   */
+  private async allocateAddress(
+    tx: Pick<Database, 'execute'>,
+    realm: { id: string; cidr: string },
+  ): Promise<string | null> {
+    const result = await tx.execute<{ address: string }>(sql`
+      WITH net AS (SELECT ${realm.cidr}::cidr AS net),
+      used AS (
+        SELECT address FROM nodes
+         WHERE realm_id = ${realm.id} AND status = 'active' AND address IS NOT NULL
+      ),
+      candidates AS (
+        SELECT (host(network((SELECT net FROM net)))::inet + 1) AS addr
+        UNION ALL
+        SELECT (address + 1) FROM used
+      )
+      SELECT host(c.addr) AS address
+        FROM candidates c, net
+       WHERE c.addr << net.net
+         AND (family(net.net) = 6 OR c.addr < host(broadcast(net.net))::inet)
+         AND NOT EXISTS (SELECT 1 FROM used u WHERE u.address = c.addr)
+       ORDER BY c.addr
+       LIMIT 1
+    `);
+
+    const address = result.rows?.[0]?.address;
+    if (!address) {
+      throw new ConflictException(
+        `Realm range ${realm.cidr} is full. Every address in it is held by an ` +
+          'active node.',
       );
     }
-    return credential;
+
+    return address;
+  }
+
+  // --- the collector -------------------------------------------------------
+
+  /**
+   * The export block written into a manifest, or null when no collector is
+   * configured.
+   *
+   * Metrics only. Traces and logs are available and are not on by default: a
+   * daemon's logs are already on the machine's own journal, and control-plane
+   * spans are a debugging tool rather than something an operator reads. Turning
+   * either on is an edit to `conflux.json` on the node, which the operator makes
+   * deliberately.
+   */
+  private exportConfig(): Record<string, unknown> | null {
+    const endpoint = this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
+      'guardian.otlpEndpoint',
+    );
+
+    if (!endpoint) return null;
+
+    return {
+      enabled: true,
+      endpoint,
+      insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
+      metrics: true,
+    };
   }
 
   /**
-   * Where a conflux node reaches this deployment's own leaf node.
+   * How a node identifies itself to the collector.
    *
-   * Configured rather than derived: `nats://nats:4222` is how the API reaches it
-   * across the compose network, and a client outside the stack cannot resolve
-   * that name.
+   * HTTP Basic, because that is what the collector's `basicauthextension`
+   * checks against an htpasswd file this guardian writes — one line per active
+   * node, so revoking a node removes its line and the collector refuses it on
+   * the next connection. Per node rather than per realm, because per realm makes
+   * revoking one machine mean rotating every machine in its realm, and rotating
+   * means restarting each of them: the export block is start-time configuration.
+   *
+   * Anything in here is a credential. It reaches the manifest and nothing else.
    */
-  private guardianServers(): string[] {
-    return this.config.nodePublicUrl ? [this.config.nodePublicUrl] : [];
+  private collectorHeaders(
+    nodeId: string,
+    secret: string,
+  ): Record<string, string> {
+    const basic = Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
+
+    return { authorization: `Basic ${basic}` };
   }
 
-  /** Empty when this deployment does not relay, so there is no direct path. */
-  private travellerServers(): string[] {
-    const credential = this.config.credential;
-    if (!credential || credential.guardian.tier !== 'relay') return [];
+  /** Every active node's collector credential, for the htpasswd file. */
+  async collectorCredentials(): Promise<{ nodeId: string; secret: string }[]> {
+    const rows = await this.db
+      .select({ id: nodes.id, collectorSecret: nodes.collectorSecret })
+      .from(nodes)
+      .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
-    return this.config.travellerUrl ? [this.config.travellerUrl] : [];
+    return rows.map((row) => ({
+      nodeId: row.id,
+      secret: this.sealer.open(row.collectorSecret).toString('utf8'),
+    }));
   }
 
-  private build(
-    kind: ConfluxNodeCredentialsKind,
-    realm: Realm,
-    realmSecret: string,
-    conflux: Conflux,
-    node: ConfluxNode,
-    token: string,
-    creds: string | null,
-  ): ConfluxNodeCredentials {
-    const credential = this.requireCredential();
+  // --- helpers -------------------------------------------------------------
 
-    return {
-      formatVersion: 2,
-      kind,
-      guardian: { id: credential.guardian.id, name: credential.guardian.name },
-      realm: {
-        id: realm.id,
-        name: realm.name,
-        cidr: realm.cidr,
-        secret: realmSecret,
-      },
-      conflux: {
-        id: conflux.id,
-        name: conflux.name,
-        address: conflux.address,
-      },
-      node: { id: node.id, name: node.name },
-      nats: {
-        servers:
-          kind === 'guardian'
-            ? this.guardianServers()
-            : this.travellerServers(),
-        // Identical on both kinds. The two paths differ in what they accept at
-        // the door, not in what the fabric behind it is called.
-        subjects: {
-          realm: realmSubject(realm.id),
-          node: nodeSubject(realm.id, node.id),
-          nodePrefix: `${realmSubject(realm.id)}.node.`,
-          inboxPrefix: inboxPrefix(node.id),
-        },
-        token,
-        // Config mode has no account JWTs, so a credential presented to the
-        // local node is refused rather than ignored.
-        creds: kind === 'guardian' ? null : creds,
-        // The local listener is plaintext on the deployment's own network; the
-        // traveller's is TLS against a CA in no root store.
-        ca: kind === 'guardian' ? null : credential.server.ca,
-      },
-      issuedAt: new Date().toISOString(),
-    };
+  /** Where a node is told to come back. Public and stable, never a Host header. */
+  private publicUrl(): string {
+    return this.config.getOrThrow<GuardianConfig['publicUrl']>(
+      'guardian.publicUrl',
+    );
   }
+
+  /** For a response DTO that wants to show the operator the URL it wrote. */
+  renewalUrlFor(nodeId: string): string {
+    return renewalUrl(this.publicUrl(), nodeId);
+  }
+
+  private async guardianRow() {
+    const [row] = await this.db.select().from(guardian).limit(1);
+
+    if (!row) {
+      throw new ConflictException(
+        'This guardian has not been given a realm credential, so it has no ' +
+          'realm to admit a machine to. Run setup.sh --credential <path>.',
+      );
+    }
+
+    return row;
+  }
+}
+
+const UNIQUE_VIOLATION = '23505';
+
+function pgErrorCode(error: unknown): string | undefined {
+  const e = error as { code?: string; cause?: { code?: string } };
+
+  return e?.code ?? e?.cause?.code;
 }

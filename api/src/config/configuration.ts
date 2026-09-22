@@ -33,7 +33,9 @@ function fromEnvOrFile(name: string): string | undefined {
 function required(name: string): string {
   const value = fromEnvOrFile(name);
   if (!value) {
-    throw new Error(`Required configuration ${name} (or ${name}_FILE) is not set`);
+    throw new Error(
+      `Required configuration ${name} (or ${name}_FILE) is not set`,
+    );
   }
   return value;
 }

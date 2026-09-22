@@ -70,7 +70,11 @@ export class HealthService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Database check failed: ${message}`);
-      return { status: 'down', latencyMs: Date.now() - started, error: message };
+      return {
+        status: 'down',
+        latencyMs: Date.now() - started,
+        error: message,
+      };
     }
   }
 
@@ -106,7 +110,11 @@ export class HealthService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`JWKS check failed: ${message}`);
-      return { status: 'down', latencyMs: Date.now() - started, error: message };
+      return {
+        status: 'down',
+        latencyMs: Date.now() - started,
+        error: message,
+      };
     }
   }
 }

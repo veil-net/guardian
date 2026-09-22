@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { AnchorClient } from './anchor.client';
 import { type AnchorConfig, loadAnchorConfig } from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
+import { CredentialLink_Kind } from './gen/anchor/v1/credentials';
 
 /**
  * Against a real `anchord`, because there is nothing here worth testing against
@@ -151,7 +152,9 @@ describe('AnchorClient against a real anchord', () => {
     );
 
     expect(parsedOnly.verified).toBe(false);
-    expect(parsedOnly.verifyReason).toContain('does not end in an anchor credential');
+    expect(parsedOnly.verifyReason).toContain(
+      'does not end in an anchor credential',
+    );
 
     // And yet it reports a pathLen. Reading this one would be reading the
     // document rather than the tree.
@@ -174,13 +177,18 @@ describe('AnchorClient against a real anchord', () => {
     });
 
     expect(verified.verified).toBe(true);
-    expect(verified.realmPath).toEqual([genesis.realmId, guardianRealm.realmId]);
+    expect(verified.realmPath).toEqual([
+      genesis.realmId,
+      guardianRealm.realmId,
+    ]);
     expect(verified.cutDepth).toBe(0);
 
     // The signed budget, now read off a chain that was actually checked. This
     // is the number guardian enforces sub-realm minting against -- not `tier`,
     // which is a field in a JSON document guardian was handed.
-    const delegationLink = verified.links.find((l) => l.kind === 2);
+    const delegationLink = verified.links.find(
+      (l) => l.kind === CredentialLink_Kind.KIND_REALM,
+    );
     expect(delegationLink?.pathLen).toBe(1);
   });
 

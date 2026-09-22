@@ -8,116 +8,90 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+
 import { CurrentUser, Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
-import { ConfluxService } from '../conflux/conflux.service';
 import { RealmService } from '../realm/realm.service';
-import { EnrolConfluxNodeDto, ListConfluxNodesDto } from './conflux-node.dto';
 import {
-  ConfluxNodeService,
-  type ConfluxNode,
-  type IssuedConfluxNode,
-} from './conflux-node.service';
+  CommissionNodeDto,
+  ListNodesDto,
+  toNodeView,
+  type CommissionedNodeView,
+  type NodeView,
+} from './conflux-node.dto';
+import { ConfluxNodeService } from './conflux-node.service';
 
 /**
- * Conflux nodes — the machines holding one address.
+ * Commissioning, listing and revoking the machines in one realm.
  *
- * **Enrolling sits with `user` and revoking with `admin`.** The line worth
- * drawing is additive against destructive: enrolling is what bringing a machine
- * up takes, and revoking cuts a live one off. Reading is open to auditors too —
- * a node record holds no secret.
+ * Nested under the realm because a node has no meaning outside one: its
+ * credential is signed by that realm's root, its address comes out of that
+ * realm's range, and reading it through the wrong realm is a 404 rather than a
+ * hit. Which realm a node is in is not something a caller learns by guessing at
+ * ids.
+ *
+ * Commissioning is `user` and revoking is `admin` — additive against
+ * destructive, the same split the rest of this API uses.
  */
-@Controller('realms/:realmId/confluxes/:confluxId/nodes')
+@Controller('realms/:realmId/nodes')
 export class ConfluxNodeController {
   constructor(
     private readonly nodes: ConfluxNodeService,
-    private readonly confluxes: ConfluxService,
     private readonly realms: RealmService,
   ) {}
 
-  /**
-   * Enrols one machine against this conflux and returns its credentials — the
-   * only copies of them there will ever be.
-   *
-   * **The response is the whole enrolment.** A conflux node calls no API: it is
-   * handed one of these credentials, connects to NATS with what is inside, and
-   * asks for anything further over that connection. Losing them costs a
-   * re-enrolment, not a recovery — and because the address belongs to the
-   * conflux, re-enrolling never disturbs it or the siblings holding it.
-   *
-   * Two rather than one because there are two ways in — this deployment's own
-   * leaf node, or the traveller directly — and what each server accepts
-   * differs. Both carry the same token and land in the same NATS account.
-   * `credentials.traveller` is null when this deployment does not relay.
-   */
-  @Roles(GuardianRole.Admin, GuardianRole.User)
   @Post()
-  async enrol(
+  @Roles(GuardianRole.Admin, GuardianRole.User)
+  async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('confluxId', new ParseUUIDPipe({ version: '4' })) confluxId: string,
-    @Body() dto: EnrolConfluxNodeDto,
+    @Body() body: CommissionNodeDto,
     @CurrentUser('subject') subject: string,
-  ): Promise<IssuedConfluxNode> {
-    // Both resolved before anything is minted, so an archived realm or a
-    // revoked conflux is refused with its own reason rather than as a foreign
-    // key failure — and so the credential can name them without a second read.
+  ): Promise<CommissionedNodeView> {
     const realm = await this.realms.findActive(realmId);
-    const conflux = await this.confluxes.findActive(realmId, confluxId);
 
-    return this.nodes.issue(
+    const { node, manifest } = await this.nodes.commission({
       realm,
-      conflux,
-      dto.name,
-      dto.description ?? '',
-      subject,
-    );
+      name: body.name,
+      description: body.description ?? '',
+      publicAddr: body.publicAddr,
+      issuedBy: subject,
+    });
+
+    return {
+      node: toNodeView(node),
+      manifest,
+      renewalUrl: this.nodes.renewalUrlFor(node.id),
+    };
   }
 
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
   @Get()
+  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
   async list(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('confluxId', new ParseUUIDPipe({ version: '4' })) confluxId: string,
-    @Query() query: ListConfluxNodesDto,
-  ): Promise<ConfluxNode[]> {
-    await this.confluxes.findOne(realmId, confluxId);
+    @Query() query: ListNodesDto,
+  ): Promise<NodeView[]> {
+    await this.realms.findOne(realmId);
+    const rows = await this.nodes.findAll(realmId, query.status);
 
-    return this.nodes.findAll(confluxId, query.status);
+    return rows.map(toNodeView);
   }
 
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
   @Get(':id')
+  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
   async findOne(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('confluxId', new ParseUUIDPipe({ version: '4' })) confluxId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-  ): Promise<ConfluxNode> {
-    await this.confluxes.findOne(realmId, confluxId);
-
-    return this.nodes.findOne(confluxId, id);
+  ): Promise<NodeView> {
+    return toNodeView(await this.nodes.findOne(realmId, id));
   }
 
-  /**
-   * Revokes one machine, leaving its siblings and the address alone.
-   *
-   * That is the whole reason for the split: a stolen box costs you that node,
-   * not the conflux and not the other machines holding the same address.
-   *
-   * **It does not drop a live connection.** Authorization is asked when a
-   * connection opens, so a revoked node stays attached until its user JWT
-   * expires and it comes back through the callout — bounded by the auth TTL
-   * that `GET /guardian` reports.
-   */
-  @Roles(GuardianRole.Admin)
   @Delete(':id')
+  @Roles(GuardianRole.Admin)
   async revoke(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('confluxId', new ParseUUIDPipe({ version: '4' })) confluxId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser('subject') subject: string,
-  ): Promise<ConfluxNode> {
-    await this.confluxes.findOne(realmId, confluxId);
-
-    return this.nodes.revoke(confluxId, id, subject);
+  ): Promise<NodeView> {
+    return toNodeView(await this.nodes.revoke(realmId, id, subject));
   }
 }

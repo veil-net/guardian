@@ -1,4 +1,5 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
+import { getFips } from 'node:crypto';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
@@ -34,7 +35,7 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
 
   logger.log(`Guardian API listening on ${port}`);
-  logger.log(`FIPS mode: ${require('node:crypto').getFips() ? 'enabled' : 'disabled'}`);
+  logger.log(`FIPS mode: ${getFips() ? 'enabled' : 'disabled'}`);
 }
 
 void bootstrap();

@@ -7,13 +7,12 @@ import guardianConfig from './config/guardian.config';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
+import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
-import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { RealmModule } from './realm/realm.module';
-import { TransmatModule } from './transmat/transmat.module';
 
 @Module({
   imports: [
@@ -26,6 +25,7 @@ import { TransmatModule } from './transmat/transmat.module';
       cache: true,
     }),
     DatabaseModule,
+    CryptoModule,
     AuthModule,
     HealthModule,
 
@@ -36,16 +36,18 @@ import { TransmatModule } from './transmat/transmat.module';
     // argument for the same reason.
     AnchorModule,
 
-    // VeilNet. Each is its own module with its own table or its own job, and
-    // the dependencies between them run one way: conflux needs realm, a node
-    // needs both, transmat needs nodes, and nothing needs transmat. The
-    // guardian credential they all read is configuration rather than a module --
-    // see config/guardian.config.
-    GuardianModule,
+    // The overlay. Two modules with two tables, and the dependency runs one
+    // way: a node needs a realm, and a realm needs nothing. GuardianModule sits
+    // above both because ingestion creates the root realm and the scheduler
+    // renews every delegation beneath it.
+    //
+    // There is no third module for the machine-facing renewal route. It is a
+    // second controller inside ConfluxNodeModule, because it is the same table
+    // and the same service reached by a different kind of caller -- and a
+    // separate module would have made it look like a separate authority.
     RealmModule,
-    ConfluxModule,
     ConfluxNodeModule,
-    TransmatModule,
+    GuardianModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard
