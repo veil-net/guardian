@@ -198,8 +198,15 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    provider (the host's `keytool` has no such provider). Also emits a PKCS12
    copy of the truststore for the `kcadm` CLI, which does not register the
    BC-FIPS provider and cannot read a BCFKS store
-6. Renders the realm from the chosen profile, failing hard on any unresolved
-   placeholder, and validating the JSON before writing it
+6. Renders the Keycloak realm from the chosen profile, failing hard on any
+   unresolved placeholder, validating the JSON before writing it, refusing a
+   required action with no `providerId` — which Keycloak resolves the action
+   factory by, and which makes every login against the realm a 500 when it is
+   absent — and dropping `forceExpiredPasswordChange(0)`, because a profile
+   saying "0" means never and Keycloak reads it as "already expired".
+   With `--seed-test-users`, also seeds one local account per operator tier;
+   standalone only, and see [identity.md](identity.md#seeded-test-operators)
+   for what that costs
 7. Checks the image `NODE_BASE` names is present or pullable when it opts into
    FIPS, and reads the `node` uid off it for the app's cache mount. It never
    builds that image — see `build-node-fips.sh`
@@ -332,6 +339,55 @@ compromise.
 > Practically: keep the realm credential (`./secrets/guardian_credential`) and
 > the sealing key (`./secrets/guardian_seal_key`), because a fresh database
 > re-ingests the first with the second. Everything below the realm is remade.
+
+> ### Changing the Keycloak realm needs its database dropped
+>
+> `--import-realm` imports **once**, into an empty Keycloak store, and does
+> nothing at all on a Keycloak realm that already exists. So an edit to
+> `keycloak/realms/*.json` — a new role, a new identity-provider mapper, a changed
+> password policy — does not reach a deployment that has already run.
+>
+> Re-running `setup.sh` re-renders `runtime/realms/` and is **not** enough on its
+> own. That is the step people stop at, and the symptom is silent: the operator
+> tier that was just added does not exist, so everybody who should hold it is
+> refused with a 403 and nothing in any log says why.
+>
+> The Keycloak realm is **not** in the `keycloak-data` volume — that holds the
+> image's own working directory. Keycloak keeps its realms, users, clients and
+> role assignments in the `keycloak` database on the Postgres service, so this is
+> what re-imports it:
+>
+> ```bash
+> docker compose stop keycloak
+> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+> DROP DATABASE keycloak;
+> CREATE DATABASE keycloak OWNER keycloak ENCODING 'UTF8';
+> REVOKE ALL ON DATABASE keycloak FROM PUBLIC;
+> GRANT CONNECT ON DATABASE keycloak TO keycloak;
+> SQL
+> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d keycloak <<'SQL'
+> REVOKE ALL ON SCHEMA public FROM PUBLIC;
+> GRANT ALL ON SCHEMA public TO keycloak;
+> SQL
+> docker compose start keycloak
+> ```
+>
+> Those are the statements `postgres/init/01-init-databases.sh` runs on a first
+> boot, minus the `pgaudit.log` setting, which is per-database and survives the
+> drop only if the `ALTER DATABASE` at the end of that script is re-run too.
+> Keycloak rebuilds its schema with Liquibase on the next start.
+>
+> **That database is the local user store.** Brokered deployments keep no users
+> in it — the agency identity provider is the store — so there this costs a
+> restart and nothing else. Standalone deployments lose their local accounts,
+> including the break-glass one: export the Keycloak realm first
+> (`kcadm get realms/guardian`) or be ready to recreate those accounts from
+> `docs/identity.md`.
+>
+> The alternative, for a deployment that cannot afford to lose them, is to apply
+> the change by hand with `kcadm` — which for a composite role is `create roles`
+> followed by `add-roles --rname`, and is easy to get half-right. A composite
+> created without its `add-roles` leaves the tier present and conferring nothing.
 
 For everything else:
 

@@ -1,18 +1,59 @@
 /**
- * Guardian realm roles.
+ * The four tiers a person can hold, as **Keycloak realm roles**.
  *
- * These mirror the roles declared in `keycloak/realms/*.json`. Authorisation is
- * a Guardian decision: in brokered mode the agency IdP asserts identity and
- * group membership, and identity-provider mappers translate those groups into
- * exactly these three roles. Nothing downstream reads agency group names.
+ * Not to be confused with an overlay realm, which is a root key and the
+ * credentials it signs — what separates one set of *machines* from another.
+ * These separate one set of *people* from another and are declared in
+ * `keycloak/realms/*.json`. The two words are written out in full everywhere in
+ * this codebase for that reason.
+ *
+ * **They are a ladder, and Keycloak holds it, not this file:**
+ *
+ * ```
+ *   guardian-admin  ⊃  guardian-manager  ⊃  guardian-auditor  ⊃  guardian-user
+ * ```
+ *
+ * Each is a Keycloak *composite* containing the one below, so the access token
+ * carries the effective set and a route declares only the lowest tier that may
+ * reach it. `@Roles(GuardianRole.User)` admits all four; `@Roles(Manager)`
+ * admits managers and admins. Nothing in this API expands the hierarchy — if it
+ * did there would be two descriptions of it, and the one in the identity
+ * provider is the one that decides who actually gets a token.
+ *
+ * Authorisation is still Guardian's decision. In brokered mode the agency IdP
+ * asserts identity and group membership, and identity-provider mappers
+ * translate those groups into exactly these four roles; nothing downstream
+ * reads an agency group name. Because the roles are composites, an agency
+ * grants **one** group per person.
  */
 export enum GuardianRole {
-  /** Shapes the deployment: realms, enrolment policy, and anything destructive. */
+  /** Shapes the deployment: the overlay realm tree, and anything irreversible. */
   Admin = 'guardian-admin',
-  /** Works inside it: brings clients up, reads what is there. */
-  User = 'guardian-user',
-  /** Reads, and nothing else. */
+
+  /**
+   * Runs the fleet: commissions, re-issues and revokes node credentials.
+   *
+   * **No overlay realm changes at all** — not creating, not renaming, not
+   * archiving. Minting an overlay sub-realm spends a `pathLen` level signed
+   * into a chain that archiving does not give back and this guardian cannot
+   * re-sign, so creating one is closer to irreversible than deleting one.
+   */
+  Manager = 'guardian-manager',
+
+  /** Reads everything, including the renewal record. Acts on nothing. */
   Auditor = 'guardian-auditor',
+
+  /**
+   * Deploys machines with credentials handed to them, and reads enough to see
+   * whether it worked.
+   *
+   * Handed a manifest by a manager rather than fetching one: the file carries
+   * an identity seed and a renewal bearer, so whoever holds it *is* that
+   * anchor. The machine then renews itself over the `@Public()` machine route,
+   * which needs no Keycloak token and no role at all — which is why "a user can
+   * renew their credentials" needs nothing here.
+   */
+  User = 'guardian-user',
 }
 
 /** The authenticated principal attached to a request after JWT validation. */

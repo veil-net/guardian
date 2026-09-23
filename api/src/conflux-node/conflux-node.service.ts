@@ -138,6 +138,8 @@ export class ConfluxNodeService {
     name: string;
     description: string;
     publicAddr?: string;
+    address?: string;
+    taints?: string[];
     issuedBy: string;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
@@ -205,7 +207,13 @@ export class ConfluxNodeService {
 
     const row = await this.db.transaction(async (tx) => {
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
-      const address = await this.allocateAddress(tx, locked);
+      const address = options.address
+        ? await this.claimAddress(
+            tx,
+            { ...locked, name: options.realm.name },
+            options.address,
+          )
+        : await this.allocateAddress(tx, locked);
 
       try {
         const [inserted] = await tx
@@ -226,6 +234,13 @@ export class ConfluxNodeService {
               Buffer.from(collectorSecret, 'utf8'),
             ),
             exports,
+            // Sealed on the way in, once. An empty list is stored as null
+            // rather than as a sealed empty array: "this guardian did not
+            // decide" and "this guardian decided on nothing" are the same
+            // answer, and one representation of it is enough.
+            taints: options.taints?.length
+              ? this.sealer.seal(Buffer.from(JSON.stringify(options.taints)))
+              : null,
             issuedBy: options.issuedBy,
           })
           .returning();
@@ -289,6 +304,7 @@ export class ConfluxNodeService {
           .open(guardianRow.telemetrySecret)
           .toString('utf8'),
         identitySeed: this.sealer.open(node.identitySeed),
+        taints: this.taintsOf(node),
         renewalSecret: `${node.id}.${this.sealer
           .open(node.renewalSecret)
           .toString('utf8')}`,
@@ -551,6 +567,85 @@ export class ConfluxNodeService {
   }
 
   // --- allocation ----------------------------------------------------------
+
+  /**
+   * The compartments a node was commissioned into, unsealed.
+   *
+   * Tolerant of a value it cannot read, and deliberately so: this is called on
+   * the manifest path, and a node whose taints will not unseal is still a node
+   * whose identity, chain and renewal bearer are all fine. Refusing to issue the
+   * document would turn one damaged column into a machine that cannot be
+   * rebuilt. It is logged at error, because a seal that will not open is either
+   * a rotated key or a corrupted row and both want somebody looking.
+   */
+  private taintsOf(node: NodeRow): string[] {
+    if (!node.taints) {
+      return [];
+    }
+
+    try {
+      return JSON.parse(
+        this.sealer.open(node.taints).toString('utf8'),
+      ) as string[];
+    } catch (error) {
+      this.logger.error(
+        `Could not read the taints for ${node.anchorId}: ${
+          (error as Error).message
+        }. The manifest is issued without them, so conflux will mint one.`,
+      );
+
+      return [];
+    }
+  }
+
+  /**
+   * The address an operator asked for, if the realm can give it.
+   *
+   * Two refusals, both 409 and both naming what is wrong, because the two ways
+   * of getting this wrong look identical from the caller's side and have
+   * different fixes: an address outside the realm's range is a caller who has
+   * the wrong realm, and one already held is a caller who has the wrong machine.
+   *
+   * Collision is checked here as well as by the partial unique index. The index
+   * is what makes it true under concurrency; this is what makes the message say
+   * which node holds it, which the index cannot.
+   */
+  private async claimAddress(
+    tx: Pick<Database, 'execute'>,
+    realm: { id: string; cidr: string; name: string },
+    wanted: string,
+  ): Promise<string> {
+    const result = await tx.execute<{
+      contained: boolean;
+      held_by: string | null;
+    }>(sql`
+      SELECT ${wanted}::inet << ${realm.cidr}::cidr AS contained,
+             (SELECT name FROM nodes
+               WHERE realm_id = ${realm.id}
+                 AND status = 'active'
+                 AND address = ${wanted}::inet
+               LIMIT 1) AS held_by
+    `);
+
+    const row = result.rows?.[0];
+
+    if (!row?.contained) {
+      throw new BadRequestException(
+        `${wanted} is not inside realm "${realm.name}" range ${realm.cidr}. A ` +
+          'node takes its address from the range of the realm it is in.',
+      );
+    }
+
+    if (row.held_by) {
+      throw new ConflictException(
+        `${wanted} is already held by the active node "${row.held_by}" in realm ` +
+          `"${realm.name}". Revoke it first, or omit address and let the range ` +
+          'allocate the lowest free one.',
+      );
+    }
+
+    return wanted;
+  }
 
   /**
    * The lowest free address in the realm's range, gap-filling.

@@ -183,13 +183,12 @@ export const guardian = pgTable(
 /**
  * A realm — one node of the operator's own subtree of the anchor realm tree.
  *
- * **Not a name and a range any more.** A realm is a root key, a delegation chain
- * proving where it sits, an expiry this guardian itself renews, and a signed
- * budget saying how much further it may delegate. The flat model it replaces was
- * a NATS subject convention that separated nothing: `realm.<id>` was something a
- * client followed rather than a fence, and isolation came from the account
- * around all of them. Here the separation is what anchor enforces per frame —
- * `MayExchangeData` is same-realm-and-nothing-else.
+ * **Not a name and a range.** A realm is a root key, a delegation chain proving
+ * where it sits, an expiry this guardian itself renews, and a signed budget
+ * saying how much further it may delegate. The separation between two of them is
+ * what anchor enforces per frame — `MayExchangeData` is
+ * same-realm-and-nothing-else — rather than a naming convention that a client
+ * follows and nothing checks.
  *
  * `parentRealmId` is null for exactly one row: the realm the ingested credential
  * delegated, which is this guardian's own. Its nodes are the **genesis tier** —
@@ -294,11 +293,11 @@ export const realms = pgTable(
      * constraint stopping them.** This used to carry
      * `EXCLUDE USING gist (cidr inet_ops WITH &&) WHERE (status = 'active')`,
      * hand-written into the migration, under a comment arguing that two virtual
-     * networks sharing addresses would make an address ambiguous. That was true
-     * of one flat NATS fabric and is false here: an anchor only ever resolves
-     * the addresses of anchors it may exchange data with, and that set is one
-     * realm — so the same 10.20.0.5 in two sub-realms is two addresses that
-     * never meet. anchor's own container tests exercise exactly that, on purpose.
+     * networks sharing addresses would make an address ambiguous. It is not: an
+     * anchor only ever resolves the addresses of anchors it may exchange data
+     * with, and that set is one realm — so the same 10.20.0.5 in two sub-realms
+     * is two addresses that never meet. anchor's own container tests exercise
+     * exactly that, on purpose.
      *
      * Keeping the constraint would have forbidden an arrangement the overlay
      * supports, which is a worse failure than the one it prevented.
@@ -361,13 +360,12 @@ export const realms = pgTable(
 /**
  * A node — one machine, one identity, one credential.
  *
- * **The conflux/conflux-node split is gone, and it had to be.** It existed
- * because "a conflux is an address run by many nodes, exactly as a guardian is a
- * NATS account run by many guardian nodes" — and neither half of that analogy
- * survives the fabric changing. An anchor's overlay address is derived from its
- * identity, so two machines cannot share one without being the same anchor
- * twice, which anchor reports as a conflict rather than as redundancy. What is
- * left is one row per machine, which is what a machine always was.
+ * **One row per machine, and there is no second table above it.** A design that
+ * groups machines under a shared address does not survive contact with anchor:
+ * an anchor's overlay address is derived from its identity, so two machines
+ * cannot share one without being the same anchor twice, which anchor reports as
+ * a conflict rather than as redundancy. What is left is one row per machine,
+ * which is what a machine always was.
  *
  * **What a node does follows from where it sits**, and is derived rather than
  * accepted from a caller, so the combinations that do not exist cannot be asked
@@ -446,6 +444,40 @@ export const nodes = pgTable(
      */
     address: inet('address'),
 
+    /**
+     * The compartments this machine sits in, inside its realm. **Sealed.**
+     *
+     * **A realm is not a compartment.** anchor's `MayExchangeData` is
+     * same-realm-only, which is the outer fence; taints are the finer one inside
+     * it, and the rule is containment rather than overlap — two anchors exchange
+     * data only if one carries every taint the other does. So a set here is a
+     * narrowing, and none is the realm's shared compartment.
+     *
+     * **Recorded because the alternative is a fleet of one-machine networks.**
+     * conflux mints a taint for a machine whose configuration has none, on the
+     * argument that "no taint" is not "no restriction" and it will not put a
+     * machine in the commons silently. That is right for a laptop drawing its
+     * own identity from the public realm, and wrong for a machine an operator
+     * commissioned into a fleet: each one would mint a different label, and every
+     * node would come up unable to reach any of the others for no visible reason.
+     * Carrying the decision in the manifest is what stops that.
+     *
+     * **Sealed rather than stored as `text[]`, and it costs a constraint.** This
+     * is the deployment's compartment map: read the column across the fleet and
+     * you know which machines can reach which, which is the one question the
+     * overlay exists to make unanswerable from outside. It is worth as much to
+     * somebody who has got as far as the database as the addresses are, and it
+     * is never queried — written at commissioning, read back into a manifest —
+     * so nothing is given up by making it opaque except a CHECK. Postgres cannot
+     * bound the cardinality of a value it cannot see, so the whole grammar,
+     * anchor's limit of 32 included, is `CommissionNodeDto`'s to enforce.
+     *
+     * Null is a real answer and is the default: this guardian did not decide,
+     * conflux mints one and says so loudly, and nobody has been put anywhere by a
+     * silent default here either.
+     */
+    taints: jsonb('taints').$type<Sealed>(),
+
     /** The current credential chain, base64. Replaced on every renewal. */
     chain: text('chain').notNull(),
 
@@ -462,13 +494,13 @@ export const nodes = pgTable(
     /**
      * The `<nodeId>.<secret>` bearer this machine presents to renew, sealed.
      *
-     * **Sealed rather than hashed, unlike the token it replaces**, and the
-     * reason is worth keeping: the old NATS token was handed over once and
-     * nothing ever needed to reproduce it, so a hash was the stronger choice.
-     * This one is written into a manifest an admin may download again for a
-     * machine they are rebuilding — `GET /realms/:id/nodes/:id/manifest` — so
-     * it has to survive the round trip. Take that route away and this column
-     * should go back to being a hash.
+     * **Sealed rather than hashed**, which is the weaker of the two and is
+     * forced by one route. A secret handed over once and never reproduced should
+     * be hashed. This one is written into a manifest a manager may download
+     * again for a machine they are rebuilding —
+     * `GET /realms/:id/nodes/:id/manifest` — so it has to survive the round
+     * trip. Take that route away and this column should go back to being a
+     * hash.
      *
      * The comparison is still constant-time. Sealing changes where the value can
      * be recovered from, not how it is checked.
@@ -562,9 +594,9 @@ export const nodes = pgTable(
  *
  * **Append-only, because the alternative was one overwritten timestamp.**
  * `nodes.last_renewed_at` records when a node last succeeded and nothing else —
- * not how often, not from where, and not the refusals in between. That is the
- * same shape as the audit gap the NATS callout used to carry, which this design
- * was supposed to close and did not.
+ * not how often, not from where, and not the refusals in between. A credential
+ * system whose only record of issuance is one mutable timestamp cannot answer
+ * the question an assessor actually asks, which is what happened and when.
  *
  * What it buys is the difference between "this node is renewing normally" and
  * "this node has been refused every six hours for a week", which are the two

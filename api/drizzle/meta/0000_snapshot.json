@@ -1,5 +1,5 @@
 {
-  "id": "ab45a8f3-b47c-4836-be33-cc37d22b5b4f",
+  "id": "2510b96b-057d-4d2a-8336-899509400642",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -285,6 +285,12 @@
         "address": {
           "name": "address",
           "type": "inet",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "taints": {
+          "name": "taints",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

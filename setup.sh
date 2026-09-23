@@ -30,6 +30,7 @@ SKIP_BUILD=0
 CREDENTIAL=""
 PUBLIC_URL=""
 OTLP_ENDPOINT=""
+SEED_TEST_USERS=0
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -86,6 +87,15 @@ Options:
   --skip-build         Do not build the Keycloak image. Requires that
                        guardian/keycloak already exists locally, because the
                        BCFKS keystores are generated using its BC-FIPS jars.
+  --seed-test-users    Seed one local account per operator tier -- test-admin,
+                       test-manager, test-auditor, test-user -- so each tier can
+                       actually be signed in as. Standalone mode only, and NOT
+                       FOR AN ACCREDITED DEPLOYMENT: the accounts bypass the
+                       realm's CONFIGURE_TOTP requirement and their passwords are
+                       written to ./secrets/test-users.env in plaintext.
+                       Seeded into runtime/realms/ only, never the template, and
+                       only effective on a Keycloak that has not yet imported its
+                       realm.
   -h, --help           This message.
 EOF
 }
@@ -102,6 +112,7 @@ while [ $# -gt 0 ]; do
     --otlp)           OTLP_ENDPOINT="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
+    --seed-test-users) SEED_TEST_USERS=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     *)            usage >&2; die "unknown argument: $1" ;;
   esac
@@ -120,6 +131,15 @@ case "$MODE" in
   standalone) REALM_TEMPLATE="standalone.json" ;;
   *) die "--mode must be 'brokered' or 'standalone', got '${MODE}'" ;;
 esac
+
+# Refused rather than ignored in brokered mode. There the agency IdP is the user
+# store and local accounts are the break-glass exception -- four unmanaged ones
+# sitting outside the agency's joiner/leaver process is the opposite of what
+# brokering is for, and they would be invisible to whoever believes the IdP is
+# the only way in.
+if [ "$SEED_TEST_USERS" = "1" ] && [ "$MODE" != "standalone" ]; then
+  die "--seed-test-users is standalone only; in brokered mode the agency IdP holds the users"
+fi
 
 # --------------------------------------------------------------------------
 # preflight
@@ -414,7 +434,8 @@ if [ "$MODE" = "brokered" ]; then
   missing=()
   for v in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
            AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
+           AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
     [ -n "${!v:-}" ] || missing+=("$v")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -473,9 +494,37 @@ def strip_comments(node):
 
 parsed = strip_comments(parsed)
 
+# "0 disables forced expiry" is the profiles' language. It is not Keycloak's:
+# forceExpiredPasswordChange(0) expires every password the instant it is set, so
+# evaluateRequiredActionTriggers re-adds UPDATE_PASSWORD on every single
+# authentication and the account can never complete one. A standalone
+# deployment rendered that way has no working local login at all -- including
+# the break-glass account, in the emergency it exists for.
+#
+# Disabling it means removing the term, which is what this does. It is here
+# rather than in the template because "0 means off" is how the profiles speak
+# and Keycloak's policy string is what they are being translated into.
+policy = parsed.get("passwordPolicy")
+if policy:
+    terms = [t.strip() for t in policy.split(" and ") if t.strip()]
+    kept = [t for t in terms if t != "forceExpiredPasswordChange(0)"]
+    parsed["passwordPolicy"] = " and ".join(kept)
+
 for field in ("realm", "clients", "roles"):
     if field not in parsed:
         print("rendered realm is missing required field: %s" % field, file=sys.stderr)
+        sys.exit(1)
+
+# A required action is resolved by providerId, not by alias, and the field is
+# not defaulted from the alias on import. A realm that declares one without it
+# imports cleanly, starts cleanly, passes every health check -- and then throws
+# a 500 out of AuthenticationManager.evaluateRequiredActionTriggers on every
+# authentication it ever sees, browser logins included. It shipped that way
+# once. This is the cheapest place to make it impossible.
+for action in parsed.get("requiredActions", []):
+    if not action.get("providerId"):
+        print("required action %r has no providerId -- every login against this "
+              "realm would fail with a 500" % action.get("alias"), file=sys.stderr)
         sys.exit(1)
 
 with open(dst, "w", encoding="utf-8") as fh:
@@ -485,6 +534,106 @@ PY
 
 chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
 info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
+
+# --------------------------------------------------------------------------
+# test operators
+# --------------------------------------------------------------------------
+#
+# One local account per tier, so the four-tier model can be signed in as rather
+# than only reasoned about. Without them a standalone deployment has exactly one
+# human -- the bootstrap admin, in the master realm -- and no way to see what a
+# manager or a user actually gets.
+#
+# **Seeded into the rendered realm, never the template.** runtime/ is gitignored
+# and regenerated; keycloak/realms/*.json is the shipped artifact and must stay
+# free of accounts. That also means the seeding cannot reach a deployment by
+# being committed, only by somebody typing the flag.
+if [ "$SEED_TEST_USERS" = "1" ]; then
+  step "Test operators"
+
+  # The previous one is 0400, which the owner cannot open for writing either.
+  rm -f "${SECRETS}/test-users.env"
+
+  python3 - "$RUNTIME/realms/${REALM_TEMPLATE}" "${SECRETS}/test-users.env" <<'SEEDPY'
+import json, secrets, string, sys
+
+realm_path, secrets_path = sys.argv[1], sys.argv[2]
+
+TIERS = [
+    ("test-admin",   "guardian-admin",   "Every tier. Shapes the overlay realm tree."),
+    ("test-manager", "guardian-manager", "Runs the fleet. No overlay realm writes."),
+    ("test-auditor", "guardian-auditor", "Reads everything, including the renewal record."),
+    ("test-user",    "guardian-user",    "Deploys machines with a manifest handed to them."),
+]
+
+# The realm's password policy is length(14|15) and upperCase(1) and lowerCase(1)
+# and digits(1) and specialChars(1), varying by jurisdiction profile. Drawing at
+# random from a mixed alphabet satisfies it with overwhelming probability but not
+# certainty, and a setup that fails one run in a few hundred is worse than none.
+# One character of each class is placed deliberately and the rest is entropy.
+def password():
+    upper, lower = string.ascii_uppercase, string.ascii_lowercase
+    digits, special = string.digits, "!@#$%^&*-_=+"
+    chars = [secrets.choice(s) for s in (upper, lower, digits, special)]
+    pool = upper + lower + digits + special
+    chars += [secrets.choice(pool) for _ in range(24)]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+realm = json.load(open(realm_path, encoding="utf-8"))
+
+declared = {r["name"] for r in realm.get("roles", {}).get("realm", [])}
+for _, role, _desc in TIERS:
+    if role not in declared:
+        print("realm declares no %s -- cannot seed a user for it" % role, file=sys.stderr)
+        sys.exit(1)
+
+users, lines = [], []
+for username, role, desc in TIERS:
+    pw = password()
+    users.append({
+        "username": username,
+        "enabled": True,
+        "emailVerified": True,
+        "email": "%s@guardian.invalid" % username,
+        "firstName": username.split("-")[1].capitalize(),
+        "lastName": "(test)",
+        # No CONFIGURE_TOTP. The realm makes it a default action for accounts
+        # created after import, and leaving it on here would mean enrolling four
+        # authenticators before the tiers could be compared at all. It is the one
+        # control these accounts do not satisfy, which is why they are refused in
+        # brokered mode and shouted about at the end of this block.
+        "requiredActions": [],
+        "credentials": [{"type": "password", "value": pw, "temporary": False}],
+        # One role each. The composites confer the tiers below, so an account
+        # granted two of these would be saying something the model does not mean
+        # -- and would hide a broken hierarchy rather than expose it.
+        "realmRoles": [role],
+    })
+    lines.append("# %s -- %s" % (role, desc))
+    lines.append("%s_PASSWORD=%s" % (username.upper().replace("-", "_"), pw))
+
+realm["users"] = users
+
+with open(realm_path, "w", encoding="utf-8") as fh:
+    json.dump(realm, fh, indent=2)
+    fh.write("\n")
+
+with open(secrets_path, "w", encoding="utf-8") as fh:
+    fh.write("# Seeded by setup.sh --seed-test-users. Test accounts for a standalone\n")
+    fh.write("# dev deployment; delete them before an assessment sees this stack.\n")
+    fh.write("# Each holds ONE Keycloak realm role -- the composites supply the\n")
+    fh.write("# tiers below it, which is the thing worth checking by hand.\n\n")
+    fh.write("\n".join(lines) + "\n")
+SEEDPY
+
+  chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
+  chmod 400 "${SECRETS}/test-users.env"
+  info "seeded test-admin, test-manager, test-auditor, test-user"
+  info "passwords in ./secrets/test-users.env"
+  warn "these accounts skip the realm's CONFIGURE_TOTP policy -- never accredit a deployment carrying them"
+  warn "a Keycloak that has already imported its realm will ignore them; see docs/deployment.md#upgrades"
+fi
 
 # --------------------------------------------------------------------------
 # The realm credential
@@ -842,6 +991,7 @@ ${B}Setup complete.${N}
   realm       $([ -s "${SECRETS}/guardian_credential" ] && echo "credential installed -- ${GUARDIAN_NAME:-} at ${GUARDIAN_TIER:-}" || echo "no credential -- pass --credential when you have one")
   public url  $(grep '^GUARDIAN_PUBLIC_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(unset -- nodes cannot be commissioned until it is)')
   telemetry   $(grep '^GUARDIAN_OTLP_ENDPOINT=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(no collector -- export is off in every manifest)')
+  operators   $([ "$SEED_TEST_USERS" = "1" ] && echo "test-admin / test-manager / test-auditor / test-user -- passwords in ./secrets/test-users.env${N}${Y} NOT FOR AN ACCREDITED DEPLOYMENT${N}" || echo "none seeded -- pass --seed-test-users on a dev stack to get one per tier")
 
 ${B}Next${N}
 

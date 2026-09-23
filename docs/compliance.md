@@ -29,6 +29,10 @@ Two of those are worth explaining rather than just tabulating:
   periodic expiry, holding that it drives predictable user behaviour and weakens
   security. MFA and monitoring carry the load instead. If a local assessor
   overrides this, change the profile — not the realm templates.
+  `setup.sh` renders 0 by **omitting** `forceExpiredPasswordChange` from the
+  policy string, which is the only way Keycloak expresses "never": the term with
+  a zero argument means every password is already expired, and the realm shipped
+  that way until a seeded account could not complete a single login.
 - **AU favours length over churn.** ACSC guidance prefers longer passphrases to
   frequent rotation, hence the longer maximum age with a higher history depth.
 
@@ -45,7 +49,7 @@ re-import.
 | IA-2 | Keycloak as OIDC issuer; brokered to agency IdP where one exists | `keycloak/realms/*.json` |
 | IA-2(1)(2) | MFA — x509 smartcard (CAC/PIV/MOD), or TOTP-SHA256 / WebAuthn standalone | `configure-x509.sh`, realm `otpPolicy` |
 | IA-5 | PBKDF2-HMAC-SHA512 @ 210k iterations; policy from profile | realm `passwordPolicy` |
-| IA-5(1) | Complexity, history, expiry per profile | `profiles/*.env` |
+| IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero | `profiles/*.env`, `setup.sh` |
 
 ### Access control
 
@@ -53,6 +57,8 @@ re-import.
 |---|---|---|
 | AC-2 | Account lifecycle in Keycloak; brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here | `brokered.json` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
+| AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
+| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, and the node write surface is `manager` | `docs/identity.md#where-they-bite` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. **The API is now published — see gap 6** | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
@@ -150,8 +156,10 @@ reach is not one.
 **Contained by:** the API's unauthenticated surface is two health probes and
 exactly one machine route, which is `@Public()` to the session guard and
 authenticated in its service by constant-time comparison against a sealed
-per-node secret. Every other route needs a Keycloak token with an audience and a
-role. The collector accepts only OTLP/gRPC behind a per-node credential and
+per-node secret. Every other route needs a Keycloak token with an audience, and
+all but one need a role — `GET /auth/me` echoes the caller's own principal and
+deliberately requires none, so that "which roles did my token actually carry" is
+answerable without decoding a JWT by hand. The collector accepts only OTLP/gRPC behind a per-node credential and
 exports to Prometheus, which is not published at all.
 **Against:** a strict reading of SC-7 — the surface reachable from an untrusted
 network went from one service to three.
@@ -161,20 +169,18 @@ maintainable. It usually is not, which is why it is not the default.
 
 ### 7. `anchord` signs outside the validated provider — accepted
 
-**This replaces two entries that went with NATS**, and it is larger than either.
-
 `anchord` is a Go binary. It signs realm and anchor credentials with ML-DSA, and
 the validated OpenSSL this image links is Node's — a Go binary does not use it.
 ML-DSA is approved as an algorithm under FIPS 204; anchor's implementation of it
 is not a validated module and does not run inside one.
 
-The entry it replaces could be contained by pointing at the transport underneath:
-NATS signatures authenticated a connection and protected nothing at rest, and TLS
-through the validated provider still carried it. **That containment is not
-available here.** These signatures *are* the control: they are what admits a
+A signing exception is usually contained by pointing at the transport
+underneath: a signature that authenticates a connection protects nothing at rest,
+and TLS through the validated provider still carries it. **That containment is
+not available here.** These signatures *are* the control: they are what admits a
 machine to a realm, and anchor checks them at every handshake.
 
-**Accepted, not open**, for the same reason the entry it replaces was:
+**Accepted, not open**, because
 re-implementing ML-DSA to route through OpenSSL would swap a reviewed
 implementation for a bespoke one, against the mechanism the whole overlay's
 authentication rests on. That is a worse position on every axis but this one.

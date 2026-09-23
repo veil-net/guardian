@@ -1,7 +1,13 @@
 import request from 'supertest';
 
 import { blocker, deploy, type Deployment } from './support/deployment';
-import { provision, type Keycloak, type Who } from './support/keycloak';
+import {
+  claims,
+  GUARDIAN_AUDIENCE,
+  provision,
+  type Keycloak,
+  type Who,
+} from './support/keycloak';
 
 /**
  * The deployment, end to end, against its own images.
@@ -72,6 +78,7 @@ interface Manifest {
   chain: string;
   notAfter: string;
   bootstrap: string[];
+  taints: string[];
   telemetrySecret: string;
   renewalUrl: string;
   renewalAuth: string;
@@ -193,8 +200,91 @@ describe('Guardian (e2e)', () => {
         .expect(401);
     });
 
-    it('gives an auditor read and refuses them a write', async () => {
+    /**
+     * **What is actually in an operator's token**, asserted before anything is
+     * concluded from a status code.
+     *
+     * `jwt.strategy.ts` reads `guardian_roles` and falls back to
+     * `realm_access.roles`. Keycloak puts the latter in every token it issues,
+     * already resolved through composites — so a token with no `guardian_roles`
+     * claim at all authorises perfectly, and every role test below would pass
+     * without the protocol mapper existing. That is not hypothetical: this
+     * suite used to take `client_credentials` tokens from fixture clients that
+     * had no such mapper, and spent its whole life on the fallback path.
+     *
+     * These are seeded *users*, signing in through a client carrying
+     * `guardian-app`'s own mappers, so the claim asserted here is the one a real
+     * operator gets.
+     */
+    it('puts the effective role set in the guardian_roles claim', () => {
+      const manager = claims(keycloak.tokens.manager);
+
+      expect(manager.preferred_username).toBe(keycloak.usernames.manager);
+      expect(manager.aud).toEqual(expect.arrayContaining([GUARDIAN_AUDIENCE]));
+
+      // Granted guardian-manager and nothing else. The other two are the
+      // composites resolving, in the claim rather than in a 200.
+      expect(manager.guardian_roles).toEqual(
+        expect.arrayContaining([
+          'guardian-manager',
+          'guardian-auditor',
+          'guardian-user',
+        ]),
+      );
+      expect(manager.guardian_roles).not.toContain('guardian-admin');
+
+      // And the bottom of the ladder confers nothing but itself. Asserted by
+      // exclusion because the claim also carries Keycloak's own defaults --
+      // default-roles-guardian, offline_access, uma_authorization -- which
+      // jwt.strategy.ts drops because they are not Guardian roles.
+      const user = claims(keycloak.tokens.user).guardian_roles as string[];
+      expect(user).toContain('guardian-user');
+      expect(user).not.toContain('guardian-auditor');
+      expect(user).not.toContain('guardian-manager');
+      expect(user).not.toContain('guardian-admin');
+    });
+
+    /**
+     * **The assumption the whole tier model rests on**, now at the guard.
+     *
+     * The four Keycloak realm roles are composites — admin ⊃ manager ⊃ auditor
+     * ⊃ user — and every route declares only the lowest tier that may reach it.
+     * That works if and only if the realm resolves composites into the token,
+     * which the test above establishes, and `RolesGuard` then honours.
+     *
+     * Each seeded operator holds exactly one role, so this is a real test of
+     * that: a token granted only `guardian-manager` reaching a
+     * `@Roles(GuardianRole.User)` route can only have got there through the
+     * composites. If it were not so, every manager would get 403 on every
+     * user-level route and the failure would be silent — `jwt.strategy.ts`
+     * drops roles it does not recognise with a `debug` line.
+     */
+    it('resolves the composite hierarchy into the token', async () => {
+      // Each of these routes is @Roles(GuardianRole.User) and each of these
+      // tokens carries exactly one role, none of which is guardian-user.
+      for (const who of ['admin', 'manager', 'auditor'] as const) {
+        await as(who).get('/guardian').expect(200);
+        await as(who).get('/realms').expect(200);
+      }
+
+      // And the bottom of the ladder reaches the bottom rung on its own.
+      await as('user').get('/guardian').expect(200);
+    });
+
+    it('does not let the hierarchy run upward', async () => {
+      // user cannot reach manager; manager cannot reach admin. A composite
+      // contains what is below it and nothing above.
+      await as('user').get('/auth/admin-check').expect(403);
+      await as('manager').get('/auth/admin-check').expect(403);
+      await as('auditor').get('/auth/admin-check').expect(403);
+      await as('admin').get('/auth/admin-check').expect(200);
+    });
+
+    it('gives an auditor read and refuses them every write', async () => {
       await as('auditor').get('/guardian').expect(200);
+
+      // Reads everything, acts on nothing — which is what makes it usable as a
+      // separation-of-duties role even though it sits inside the ladder.
       await as('auditor')
         .post('/realms')
         .send({ name: 'nope', cidr: '10.90.0.0/24' })
@@ -433,8 +523,10 @@ describe('Guardian (e2e)', () => {
     });
 
     it('commissions a member node in a sub-realm, into that realm', async () => {
+      // `manager`, not `user`. A user is handed a manifest; a manager is who
+      // hands it out.
       const member = body<CommissionedNodeView>(
-        await as('user')
+        await as('manager')
           .post(`/realms/${subRealmId}/nodes`)
           .send({ name: 'gateway-1' })
           .expect(201),
@@ -474,6 +566,91 @@ describe('Guardian (e2e)', () => {
       // Same address, two realms, and neither is a conflict: an address is only
       // resolved among anchors that may exchange data.
       expect(inField.node.address).toBe(office[0].address);
+    });
+
+    /**
+     * **The whole point of carrying taints at all.**
+     *
+     * conflux mints a taint for a machine whose configuration has none, and says
+     * so, because "no taint" is not "no restriction" — it is the realm's shared
+     * compartment. That is right for a laptop and wrong for a fleet: every
+     * commissioned machine would mint a *different* label and come up unable to
+     * reach any of the others, with nothing anywhere saying why. So the guardian
+     * has to be able to decide, and the decision has to reach the document.
+     */
+    it('carries the compartment a machine was commissioned into', async () => {
+      const taints = ['site-alpha', 'tier-2'];
+
+      const withTaints = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'compartmented-1', taints })
+          .expect(201),
+      );
+
+      expect(openManifest(withTaints.manifest).taints).toEqual(taints);
+
+      // And sealed, so it is not in the response body — same rule as the
+      // identity seed and the renewal bearer, because a compartment map read
+      // across a fleet says which machines can reach which.
+      expect(JSON.stringify(withTaints.node)).not.toContain('site-alpha');
+    });
+
+    it('leaves taints empty when nobody decided, rather than inventing one', async () => {
+      const plain = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'uncompartmented-1' })
+          .expect(201),
+      );
+
+      // Empty reaches conflux as "not my decision", and conflux mints one and
+      // is loud about it. A default chosen here would be a compartment nobody
+      // asked for, decided silently, which is the one thing neither side does.
+      expect(openManifest(plain.manifest).taints).toEqual([]);
+    });
+
+    it('refuses a taint conflux could not carry', async () => {
+      // A comma would split one label into two compartments on the other side.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'bad-taint-1', taints: ['site alpha'] })
+        .expect(400);
+
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'bad-taint-2', taints: ['a,b'] })
+        .expect(400);
+    });
+
+    /**
+     * An operator who has already written a machine into a firewall says which
+     * address it holds, rather than editing every rule around what the allocator
+     * happened to pick.
+     */
+    it('honours an address that was asked for, and refuses two that cannot be', async () => {
+      const pinned = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'pinned-1', address: '10.20.0.200' })
+          .expect(201),
+      );
+
+      expect(pinned.node.address).toBe('10.20.0.200');
+      expect(openManifest(pinned.manifest).ipv4).toBe('10.20.0.200/24');
+
+      // Held by an active node: a caller who has the wrong machine.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'pinned-2', address: '10.20.0.200' })
+        .expect(409);
+
+      // Outside the realm's range: a caller who has the wrong realm. Different
+      // status because it is a different mistake with a different fix.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'pinned-3', address: '192.0.2.5' })
+        .expect(400);
     });
 
     it('clamps a node credential to its realm delegation, never past it', async () => {
@@ -584,6 +761,133 @@ describe('Guardian (e2e)', () => {
       expect(nodeId).toMatch(/^[0-9a-f-]{36}$/);
       expect(secret).not.toBe(manifest.renewalSecret);
       expect(secret.length).toBeGreaterThan(20);
+    });
+  });
+
+  // ==========================================================================
+  // where each tier stops
+  // ==========================================================================
+
+  /**
+   * One assertion per edge of the ladder, in one place.
+   *
+   * These are scattered across the sections above as a side effect of what each
+   * was testing; collected here they are the policy itself, and a change to a
+   * `@Roles(...)` decorator that nobody meant fails a test whose name says what
+   * the rule was.
+   */
+  describe('tier boundaries', () => {
+    let realmId: string;
+    let subRealmId: string;
+    let nodeId: string;
+
+    beforeAll(async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.parentRealmId === null)!.id;
+      subRealmId = realms.find((r) => r.name === 'office')!.id;
+
+      const node = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'boundary-subject' })
+          .expect(201),
+      );
+      nodeId = node.node.id;
+    });
+
+    it('stops user below the whole node write surface', async () => {
+      await as('user')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'not-yours' })
+        .expect(403);
+
+      // The manifest carries the identity seed and the renewal bearer, so
+      // whoever holds it *is* that anchor. A user receives one; they do not
+      // fetch any machine's.
+      await as('user')
+        .get(`/realms/${subRealmId}/nodes/${nodeId}/manifest`)
+        .expect(403);
+
+      await as('user')
+        .delete(`/realms/${subRealmId}/nodes/${nodeId}`)
+        .expect(403);
+    });
+
+    /**
+     * The first test this route has ever had.
+     *
+     * It is the most sensitive read in the API — it returns a machine's identity
+     * — and it had no coverage at all while it was admin-only.
+     */
+    it('lets manager re-issue a manifest, and it is the same document', async () => {
+      const first = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'rebuildable' })
+          .expect(201),
+      );
+
+      const again = body<{ manifest: string }>(
+        await as('manager')
+          .get(`/realms/${subRealmId}/nodes/${first.node.id}/manifest`)
+          .expect(200),
+      );
+
+      const original = openManifest(first.manifest);
+      const reissued = openManifest(again.manifest);
+
+      expect(reissued.identity).toBe(original.identity);
+      expect(reissued.renewalSecret).toBe(original.renewalSecret);
+    });
+
+    it('stops manager below every overlay realm write', async () => {
+      // Minting spends a pathLen level that archiving does not give back, so
+      // creating an overlay realm is closer to irreversible than deleting one.
+      // The whole of that controller is admin's.
+      await as('manager')
+        .post('/realms')
+        .send({ name: 'managers-realm', cidr: '10.70.0.0/24' })
+        .expect(403);
+
+      await as('manager')
+        .patch(`/realms/${subRealmId}`)
+        .send({ description: 'renamed by a manager' })
+        .expect(403);
+
+      await as('manager').delete(`/realms/${subRealmId}`).expect(403);
+
+      // And admin can do the one that has no side effects, to show the refusals
+      // above are about the tier rather than about the request.
+      await as('admin')
+        .patch(`/realms/${subRealmId}`)
+        .send({ description: 'renamed by an admin' })
+        .expect(200);
+    });
+
+    it('keeps the renewal record at auditor, above user', async () => {
+      await as('user')
+        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .expect(403);
+
+      // A user needs to know their machine came up, which telemetry answers.
+      // Every other machine's refusal reasons and source addresses are an audit
+      // surface rather than an operational one.
+      await as('user')
+        .get(`/realms/${subRealmId}/nodes/${nodeId}/telemetry`)
+        .expect(200);
+
+      await as('auditor')
+        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .expect(200);
+    });
+
+    it('lets every tier read the tree', async () => {
+      for (const who of ['admin', 'manager', 'auditor', 'user'] as const) {
+        await as(who).get(`/realms/${realmId}/nodes`).expect(200);
+        await as(who).get(`/realms/${realmId}/telemetry`).expect(200);
+      }
     });
   });
 
@@ -773,7 +1077,7 @@ describe('Guardian (e2e)', () => {
       await renew(manifest.renewalSecret, node.node.anchorId).expect(403);
     });
 
-    it('refuses an operator to revoke twice, and refuses `user` to revoke at all', async () => {
+    it('refuses a second revocation, and refuses `user` to revoke at all', async () => {
       const other = body<CommissionedNodeView>(
         await as('admin')
           .post(`/realms/${realmId}/nodes`)

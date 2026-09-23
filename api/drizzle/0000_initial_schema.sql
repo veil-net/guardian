@@ -38,6 +38,7 @@ CREATE TABLE "nodes" (
 	"role" text NOT NULL,
 	"public_addr" text,
 	"address" "inet",
+	"taints" jsonb,
 	"chain" text NOT NULL,
 	"not_after" timestamp with time zone NOT NULL,
 	"renewal_secret" jsonb NOT NULL,

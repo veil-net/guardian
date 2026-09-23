@@ -113,10 +113,10 @@ owns all of that.
 verification, and AES-256-GCM sealing of the handful of secrets it holds at rest.
 What is not small is the daemon beside it. `anchord` signs realm and anchor
 credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
-Node against — and that is the largest exception in the register. It replaces two
-that went with NATS and is bigger than either, because these signatures are what
-admit a machine to a realm rather than what authenticate a transport session. See
-[fips.md](fips.md).
+Node against — and that is the largest exception in the register. It cannot be
+argued down the way a session-authentication exception can, because these
+signatures are what admit a machine to a realm rather than what authenticate a
+transport session. See [fips.md](fips.md).
 
 The API drives that daemon over gRPC rather than by running `anchorctl`, and
 there was no choice to make: every `anchorctl` credential subcommand takes
@@ -186,12 +186,11 @@ api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
   implicit deny, so refusals appear in the audit log.
 - Keycloak reaches Postgres with `sslmode=verify-full` against the internal CA.
 - The API and BFF trust the internal CA via `NODE_EXTRA_CA_CERTS`.
-- **A node holds a durable credential, and that is the change.** It is admitted
-  by a signature chain anchor checks at every handshake, not by a token this API
-  answers a callout about. So the isolation boundary moved from a NATS account
-  this deployment owned to an overlay realm anchor enforces per frame — and
-  sub-realms, which the old model could not separate at all, are now separated by
-  something that does not depend on a client following a convention.
+- **A node holds a durable credential.** It is admitted by a signature chain
+  anchor checks at every handshake rather than by this API answering a callout
+  per connection, so the isolation boundary is the overlay realm and anchor
+  enforces it per frame. Two sub-realms are separated by something that does not
+  depend on a client following a naming convention.
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
   distribute, so the credential window is the revocation latency. It is slower
   than a callout that could refuse the next connection, and that trade is stated

@@ -68,21 +68,36 @@
   "adminEventsEnabled": true,
   "adminEventsDetailsEnabled": true,
 
+  "_comment_roles": "Four tiers, as composites: admin contains manager, manager contains auditor, auditor contains user. Granting one grants everything below it, which is why a route names only the lowest tier that may reach it rather than enumerating three. Composites also mean an agency grants ONE upstream group per person in brokered mode. These are Keycloak realm roles held by people; they have nothing to do with the overlay realms those people administer -- see docs/identity.md.",
   "roles": {
     "realm": [
       {
         "name": "guardian-admin",
-        "description": "Full administrative control over the Guardian control plane",
-        "composite": false
+        "description": "Shapes the deployment: the overlay realm tree, and anything irreversible. Contains guardian-manager.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-manager"]
+        }
       },
       {
-        "name": "guardian-user",
-        "description": "Day-to-day use: enrol clients, read state. No identity or policy changes",
-        "composite": false
+        "name": "guardian-manager",
+        "description": "Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all. Contains guardian-auditor.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-auditor"]
+        }
       },
       {
         "name": "guardian-auditor",
-        "description": "Read-only access to audit records and system state",
+        "description": "Reads everything, including the renewal record. Acts on nothing. Contains guardian-user.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-user"]
+        }
+      },
+      {
+        "name": "guardian-user",
+        "description": "Deploys machines with credentials handed to them, and reads enough to see whether it worked",
         "composite": false
       }
     ]
@@ -153,10 +168,11 @@
     }
   ],
 
-  "_comment_required_actions": "CONFIGURE_TOTP is enabled by default so a newly created local account cannot reach the console with a password alone.",
+  "_comment_required_actions": "CONFIGURE_TOTP is enabled by default so a newly created local account cannot reach the console with a password alone. providerId is NOT optional and is not defaulted from alias: Keycloak resolves the action factory by providerId, and a null one makes every single authentication against this realm throw a 500 out of AuthenticationManager.evaluateRequiredActionTriggers -- browser logins included. setup.sh refuses to render a realm whose required actions are missing it.",
   "requiredActions": [
     {
       "alias": "CONFIGURE_TOTP",
+      "providerId": "CONFIGURE_TOTP",
       "name": "Configure OTP",
       "enabled": true,
       "defaultAction": true,
@@ -164,6 +180,7 @@
     },
     {
       "alias": "UPDATE_PASSWORD",
+      "providerId": "UPDATE_PASSWORD",
       "name": "Update Password",
       "enabled": true,
       "defaultAction": false,

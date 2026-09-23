@@ -53,7 +53,7 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `renewalSecret` | yes | the bearer; see §3 |
 | `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port` |
 | `telemetrySecret` | yes | hex, one value for the whole tree, forever; see §6 |
-| `taints` | yes | may be empty |
+| `taints` | yes | may be empty; empty means the issuer did not decide, **not** "no compartment" |
 | `ipv4` | no | see §4 |
 | `export` | no | see §5 |
 
@@ -74,11 +74,22 @@ never will. The node would renew against a 404 until its credential lapsed.
 Guardian asserts the field is present in a test. It is not a default and it is not
 conditional.
 
-The **host must equal** the node's configured `apiBaseUrl` host. conflux enforces this
-(`enrol.SameHost`) at import and again at every renewal, so that a field stored on disk
-cannot redirect a POST. `conflux enrol` requires `--api` separately and deliberately
-does not derive it from this field: a check whose two operands come from the same
-document checks nothing.
+**This field is where `apiBaseUrl` comes from.** `conflux enrol` reads the origin out
+of it — scheme, host and port — and writes that into `conflux.json`, so the ordinary
+invocation is `conflux enrol --manifest FILE` and nothing else. `--api` remains as an
+override for a guardian reached under a different name from the machine's vantage
+point, and when it is given the two must agree: the document must renew against that
+host or the import is refused naming both.
+
+That is a change. `--api` used to be required, on the argument that a field stored on
+disk must not decide where a credential is POSTed. The argument does not survive being
+written down next to the rest of this document: the same file carries the identity seed
+and the renewal bearer, so anybody able to rewrite `renewalUrl` already holds everything
+a redirect would steal. `enrol.SameHost` is still enforced at every renewal against the
+configured base, which is the check that was doing the work.
+
+Absolute, therefore, and guardian asserts that too — a relative URL has no origin to
+read.
 
 https is required. conflux refuses anything else, `CONFLUX_ALLOW_INSECURE_API=1`
 excepted, which is for tests.
@@ -188,6 +199,45 @@ such option.
 re-read on a later start, and `conflux enrol --ipv4` overrides it. Empty means the node
 uses only the IPv6 address derived from its identity, which is the alpha realm's
 arrangement and is not an error.
+
+Guardian picks the lowest free address in the range unless the commissioning request
+names one, in which case containment in the realm's range and collision with an active
+node are both checked before the row is written — a 400 for the first, a 409 for the
+second, because they are different mistakes with different fixes.
+
+---
+
+### `taints`
+
+The compartments the machine belongs in, inside its realm. A list of labels, possibly
+empty, and **guardian now decides it** rather than always sending `[]`.
+
+anchor's rule is containment, not overlap: two anchors exchange data only if one carries
+every taint the other does. A realm is the outer fence — `MayExchangeData` is
+same-realm-only — and taints are the finer one inside it.
+
+**Empty is not "no restriction", and that is why this field matters.** An anchor with no
+taints sits in the realm's shared compartment, and conflux will not put a machine there
+silently: `up` mints a fresh label for any machine whose configuration has none, and
+says so. For a laptop drawing its own identity from the public realm that is right. For
+a fleet commissioned by a guardian it is a disaster — every machine mints a *different*
+label, every machine comes up in a compartment of one, and nothing anywhere says why
+they cannot reach each other.
+
+So a guardian commissioning more than one machine into the same network sets this, and
+conflux writes it into `conflux.json` at import. `conflux enrol --taint T` overrides it,
+repeatably. An empty list still means "the issuer did not decide" and still ends with
+conflux minting and explaining.
+
+**Grammar.** Guardian refuses at commissioning what conflux would refuse at import:
+non-empty, at most 64 bytes, no comma — which would split one label into two
+compartments — no whitespace or control character, no duplicates, and at most 32 of
+them, which is anchor's limit. Guardian is a shade stricter and confines a label to
+printable ASCII, so that its 64 is the same 64 conflux counts in bytes.
+
+Guardian seals this column, so it is absent from every response body, as the identity
+seed and the renewal bearer are. Read across a fleet it is the deployment's compartment
+map, which is the one question the overlay exists to make unanswerable from outside.
 
 ---
 

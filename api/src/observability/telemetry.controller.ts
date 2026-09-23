@@ -16,16 +16,18 @@ export interface NodeStateView {
 /**
  * What the fleet is doing, for an operator to read.
  *
- * Readable by every role including auditor: it carries counters and a
- * reachability classification, and anchor is emphatic that what an anchor
- * reports about itself is its own counters and never its peers, its traffic or
- * anything it is carrying.
+ * `user`, which through the composites is every tier — and it is the tier this
+ * is *for*: somebody who deployed a machine needs to see whether it came up.
+ * It carries counters and a reachability classification, and anchor is emphatic
+ * that what an anchor reports about itself is its own counters and never its
+ * peers, its traffic or anything it is carrying.
  *
- * **Nested under a realm, like nodes are**, because a node has no meaning
- * outside one and the query that answers a fleet page is scoped by realm
- * anyway. There is deliberately no unscoped `/telemetry`: a listing across
- * every realm at once is a page nothing asks for, and it would be the one route
- * here whose cost grows with the whole deployment rather than with one realm.
+ * **Nested under an overlay realm, like nodes are**, because a node has no
+ * meaning outside one and the query that answers a fleet page is scoped by
+ * overlay realm anyway. There is deliberately no unscoped `/telemetry`: a
+ * listing across every overlay realm at once is a page nothing asks for, and it
+ * would be the one route here whose cost grows with the whole deployment rather
+ * than with one realm.
  */
 @Controller('realms/:realmId')
 export class TelemetryController {
@@ -44,7 +46,7 @@ export class TelemetryController {
    * store would contain exactly the machines that are fine.
    */
   @Get('telemetry')
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async realm(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
   ): Promise<{ configured: boolean; nodes: NodeStateView[] }> {
@@ -76,7 +78,7 @@ export class TelemetryController {
   }
 
   @Get('nodes/:id/telemetry')
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async node(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

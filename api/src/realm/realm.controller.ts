@@ -22,14 +22,22 @@ import {
 import { RealmService } from './realm.service';
 
 /**
- * The realm tree, as an operator manages it.
+ * The overlay realm tree, as an operator manages it.
  *
- * Minting and archiving are `admin`; reading is every role. The asymmetry is the
- * one already in this codebase — additive against destructive — with one
- * addition: minting a sub-realm **spends a delegation level that cannot be
- * recovered by archiving it**, because `pathLen` is signed into a chain and this
- * guardian cannot re-sign its own. That makes it closer to destructive than it
- * looks, which is why it is not `user`.
+ * **Every write here is `admin`, and that includes the rename.** Reading is
+ * `user`, which through the composites is every tier.
+ *
+ * Not an additive-against-destructive split, which is the shape the rest of this
+ * API uses: minting an overlay sub-realm **spends a delegation level that
+ * archiving does not give back**, because `pathLen` is signed into a chain and
+ * this guardian cannot re-sign its own. On tier2 there is exactly one to spend.
+ * So creating is closer to irreversible than deleting, and the whole of this
+ * controller sits above `manager` — a manager runs the fleet inside the tree and
+ * does not reshape the tree.
+ *
+ * The rename is the weakest of the three and is `admin` anyway. A tier boundary
+ * an operator can state in one sentence is worth more than a route-by-route
+ * judgement about how much damage each does.
  */
 @Controller('realms')
 export class RealmController {
@@ -52,7 +60,7 @@ export class RealmController {
   }
 
   @Get()
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async list(@Query() query: ListRealmsDto): Promise<RealmView[]> {
     const rows = await this.realms.findAll(query.status);
 
@@ -60,7 +68,7 @@ export class RealmController {
   }
 
   @Get(':id')
-  @Roles(GuardianRole.Admin, GuardianRole.User, GuardianRole.Auditor)
+  @Roles(GuardianRole.User)
   async findOne(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<RealmView> {
