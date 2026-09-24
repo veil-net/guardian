@@ -3,7 +3,7 @@
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
 #   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
 #   /opentelemetry.proto.collector.*   OTLP/gRPC from nodes that export telemetry
-#   everything else                the console (the BFF), which forwards operator routes
+#   everything else                the app (the BFF), which forwards operator routes
 #
 # The API's operator routes are not here on purpose. They are reached through the
 # BFF and nowhere else, so the only unauthenticated-looking API surface on the
@@ -16,7 +16,6 @@
 # GUARDIAN_HOST is the one name (or address) operators and nodes both use.
 # Requests for any other name get no certificate, because Keycloak's redirect
 # URIs, its issuer and every manifest's renewalUrl are built from this one.
-
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
 	https_port 8443

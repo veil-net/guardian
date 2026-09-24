@@ -107,8 +107,8 @@ one that states them.
 
 ### 1. Hops behind caddy run over plaintext HTTP
 
-TLS ends at caddy. Its hops to the console, the API and the collector, and the
-console's own hop to the API, run over HTTP on the compose network; only caddy →
+TLS ends at caddy. Its hops to the app, the API and the collector, and the
+app's own hop to the API, run over HTTP on the compose network; only caddy →
 Keycloak is re-encrypted. Full mTLS between the services needs application code
 changes — HTTPS server config and client certificate presentation in both NestJS
 and Next.js — which is not implemented.
@@ -156,7 +156,7 @@ its own fleet cannot reach is not one.
 route — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
 and authenticated in its service by constant-time comparison against a sealed
 per-node secret, throttled per source address. Every operator route is reached
-through the console and nowhere else, with a Keycloak token carrying an audience
+through the app and nowhere else, with a Keycloak token carrying an audience
 and a role. The collector accepts only OTLP/gRPC behind a per-node credential and
 exports to Prometheus, which is not on caddy's network at all.
 **Against:** a strict reading of SC-7 — machines on an untrusted network reach

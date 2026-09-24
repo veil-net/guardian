@@ -1,6 +1,6 @@
-# Guardian console
+# Guardian app
 
-The operator console for a Guardian deployment: Next.js 16, shadcn on Base UI,
+The operators' web app for a Guardian deployment: Next.js 16, shadcn on Base UI,
 Tailwind 4, TanStack Query and Zustand. It is also the backend-for-frontend
 described in [docs/architecture.md](../docs/architecture.md): it signs operators
 in through Keycloak and forwards their requests to the API, and the browser never
@@ -11,7 +11,7 @@ instead, so it runs on a laptop with no stack behind it:
 
 ```bash
 pnpm install
-pnpm dev            # http://localhost:3000 — `/` goes to sign-in, any sign-in reaches the console
+pnpm dev            # http://localhost:3000 — `/` goes to sign-in, any sign-in reaches the app
 ```
 
 The mode is read at request time, not build time, so one image serves both: a
@@ -23,7 +23,7 @@ first. Against the stack, rebuild the container:
 
 | Path | What |
 |---|---|
-| `app/(console)/` | The console's routes; each page renders a view from `components/console/views/` |
+| `app/(console)/` | The signed-in routes; each page renders a view from `components/console/views/` |
 | `app/login` | Sign-in. There is no registration: operators' accounts are made in Keycloak |
 | `components/console/` | Shared pieces, the node sheet and every dialog |
 | `lib/guardian/fixtures.ts` | The fixture fleet. Flip a field on `DEPLOYMENT` or `SESSION` to see another state: no realm credential, a stopped signer, a failing upstream, no metrics store, tier1, brokered sign-in, a lower role |
@@ -60,9 +60,17 @@ theme). Every test also fails on a console error or an uncaught exception.
 | `dashboard`, `nodes`, `commission`, `realms`, `renewals`, `telemetry`, `settings` | Each page's behaviour: filters, paging, keyboard, the manifest download and copy, CSV export, validation messages |
 | `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
-The screenshot baselines are per platform (`linux/` today). After an intended
-visual change, refresh them with `pnpm test:e2e --update-snapshots` and review
-the image diff before committing.
+The screenshot baselines are recorded in Playwright's own image, which is where
+CI runs the suite, so they do not depend on the fonts of whoever ran it last:
+
+```bash
+pnpm test:e2e:docker                           # the suite as CI runs it
+pnpm test:e2e:docker --update-snapshots=all    # re-record after an intended visual change
+```
+
+It needs Docker and nothing else, runs as you, and keeps its own `node_modules`
+under `~/.cache/guardian-ci`, so your local install is never touched. Review the
+image diff before committing new baselines.
 
 ### Against the deployed stack
 
@@ -75,7 +83,7 @@ pnpm test:e2e:live                  # through caddy, at GUARDIAN_APP_URL from ..
 API with the realm credential the stack holds: an administrator's day (a sub-realm
 minted and archived, a node commissioned, its manifest downloaded and checked,
 the node revoked), what an auditor and a user can and cannot do, what caddy
-routes and refuses, and what the BFF refuses. It starts no server — the console
+routes and refuses, and what the BFF refuses. It starts no server — the app
 is reached exactly as an operator reaches it — and it shares the stack's
 database, so it names what it creates per run and revokes and archives anything
 named `e2e-*` it leaves behind. Screenshots of each step land in

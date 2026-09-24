@@ -241,7 +241,7 @@ services:
       # above, or whatever terminates TLS in front of it. It goes into the
       # renewalUrl of every manifest issued, and the node checks the host it
       # names against its own configuration -- so it is the address the operator
-      # published, never a Host header. Not the console's address.
+      # published, never a Host header. Not the app's address.
       GUARDIAN_API_URL: "${GUARDIAN_API_URL}"
 
       # Where nodes send telemetry: host:port, because anchor decides the scheme
@@ -397,13 +397,13 @@ services:
         condition: service_healthy
     networks:
       - guardian-edge
-    # No published port: browsers reach the console through caddy.
+    # No published port: browsers reach the app through caddy.
     environment:
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
-      # Where the operator's browser reaches this console; Keycloak's redirect
+      # Where the operator's browser reaches this app; Keycloak's redirect
       # URIs are built from the same value. The API's address is only shown.
       GUARDIAN_APP_URL: "${GUARDIAN_APP_URL}"
       GUARDIAN_API_URL: "${GUARDIAN_API_URL:-}"

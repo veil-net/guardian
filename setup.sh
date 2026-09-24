@@ -279,7 +279,7 @@ case "$HOST" in
 esac
 if [ "$HOST" = localhost ] || [ "$HOST" = 127.0.0.1 ]; then
   HOST_KIND=local
-  warn "${HOST} is reachable from this machine only: fine for trying the console, but no node can renew against it"
+  warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
 elif printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
   HOST_KIND=ip
 else
@@ -395,7 +395,7 @@ if [ "$INTERACTIVE" -eq 1 ]; then
   info "  credential   $([ -n "$CREDENTIAL" ] && echo "$CREDENTIAL" || ([ -s "${SECRETS}/guardian_credential" ] && echo "the one already installed" || echo "none yet"))"
   info "  profile      ${PROFILE}"
   info "  accounts     ${MODE}"
-  info "  address      https://${HOST} -- console, sign-in at /auth, node renewal"
+  info "  address      https://${HOST} -- the app, sign-in at /auth, node renewal"
   info "  certificate  ${TLS_MODE}"
   info "  telemetry    ${TELEMETRY}$([ -n "$OTLP_ENDPOINT" ] && echo " (${OTLP_ENDPOINT})")"
   info "  then         $([ "$START" -eq 1 ] && echo "build and start the stack" || echo "stop (--no-start)")"
@@ -758,7 +758,7 @@ set -a
 set +a
 
 # The answers above, not whatever an earlier run left in .env. One address for
-# everything: the console at /, Keycloak at /auth, the renewal route and OTLP
+# everything: the app at /, Keycloak at /auth, the renewal route and OTLP
 # alongside -- caddy routes by path.
 GUARDIAN_APP_URL="https://${HOST}"
 GUARDIAN_API_URL="https://${HOST}"
@@ -767,7 +767,10 @@ export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
 for key in "${!AGENCY[@]}"; do
   export "${key}=${AGENCY[$key]}"
 done
-export KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
+# Assigned, then exported: `export X="$(…)"` would report export's success and
+# hide a failed read.
+KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
+export KC_APP_CLIENT_SECRET
 
 if [ "$MODE" = "brokered" ]; then
   missing=()
@@ -1232,7 +1235,7 @@ ENVDEL
 }
 
 PRIOR_HOST="$(prior GUARDIAN_HOST)"
-# The console's address as the last run left it -- under its old name, too.
+# The app's address as the last run left it -- under its old name, too.
 PRIOR_APP_URL="$(prior GUARDIAN_APP_URL | grep . || prior GUARDIAN_PUBLIC_URL)"
 
 if [ -s "${ROOT}/.env" ]; then
@@ -1240,7 +1243,7 @@ if [ -s "${ROOT}/.env" ]; then
   # operator's, and left alone.
   if grep -q '^GUARDIAN_PORT=' "${ROOT}/.env"; then
     # The layout before caddy: every service had its own port, and
-    # GUARDIAN_BIND_ADDR held the console to loopback. It binds caddy's 443
+    # GUARDIAN_BIND_ADDR held the app to loopback. It binds caddy's 443
     # now, which nodes must reach, so the old value is not carried over.
     env_del GUARDIAN_PUBLIC_URL GUARDIAN_PORT GUARDIAN_BIND_ADDR KEYCLOAK_BIND_ADDR \
       KEYCLOAK_PORT KC_PROXY_HEADERS API_BIND_ADDR API_PORT OTLP_BIND_ADDR OTLP_PORT
@@ -1275,7 +1278,7 @@ KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}
 # --- The address -----------------------------------------------------------
 
 # The one address operators' browsers and every node use. caddy answers on it at
-# 443 -- the only port this stack publishes -- and routes by path: the console at
+# 443 -- the only port this stack publishes -- and routes by path: the app at
 # /, Keycloak at /auth, the node renewal route and OTLP alongside.
 #
 # It need not be public, but the browser and the nodes have to use exactly this
@@ -1290,7 +1293,7 @@ GUARDIAN_TLS=${TLS_MODE}
 GUARDIAN_ACME_EMAIL=${ACME_EMAIL}
 
 # Derived from GUARDIAN_HOST; kept separate because different services read them.
-#   GUARDIAN_APP_URL     the console -- Keycloak's redirect URIs
+#   GUARDIAN_APP_URL     the app -- Keycloak's redirect URIs
 #   GUARDIAN_API_URL     the renewalUrl in every manifest
 #   KEYCLOAK_PUBLIC_URL  the issuer in every token
 GUARDIAN_APP_URL=${GUARDIAN_APP_URL}
@@ -1343,7 +1346,7 @@ fi
 # Nodes renew against the address their manifest names, so a new one strands
 # every node already out there until it is given a fresh manifest.
 if [ -n "$PRIOR_HOST" ] && [ "$PRIOR_HOST" != "$HOST" ]; then
-  warn "the address changed from ${PRIOR_HOST} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_HOST}; download each one's manifest again from the console and re-enrol it."
+  warn "the address changed from ${PRIOR_HOST} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_HOST}; download each one's manifest again from the app and re-enrol it."
 fi
 
 # --------------------------------------------------------------------------
@@ -1351,7 +1354,7 @@ fi
 # --------------------------------------------------------------------------
 
 # Keycloak reads its realm once, on first start, so an address that changes
-# afterwards leaves the console's client naming the old one, and sign-in fails
+# afterwards leaves the app's client naming the old one, and sign-in fails
 # with "invalid redirect_uri". The client's URLs are the only part of the realm
 # that names the address -- Keycloak's own comes from KC_HOSTNAME -- so they are
 # re-pointed in place through the admin CLI, as the bootstrap admin. Its password
@@ -1418,7 +1421,7 @@ if [ "$START" -eq 1 ]; then
     warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
   fi
 elif [ "$APP_URL_MOVED" -eq 1 ]; then
-  warn "the console moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
+  warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
 fi
 
 # --------------------------------------------------------------------------
@@ -1438,7 +1441,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 
 ${B}Next${N}
 $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build --wait\n')
-  1. Open https://${HOST} -- the console. Keycloak is at /auth on the same address.
+  1. Open https://${HOST} -- the app. Keycloak is at /auth on the same address.
 $([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to https://${HOST}/auth/admin as
      '${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}'. The password is in

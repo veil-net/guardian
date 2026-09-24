@@ -100,7 +100,7 @@ deployments with no upstream IdP, or air-gapped sites.
 ```
 
 MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
-created account cannot reach the console with a password alone. x509 smartcard
+created account cannot reach the app with a password alone. x509 smartcard
 is configured separately (below) and is the preferred factor where cards exist.
 
 > **Two things about the required actions block are load-bearing and were
@@ -294,8 +294,8 @@ is an accepted exception, documented as such — not the primary mechanism.
 
 ### The bootstrap admin is not the break-glass account
 
-`setup.sh` generates a bootstrap admin so you can reach the console on first
-run. It is a **setup artefact**. After first login:
+`setup.sh` generates a bootstrap admin so you can reach Keycloak's admin
+console on first run. It is a **setup artefact**. After first login:
 
 1. Create the real break-glass admin.
 2. Verify you can sign in as it.
@@ -314,5 +314,5 @@ docker compose exec keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/host
 ```
 
 Then confirm the break-glass account can still authenticate and reach the
-console. Do this before the deployment is accredited, not during the first real
+app. Do this before the deployment is accredited, not during the first real
 outage.

@@ -100,10 +100,10 @@ terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: it cannot come over the overlay, because every peer it can still reach is equally stale |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
-| everything else | the console, which forwards operator routes to the API | operators' browsers |
+| everything else | the app, which forwards operator routes to the API | operators' browsers |
 
 Nothing else is published. The API's operator routes are reached only through
-the console; Postgres and Prometheus are not even on caddy's network. Genesis-node
+the app; Postgres and Prometheus are not even on caddy's network. Genesis-node
 UDP is not this host's — those listeners are on the operators' own machines (see
 [overlay.md](overlay.md#ports)).
 
@@ -123,7 +123,7 @@ built from it:
 - With `GUARDIAN_HOST=localhost` and the port kept off the network, an operator
   elsewhere tunnels in — `sudo ssh -L 443:localhost:443 <host>` — and opens
   `https://localhost`. No node can renew against that; it is for trying the
-  console.
+  app.
 
 **The certificate** comes from one of three places (`setup.sh --tls`):
 
@@ -182,7 +182,7 @@ storage this page already assumes. See
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
 # 1. The realm credential Traveller issued this guardian, dropped here. Without
-#    one the stack still runs -- Keycloak authenticates, the console serves, and
+#    one the stack still runs -- Keycloak authenticates, the app serves, and
 #    everything that would mint or renew says why it cannot -- and a later run
 #    of setup.sh picks it up.
 cp ~/guardian.cred .

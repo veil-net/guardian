@@ -1,0 +1,180 @@
+# Every check on the organisation's self-hosted runner.
+#
+# The anchord pair is given rather than built, and never committed, so a
+# checkout does not carry it. Copy anchord-linux-amd64 and anchorctl-linux-amd64
+# onto the runner, into ~/.guardian/bin -- or anywhere, named by the
+# `ANCHOR_BIN_DIR` Actions variable -- and CI also runs the anchord unit spec and
+# builds the API image. Without them both are skipped, with a warning on every
+# run, never silently.
+#
+# Two suites are deliberately not here:
+#   - the API's e2e suite (api: pnpm test:e2e) runs setup.sh, which writes the
+#     stack's named TLS volumes -- on a shared runner, a deployment's own;
+#   - the app's live suite (app: pnpm test:e2e:live) needs a deployed stack
+#     holding a realm credential.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24"
+  NEXT_TELEMETRY_DISABLED: "1"
+  ANCHOR_BIN_DIR: ${{ vars.ANCHOR_BIN_DIR }}
+
+jobs:
+  api:
+    name: API · lint, format, build, unit
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: api/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: api/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # The package's own lint script fixes; CI only reports.
+      - name: ESLint
+        run: pnpm exec eslint "{src,apps,libs,test}/**/*.ts"
+      - name: Prettier
+        run: pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"
+      - name: Build
+        run: pnpm run build
+      - name: Unit tests
+        run: |
+          bin="${ANCHOR_BIN_DIR:-$HOME/.guardian/bin}"
+          if [ -f "$bin/anchord-linux-amd64" ] && [ -f "$bin/anchorctl-linux-amd64" ]; then
+            # Into the gitignored ./bin, where the spec looks; the next checkout clears it.
+            mkdir -p ../bin
+            cp "$bin/anchord-linux-amd64" "$bin/anchorctl-linux-amd64" ../bin/
+            pnpm exec jest
+          else
+            echo "::warning title=anchord spec skipped::src/anchor/anchor.client.spec.ts runs a real anchord, which a checkout does not carry. Copy the anchord pair into ~/.guardian/bin on the runner to cover it."
+            pnpm exec jest --testPathIgnorePatterns anchor.client.spec.ts
+          fi
+
+  app:
+    name: App · lint, typecheck
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: ESLint
+        run: pnpm lint
+      # Route types (PageProps, LayoutProps, typed links) are generated, not committed.
+      - name: Typecheck
+        run: |
+          pnpm exec next typegen
+          pnpm exec tsc --noEmit
+
+  app-e2e:
+    name: App · browser tests
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # In Playwright's own image, where the screenshot baselines are recorded,
+      # so they match whatever machine the runner is. Builds the app, then
+      # runs every project: desktop, mobile and dark -- behaviour, axe WCAG 2.2
+      # AA, and the screenshots.
+      - name: Playwright
+        run: app/e2e/docker.sh
+      - name: Report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            app/playwright-report/
+            app/test-results/
+          retention-days: 14
+
+  deploy:
+    name: Deployment · scripts, compose, Caddyfile
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: ShellCheck
+        run: |
+          git ls-files -z '*.sh' | xargs -0 \
+            docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning
+      - name: setup.sh parses and answers --help
+        run: ./setup.sh --help >/dev/null
+      # The template stands in for the .env setup.sh writes.
+      - name: Compose file resolves
+        run: docker compose --env-file .env.example config --quiet
+      - name: Caddyfile is formatted, and adapts in each certificate mode
+        run: |
+          docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11.4-alpine caddy fmt /etc/caddy/Caddyfile >/dev/null
+          for tls in internal own acme; do
+            docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
+              -e GUARDIAN_ACME_EMAIL=ops@example.gov \
+              caddy:2.11.4-alpine caddy adapt --config /etc/caddy/Caddyfile >/dev/null
+            echo "caddy adapts with GUARDIAN_TLS=${tls}"
+          done
+
+  images:
+    name: Image · ${{ matrix.service }}
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each service's build context is the directory of the same name.
+        service: [api, app, caddy, keycloak, collector, prometheus, postgres]
+    env:
+      # Tagged apart from the images a deployment on the same host runs, and
+      # removed afterwards; the layer cache stays, so rebuilds are quick.
+      TAG: guardian-ci/${{ matrix.service }}:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          bin="${ANCHOR_BIN_DIR:-$HOME/.guardian/bin}"
+          if [ "$SERVICE" != api ]; then
+            docker build --tag "$TAG" "$SERVICE"
+          elif [ -f "$bin/anchord-linux-amd64" ] && [ -f "$bin/anchorctl-linux-amd64" ]; then
+            # The anchord pair, as the named context docker-compose.yml gives it.
+            docker build --build-context anchorbin="$bin" --tag "$TAG" api
+          else
+            echo "::warning title=API image not built::It bakes in the anchord pair, which a checkout does not carry. Copy the pair into ~/.guardian/bin on the runner to build it."
+          fi
+      - name: Remove
+        if: always()
+        run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
