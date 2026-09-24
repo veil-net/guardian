@@ -1,0 +1,85 @@
+# The one door into this stack, on the host's 443.
+#
+#   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
+#   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
+#   /opentelemetry.proto.collector.*   OTLP/gRPC from nodes that export telemetry
+#   everything else                the console (the BFF), which forwards operator routes
+#
+# The API's operator routes are not here on purpose. They are reached through the
+# BFF and nowhere else, so the only unauthenticated-looking API surface on the
+# network is the renewal route, which answers to a node's own bearer.
+#
+# Postgres and Prometheus are on the internal network and have no route here at
+# all. Genesis-node UDP is not this stack's: those listeners are on the
+# operators' own machines.
+#
+# GUARDIAN_HOST is the one name (or address) operators and nodes both use.
+# Requests for any other name get no certificate, because Keycloak's redirect
+# URIs, its issuer and every manifest's renewalUrl are built from this one.
+
+{
+	# Unprivileged on a high port; compose publishes the host's 443 onto it.
+	https_port 8443
+	http_port 8080
+	# Port 80 is not published, so there is nothing to redirect from.
+	auto_https disable_redirects
+	admin localhost:2019
+	servers {
+		# HTTP/2 for gRPC. HTTP/3 would want UDP 443, which is not published.
+		protocols h1 h2
+	}
+	log {
+		output stdout
+		format json
+		# The healthcheck asks the admin endpoint every 15 s; that is not news.
+		exclude admin.api
+	}
+}
+
+# GUARDIAN_TLS picks one. `internal` and `own` are both the certificate setup.sh
+# installed -- issued by the stack's own CA, or the deployer's. `acme`: fetched
+# and renewed automatically, which needs a public DNS name pointing here and the
+# internet.
+(tls-internal) {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+}
+(tls-own) {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+}
+(tls-acme) {
+	tls {$GUARDIAN_ACME_EMAIL}
+}
+
+{$GUARDIAN_HOST} {
+	import tls-{$GUARDIAN_TLS:internal}
+
+	header -Server
+
+	@keycloak path /auth /auth/*
+	handle @keycloak {
+		# Keycloak keeps its own TLS inside the stack, from the stack's CA.
+		reverse_proxy https://keycloak:8443 {
+			transport http {
+				tls_trust_pool file /etc/caddy/ca/ca.crt
+				tls_server_name keycloak
+			}
+		}
+	}
+
+	@renewal {
+		method POST
+		path_regexp ^/nodes/[0-9a-fA-F-]{36}/credential$
+	}
+	handle @renewal {
+		reverse_proxy http://api:3001
+	}
+
+	@otlp path /opentelemetry.proto.collector.*
+	handle @otlp {
+		reverse_proxy h2c://collector:4317
+	}
+
+	handle {
+		reverse_proxy http://app:3000
+	}
+}

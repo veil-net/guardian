@@ -45,6 +45,9 @@ kc() {
   docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"
 }
 
+echo "warn: behind caddy the card's certificate does not reach Keycloak yet, so this" >&2
+echo "      configures Keycloak's half only. See docs/compliance.md, gap 8." >&2
+
 echo "==> Configuring CLI truststore"
 # kcadm does not register the BC-FIPS provider and cannot read the server's
 # BCFKS truststore, so setup.sh also emits a PKCS12 copy holding just the public
@@ -56,7 +59,7 @@ kc config truststore --trustpass "$TRUSTSTORE_PASS" \
 
 echo "==> Authenticating to Keycloak"
 kc config credentials \
-  --server https://localhost:8443 \
+  --server https://localhost:8443/auth \
   --realm master \
   --user "$ADMIN_USER" \
   --password "$ADMIN_PASS" >/dev/null
