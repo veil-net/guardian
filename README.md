@@ -85,12 +85,23 @@ tests; the app's lint, typecheck and browser tests (in Playwright's image,
 where its screenshot baselines are recorded); ShellCheck, the compose file and
 the Caddyfile; and every image build.
 
-The anchord pair is never committed. Copy `anchord-linux-amd64` and
-`anchorctl-linux-amd64` onto the runner, into `~/.guardian/bin` (or a directory
-named by the `ANCHOR_BIN_DIR` Actions variable), and CI also runs the anchord
-unit spec and builds the API image; without them it skips both and says so on
-every run. The API's e2e suite and the app's live suite stay manual: one
-writes the stack's named volumes, the other needs a deployed stack.
+Every check runs in a container, through `ci/run.sh` — the runner needs Docker
+and nothing else, and the same script runs any check locally:
+
+```bash
+ci/run.sh node:24-bookworm-slim api pnpm exec jest
+ci/run.sh node:24-bookworm-slim app pnpm lint
+```
+
+The anchord pair is never committed. CI fetches anchor's pinned build from the
+`shelf` release of `veil-net/anchor`, verified against its manifest, with a
+one-hour token minted from the organisation's GitHub App — as conflux does
+(`.github/actions/anchor-bins`). With access to anchor, the same fetch fills
+`bin/` locally: `ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs`.
+Copying the pair in by hand works as ever.
+
+The API's e2e suite and the app's live suite stay manual: one writes the
+stack's named volumes, the other needs a deployed stack.
 
 ## Status
 
