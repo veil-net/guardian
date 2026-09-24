@@ -60,9 +60,17 @@ theme). Every test also fails on a console error or an uncaught exception.
 | `dashboard`, `nodes`, `commission`, `realms`, `renewals`, `telemetry`, `settings` | Each page's behaviour: filters, paging, keyboard, the manifest download and copy, CSV export, validation messages |
 | `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
-The screenshot baselines are per platform (`linux/` today). After an intended
-visual change, refresh them with `pnpm test:e2e --update-snapshots` and review
-the image diff before committing.
+The screenshot baselines are recorded in Playwright's own image, which is where
+CI runs the suite, so they do not depend on the fonts of whoever ran it last:
+
+```bash
+pnpm test:e2e:docker                           # the suite as CI runs it
+pnpm test:e2e:docker --update-snapshots=all    # re-record after an intended visual change
+```
+
+It needs Docker and nothing else, runs as you, and keeps its own `node_modules`
+under `~/.cache/guardian-ci`, so your local install is never touched. Review the
+image diff before committing new baselines.
 
 ### Against the deployed stack
 

@@ -77,6 +77,21 @@ Then follow the post-install steps in
 the bootstrap admin**. Leaving it enabled is the most likely finding in a first
 assessment.
 
+## CI
+
+`.github/workflows/ci.yml` runs on the organisation's self-hosted runner, on
+every pull request and push to `main`: the API's lint, format, build and unit
+tests; the console's lint, typecheck and fixture suite (in Playwright's image,
+where its screenshot baselines are recorded); ShellCheck, the compose file and
+the Caddyfile; and every image build.
+
+The anchord pair is never committed. Copy `anchord-linux-amd64` and
+`anchorctl-linux-amd64` onto the runner, into `~/.guardian/bin` (or a directory
+named by the `ANCHOR_BIN_DIR` Actions variable), and CI also runs the anchord
+unit spec and builds the API image; without them it skips both and says so on
+every run. The API's e2e suite and the console's live suite stay manual: one
+writes the stack's named volumes, the other needs a deployed stack.
+
 ## Status
 
 Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
