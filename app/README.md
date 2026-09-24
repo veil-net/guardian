@@ -1,36 +1,82 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Guardian console
 
-## Getting Started
+The operator console for a Guardian deployment: Next.js 16, shadcn on Base UI,
+Tailwind 4, TanStack Query and Zustand. It is also the backend-for-frontend
+described in [docs/architecture.md](../docs/architecture.md): it signs operators
+in through Keycloak and forwards their requests to the API, and the browser never
+holds a token. In the stack it runs behind caddy, at `https://<GUARDIAN_HOST>/`.
 
-First, run the development server:
+With no `API_INTERNAL_URL` it answers from **fixture data** shaped after the API
+instead, so it runs on a laptop with no stack behind it:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
+pnpm dev            # http://localhost:3000 — `/` goes to sign-in, any sign-in reaches the console
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The mode is read at request time, not build time, so one image serves both: a
+Server Component that asks `dataMode()` or `liveConfig()` awaits `connection()`
+first. Against the stack, rebuild the container:
+`docker compose up -d --build --wait app`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Where things are
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Path | What |
+|---|---|
+| `app/(console)/` | The console's routes; each page renders a view from `components/console/views/` |
+| `app/login` | Sign-in. There is no registration: operators' accounts are made in Keycloak |
+| `components/console/` | Shared pieces, the node sheet and every dialog |
+| `lib/guardian/fixtures.ts` | The fixture fleet. Flip a field on `DEPLOYMENT` or `SESSION` to see another state: no realm credential, a stopped signer, a failing upstream, no metrics store, tier1, brokered sign-in, a lower role |
+| `hooks/` | One file per API resource: its query keys, its reads and writes. `use-console.ts` composes them for the pages |
+| `stores/` | Zustand stores: who is signed in, and what is open |
+| `app/api/auth/`, `app/api/guardian/` | The BFF: Keycloak's authorization-code flow, and the one route the browser reaches the API through |
+| `lib/server/` | Server-only: sessions, the OIDC exchange, the API client, the fixture backend |
+| `lib/guardian/tone.ts` | How status maps onto the theme's colours |
 
-## Learn More
+The theme is `app/globals.css` and nothing else: no colour or size token is
+added anywhere. Secondary text on a `bg-muted` surface is `text-foreground/60`,
+because `text-muted-foreground` falls just short of WCAG AA there.
 
-To learn more about Next.js, take a look at the following resources:
+## End-to-end tests
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+pnpm test:e2e                       # builds, starts on :3210, runs every project
+pnpm test:e2e --project=desktop     # one project
+pnpm test:e2e:ui                    # Playwright's UI mode
+pnpm test:e2e:report                # the last run's HTML report
+E2E_BASE_URL=http://localhost:3000 pnpm test:e2e   # against a server already running
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Playwright drives Chromium in three projects: `desktop` (1440×900), `mobile`
+(Pixel 7) and `dark` (the sweep, accessibility and screenshots again in the dark
+theme). Every test also fails on a console error or an uncaught exception.
 
-## Deploy on Vercel
+| Spec | Covers |
+|---|---|
+| `sweep` | Every route: its heading and title, no sideways scroll, no WCAG 2.2 AA violation (axe) |
+| `a11y` | The same axe check on what only appears on demand: the node sheet, each dialog, the user menu |
+| `auth` | Sign-in validation and autocomplete; no registration route |
+| `navigation` | Sidebar links and current state, the phone slide-over, collapsing, the user menu, theme |
+| `dashboard`, `nodes`, `commission`, `realms`, `renewals`, `telemetry`, `settings` | Each page's behaviour: filters, paging, keyboard, the manifest download and copy, CSV export, validation messages |
+| `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The screenshot baselines are per platform (`linux/` today). After an intended
+visual change, refresh them with `pnpm test:e2e --update-snapshots` and review
+the image diff before committing.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Against the deployed stack
+
+```bash
+../setup.sh --seed-test-users …    # a standalone dev stack, with one operator per tier
+pnpm test:e2e:live                  # through caddy, at GUARDIAN_APP_URL from ../.env
+```
+
+`e2e-live/` signs in through Keycloak as each seeded operator and drives the real
+API with the realm credential the stack holds: an administrator's day (a sub-realm
+minted and archived, a node commissioned, its manifest downloaded and checked,
+the node revoked), what an auditor and a user can and cannot do, what caddy
+routes and refuses, and what the BFF refuses. It starts no server — the console
+is reached exactly as an operator reaches it — and it shares the stack's
+database, so it names what it creates per run and revokes and archives anything
+named `e2e-*` it leaves behind. Screenshots of each step land in
+`e2e-live/screenshots/`.

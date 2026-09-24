@@ -1,0 +1,279 @@
+"use client"
+
+/**
+ * What every console page reads: the signed-in operator and deployment settings
+ * from `stores/session.ts`, the open sheet and dialog from `stores/ui.ts`, and
+ * the API's data from the resource hooks — with the rules more than one page
+ * needs derived in one place: the overlay realms the chain allows, each node's
+ * credential state, the role gates.
+ *
+ * It only reads. Writes are the mutation hooks in `use-realms.ts` and `use-nodes.ts`.
+ */
+import { useEffect } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { useShallow } from "zustand/react/shallow"
+
+import { toast } from "@/components/ui/toast"
+import { useGuardian } from "@/hooks/use-guardian"
+import { useHealth } from "@/hooks/use-health"
+import { useRealmNodes } from "@/hooks/use-nodes"
+import { useRealms } from "@/hooks/use-realms"
+import { useNodeRenewals } from "@/hooks/use-renewals"
+import { useRealmTelemetry } from "@/hooks/use-telemetry"
+import { REFUSED_BY_HOUR, RENEWED_BY_HOUR } from "@/lib/guardian/fixtures"
+import { ago, barPct, daysLeft, fdate, getNow, h32, p2, short } from "@/lib/guardian/format"
+import { deploymentFrom } from "@/lib/guardian/map"
+import { toneForDays, type Tone } from "@/lib/guardian/tone"
+import type { ConfluxNode, NodeTelemetry, OverlayRealm, RenewalRecord, Role } from "@/lib/guardian/types"
+import { useSessionStore } from "@/stores/session"
+import { useUiStore } from "@/stores/ui"
+
+const ROLES: Role[] = ["user", "auditor", "manager", "admin"]
+
+export interface NodeView extends ConfluxNode {
+  realmName: string
+  genesis: boolean
+  role: "genesis" | "member"
+  anchorShort: string
+  /** The public address for a genesis node, the overlay address for a member. */
+  addrShown: string | null
+  revoked: boolean
+  days: number
+  dotTone: Tone
+  credTone: Tone
+  credLabel: string
+  /** Credential remaining, as a bar width in percent. */
+  pct: number
+  renewedAgo: string
+}
+
+export interface RealmView extends OverlayRealm {
+  /** "Guardian realm" or the sub-realm's name, for headings. */
+  title: string
+  /** "guardian realm" or the sub-realm's name, for running text and lists. */
+  label: string
+  isRoot: boolean
+  nodeCount: number
+  realmIdShort: string
+  realmIdFull: string
+  days: number
+  notAfterLabel: string
+  tone: Tone
+  /** Delegation remaining against a 90-day window, in percent. */
+  pct: number
+  /** Other active sub-realms using the same address range. */
+  sharesRangeWith: string[]
+}
+
+/** The last 24 hours of the renewal record, by hour, oldest first. */
+function byHour(renewals: RenewalRecord[]) {
+  const end = getNow()
+  const start = end - 24 * 3_600_000
+  const buckets = Array.from({ length: 24 }, (_, i) => {
+    const at = new Date(start + (i + 1) * 3_600_000)
+    return { hour: `${p2(at.getUTCHours())}:00`, renewed: 0, refused: 0 }
+  })
+  for (const r of renewals) {
+    const t = new Date(r.at).getTime()
+    if (t <= start || t > end) continue
+    buckets[Math.min(23, Math.floor((t - start) / 3_600_000))][r.outcome]++
+  }
+  return buckets
+}
+
+/** The design's hourly counts, which the fixture record is too sparse to produce. */
+const FIXTURE_HOURS = RENEWED_BY_HOUR.map((renewed, i) => ({
+  hour: `${p2((6 + i) % 24)}:00`,
+  renewed,
+  refused: REFUSED_BY_HOUR[i],
+}))
+
+export function useConsole() {
+  const { mode, session, settings } = useSessionStore(
+    useShallow((s) => ({ mode: s.mode, session: s.session, settings: s.settings }))
+  )
+  const ui = useUiStore(
+    useShallow((s) => ({
+      drawer: s.drawer,
+      modal: s.modal,
+      bannerDismissed: s.bannerDismissed,
+      openNode: s.openNode,
+      closeNode: s.closeNode,
+      openModal: s.openModal,
+      closeModal: s.closeModal,
+      dismissBanner: s.dismissBanner,
+    }))
+  )
+
+  const live = mode === "live"
+  const rank = ROLES.indexOf(session.role)
+
+  const guardian = useGuardian()
+  const health = useHealth(live)
+  const realmsQ = useRealms()
+  const allRealms = Object.values(realmsQ.data ?? {})
+  const activeIds = allRealms.filter((r) => r.status !== "archived").map((r) => r.id)
+  const nodesQ = useRealmNodes(activeIds)
+  const renewalsQ = useNodeRenewals(nodesQ.data, rank >= 1)
+  const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
+
+  const deployment = deploymentFrom(
+    guardian.data ?? { adopted: false },
+    health.data ?? { status: "unknown", checks: {} },
+    settings,
+    telemetryQ.store
+  )
+  const credDays = deployment.nodeCredentialDays
+  const pathLen = deployment.pathLen
+  const can = { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 }
+  const allNodes = nodesQ.data
+  const renewals = renewalsQ.data
+
+  const realms = allRealms.filter((r) => r.status !== "archived" && (pathLen > 0 || r.depth === 0))
+  const archived = allRealms.filter((r) => r.status === "archived")
+  const realmIds = new Set(realms.map((r) => r.id))
+  const nodes = allNodes.filter((n) => realmIds.has(n.realm))
+  const active = nodes.filter((n) => n.status === "active")
+
+  const realmById = (id: string) => allRealms.find((r) => r.id === id)
+  const nodeById = (id: string) => allNodes.find((n) => n.id === id)
+  const nodeCount = (id: string) => active.filter((n) => n.realm === id).length
+  const realmLabel = (r: OverlayRealm) => (r.depth === 0 ? "guardian realm" : r.name)
+  const rootRealm = realms.find((r) => r.depth === 0)
+  const isGenesis = (n: ConfluxNode) => realmById(n.realm)?.depth === 0
+
+  const cidrUse: Record<string, string[]> = {}
+  for (const r of realms) if (r.depth > 0) (cidrUse[r.cidr] ??= []).push(r.name)
+
+  const nodeView = (n: ConfluxNode): NodeView => {
+    const d = daysLeft(n.notAfter)
+    const revoked = n.status === "revoked"
+    const genesis = isGenesis(n)
+    const realm = realmById(n.realm)
+    return {
+      ...n,
+      realmName: realm ? realm.name : n.realm,
+      genesis,
+      role: genesis ? "genesis" : "member",
+      anchorShort: short(n.anchor),
+      addrShown: genesis ? n.publicAddr : n.address,
+      revoked,
+      days: d,
+      dotTone: revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok",
+      credTone: revoked ? "muted" : toneForDays(d),
+      credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
+      pct: revoked ? 0 : barPct(d, credDays, 2),
+      renewedAgo: ago(n.lastRenewed),
+    }
+  }
+
+  const realmView = (r: OverlayRealm): RealmView => {
+    const d = daysLeft(r.notAfter)
+    const full = r.anchorRealmId ?? `realm1${h32(r.id, 38)}`
+    return {
+      ...r,
+      title: r.depth === 0 ? "Guardian realm" : r.name,
+      label: realmLabel(r),
+      isRoot: r.depth === 0,
+      nodeCount: nodeCount(r.id),
+      realmIdShort: `${full.slice(0, 16)}…`,
+      realmIdFull: full,
+      days: d,
+      notAfterLabel: fdate(r.notAfter),
+      tone: toneForDays(d),
+      pct: barPct(d, 90),
+      sharesRangeWith: (cidrUse[r.cidr] ?? []).filter((x) => x !== r.name),
+    }
+  }
+
+  /** What a node reports now, as Prometheus last said. */
+  const telemetryOf = (n: ConfluxNode): NodeTelemetry =>
+    telemetryQ.data[n.id] ??
+    (n.status === "revoked"
+      ? { silent: true, why: "revoked" }
+      : !n.exports
+        ? { silent: true, why: "export off" }
+        : { silent: true, why: "never reported" })
+
+  const credNotAfter = deployment.credentialNotAfter
+  const credLeft = credNotAfter ? daysLeft(credNotAfter) : 0
+  const renewalsByHour = live ? byHour(renewals) : FIXTURE_HOURS
+
+  return {
+    live,
+    deployment,
+    session,
+    credDays,
+    pathLen,
+    rank,
+    can,
+    roleId: `guardian-${session.role}`,
+    adopted: deployment.credential === "adopted",
+    signerDown: deployment.signer === "degraded",
+    upstreamFailing: deployment.upstream === "failing",
+    store: deployment.metricsStore,
+    realms,
+    archived,
+    allRealms,
+    nodes,
+    allNodes,
+    active,
+    expiring: active.filter((n) => daysLeft(n.notAfter) <= 7),
+    renewals,
+    rootRealm,
+    realmById,
+    nodeById,
+    nodeCount,
+    realmLabel,
+    isGenesis,
+    nodeView,
+    realmView,
+    telemetryOf,
+    credential: {
+      name: deployment.name,
+      days: credLeft,
+      notAfter: credNotAfter,
+      notAfterLabel: credNotAfter ? fdate(credNotAfter) : "—",
+      pct: barPct(credLeft, 30),
+      tone: (credLeft <= 14 ? "warn" : "default") as Tone,
+      error: deployment.lastRenewalError ?? "",
+    },
+    renewalsByHour,
+    renewed24: renewalsByHour.reduce((a, b) => a + b.renewed, 0),
+    refused24: renewalsByHour.reduce((a, b) => a + b.refused, 0),
+    /** Whether the first read of the fleet is still coming in, or failed. */
+    status: {
+      pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
+      error: guardian.error ?? health.error ?? realmsQ.error ?? nodesQ.error ?? renewalsQ.error ?? telemetryQ.error,
+    },
+    state: { drawer: ui.drawer, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    openNode: ui.openNode,
+    closeNode: ui.closeNode,
+    openModal: ui.openModal,
+    closeModal: ui.closeModal,
+    dismissBanner: ui.dismissBanner,
+    flash: (title: string) => toast.add({ title }),
+  }
+}
+
+/** Throws away every cached read so the console fetches the fleet again. */
+export function useRetryConsole() {
+  const client = useQueryClient()
+  return () => client.resetQueries()
+}
+
+/**
+ * Empties both layers — the query cache and every store — once the console has
+ * gone, so nothing of a session outlives it. The sign-in page calls it:
+ * whoever arrives there, signed out or with a session that ended, starts from
+ * nothing. Never clear in place: every query still mounted would refetch
+ * against the session that just ended.
+ */
+export function useForgetSession() {
+  const client = useQueryClient()
+  useEffect(() => {
+    client.clear()
+    useUiStore.getState().reset()
+    useSessionStore.getState().reset()
+  }, [client])
+}

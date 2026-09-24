@@ -1,1 +1,166 @@
 @AGENTS.md
+
+# Data layer
+
+Five rules, and nothing else talks to the API:
+
+1. **No unified API module.** A request is made inline, in the `queryFn` or
+   `mutationFn` of a TanStack Query hook, and nowhere else in the browser.
+2. **Stores are Zustand `create` stores**, never vanilla stores.
+3. **Query keys are hierarchical**: `[collection, id, subCollection, subId, …]`.
+4. **A collection is cached as a map keyed by id.**
+5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
+   invalidate only what the response cannot tell them — never the whole cache.
+
+ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
+`useQuery`/`useMutation`/`useQueryClient` in `components/` or `app/`, and any
+`zustand/vanilla` import are errors.
+
+| State | Lives in | Rule |
+| --- | --- | --- |
+| Anything the API owns | the TanStack Query cache | every read a query, every write a mutation, both in a hook in `hooks/` |
+| What the whole app reads | a Zustand store in `stores/` | identity and choices — never a copy of an API record |
+| One component's business | `useState` | if one screen owns it, it is not a store's |
+
+## Hooks — one file per resource, requests inline
+
+`hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
+`use-renewals.ts`, `use-telemetry.ts`. Each file owns its resource end to end:
+its key factory, its `queryOptions`, its reads and its writes, exported from one
+block at the bottom. Components import the hook — `useRealms()`,
+`useCommissionNode()` — and never assemble a query themselves.
+`hooks/use-console.ts` composes them for the pages and only reads.
+
+The request is written where it is used, in full: path, method, body.
+
+```ts
+const nodesQuery = (realmId: string) =>
+  queryOptions({
+    queryKey: nodeKeys.nodes(realmId),
+    queryFn: async () =>
+      byId((await read<ApiNode[]>(await fetch(`/api/guardian/realms/${enc(realmId)}/nodes`))).map(nodeFromApi)),
+  })
+```
+
+- Every path starts `/api/guardian/…` — the BFF. No call site names the API's host.
+- `lib/query.ts` holds what every hook shares and **builds no request**: `read()`
+  turns a `Response` into data or an `ApiError` carrying the API's own message;
+  `jsonBody()`, `byId()`, `putEntry()`, `retryUnlessAnswered`.
+- Declare each key and fetcher once with
+  [`queryOptions()`](https://tanstack.com/query/latest/docs/framework/react/guides/query-options),
+  so `useQuery`, `useQueries` and `setQueryData` share one typed key.
+- Name hooks for what they do: `useThing` / `useThings` to read,
+  `useCreateThing`-style verbs — `useMintRealm`, `useRevokeNode` — to write.
+
+## Keys — hierarchical, along the resource path
+
+A key factory per resource, each level built from its parent's, colocated with
+the queries that use it ([Effective React Query Keys](https://tkdodo.eu/blog/effective-react-query-keys)):
+
+```ts
+realmKeys.realms                     ["realms"]
+realmKeys.realm(id)                  ["realms", realmId]
+nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
+nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
+renewalKeys.renewals(realmId, id)    ["realms", realmId, "nodes", nodeId, "renewals"]
+telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
+```
+
+- A child factory imports its parent's (`nodeKeys` builds on `realmKeys`); a
+  parent never imports a child.
+- Filters, if a route ever needs them, go **last** as one object — never in the
+  middle, where they break the prefix for everything below.
+- Never collapse a path into one string: no prefix can reach it.
+- [Invalidation matches by prefix](https://tanstack.com/query/latest/docs/framework/react/guides/query-invalidation):
+  `["realms", id]` reaches every node, renewal and telemetry entry under it. A
+  targeted invalidation passes `exact: true`.
+
+## Cache shape — a map keyed by id
+
+A collection's query returns `Record<id, T>` (`byId()` in the `queryFn`), and
+each document also has its own key. Hooks that compose several collections
+(`useQueries` with a stable
+[`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
+flatten the maps for the page.
+
+A document query seeds itself from its collection's map, with
+`initialDataUpdatedAt` so staleness counts from when the map was fetched
+(`useNode`, `useRealm`).
+
+## Mutations — write the response back, invalidate only what it cannot say
+
+[Updates from mutation responses](https://tanstack.com/query/latest/docs/framework/react/guides/updates-from-mutation-responses)
+come first; invalidation is for what the response does not contain.
+
+- **`onSuccess` writes the returned document** into its collection's map and its
+  own key with `putEntry()` — immutably, and never into a map nobody has loaded.
+- **`onSettled` invalidates only what the API alone can say**, by its full key
+  with `exact: true` — commissioning or revoking a node refetches that overlay
+  realm's telemetry and nothing else.
+- Callbacks take the query client from their trailing `context`
+  (`onSuccess(data, variables, onMutateResult, context)` → `context.client`), so
+  the cache write lives in the mutation definition, never in a click handler.
+- Optimistic updates only where the latency shows, in the
+  [documented shape](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates):
+  `onMutate` cancels, snapshots and writes; `onError` restores; `onSettled`
+  invalidates the one key it touched.
+- Read-once documents opt out of refetching: the manifest query is
+  `staleTime: Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus — the
+  API logs every fetch of it.
+
+## Stores — Zustand `create`, in `stores/`
+
+```ts
+const useUiStore = create<UiState>()((set) => ({ drawer: null, openNode: (id) => set({ drawer: id }), … }))
+```
+
+- `stores/session.ts`: who is signed in, live or fixtures, and the deployment
+  settings no route reports. `stores/ui.ts`: the open sheet, the open dialog,
+  dismissed banners.
+- Select narrowly; a selector that builds an object or array is wrapped in
+  [`useShallow`](https://zustand.docs.pmnd.rs/learn/guides/beginner-typescript).
+- **A store never holds an API record.** It holds the pointer — an id — and the
+  record stays in the query cache under its key.
+- **Stores are filled only in the browser.** They are module-level, and a server
+  renders many requests at once, so `SessionHydrator` hands the server layout's
+  session to the store in the browser, and no Server Component reads a store.
+- **Signing out leaves, then forgets.** The sign-in page empties both layers
+  on arrival — `queryClient.clear()` and every store's `reset()`
+  (`useForgetSession`) — so whoever lands there, signed out or with a session
+  that ended, starts from nothing. Never clear while the console is mounted:
+  every mounted query rebuilds and refetches against the ended session.
+
+## Providers
+
+`QueryProvider` (TanStack's
+[App Router setup](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr):
+a new `QueryClient` per server render, one for the browser, `staleTime` above 0)
+in the root layout; `SessionHydrator` inside the console layout.
+
+# The BFF
+
+The browser never holds a token. `app/api/auth/*` runs Keycloak's
+authorization-code + PKCE flow as a confidential client, checks the ID token's
+issuer, audience, expiry and nonce, and keeps the session server-side behind an
+httpOnly cookie; `app/api/guardian/[...path]` forwards the operator routes to
+the API with the bearer attached and the operator's address in
+`X-Forwarded-For`. With no `API_INTERNAL_URL` the same route answers from the
+fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
+`pnpm dev` and the UI suite need no stack.
+
+- **The mode is decided at request time.** One image serves fixtures and live, so
+  a Server Component awaits
+  [`connection()`](https://nextjs.org/docs/app/api-reference/functions/connection)
+  before it asks `dataMode()` or `liveConfig()` — otherwise `next build`, which
+  runs with no `API_INTERNAL_URL`, prerenders the fixture answer for good.
+- **In the stack it sits behind caddy**, on one address with Keycloak at `/auth`.
+  `GUARDIAN_APP_URL` is where the browser reaches it and what Keycloak's redirect
+  URIs name; the back channel — token exchange, refresh, the API — runs on the
+  compose network (`OIDC_INTERNAL_ISSUER_URL`, `API_INTERNAL_URL`).
+
+# Theme
+
+`app/globals.css` is the theme and nothing is added to it: no new colour or size
+token, no Tailwind palette colours, no arbitrary font sizes. Status colour goes
+through `lib/guardian/tone.ts`. Secondary text on a `bg-muted` surface is
+`text-foreground/60` — `text-muted-foreground` falls short of WCAG AA there.

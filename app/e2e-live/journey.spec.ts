@@ -1,0 +1,183 @@
+import { readFile } from "node:fs/promises"
+
+import { API_URL } from "./env"
+import { expect, RUN, shot, signIn, sweep, test } from "./live"
+
+test.describe.configure({ mode: "serial" })
+
+// The stack's database outlives the run: whatever a failed run left active is
+// revoked and archived here, so the next one starts from a clean tree.
+test.afterAll(async ({ browser }, testInfo) => {
+  const page = await browser.newPage({ baseURL: testInfo.project.use.baseURL, ignoreHTTPSErrors: true })
+  await signIn(page, "admin")
+  await sweep(page)
+  await page.close()
+})
+
+/**
+ * An administrator's day against the real stack: the realm credential this
+ * guardian holds, a sub-realm minted and archived, a node commissioned, its
+ * manifest taken, and the node revoked.
+ */
+test("an administrator runs the overlay realm tree end to end", async ({ page }) => {
+  const realmName = `e2e-${RUN}`
+  const cidr = `10.${100 + (Number.parseInt(RUN.slice(-3), 36) % 150)}.0.0/24`
+  const nodeName = `node-${RUN}`
+
+  await signIn(page, "admin")
+  await expect(page.getByText("Local Guardian").first()).toBeVisible()
+  await expect(page.getByText("1 — read from the verified chain")).toBeVisible()
+  await shot(page, "01-dashboard")
+
+  await page.getByRole("link", { name: "Realms", exact: true }).first().click()
+  await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
+  await expect(page.locator("main").getByText("10.0.0.0/24").first()).toBeVisible()
+  await shot(page, "02-realms")
+
+  // Mint a sub-realm: one signature against the pinned genesis, by the API's anchord.
+  await page.getByRole("button", { name: "New sub-realm" }).click()
+  const mint = page.getByRole("dialog", { name: "New sub-realm" })
+  await mint.getByLabel("Name").fill(realmName)
+  await mint.getByLabel("Address range").fill(cidr)
+  await mint.getByLabel("Description").fill("Minted by the live e2e suite.")
+  await mint.getByRole("button", { name: "Mint sub-realm" }).click()
+  await page.waitForURL(/\/realms\/[0-9a-f-]{36}$/)
+  await expect(page.getByRole("heading", { level: 1, name: realmName })).toBeVisible()
+  await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
+  await shot(page, "03-sub-realm")
+
+  // Commission a member node into it and take the manifest, shown once.
+  await page.getByRole("button", { name: `Commission into ${realmName}` }).click()
+  const form = page.getByRole("dialog", { name: "Commission a node" })
+  await form.getByLabel("Name").fill(nodeName)
+  await form.getByLabel(/Description/).fill("Commissioned by the live e2e suite.")
+  await form.getByRole("button", { name: "Commission and sign" }).click()
+  const manifest = page.getByRole("dialog", { name: `${nodeName} is commissioned` })
+  await expect(manifest).toContainText("Shown once.")
+  await shot(page, "04-manifest")
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    manifest.getByRole("button", { name: `Download ${nodeName}.b64` }).click(),
+  ])
+  const doc = JSON.parse(Buffer.from((await readFile((await download.path())!, "utf8")).trim(), "base64").toString())
+  // Only the public parts are asserted; identity, renewalSecret and telemetrySecret stay unread.
+  expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", renewalAuth: "node-secret", taints: [realmName] })
+  expect(doc.realm).toMatch(/^realm/)
+  const address = doc.ipv4.split("/")[0]
+  expect(doc.ipv4).toBe(`${address}/24`)
+  expect(address.startsWith(cidr.split(".").slice(0, 3).join("."))).toBe(true)
+  // Nodes renew against the API's own address, not the console's.
+  expect(doc.renewalUrl).toMatch(new RegExp(`^${API_URL.replace(/[.]/g, "\\.")}/nodes/[0-9a-f-]{36}/credential$`))
+  await manifest.getByRole("button", { name: "I have stored it" }).click()
+
+  // It is listed with a fresh credential and an address from the range. Days
+  // left floor, so a 30-day credential signed seconds ago reads 29.
+  const row = page.locator("table tbody tr").filter({ hasText: nodeName })
+  await expect(row.getByRole("cell").filter({ hasText: /^(29|30) days/ })).toHaveCount(1)
+  await expect(row.getByRole("cell", { name: address, exact: true })).toHaveCount(1)
+  await row.click()
+  const sheet = page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name: nodeName }) })
+  await expect(sheet).toContainText("sealed · set at commissioning")
+  await expect(sheet).toContainText("Not renewed yet.")
+  await shot(page, "05-node-sheet")
+
+  // Revoke it: the API refuses its next renewal.
+  await sheet.getByRole("button", { name: "Revoke" }).click()
+  const revoke = page.getByRole("dialog", { name: `Revoke ${nodeName}?` })
+  await revoke.getByLabel(/to confirm/).fill(nodeName)
+  await shot(page, "06-revoke")
+  await revoke.getByRole("button", { name: "Stop renewing" }).click()
+  await expect(sheet.getByText("revoked", { exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(row).toContainText("revoked")
+  await shot(page, "07-revoked")
+
+  // The same node on the fleet-wide list, and in the renewal record's empty state.
+  await page.getByRole("link", { name: "Nodes", exact: true }).first().click()
+  await page.getByRole("searchbox", { name: "Search nodes" }).fill(nodeName)
+  await expect(page.locator("table tbody tr")).toContainText("revoked")
+  await shot(page, "08-nodes")
+
+  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await expect(page.getByRole("heading", { level: 1, name: "Renewals" })).toBeVisible()
+  await shot(page, "09-renewals")
+
+  await page.getByRole("link", { name: "Telemetry", exact: true }).first().click()
+  await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
+  await shot(page, "10-telemetry")
+
+  // Archive the sub-realm; its record stays, listed as archived.
+  await page.goto("/realms")
+  await page.locator("main").getByRole("link", { name: new RegExp(`^${realmName}`) }).click()
+  await page.getByRole("button", { name: "Archive" }).click()
+  await page.getByRole("dialog", { name: `Archive ${realmName}?` }).getByRole("button", { name: "Archive realm" }).click()
+  await page.waitForURL(/\/realms$/)
+  await expect(page.getByText(realmName).first()).toBeVisible()
+  await shot(page, "11-archived")
+
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click()
+  await expect(page.getByText("Local Guardian").first()).toBeVisible()
+  await shot(page, "12-settings")
+
+  // Signing out ends the Keycloak session too: the console asks to sign in again.
+  await page.locator("[data-slot=sidebar-container]").getByRole("button", { name: /test-admin/ }).click()
+  await page.getByRole("menuitem", { name: "Log out" }).click()
+  await page.waitForURL(/\/login$/)
+  await page.goto("/dashboard")
+  await page.waitForURL(/\/login$/)
+  await shot(page, "13-signed-out")
+})
+
+test("an auditor reads everything and acts on nothing", async ({ page }) => {
+  await signIn(page, "auditor")
+  await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await expect(page.getByText(/entries · newest first/)).toBeVisible()
+  await page.getByRole("link", { name: "Realms", exact: true }).first().click()
+  await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
+  await shot(page, "14-auditor")
+})
+
+test("a user sees the fleet but not the renewal record", async ({ page }) => {
+  await signIn(page, "user")
+  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await shot(page, "15-user")
+})
+
+test("caddy routes only what it should", async ({ request, baseURL }) => {
+  const node = "00000000-0000-4000-8000-000000000000"
+  // The renewal route reaches the API, which refuses a bearer it never issued.
+  const renew = await request.post(`/nodes/${node}/credential`, {
+    headers: { Authorization: `Bearer ${node}.not-a-secret` },
+    data: { anchorId: "anchor1none" },
+  })
+  expect(renew.status()).not.toBe(404)
+  expect((await renew.json()).statusCode).toBe(renew.status())
+  // Nothing else of the API is on the network: not the same path by GET, and not
+  // an operator route -- these fall through to the console, which has no such page.
+  for (const path of [`/nodes/${node}/credential`, "/guardian", "/health/ready"]) {
+    const res = await request.get(path)
+    expect(res.status(), path).toBe(404)
+    expect(res.headers()["content-type"], path).toContain("text/html")
+  }
+  // Keycloak is at /auth on the same address, and says so in its issuer.
+  const discovery = await (await request.get("/auth/realms/guardian/.well-known/openid-configuration")).json()
+  expect(discovery.issuer).toBe(`${baseURL}/auth/realms/guardian`)
+})
+
+test("the BFF refuses what it should", async ({ request, page }) => {
+  // No session: the API is not reachable through the proxy at all.
+  expect((await request.get("/api/guardian/realms")).status()).toBe(401)
+  // Only operator routes are forwarded.
+  expect((await request.get("/api/guardian/nodes/x/credential")).status()).toBe(404)
+
+  await signIn(page, "admin")
+  // A write from another origin is refused even with the session cookie.
+  const res = await page.request.post("/api/guardian/realms", {
+    headers: { Origin: "https://evil.example" },
+    data: { name: "never", cidr: "10.250.0.0/24" },
+  })
+  expect(res.status()).toBe(403)
+})

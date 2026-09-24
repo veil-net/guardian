@@ -1,0 +1,97 @@
+import { dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
+
+/**
+ * What the console looks like, page by page and overlay by overlay, in every
+ * project. The baselines under `e2e/__screenshots__/` are the reference for
+ * review; a run fails when a screen drifts from them. After an intended change,
+ * refresh them with `pnpm test:e2e --update-snapshots` and review the diff.
+ */
+test.describe("screens @visual", () => {
+  const PAGES = [
+    ["login", "/login"],
+    ["dashboard", "/dashboard"],
+    ["realms", "/realms"],
+    ["realm-office", "/realms/office"],
+    ["nodes", "/nodes"],
+    ["renewals", "/renewals"],
+    ["telemetry", "/telemetry"],
+    ["telemetry-nodes", "/telemetry?view=nodes"],
+    ["deployment", "/deployment"],
+    ["settings", "/settings"],
+  ] as const
+
+  for (const [name, path] of PAGES) {
+    test(name, async ({ page }) => {
+      await page.goto(path)
+      if (name === "telemetry-nodes") await page.getByRole("tab", { name: "Nodes" }).click()
+      await settle(page)
+      await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
+    })
+  }
+
+  test("node sheet", async ({ page }) => {
+    await page.goto("/nodes?filter=expiring")
+    await page.getByRole("button", { name: "Open rugged-04" }).click()
+    const sheet = nodeSheet(page, "rugged-04")
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    // The sheet alone: the rows behind it show through a blur, and their hover
+    // and focus states race the capture.
+    await expect(sheet).toHaveScreenshot("node-sheet.png")
+  })
+
+  test("commission and manifest", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Commission node" }).click()
+    const form = dialog(page, "Commission a node")
+    await form.getByLabel("Name").fill("gateway-3")
+    await settle(page)
+    await expect(page).toHaveScreenshot("commission.png")
+    await form.getByRole("button", { name: "Commission and sign" }).click()
+    await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
+    await settle(page)
+    await expect(page).toHaveScreenshot("manifest.png")
+  })
+
+  test("revoke", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-03" }).click()
+    await nodeSheet(page, "ws-ops-03").getByRole("button", { name: "Revoke" }).click()
+    const revoke = dialog(page, "Revoke ws-ops-03?")
+    await revoke.getByLabel(/to confirm/).fill("ws-ops-03")
+    await settle(page)
+    // The dialog alone: it opens over the node sheet over the page, and what
+    // shows through two blurs races the capture.
+    await expect(revoke).toHaveScreenshot("revoke.png")
+  })
+
+  test("new sub-realm", async ({ page }) => {
+    await page.goto("/realms")
+    await page.getByRole("button", { name: "New sub-realm" }).click()
+    const form = dialog(page, "New sub-realm")
+    await form.getByLabel("Name").fill("depot")
+    await form.getByLabel("Address range").fill("10.40.0.7/24")
+    await form.getByRole("button", { name: "Mint sub-realm" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await settle(page)
+    await expect(page).toHaveScreenshot("new-sub-realm.png")
+  })
+
+  test("navigation", async ({ page }) => {
+    await page.goto("/dashboard")
+    const nav = await sidebar(page)
+    await nav.getByRole("button", { name: /Rhea Okafor/ }).click()
+    await expect(page.getByRole("menu")).toBeVisible()
+    await settle(page)
+    await expect(page).toHaveScreenshot("user-menu.png")
+  })
+
+  test("collapsed sidebar @desktop", async ({ page }) => {
+    test.skip(isMobile(page), "a phone has no pinned sidebar")
+    await page.goto("/dashboard")
+    await page.locator("[data-slot=sidebar-trigger]").click()
+    await expect(page.locator("[data-slot=sidebar][data-state]")).toHaveAttribute("data-state", "collapsed")
+    await settle(page)
+    await expect(page).toHaveScreenshot("sidebar-collapsed.png")
+  })
+})

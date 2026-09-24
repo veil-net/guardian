@@ -1,0 +1,128 @@
+/**
+ * The API's shapes, turned into what the console renders. One path for both
+ * modes: the fixture API answers in the API's shapes too.
+ */
+import type { ApiGuardian, ApiHealth, ApiNode, ApiRealm, ApiRenewal, ApiTelemetry } from "./api-types"
+import { ago } from "./format"
+import type {
+  ConfluxNode,
+  Deployment,
+  MetricsStore,
+  NodeTelemetry,
+  OverlayRealm,
+  Reachability,
+  RenewalRecord,
+  Tier,
+} from "./types"
+
+/** What the server knows about this deployment that no API route reports. */
+export interface DeploymentSettings {
+  appUrl: string
+  apiUrl: string
+  host: string
+  identityMode: Deployment["identityMode"]
+  profile: Deployment["profile"]
+  keycloakUrl: string
+  nodeCredentialDays: number
+  otlpEndpoint: string
+  bindAddr: string
+  tls: Deployment["tls"]
+  nodeBase: string
+}
+
+export function realmFromApi(r: ApiRealm): OverlayRealm {
+  return {
+    id: r.id,
+    parent: r.parentRealmId,
+    name: r.name,
+    depth: r.depth,
+    cidr: r.cidr,
+    notAfter: r.notAfter,
+    // The API does not say when a delegation was last signed; creation is the nearest it has.
+    issued: r.createdAt,
+    anchorRealmId: r.realmId,
+    createdBy: r.createdBy,
+    createdAt: r.createdAt,
+    desc: r.description,
+    status: r.status === "archived" ? "archived" : "active",
+    archivedAt: r.archivedAt ?? undefined,
+  }
+}
+
+/** Taints are sealed and never come back from the API. */
+export function nodeFromApi(n: ApiNode): ConfluxNode {
+  return {
+    id: n.id,
+    realm: n.realmId,
+    name: n.name,
+    address: n.address,
+    publicAddr: n.publicAddr,
+    taints: null,
+    anchor: n.anchorId,
+    notAfter: n.notAfter,
+    lastRenewed: n.lastRenewedAt,
+    status: n.status === "revoked" ? "revoked" : "active",
+    issuedBy: n.issuedBy,
+    issuedAt: n.issuedAt,
+    desc: n.description,
+    exports: n.exports,
+    revokedAt: n.revokedAt,
+    revokedBy: n.revokedBy,
+  }
+}
+
+export function renewalFromApi(nodeId: string, r: ApiRenewal): RenewalRecord {
+  return {
+    at: r.at,
+    nodeId,
+    outcome: r.outcome === "refused" ? "refused" : "renewed",
+    reason: r.reason ?? "",
+    source: r.sourceAddr ?? "",
+    anchor: r.presentedAnchorId ?? "",
+  }
+}
+
+const REACH: Record<number, Reachability> = { 1: "unknown", 2: "direct", 3: "cone NAT", 4: "symmetric NAT" }
+
+export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
+  if (n.status === "revoked") return { silent: true, why: "revoked" }
+  if (!n.exports) return { silent: true, why: "export off" }
+  if (!t.reporting) return { silent: true, why: t.lastSeen ? "not heard from" : "never reported" }
+  return {
+    silent: false,
+    last: ago(t.lastSeen),
+    conn: t.connections ?? 0,
+    peers: t.peersKnown ?? 0,
+    neigh: t.neighbours ?? 0,
+    reach: REACH[t.reachability ?? 1] ?? "unknown",
+    mtu: t.overlayMtuBytes ?? 0,
+    routes: t.routesServed ?? 0,
+    relay: t.relayCircuits ?? 0,
+  }
+}
+
+const TIERS: Tier[] = ["tier1", "tier2", "tier3"]
+
+export function deploymentFrom(
+  g: ApiGuardian,
+  health: ApiHealth,
+  settings: DeploymentSettings,
+  metricsStore: MetricsStore
+): Deployment {
+  return {
+    ...settings,
+    name: g.guardianName ?? "Guardian",
+    guardianId: g.guardianId ?? "—",
+    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : "tier1",
+    credential: g.adopted ? "adopted" : "not ingested",
+    signer: health.checks.anchord?.status === "up" ? "up" : "degraded",
+    upstream: g.lastRenewalError ? "failing" : "healthy",
+    metricsStore,
+    pathLen: g.pathLen ?? 0,
+    parent: g.parent ?? "—",
+    credentialNotAfter: g.notAfter ?? null,
+    severedAt: g.severedAt ?? null,
+    lastRenewalAt: g.lastRenewalAt ?? null,
+    lastRenewalError: g.lastRenewalError ?? null,
+  }
+}

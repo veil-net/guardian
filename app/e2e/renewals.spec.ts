@@ -1,0 +1,38 @@
+import { readFile } from "node:fs/promises"
+
+import { expect, nodeSheet, tableRows, test, toast } from "./fixtures"
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/renewals")
+})
+
+test("lists the record newest first, twenty to a page", async ({ page }) => {
+  await expect(page.getByText("71 entries · newest first")).toBeVisible()
+  await expect(tableRows(page)).toHaveCount(20)
+  await expect(tableRows(page).first()).toContainText("23 Sep 04:02")
+  await expect(tableRows(page).first()).toContainText("node is revoked")
+})
+
+test("filters by outcome", async ({ page }) => {
+  await page.getByRole("tab", { name: "Refused" }).click()
+  await expect(tableRows(page)).toHaveCount(4)
+  await expect(tableRows(page).filter({ hasText: "presented AnchorID does not match the node" })).toHaveCount(1)
+  await page.getByRole("tab", { name: "Renewed" }).click()
+  await expect(page.getByText("Showing 1–20 of 67")).toBeVisible()
+})
+
+test("exports the filtered rows as CSV", async ({ page }) => {
+  await page.getByRole("tab", { name: "Refused" }).click()
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export" }).click()])
+  expect(download.suggestedFilename()).toBe("renewals-2026-09-23.csv")
+  const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
+  expect(lines).toHaveLength(5)
+  expect(lines[0]).toMatch(/node/i)
+  expect(lines.slice(1).every((l) => l.includes("refused"))).toBe(true)
+  await expect(toast(page, "renewals-2026-09-23.csv — 4 rows")).toBeVisible()
+})
+
+test("a node name opens that node", async ({ page }) => {
+  await tableRows(page).first().getByRole("button", { name: "rugged-05" }).click()
+  await expect(nodeSheet(page, "rugged-05")).toContainText("Reported lost in transit.")
+})

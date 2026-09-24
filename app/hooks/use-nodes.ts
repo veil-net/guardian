@@ -1,0 +1,117 @@
+"use client"
+
+import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+
+import type { ApiNode, CommissionBody } from "@/lib/guardian/api-types"
+import { nodeFromApi } from "@/lib/guardian/map"
+import type { ConfluxNode } from "@/lib/guardian/types"
+import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { realmKeys } from "@/hooks/use-realms"
+import { telemetryKeys } from "@/hooks/use-telemetry"
+
+/**
+ * The machines commissioned into an overlay realm.
+ *
+ *     ["realms", realmId, "nodes"]                       that realm's nodes, by id
+ *     ["realms", realmId, "nodes", nodeId]               one node
+ *     ["realms", realmId, "nodes", nodeId, "manifest"]   its manifest
+ */
+const nodeKeys = {
+  nodes: (realmId: string) => [...realmKeys.realm(realmId), "nodes"] as const,
+  node: (realmId: string, nodeId: string) => [...nodeKeys.nodes(realmId), nodeId] as const,
+  manifest: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "manifest"] as const,
+}
+
+const enc = encodeURIComponent
+const nodesPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}/nodes`
+
+/** `GET /realms/:id/nodes`, every status, as a map. */
+const nodesQuery = (realmId: string) =>
+  queryOptions({
+    queryKey: nodeKeys.nodes(realmId),
+    queryFn: async (): Promise<ById<ConfluxNode>> =>
+      byId((await read<ApiNode[]>(await fetch(nodesPath(realmId)))).map(nodeFromApi)),
+    retry: retryUnlessAnswered,
+  })
+
+function combineNodes(results: UseQueryResult<ById<ConfluxNode>>[]) {
+  return {
+    data: results.flatMap((r) => (r.data ? Object.values(r.data) : [])),
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
+}
+
+/** The nodes of every overlay realm given, flattened into one list. */
+function useRealmNodes(realmIds: string[]) {
+  return useQueries({ queries: realmIds.map(nodesQuery), combine: combineNodes })
+}
+
+/** One node, fresh from `GET /realms/:id/nodes/:id`, seeded from its realm's map. */
+function useNode(realmId: string | undefined, nodeId: string | undefined) {
+  const client = useQueryClient()
+  return useQuery({
+    queryKey: nodeKeys.node(realmId ?? "", nodeId ?? ""),
+    queryFn: async () => nodeFromApi(await read<ApiNode>(await fetch(`${nodesPath(realmId!)}/${enc(nodeId!)}`))),
+    enabled: !!realmId && !!nodeId,
+    initialData: () => (realmId && nodeId ? client.getQueryData<ById<ConfluxNode>>(nodeKeys.nodes(realmId))?.[nodeId] : undefined),
+    initialDataUpdatedAt: () => (realmId ? client.getQueryState(nodeKeys.nodes(realmId))?.dataUpdatedAt : undefined),
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
+ * A node's manifest, fetched when a dialog asks for it and never again on its
+ * own: the API logs every fetch, so no refetch on focus and no retry.
+ * `GET /realms/:id/nodes/:id/manifest`. Requires manager.
+ */
+function useNodeManifest(node: ConfluxNode | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: nodeKeys.manifest(node?.realm ?? "", node?.id ?? ""),
+    queryFn: async () =>
+      (await read<{ manifest: string }>(await fetch(`${nodesPath(node!.realm)}/${enc(node!.id)}/manifest`))).manifest,
+    enabled: enabled && !!node,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+}
+
+/**
+ * Commissions a node: its identity drawn and its credential signed by the API,
+ * the manifest handed back once. `POST /realms/:id/nodes`. Requires manager.
+ */
+function useCommissionNode() {
+  return useMutation({
+    mutationFn: async ({ realmId, body }: { realmId: string; body: CommissionBody }) => {
+      const res = await read<{ node: ApiNode; manifest: string }>(
+        await fetch(nodesPath(realmId), { method: "POST", ...jsonBody(body) })
+      )
+      return { node: nodeFromApi(res.node), manifest: res.manifest }
+    },
+    onSuccess: ({ node }, _vars, _result, { client }) =>
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
+    // It joins its realm's telemetry, which only the API can say.
+    onSettled: (_res, _error, { realmId }, _result, { client }) =>
+      client.invalidateQueries({ queryKey: telemetryKeys.telemetry(realmId), exact: true }),
+  })
+}
+
+/**
+ * Revocation is this guardian refusing to renew; nothing is pushed.
+ * `DELETE /realms/:id/nodes/:id`. Requires manager.
+ */
+function useRevokeNode() {
+  return useMutation({
+    mutationFn: async (node: ConfluxNode) =>
+      nodeFromApi(await read<ApiNode>(await fetch(`${nodesPath(node.realm)}/${enc(node.id)}`, { method: "DELETE" }))),
+    onSuccess: (node, _vars, _result, { client }) =>
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
+    // Its collector credential is removed at once, so it leaves telemetry.
+    onSettled: (_res, _error, node, _result, { client }) =>
+      client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
+  })
+}
+
+export { nodeKeys, nodesQuery, useCommissionNode, useNode, useNodeManifest, useRealmNodes, useRevokeNode }

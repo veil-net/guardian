@@ -31,9 +31,10 @@ RUN pnpm install --frozen-lockfile
 FROM deps AS build
 
 WORKDIR /srv/app
-COPY tsconfig.json next.config.ts postcss.config.mjs next-env.d.ts ./
-COPY app/    ./app/
-COPY public/ ./public/
+# Everything .dockerignore lets through -- a new source directory builds without
+# anyone remembering to list it here, and the tests, reports and local env files
+# stay out because the ignore file says so.
+COPY . .
 
 # Telemetry is disabled at build time as well as runtime. An air-gapped install
 # must not attempt outbound connections even where they would fail harmlessly --
