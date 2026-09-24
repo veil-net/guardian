@@ -1,0 +1,142 @@
+/**
+ * The shapes the console renders.
+ *
+ * Two different things are called a realm here, and they are always written
+ * out in full:
+ *
+ * | Term             | What it is                                                     |
+ * |------------------|----------------------------------------------------------------|
+ * | Keycloak realm   | `guardian` — where people sign in and the four roles live      |
+ * | overlay realm    | a root key and the credentials it signs; what separates fleets |
+ *
+ * Everything below that says `realm` without a qualifier means an overlay
+ * realm, matching the API's `/realms/...` paths.
+ */
+
+/** Keycloak realm roles, lowest first. Each includes everything below it. */
+export type Role = "user" | "auditor" | "manager" | "admin"
+
+export type Tier = "tier1" | "tier2" | "tier3"
+export type IdentityMode = "standalone" | "brokered"
+export type Profile = "us-dod" | "au-ism" | "uk-mod"
+export type MetricsStore = "ok" | "down" | "none"
+
+/** What `GET /guardian` and the deployment say about this stack. */
+export interface Deployment {
+  name: string
+  /** The console's host, from `appUrl`. */
+  host: string
+  /** `GUARDIAN_APP_URL`: where an operator's browser reaches this console. */
+  appUrl: string
+  /** `GUARDIAN_API_URL`: where a node reaches the API — the renewalUrl in every manifest. */
+  apiUrl: string
+  guardianId: string
+  tier: Tier
+  identityMode: IdentityMode
+  profile: Profile
+  /** Whether the realm credential has been ingested. */
+  credential: "adopted" | "not ingested"
+  /** anchord, the signer the API supervises. */
+  signer: "up" | "degraded"
+  /** Renewal of this guardian's own delegation with Traveller. */
+  upstream: "healthy" | "failing"
+  metricsStore: MetricsStore
+  nodeCredentialDays: number
+  /** The signed pathLen of this guardian's own delegation. */
+  pathLen: number
+  /** The overlay realm this guardian's was delegated from. */
+  parent: string
+  /** When this guardian's own delegation lapses, if a credential is adopted. */
+  credentialNotAfter: string | null
+  /** When the delegation above first lapses, if sooner than its own. */
+  severedAt: string | null
+  lastRenewalAt: string | null
+  lastRenewalError: string | null
+  /** Keycloak as the browser reaches it, for the account and admin consoles. */
+  keycloakUrl: string
+  /** `GUARDIAN_OTLP_ENDPOINT`: where nodes export, or empty with export off. */
+  otlpEndpoint: string
+  /** `GUARDIAN_BIND_ADDR`: the host address caddy's 443 is published on. */
+  bindAddr: string
+  /** `GUARDIAN_TLS`: where caddy's certificate comes from. */
+  tls: "internal" | "own" | "acme"
+  /** `NODE_BASE`: the Node image the API and the console run on. */
+  nodeBase: string
+}
+
+/** The signed-in person, as the token says. */
+export interface Session {
+  role: Role
+  name: string
+  username: string
+  initials: string
+  sessionEnds: string
+}
+
+/** An overlay realm: the guardian realm at depth 0, sub-realms beneath it. */
+export interface OverlayRealm {
+  id: string
+  parent: string | null
+  name: string
+  depth: number
+  cidr: string
+  notAfter: string
+  issued: string
+  /** Its anchor realm ID, when the API has told us; fixtures derive one. */
+  anchorRealmId?: string
+  createdBy: string
+  createdAt: string
+  desc: string
+  status?: "active" | "archived"
+  archivedAt?: string
+}
+
+/** A commissioned machine. Its role follows from the overlay realm it sits in. */
+export interface ConfluxNode {
+  id: string
+  realm: string
+  name: string
+  address: string | null
+  publicAddr: string | null
+  /** Null when sealed: the API never returns a node's taints. */
+  taints: string[] | null
+  anchor: string
+  notAfter: string
+  lastRenewed: string | null
+  status: "active" | "revoked"
+  issuedBy: string
+  issuedAt: string
+  desc: string
+  exports: boolean
+  revokedAt: string | null
+  revokedBy: string | null
+}
+
+export interface RenewalRecord {
+  at: string
+  nodeId: string
+  outcome: "renewed" | "refused"
+  reason: string
+  source: string
+  anchor: string
+}
+
+export type Reachability = "direct" | "cone NAT" | "symmetric NAT" | "unknown"
+
+/** The seven gauges a node reports, or why it reports nothing. */
+export type NodeTelemetry =
+  | {
+      silent: true
+      why: "revoked" | "export off" | "never reported" | "not heard from"
+    }
+  | {
+      silent: false
+      last: string
+      conn: number
+      peers: number
+      neigh: number
+      reach: Reachability
+      mtu: number
+      routes: number
+      relay: number
+    }

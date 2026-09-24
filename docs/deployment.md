@@ -92,22 +92,56 @@ implies, is your integration.
 
 ### 6. Ingress
 
-The two browser-facing services bind `127.0.0.1` by default. Publishing them to
-`0.0.0.0` is a decision for whoever owns the host firewall: change
-`GUARDIAN_BIND_ADDR` and `KEYCLOAK_BIND_ADDR` in `.env` deliberately, not by
-habit.
+**One port: caddy on 443/tcp**, the only thing this stack publishes. It
+terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
 
-**Two services default to `0.0.0.0`, and both have to.**
-
-| | Port | Why |
+| Path | To | Reached by |
 |---|---|---|
-| api | 3001 | every machine this deployment commissions renews over it, and one whose credential has already expired has no other route in — it cannot come over the overlay, because every peer it can still reach is equally stale |
-| collector | 4317 | a node reporting telemetry reaches it over the IP network; the realm hierarchy is not in that path at all |
+| `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
+| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: it cannot come over the overlay, because every peer it can still reach is equally stale |
+| `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
+| everything else | the console, which forwards operator routes to the API | operators' browsers |
 
-Narrow them with `API_BIND_ADDR` and `OTLP_BIND_ADDR` where the host firewall is
-not the control being relied on — but a control plane its own fleet cannot reach
-is not one. Put a reverse proxy that terminates TLS in front of both; the
-deployment does not do it for you.
+Nothing else is published. The API's operator routes are reached only through
+the console; Postgres and Prometheus are not even on caddy's network. Genesis-node
+UDP is not this host's — those listeners are on the operators' own machines (see
+[overlay.md](overlay.md#ports)).
+
+`GUARDIAN_BIND_ADDR` — `0.0.0.0` by default — is the host address 443 is
+published on. A control plane its own fleet cannot reach is not one; whether that
+means the internet or one private network is the host firewall's decision.
+
+**The address need not be public, or even in DNS.** Sign-in redirects happen in
+the browser, never between servers, so only the operators' browsers and the
+nodes have to reach it — but they have to use exactly `GUARDIAN_HOST`, because
+Keycloak's redirect URIs and issuer, and the renewalUrl in every manifest, are
+built from it:
+
+- An **IP address** works as it is.
+- A **DNS name** needs a record the deployer makes — internal DNS, or a hosts
+  entry on each operator's machine and node.
+- With `GUARDIAN_HOST=localhost` and the port kept off the network, an operator
+  elsewhere tunnels in — `sudo ssh -L 443:localhost:443 <host>` — and opens
+  `https://localhost`. No node can renew against that; it is for trying the
+  console.
+
+**The certificate** comes from one of three places (`setup.sh --tls`):
+
+| | |
+|---|---|
+| `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' machines and on every node, or browsers warn and nodes refuse to renew. The default. |
+| `own` | The deployer's, from `--tls-cert`/`--tls-key`. setup.sh checks the key matches and the certificate names the address. |
+| `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. |
+
+**Changing the address** means re-running `setup.sh --host`. It issues a new
+certificate and re-points Keycloak's realm and its `guardian-app` client at the
+new address, as the bootstrap admin; once that account is disabled, as it should
+be, setup says which four client URLs to change by hand. Nodes already
+commissioned keep renewing against the old address until they are given a fresh
+manifest.
+
+**Smartcard sign-in does not pass through caddy yet** — see
+[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
 **Outbound**: exactly one call, to whoever delegated this realm, to renew the
 delegation. It is allowed to fail — a lapse cuts this tree from theirs and stops
@@ -147,22 +181,25 @@ storage this page already assumes. See
 #    this deployment.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. Secrets, PKI, BCFKS keystores, Keycloak realm rendering.
-#
-#    --public-url is REQUIRED before any machine can be commissioned: it goes
-#    into the renewalUrl of every manifest issued, and the node checks the host
-#    it names against its own configuration. It cannot be derived.
+# 1. The realm credential Traveller issued this guardian, dropped here. Without
+#    one the stack still runs -- Keycloak authenticates, the console serves, and
+#    everything that would mint or renew says why it cannot -- and a later run
+#    of setup.sh picks it up.
+cp ~/guardian.cred .
+
+# 2. Setup. It asks for the profile, who holds the operators' accounts, the one
+#    address operators and nodes use, where its certificate comes from, and
+#    whether nodes export telemetry; shows what it is about to do; then builds
+#    and starts the stack. Re-running it offers the last answers as defaults.
+./setup.sh
+```
+
+Unattended, every question is an option, and `--yes` takes the default for any
+left out:
+
+```bash
 ./setup.sh --profile us-dod --mode standalone \
-    --public-url https://guardian.example.gov \
-    --otlp guardian.example.gov:4317
-
-# 2. Bring it up. It runs without a realm credential -- Keycloak authenticates,
-#    the UI serves, and everything that would mint or renew says why it cannot.
-docker compose up -d --build
-
-# 3. Ingest the realm credential when you have one, and restart the API.
-./setup.sh --profile us-dod --mode standalone --credential ./guardian.cred
-docker compose up -d api
+    --host guardian.example.gov --tls internal --telemetry on --yes
 ```
 
 Then commission the genesis tier and carve up sub-realms:
@@ -182,15 +219,20 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
 
 ### What setup.sh does
 
-1. Preflight — docker, compose, openssl, python3
-2. Generates nine secrets under `./secrets/` (never environment variables —
+1. Asks what no option answered — or, with `--yes` or no terminal, takes the
+   defaults — and changes nothing until the answers are confirmed. Preflight:
+   docker, compose, openssl, python3
+2. Generates eight secrets under `./secrets/` (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
    in the container still owned by the host user and is unreadable to uid 999
    (postgres), 1000 (keycloak) or 10001 (node). The directory mode is the
    host-side control
-3. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates
+3. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
+   Postgres and Keycloak for their compose names, and caddy's for
+   `GUARDIAN_HOST` unless the deployer brings one or chooses ACME. A certificate
+   that no longer names what it must is reissued
 4. Stages TLS material into named volumes with correct **in-container**
    ownership — Postgres refuses to start unless its key is mode 0600 owned by
    the database uid, which a host bind-mount cannot satisfy
@@ -218,21 +260,28 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    into `./secrets/`. Warns loudly when the tier's `pathLen` is 0, because
    sub-realms are then unavailable and that is better learned now than after a
    tree has been designed
-10. Writes `.env`, including `GUARDIAN_PUBLIC_URL` and `GUARDIAN_OTLP_ENDPOINT`
-   when the flags were given
+10. Writes `.env` — on a re-run, only the answers it asked for, leaving the rest
+   as the operator left it. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
+   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`
+11. Builds and starts the stack and waits for every service to be healthy
+    (`--no-start` stops before this), then checks Keycloak's realm and
+    `guardian-app` client name the current address and re-points them if not
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI, which invalidates existing sessions.
 
 ## After first run
 
-1. Sign in to Keycloak as `bootstrap-admin` with the password `setup.sh` printed
+1. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
+   password in `./secrets/keycloak_bootstrap_password` — setup.sh does not print
+   it, because scrollback, session recordings and CI logs all keep it
 2. **Create the real break-glass admin, verify it works, disable
    `bootstrap-admin`** — see [identity.md](identity.md#break-glass)
-3. Configure smartcard auth: `./keycloak/scripts/configure-x509.sh`
-4. Import the smartcard issuing CA into the Keycloak truststore
-5. Point audit shipping at your SIEM
-6. Exercise the break-glass path with the IdP unreachable
+3. Point audit shipping at your SIEM
+4. Exercise the break-glass path with the IdP unreachable
+
+Smartcard sign-in is not available behind caddy yet; see
+[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
 ## Air-gapped install
 

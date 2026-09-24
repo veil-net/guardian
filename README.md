@@ -45,15 +45,19 @@ attention to the known-gaps register.
 # 0. The anchor pair, given rather than built. The API supervises anchord.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. Secrets, internal PKI, BCFKS keystores, Keycloak realm rendering.
-#    --public-url is required before any machine can be commissioned; add
-#    --credential ./guardian.cred when you have one. See docs/overlay.md.
-./setup.sh --profile us-dod --mode standalone \
-    --public-url https://guardian.example.gov
+# 1. The realm credential Traveller issued this guardian, dropped here.
+cp ~/guardian.cred .
 
-# 2. Up.
-docker compose up -d --build
+# 2. Setup finds it and asks for the rest -- profile, who holds the accounts,
+#    the one address operators and nodes use, where its certificate comes from,
+#    telemetry -- then builds and starts the stack. caddy on 443 is the only
+#    port it publishes.
+./setup.sh
 ```
+
+Every question has an option, for an unattended install:
+`./setup.sh --profile us-dod --mode standalone --host guardian.example.gov --yes`.
+See [docs/deployment.md](docs/deployment.md#first-run).
 
 **FIPS is opt-in.** The default base is stock Node, so this builds on any host.
 To opt in, produce the base once — it compiles OpenSSL and Node from source and

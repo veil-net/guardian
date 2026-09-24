@@ -11,8 +11,10 @@ const badgeVariants = cva(
         default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
         secondary:
           "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
+        // Destructive text on its own 20% tint is under AA contrast in both themes
+        // (4.0:1 light, 4.2:1 dark): outlined in light, a 10% tint in dark.
         destructive:
-          "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
+          "border-destructive/40 text-destructive focus-visible:ring-destructive/20 dark:border-transparent dark:bg-destructive/10 dark:focus-visible:ring-destructive/40 [a]:hover:border-destructive",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost:

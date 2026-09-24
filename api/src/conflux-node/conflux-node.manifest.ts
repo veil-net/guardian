@@ -133,7 +133,7 @@ export interface ManifestInputs {
   taints: string[];
   /** `host:port` of every active genesis node. */
   bootstrap: string[];
-  publicUrl: string;
+  apiUrl: string;
   /** Null when this deployment has no collector configured. */
   exportConfig: Record<string, unknown> | null;
 }
@@ -155,7 +155,7 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     bootstrap: inputs.bootstrap,
     taints: inputs.taints,
     telemetrySecret: inputs.telemetrySecret,
-    renewalUrl: renewalUrl(inputs.publicUrl, inputs.node.id),
+    renewalUrl: renewalUrl(inputs.apiUrl, inputs.node.id),
     renewalAuth: 'node-secret',
     renewalSecret: inputs.renewalSecret,
     useExit: false,
@@ -180,8 +180,8 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
  * — and means a token cannot be pointed at another node to see how the answer
  * differs.
  */
-export function renewalUrl(publicUrl: string, nodeId: string): string {
-  return `${publicUrl.replace(/\/+$/, '')}/nodes/${nodeId}/credential`;
+export function renewalUrl(apiUrl: string, nodeId: string): string {
+  return `${apiUrl.replace(/\/+$/, '')}/nodes/${nodeId}/credential`;
 }
 
 /**

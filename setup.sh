@@ -28,8 +28,14 @@ MODE=""
 FORCE=0
 SKIP_BUILD=0
 CREDENTIAL=""
-PUBLIC_URL=""
-OTLP_ENDPOINT=""
+HOST=""
+TLS_MODE=""
+TLS_CERT=""
+TLS_KEY=""
+ACME_EMAIL=""
+TELEMETRY=""
+YES=0
+START=1
 SEED_TEST_USERS=0
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
@@ -53,34 +59,49 @@ die()  { printf '%sfatal%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Usage: ./setup.sh --profile <name> --mode <brokered|standalone> [options]
+Usage: ./setup.sh [options]
 
-Required:
+Put the realm credential Traveller gave you -- a .cred file -- in this
+directory, then run this with no options. It asks for everything else, shows
+what it is about to do, and brings the stack up. Every question can also be
+answered with an option below, for an unattended install; on a re-run the
+answers from last time are the defaults.
+
+What it asks:
   --profile <name>     Jurisdiction profile from profiles/ (us-dod | au-ism | uk-mod)
-  --mode <mode>        Identity mode:
-                         standalone -- Keycloak holds the user store
-                         brokered   -- Keycloak federates to an agency IdP
-
-Options:
+  --mode <mode>        Who holds the operators' accounts:
+                         standalone -- Keycloak itself
+                         brokered   -- your agency's identity provider
   --credential <path>  The realm credential issued to this guardian: its own
                        realm root, the delegation proving that root was blessed,
-                       and where to renew it. Validated and installed into
-                       ./secrets/. Accepts the base64 artifact or its decoded
-                       JSON. A guardian with none still runs -- it just cannot
-                       mint anything yet.
-  --public-url <url>   How a commissioned machine reaches this guardian, written
-                       into .env as GUARDIAN_PUBLIC_URL. **Required before any
-                       node can be commissioned**, because it goes into the
-                       renewalUrl of every manifest and a node checks the host it
-                       names against its own configuration. It cannot be derived:
-                       `api` is a compose service name that resolves inside the
-                       stack and nowhere else.
-                         e.g. --public-url https://guardian.example.gov
-  --otlp <host:port>   Where nodes send telemetry, written into every manifest as
-                       the export endpoint. A host and a port rather than a URL:
-                       anchor decides the scheme from whether TLS is on. Empty
-                       turns export off in every manifest issued.
-                         e.g. --otlp guardian.example.gov:4317
+                       and where to renew it. Default: the newest *.cred in this
+                       directory. Validated and installed into ./secrets/. A
+                       guardian with none still runs -- it just cannot mint
+                       anything yet.
+  --host <name|ip>     The one address operators' browsers and every node use:
+                       a DNS name you control, or this machine's IP address.
+                       Caddy answers on it at 443, the only port this stack
+                       publishes. It need not be public, but every node must be
+                       able to reach it, and it is written into every manifest
+                       -- so it cannot change later without re-issuing them.
+                       Default: this machine's primary IPv4 address.
+  --tls <source>       Where the certificate for https://<host> comes from:
+                         internal -- issued now by this stack's own CA (default).
+                                     Works offline; browsers and nodes must
+                                     trust secrets/tls/ca-public/ca.crt.
+                         own      -- one you already have: --tls-cert, --tls-key
+                         acme     -- fetched and renewed automatically: needs
+                                     <host> in public DNS and internet access.
+  --tls-cert <path>    With --tls own: the certificate, PEM, with its chain.
+  --tls-key <path>     With --tls own: its private key, PEM.
+  --acme-email <addr>  With --tls acme: where the CA sends expiry notices.
+  --telemetry <on|off> Whether nodes export telemetry (OTLP/gRPC over 443, kept
+                       in Prometheus inside the stack). Default on.
+
+How it runs:
+  --yes                Ask nothing: take the default for every question an
+                       option did not answer. Also implied with no terminal.
+  --no-start           Configure only; do not build and start the stack.
   --force              Regenerate secrets and PKI even if they already exist.
                        DESTRUCTIVE: invalidates existing sessions and any data
                        encrypted with the current keys.
@@ -108,8 +129,14 @@ while [ $# -gt 0 ]; do
     --profile)    PROFILE="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
     --credential)     CREDENTIAL="${2:-}"; shift 2 ;;
-    --public-url)     PUBLIC_URL="${2:-}"; shift 2 ;;
-    --otlp)           OTLP_ENDPOINT="${2:-}"; shift 2 ;;
+    --host)           HOST="${2:-}"; shift 2 ;;
+    --tls)            TLS_MODE="${2:-}"; shift 2 ;;
+    --tls-cert)       TLS_CERT="${2:-}"; shift 2 ;;
+    --tls-key)        TLS_KEY="${2:-}"; shift 2 ;;
+    --acme-email)     ACME_EMAIL="${2:-}"; shift 2 ;;
+    --telemetry)      TELEMETRY="${2:-}"; shift 2 ;;
+    --yes)        YES=1; shift ;;
+    --no-start)   START=0; shift ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --seed-test-users) SEED_TEST_USERS=1; shift ;;
@@ -118,8 +145,263 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$PROFILE" ] || { usage >&2; die "--profile is required"; }
-[ -n "$MODE" ]    || { usage >&2; die "--mode is required"; }
+# --------------------------------------------------------------------------
+# questions
+# --------------------------------------------------------------------------
+#
+# Every answer comes from an option, else from the .env a previous run wrote,
+# else from asking -- with the .env value as the question's default. With --yes,
+# or with no terminal to ask on, defaults are taken and nothing is asked.
+#
+# Nothing on disk changes until the answers are confirmed.
+
+INTERACTIVE=0
+if [ "$YES" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
+  INTERACTIVE=1
+fi
+
+# prior <KEY> -- the value an earlier run wrote into .env, or nothing.
+prior() {
+  [ -r "${ROOT}/.env" ] || return 0
+  sed -n "s/^$1=//p" "${ROOT}/.env" | tail -n 1
+}
+
+# ask <var> <question> [default] -- one line from the terminal; Enter takes the default.
+ask() {
+  local reply=""
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    read -r -p "    $2${3:+ [$3]}: " reply </dev/tty || true
+  fi
+  printf -v "$1" '%s' "${reply:-${3:-}}"
+}
+
+# ask_secret <var> <question> -- as ask, not echoed, and no default is shown.
+ask_secret() {
+  local reply=""
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    read -r -s -p "    $2: " reply </dev/tty || true
+    printf '\n'
+  fi
+  printf -v "$1" '%s' "$reply"
+}
+
+# choose <var> <question> <default> <value>=<meaning>... -- one of a list.
+choose() {
+  local var="$1" question="$2" default="$3" reply opt
+  shift 3
+  if [ "$INTERACTIVE" -eq 0 ]; then
+    printf -v "$var" '%s' "$default"
+    return 0
+  fi
+  printf '    %s\n' "$question"
+  for opt in "$@"; do
+    printf '      %s%-10s%s %s\n' "$B" "${opt%%=*}" "$N" "${opt#*=}"
+  done
+  while :; do
+    read -r -p "    choose [${default}]: " reply </dev/tty || true
+    reply="${reply:-$default}"
+    for opt in "$@"; do
+      if [ "$reply" = "${opt%%=*}" ]; then
+        printf -v "$var" '%s' "$reply"
+        return 0
+      fi
+    done
+    printf '    %s is not one of those\n' "$reply"
+  done
+}
+
+# yesno <question> <y|n> -- the answer as a status; the default without a terminal.
+yesno() {
+  local reply=""
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    read -r -p "    $1 [$([ "$2" = y ] && echo Y/n || echo y/N)]: " reply </dev/tty || true
+  fi
+  case "${reply:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+# This machine's primary IPv4 address: the source of its default route. A route
+# lookup sends nothing, so it is safe on an air-gapped host, where it simply
+# finds no default route and falls through.
+detect_host() {
+  local ip
+  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
+  [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  printf '%s' "${ip:-localhost}"
+}
+
+step "Questions"
+[ "$INTERACTIVE" -eq 1 ] && info "Enter takes the value in brackets. Nothing changes until you confirm."
+
+if [ -z "$CREDENTIAL" ]; then
+  FOUND="$(ls -t "${ROOT}"/*.cred 2>/dev/null | head -n 1 || true)"
+  if [ -n "$FOUND" ]; then
+    if yesno "Install the realm credential ${FOUND#"${ROOT}/"}?" y; then
+      CREDENTIAL="$FOUND"
+    fi
+  elif [ -s "${SECRETS}/guardian_credential" ]; then
+    info "keeping the realm credential an earlier run installed"
+  elif [ "$INTERACTIVE" -eq 1 ]; then
+    info "No realm credential in ${ROOT}. Put the .cred file Traveller gave you here,"
+    info "or give its path now. Without one the stack runs but cannot mint anything."
+    ask CREDENTIAL "Path to the credential (Enter to go on without one)" ""
+  fi
+fi
+
+if [ -z "$PROFILE" ]; then
+  choose PROFILE "Jurisdiction profile -- password policy, session lengths, audit settings:" \
+    "$(prior GUARDIAN_PROFILE | grep . || echo us-dod)" \
+    "us-dod=US DoD / FedRAMP: NIST SP 800-53, DISA STIGs, FIPS 140-3" \
+    "uk-mod=UK NCSC / MOD: Cyber Assessment Framework, JSP 604" \
+    "au-ism=Australian ISM / PSPF: ISM, Essential Eight"
+fi
+
+if [ -z "$MODE" ]; then
+  choose MODE "Who holds the operators' accounts?" \
+    "$(prior GUARDIAN_MODE | grep . || echo standalone)" \
+    "standalone=Keycloak itself: accounts, passwords and one-time codes live in this stack" \
+    "brokered=your agency's identity provider, which Keycloak federates to over OIDC"
+fi
+
+if [ -z "$HOST" ]; then
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    info ""
+    info "The one address operators' browsers and every node use to reach this guardian:"
+    info "a DNS name you control, or this machine's IP address. It need not be public,"
+    info "but nodes must be able to reach it on 443, and every manifest carries it."
+  fi
+  ask HOST "Address" "$(prior GUARDIAN_HOST | grep . || detect_host)"
+fi
+HOST="${HOST#https://}"
+HOST="${HOST%/}"
+case "$HOST" in
+  ""|*[!A-Za-z0-9.-]*)
+    die "the address wants a DNS name or an IPv4 address -- no scheme, port or path; got '${HOST}'" ;;
+esac
+if [ "$HOST" = localhost ] || [ "$HOST" = 127.0.0.1 ]; then
+  HOST_KIND=local
+  warn "${HOST} is reachable from this machine only: fine for trying the console, but no node can renew against it"
+elif printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+  HOST_KIND=ip
+else
+  HOST_KIND=dns
+fi
+
+if [ -z "$TLS_MODE" ]; then
+  if [ -n "${TLS_CERT}${TLS_KEY}" ]; then
+    TLS_MODE=own
+  elif [ -n "$ACME_EMAIL" ]; then
+    TLS_MODE=acme
+  else
+    TLS_OPTIONS=(
+      "internal=issued now by this stack's own CA; works offline, and browsers and nodes must trust secrets/tls/ca-public/ca.crt"
+      "own=a certificate and key you already have for ${HOST}"
+    )
+    [ "$HOST_KIND" = dns ] && TLS_OPTIONS+=("acme=fetched and renewed automatically; needs ${HOST} in public DNS pointing here, and internet access")
+    TLS_DEFAULT="$(prior GUARDIAN_TLS | grep . || echo internal)"
+    [ "$HOST_KIND" = dns ] || [ "$TLS_DEFAULT" != acme ] || TLS_DEFAULT=internal
+    choose TLS_MODE "Where does the certificate for https://${HOST} come from?" "$TLS_DEFAULT" "${TLS_OPTIONS[@]}"
+  fi
+fi
+case "$TLS_MODE" in
+  internal) ;;
+  own)
+    if [ -s "${TLS}/edge/server.crt" ] && [ -z "$TLS_CERT" ]; then
+      ask TLS_CERT "Certificate file, PEM with its chain (Enter keeps the one installed)" ""
+    else
+      [ -n "$TLS_CERT" ] || ask TLS_CERT "Certificate file, PEM with its chain" ""
+    fi
+    if [ -n "$TLS_CERT" ]; then
+      [ -n "$TLS_KEY" ] || ask TLS_KEY "Its private key, PEM" ""
+      [ -r "$TLS_CERT" ] || die "cannot read the certificate ${TLS_CERT}"
+      [ -r "$TLS_KEY" ] || die "cannot read the private key ${TLS_KEY}"
+      [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ] \
+        || die "${TLS_KEY} is not the key for ${TLS_CERT}"
+      if [ "$HOST_KIND" = dns ] || [ "$HOST_KIND" = local ]; then
+        CHECK=(-checkhost "$HOST")
+      else
+        CHECK=(-checkip "$HOST")
+      fi
+      openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match' \
+        || die "${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
+    elif [ ! -s "${TLS}/edge/server.crt" ]; then
+      die "--tls own needs --tls-cert and --tls-key"
+    fi
+    ;;
+  acme)
+    [ "$HOST_KIND" = dns ] || die "--tls acme needs a DNS name; ${HOST} cannot be given a public certificate"
+    [ -n "$ACME_EMAIL" ] || ask ACME_EMAIL "Email the certificate authority sends expiry notices to" "$(prior GUARDIAN_ACME_EMAIL)"
+    ;;
+  *) die "--tls must be internal, own or acme, got '${TLS_MODE}'" ;;
+esac
+
+if [ -z "$TELEMETRY" ]; then
+  TELEMETRY_DEFAULT=y
+  if [ -r "${ROOT}/.env" ] && grep -q '^GUARDIAN_OTLP_ENDPOINT=$' "${ROOT}/.env"; then
+    TELEMETRY_DEFAULT=n
+  fi
+  if yesno "Collect telemetry from nodes (OTLP over 443, kept in Prometheus inside the stack)?" "$TELEMETRY_DEFAULT"; then
+    TELEMETRY=on
+  else
+    TELEMETRY=off
+  fi
+fi
+case "$TELEMETRY" in
+  on)  OTLP_ENDPOINT="${HOST}:443" ;;
+  off) OTLP_ENDPOINT="" ;;
+  *)   die "--telemetry must be on or off, got '${TELEMETRY}'" ;;
+esac
+
+# Brokered: what the agency's identity provider gave you. Asked for the ones
+# neither the environment nor .env holds, and written into .env with the rest.
+AGENCY_KEYS=(AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET
+             AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL
+             AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER
+             AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR)
+declare -A AGENCY=()
+if [ "$MODE" = brokered ]; then
+  if [ "$INTERACTIVE" -eq 1 ]; then
+    info ""
+    info "Your identity provider registers this guardian as an OIDC client with the"
+    info "redirect URI https://${HOST}/auth/realms/guardian/broker/agency-idp/endpoint"
+  fi
+  for key in "${AGENCY_KEYS[@]}"; do
+    value="${!key:-$(prior "$key")}"
+    if [ -z "$value" ]; then
+      case "$key" in
+        AGENCY_IDP_DISPLAY_NAME) ask value "Name on the sign-in button" "" ;;
+        AGENCY_IDP_CLIENT_ID)    ask value "Client ID the identity provider issued" "" ;;
+        AGENCY_IDP_CLIENT_SECRET) ask_secret value "Client secret the identity provider issued" ;;
+        AGENCY_IDP_AUTH_URL)     ask value "Authorization endpoint URL" "" ;;
+        AGENCY_IDP_TOKEN_URL)    ask value "Token endpoint URL" "" ;;
+        AGENCY_IDP_JWKS_URL)     ask value "JWKS (signing keys) URL" "" ;;
+        AGENCY_IDP_ISSUER)       ask value "Issuer" "" ;;
+        AGENCY_GROUP_ADMIN)      ask value "Group whose members are guardian-admin" "" ;;
+        AGENCY_GROUP_MANAGER)    ask value "Group whose members are guardian-manager" "" ;;
+        AGENCY_GROUP_USER)       ask value "Group whose members are guardian-user" "" ;;
+        AGENCY_GROUP_AUDITOR)    ask value "Group whose members are guardian-auditor" "" ;;
+      esac
+    fi
+    AGENCY[$key]="$value"
+  done
+fi
+
+# Exported now, so every docker compose call from here on -- the Keycloak image
+# build included -- resolves the file with this run's address.
+export GUARDIAN_HOST="$HOST" GUARDIAN_TLS="$TLS_MODE" GUARDIAN_ACME_EMAIL="$ACME_EMAIL"
+export GUARDIAN_APP_URL="https://${HOST}" GUARDIAN_API_URL="https://${HOST}" KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
+
+if [ "$INTERACTIVE" -eq 1 ]; then
+  printf '\n    %sAbout to set up%s\n' "$B" "$N"
+  info "  credential   $([ -n "$CREDENTIAL" ] && echo "$CREDENTIAL" || ([ -s "${SECRETS}/guardian_credential" ] && echo "the one already installed" || echo "none yet"))"
+  info "  profile      ${PROFILE}"
+  info "  accounts     ${MODE}"
+  info "  address      https://${HOST} -- console, sign-in at /auth, node renewal"
+  info "  certificate  ${TLS_MODE}"
+  info "  telemetry    ${TELEMETRY}$([ -n "$OTLP_ENDPOINT" ] && echo " (${OTLP_ENDPOINT})")"
+  info "  then         $([ "$START" -eq 1 ] && echo "build and start the stack" || echo "stop (--no-start)")"
+  yesno "Go ahead?" y || die "stopped; nothing was changed"
+fi
+
 
 PROFILE_FILE="${ROOT}/profiles/${PROFILE}.env"
 [ -r "$PROFILE_FILE" ] || die "no such profile: ${PROFILE_FILE}"
@@ -194,7 +476,6 @@ for s in \
   keycloak_keystore_password \
   keycloak_truststore_password \
   keycloak_app_client_secret \
-  session_secret \
   guardian_seal_key
 do
   gen_secret "$s"
@@ -236,12 +517,29 @@ else
   info "generated internal CA (P-384, ${CERT_DAYS}d)"
 fi
 
+# covers <crt> <SAN list> -- whether a certificate already names every entry.
+covers() {
+  local have entry entries
+  have="$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ')" || return 1
+  IFS=',' read -ra entries <<< "$2"
+  for entry in "${entries[@]}"; do
+    entry="${entry/#IP:/IPAddress:}"
+    case ",${have}," in *",${entry},"*) ;; *) return 1 ;; esac
+  done
+}
+
 # issue_cert <dir> <basename> <CN> <SAN list>
+#
+# An existing certificate is kept unless it is missing a name it now needs --
+# the host in KEYCLOAK_PUBLIC_URL changing is the case that happens.
 issue_cert() {
   local dir="$1" base="$2" cn="$3" san="$4"
   if [ -s "${dir}/${base}.crt" ] && [ "$FORCE" -eq 0 ]; then
-    skip "${base} certificate (exists)"
-    return 0
+    if covers "${dir}/${base}.crt" "$san"; then
+      skip "${base} certificate (exists)"
+      return 0
+    fi
+    info "reissuing ${base} certificate: it does not name all of ${san}"
   fi
   openssl ecparam -name prime256v1 -genkey -noout -out "${dir}/${base}.key"
   chmod 400 "${dir}/${base}.key"
@@ -258,10 +556,39 @@ issue_cert() {
   info "issued ${base} certificate (CN=${cn})"
 }
 
-# SANs cover the compose service name (how peers inside the stack resolve it)
-# and localhost (how an operator reaches it through a published port).
+# SANs cover the compose service name, which is how peers inside the stack
+# resolve it. Neither is reachable from outside: the browser sees caddy's.
 issue_cert "${TLS}/postgres" "server"   "postgres" "DNS:postgres,DNS:localhost,IP:127.0.0.1"
 issue_cert "${TLS}/keycloak" "keycloak" "keycloak" "DNS:keycloak,DNS:localhost,IP:127.0.0.1"
+
+# The one certificate a browser or a node ever sees: caddy's, for the address
+# every manifest carries. Issued by the stack's CA, or the deployer's own, or
+# none at all when caddy fetches one by ACME.
+mkdir -p "${TLS}/edge"
+chmod 700 "${TLS}/edge"
+case "$TLS_MODE" in
+  internal)
+    case "$HOST_KIND" in
+      ip)    EDGE_SANS="IP:${HOST}" ;;
+      local) EDGE_SANS="DNS:localhost,IP:127.0.0.1" ;;
+      *)     EDGE_SANS="DNS:${HOST}" ;;
+    esac
+    issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS"
+    ;;
+  own)
+    if [ -n "$TLS_CERT" ]; then
+      install -m 444 "$TLS_CERT" "${TLS}/edge/server.crt"
+      install -m 400 "$TLS_KEY" "${TLS}/edge/server.key"
+      info "installed your certificate for ${HOST}"
+    else
+      skip "edge certificate (keeping the one installed)"
+    fi
+    ;;
+  acme)
+    rm -f "${TLS}/edge/server.crt" "${TLS}/edge/server.key"
+    skip "edge certificate (caddy fetches one for ${HOST} by ACME)"
+    ;;
+esac
 
 # --------------------------------------------------------------------------
 # stage TLS material into volumes with correct in-container ownership
@@ -324,6 +651,9 @@ stage_volume guardian_pgtls "${TLS}/postgres" 999 999
 # would break the other.
 stage_volume guardian_catls "${TLS}/ca-public" 0 0
 
+# uid 10080 is the unprivileged user caddy/Dockerfile creates.
+stage_volume guardian_edgetls "${TLS}/edge" 10080 10080
+
 # --------------------------------------------------------------------------
 # Keycloak image (needed before keystore generation)
 # --------------------------------------------------------------------------
@@ -350,7 +680,9 @@ step "BCFKS keystores"
 KS_PASS="$(cat "${SECRETS}/keycloak_keystore_password")"
 TS_PASS="$(cat "${SECRETS}/keycloak_truststore_password")"
 
-if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ]; then
+# Rebuilt whenever the certificate is newer than the keystore holding it.
+if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ] \
+  && [ ! "${TLS}/keycloak/keycloak.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ]; then
   skip "keystores (exist)"
 else
   # Intermediate PKCS12 -- keytool cannot import a bare PEM key pair directly.
@@ -425,9 +757,16 @@ set -a
 [ -r "${ROOT}/.env" ] && . "${ROOT}/.env"
 set +a
 
-: "${GUARDIAN_PUBLIC_URL:=https://localhost:3002}"
-: "${KEYCLOAK_PUBLIC_URL:=https://localhost:8443}"
-export GUARDIAN_PUBLIC_URL KEYCLOAK_PUBLIC_URL
+# The answers above, not whatever an earlier run left in .env. One address for
+# everything: the console at /, Keycloak at /auth, the renewal route and OTLP
+# alongside -- caddy routes by path.
+GUARDIAN_APP_URL="https://${HOST}"
+GUARDIAN_API_URL="https://${HOST}"
+KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
+export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+for key in "${!AGENCY[@]}"; do
+  export "${key}=${AGENCY[$key]}"
+done
 export KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
 
 if [ "$MODE" = "brokered" ]; then
@@ -880,62 +1219,91 @@ open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 ENVPUT
 }
 
+# env_del KEY... -- drops keys an earlier layout of this stack used.
+env_del() {
+  python3 - "${ROOT}/.env" "$@" <<'ENVDEL'
+import sys
+
+path, keys = sys.argv[1], sys.argv[2:]
+lines = open(path, encoding="utf-8").read().splitlines()
+kept = [l for l in lines if not any(l.startswith(k + "=") for k in keys)]
+open(path, "w", encoding="utf-8").write("\n".join(kept) + "\n")
+ENVDEL
+}
+
+PRIOR_HOST="$(prior GUARDIAN_HOST)"
+# The console's address as the last run left it -- under its old name, too.
+PRIOR_APP_URL="$(prior GUARDIAN_APP_URL | grep . || prior GUARDIAN_PUBLIC_URL)"
+
 if [ -s "${ROOT}/.env" ]; then
-  skip ".env (exists; edit by hand)"
-
-  # One exception to "edit by hand". An operator who has just handed this script
-  # a credential should not then have to discover that the services it
-  # configures are gated behind a variable they have never heard of, nor that
-  # the endpoints inside it want copying somewhere by hand. So enrolment writes
-  # what it knows and nothing else -- see env_put above for what "writes" means.
-  if [ -n "$NODE_UID" ]; then
-    env_put NODE_UID "$NODE_UID" set \
-      "The uid 'node' has in the configured base image. The app's cache mount and the collector both need it -- see docker-compose.yml." || true
+  # The answers are this run's to write; everything else in .env is the
+  # operator's, and left alone.
+  if grep -q '^GUARDIAN_PORT=' "${ROOT}/.env"; then
+    # The layout before caddy: every service had its own port, and
+    # GUARDIAN_BIND_ADDR held the console to loopback. It binds caddy's 443
+    # now, which nodes must reach, so the old value is not carried over.
+    env_del GUARDIAN_PUBLIC_URL GUARDIAN_PORT GUARDIAN_BIND_ADDR KEYCLOAK_BIND_ADDR \
+      KEYCLOAK_PORT KC_PROXY_HEADERS API_BIND_ADDR API_PORT OTLP_BIND_ADDR OTLP_PORT
+    info "dropped the per-service ports of the layout before caddy from .env"
   fi
-
-  if [ -n "$PUBLIC_URL" ]; then
-    env_put GUARDIAN_PUBLIC_URL "$PUBLIC_URL" set \
-      "How a commissioned machine reaches this guardian. Written into the renewalUrl of every manifest." \
-      && info "public url   ${PUBLIC_URL}"
-  fi
-
-  if [ -n "$OTLP_ENDPOINT" ]; then
-    env_put GUARDIAN_OTLP_ENDPOINT "$OTLP_ENDPOINT" set \
-      "Where nodes send telemetry. host:port -- anchor decides the scheme from whether TLS is on." \
-      && info "otlp         ${OTLP_ENDPOINT}"
-  fi
+  env_put GUARDIAN_PROFILE "$PROFILE" set "" || true
+  env_put GUARDIAN_MODE "$MODE" set "" || true
+  env_put KC_IMPORT_REALM_FILE "$REALM_TEMPLATE" set "" || true
+  env_put GUARDIAN_HOST "$HOST" set "The one address operators and nodes use." || true
+  env_put GUARDIAN_TLS "$TLS_MODE" set "Where caddy's certificate comes from: internal | own | acme." || true
+  env_put GUARDIAN_ACME_EMAIL "$ACME_EMAIL" set "" || true
+  env_put GUARDIAN_APP_URL "$GUARDIAN_APP_URL" set "" || true
+  env_put GUARDIAN_API_URL "$GUARDIAN_API_URL" set "" || true
+  env_put KEYCLOAK_PUBLIC_URL "$KEYCLOAK_PUBLIC_URL" set "" || true
+  env_put GUARDIAN_OTLP_ENDPOINT "$OTLP_ENDPOINT" set "" || true
+  env_put GUARDIAN_BIND_ADDR 0.0.0.0 default \
+    "The host address caddy's 443 is published on. Nodes must reach it." || true
+  for key in "${!AGENCY[@]}"; do
+    env_put "$key" "${AGENCY[$key]}" set "" || true
+  done
+  info "updated .env"
 else
   cat > "${ROOT}/.env" <<EOF
-# Generated by setup.sh on first run. Safe to edit and re-run setup.sh.
+# Generated by setup.sh. Safe to edit and re-run setup.sh, which rewrites only
+# the answers it asked for and leaves everything else here alone.
 # Contains no secrets -- those live in ./secrets/ as 0400 files.
 
 GUARDIAN_PROFILE=${PROFILE}
 GUARDIAN_MODE=${MODE}
 KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}
 
-GUARDIAN_PUBLIC_URL=${GUARDIAN_PUBLIC_URL}
+# --- The address -----------------------------------------------------------
+
+# The one address operators' browsers and every node use. caddy answers on it at
+# 443 -- the only port this stack publishes -- and routes by path: the console at
+# /, Keycloak at /auth, the node renewal route and OTLP alongside.
+#
+# It need not be public, but the browser and the nodes have to use exactly this
+# address: Keycloak's redirect URIs and issuer, and the renewalUrl in every
+# manifest, are built from it. Changing it means re-importing the Keycloak realm
+# and re-issuing every manifest.
+GUARDIAN_HOST=${HOST}
+
+# Where caddy's certificate comes from: internal (this stack's CA -- browsers and
+# nodes trust secrets/tls/ca-public/ca.crt), own (installed by setup.sh), or acme.
+GUARDIAN_TLS=${TLS_MODE}
+GUARDIAN_ACME_EMAIL=${ACME_EMAIL}
+
+# Derived from GUARDIAN_HOST; kept separate because different services read them.
+#   GUARDIAN_APP_URL     the console -- Keycloak's redirect URIs
+#   GUARDIAN_API_URL     the renewalUrl in every manifest
+#   KEYCLOAK_PUBLIC_URL  the issuer in every token
+GUARDIAN_APP_URL=${GUARDIAN_APP_URL}
+GUARDIAN_API_URL=${GUARDIAN_API_URL}
 KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}
 
-# Bind to loopback by default. Publishing to 0.0.0.0 is a deployment decision
-# that belongs to whoever owns the host firewall -- see docs/deployment.md.
-#
-# 3002 rather than 3000, so a traveller on the same host keeps 3000 and 3001.
-#
-# **The API is published now**, and that is a change worth noticing: nodes reach
-# it over HTTPS to renew, and a node in the field whose credential has already
-# expired has no other route in -- it cannot come over the overlay, because every
-# peer it can still reach is equally stale. See docs/compliance.md, where the
-# AC-6 row no longer claims an unpublished API.
-GUARDIAN_BIND_ADDR=127.0.0.1
-GUARDIAN_PORT=3002
-KEYCLOAK_BIND_ADDR=127.0.0.1
-KEYCLOAK_PORT=8443
+# The host address caddy's 443 is published on. 0.0.0.0 because nodes renew and
+# export there; whether that means the internet or one private network is the
+# host firewall's decision -- see docs/deployment.md.
+GUARDIAN_BIND_ADDR=0.0.0.0
 
 KC_BOOTSTRAP_ADMIN_USERNAME=bootstrap-admin
 KC_LOG_LEVEL=info
-
-# Set when running behind a reverse proxy that terminates TLS: xforwarded
-KC_PROXY_HEADERS=
 
 # FIPS is opt-in. The default builds on any host; set the line below and run
 # ./build-node-fips.sh to opt in. See docs/fips.md.
@@ -945,16 +1313,8 @@ NODE_BASE=node:24-bookworm-slim
 
 # --- The overlay -----------------------------------------------------------
 
-# How a commissioned machine reaches this guardian. **Required before any node
-# can be commissioned**: it is written into the renewalUrl of every manifest, and
-# a node checks the host it names against its own configuration -- so it has to
-# be the address you published rather than whatever a request arrived on. It
-# cannot be derived: `api` resolves inside the stack and nowhere else.
-GUARDIAN_PUBLIC_URL=${PUBLIC_URL}
-
-# Where nodes send telemetry: host:port of the OTLP/gRPC collector. anchor
-# decides the scheme from GUARDIAN_OTLP_INSECURE, so this is not a URL. Empty
-# turns export off in every manifest issued.
+# Where nodes send telemetry: GUARDIAN_HOST:443, which caddy forwards to the
+# collector. Empty turns export off in every manifest issued.
 GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}
 GUARDIAN_OTLP_INSECURE=false
 
@@ -969,56 +1329,126 @@ GUARDIAN_NODE_CREDENTIAL_DAYS=30
 # shorter one here would silently shorten every credential beneath it.
 GUARDIAN_DELEGATION_DAYS=90
 GUARDIAN_RENEWAL_LEAD_DAYS=14
-
+$(for key in "${!AGENCY[@]}"; do printf '%s=%s\n' "$key" "${AGENCY[$key]}"; done)
 EOF
   chmod 600 "${ROOT}/.env"
   info "wrote .env"
 fi
 
+if [ -n "$NODE_UID" ]; then
+  env_put NODE_UID "$NODE_UID" set \
+    "The uid 'node' has in the configured base image. The app's cache mount and the collector both need it -- see docker-compose.yml." || true
+fi
+
+# Nodes renew against the address their manifest names, so a new one strands
+# every node already out there until it is given a fresh manifest.
+if [ -n "$PRIOR_HOST" ] && [ "$PRIOR_HOST" != "$HOST" ]; then
+  warn "the address changed from ${PRIOR_HOST} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_HOST}; download each one's manifest again from the console and re-enrol it."
+fi
+
+# --------------------------------------------------------------------------
+# start
+# --------------------------------------------------------------------------
+
+# Keycloak reads its realm once, on first start, so an address that changes
+# afterwards leaves the console's client naming the old one, and sign-in fails
+# with "invalid redirect_uri". The client's URLs are the only part of the realm
+# that names the address -- Keycloak's own comes from KC_HOSTNAME -- so they are
+# re-pointed in place through the admin CLI, as the bootstrap admin. Its password
+# reaches the container through the environment, never a command line.
+#
+# Realms imported before this stack moved behind caddy also carry a frontendUrl
+# attribute, which overrides KC_HOSTNAME and sends the sign-in form to the old
+# address. The templates no longer set it; where one is left, it is corrected.
+#
+# kcadm cannot read the BCFKS truststore (it does not register BC-FIPS), which
+# is why setup emits a PKCS12 copy holding only the CA certificate.
+repoint_app_client() {
+  (cd "$ROOT" \
+    && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
+       KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
+       KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
+       APP_URL="$GUARDIAN_APP_URL" KC_URL="$KEYCLOAK_PUBLIC_URL" \
+       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e KC_URL keycloak bash -s) <<'KCADM'
+set -euo pipefail
+kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+trap 'rm -f /tmp/kcadm.config' EXIT
+kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null
+kc config credentials --server https://localhost:8443/auth --realm master \
+  --user "$KC_ADMIN" --password "$KC_PW" >/dev/null
+changed=unchanged
+frontend="$(kc get realms/guardian --fields 'attributes(frontendUrl)' | sed -n 's/.*"frontendUrl" : "\(.*\)".*/\1/p')"
+if [ -n "$frontend" ] && [ "$frontend" != "$KC_URL" ]; then
+  kc update realms/guardian -s "attributes.frontendUrl=${KC_URL}" >/dev/null
+  changed=updated
+fi
+id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
+[ -n "$id" ]
+if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
+  echo "$changed"
+  exit 0
+fi
+kc update "clients/${id}" -r guardian \
+  -s "rootUrl=${APP_URL}" \
+  -s "redirectUris=[\"${APP_URL}/api/auth/callback/*\"]" \
+  -s "webOrigins=[\"${APP_URL}\"]" \
+  -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
+echo updated
+KCADM
+}
+
+APP_URL_MOVED=0
+if [ -n "$PRIOR_APP_URL" ] && [ "$PRIOR_APP_URL" != "$GUARDIAN_APP_URL" ]; then
+  APP_URL_MOVED=1
+fi
+
+if [ "$START" -eq 1 ]; then
+  step "Starting the stack"
+  info "building the images and starting every service -- the first run takes several minutes"
+  (cd "$ROOT" && docker compose up -d --build --remove-orphans --wait --wait-timeout 900) \
+    || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
+  info "every service is up"
+
+  # Checked against Keycloak itself rather than the last .env, which a run that
+  # failed after writing it would have already moved on. Quiet when the bootstrap
+  # admin is gone and nothing moved: then there is nothing to re-point.
+  if REPOINT="$(repoint_app_client 2>/dev/null)"; then
+    [ "$REPOINT" = updated ] && info "re-pointed Keycloak's realm and guardian-app client at https://${HOST}"
+  elif [ "$APP_URL_MOVED" -eq 1 ]; then
+    warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+  fi
+elif [ "$APP_URL_MOVED" -eq 1 ]; then
+  warn "the console moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
+fi
+
 # --------------------------------------------------------------------------
 # summary
 # --------------------------------------------------------------------------
-BOOTSTRAP_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")"
-
 cat <<EOF
 
-${B}Setup complete.${N}
+${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.")${N}
 
-  profile     ${PROFILE}
-  mode        ${MODE}
-  realm       runtime/realms/${REALM_TEMPLATE}
+  address     https://${HOST}
+  profile     ${PROFILE} (${MODE})
+  credential  $([ -s "${SECRETS}/guardian_credential" ] && echo "installed${GUARDIAN_NAME:+ -- ${GUARDIAN_NAME} at ${GUARDIAN_TIER}}" || echo "none -- put the .cred file here and run setup again")
+  certificate ${TLS_MODE}
+  telemetry   $([ -n "$OTLP_ENDPOINT" ] && echo "${OTLP_ENDPOINT}" || echo "off in every manifest")
   secrets     ./secrets/ (0400, gitignored)
-  realm       $([ -s "${SECRETS}/guardian_credential" ] && echo "credential installed -- ${GUARDIAN_NAME:-} at ${GUARDIAN_TIER:-}" || echo "no credential -- pass --credential when you have one")
-  public url  $(grep '^GUARDIAN_PUBLIC_URL=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(unset -- nodes cannot be commissioned until it is)')
-  telemetry   $(grep '^GUARDIAN_OTLP_ENDPOINT=' "${ROOT}/.env" | cut -d= -f2- | grep . || echo '(no collector -- export is off in every manifest)')
-  operators   $([ "$SEED_TEST_USERS" = "1" ] && echo "test-admin / test-manager / test-auditor / test-user -- passwords in ./secrets/test-users.env${N}${Y} NOT FOR AN ACCREDITED DEPLOYMENT${N}" || echo "none seeded -- pass --seed-test-users on a dev stack to get one per tier")
+  operators   $([ "$SEED_TEST_USERS" = "1" ] && echo "test-admin / test-manager / test-auditor / test-user -- passwords in ./secrets/test-users.env${N}${Y} NOT FOR AN ACCREDITED DEPLOYMENT${N}" || echo "none seeded by this run -- they are made in Keycloak (step 3)")
 
 ${B}Next${N}
+$([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build --wait\n')
+  1. Open https://${HOST} -- the console. Keycloak is at /auth on the same address.
+$([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
+  2. Sign in to https://${HOST}/auth/admin as
+     '${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}'. The password is in
+     ./secrets/keycloak_bootstrap_password. It is not printed here, because
+     terminal scrollback, session recordings and CI logs all keep it.
 
-  1. Build the FIPS Node base. This compiles OpenSSL and Node from source and
-     takes 30-60 minutes. It is needed once, not per deploy:
-
-       docker build -t guardian/node-fips:24.19.0 ./node-fips
-
-     For local development where FIPS is not relevant, skip it and set
-     NODE_BASE=node:24-bookworm-slim in .env instead.
-
-  2. Bring the stack up:
-
-       docker compose up -d --build
-
-  3. Open ${KEYCLOAK_PUBLIC_URL} and sign in as
-     '${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}'.
-     Bootstrap password: ${BOOTSTRAP_PW}
-
-${Y}  4. Rotate immediately.${N} The bootstrap admin is a setup artefact, not the
-     break-glass account. Create the documented break-glass admin, verify you
-     can sign in as it, then disable the bootstrap account.
-     See docs/identity.md.
-
-  5. For CAC / PIV / smartcard authentication, configure the x509 browser flow:
-
-       ./keycloak/scripts/configure-x509.sh
+${Y}  3. Rotate immediately.${N} The bootstrap admin is a setup artefact, not the
+     break-glass account. Create the documented break-glass admin and the
+     operators, verify you can sign in as it, then disable the bootstrap
+     account. See docs/identity.md.
 
 ${D}  This deployment assumes the host provides FIPS mode, encrypted volumes, time
   sync, and log shipping. Those are prerequisites, not defaults -- confirm them

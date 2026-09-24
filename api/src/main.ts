@@ -16,6 +16,13 @@ async function bootstrap() {
   // telling an unauthenticated scanner what to look up.
   app.disable('x-powered-by');
 
+  // Exactly one proxy in front of every request, and never a published port:
+  // caddy for a node renewing itself, the BFF for an operator. Trusting that one
+  // hop's X-Forwarded-For is what lets the renewal record keep the node's own
+  // address rather than caddy's. caddy discards whatever a client sent in that
+  // header, so the value it passes on is the address it saw.
+  app.set('trust proxy', 1);
+
   // The BFF is the only legitimate caller and it is server-side, so it presents
   // no Origin. Leaving CORS disabled means a browser cannot call this API
   // directly even if a token leaked into one.

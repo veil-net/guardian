@@ -1,0 +1,184 @@
+"use client"
+
+import Link from "next/link"
+import { BoxIcon, InfoIcon, PlusIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { RequireCredential } from "@/components/console/first-run"
+import { Eyebrow, Meter, Note, Page, PageHeader, StatGrid, StatTile } from "@/components/console/primitives"
+import { fdate } from "@/lib/guardian/format"
+import { useConsole, type RealmView } from "@/hooks/use-console"
+import { toneText } from "@/lib/guardian/tone"
+
+export function RealmsView() {
+  return (
+    <RequireCredential>
+      <Realms />
+    </RequireCredential>
+  )
+}
+
+function Realms() {
+  const g = useConsole()
+  const root = g.realms.find((r) => r.depth === 0)
+  const subs = g.realms.filter((r) => r.depth > 0).map(g.realmView)
+  const levelsUsed = Math.max(0, ...g.realms.map((r) => r.depth))
+  const noDelegation = g.pathLen === 0
+
+  return (
+    <Page>
+      <PageHeader
+        title="Realms"
+        description="A root key and the credentials it signs. Not the Keycloak realm people sign in to."
+      >
+        {g.can.realm && (
+          // A disabled button takes no pointer events, so the reason sits on its wrapper.
+          <span className="inline-flex" title={noDelegation ? "pathLen 0 — this tier cannot delegate" : undefined}>
+            <Button disabled={noDelegation} onClick={() => g.openModal({ kind: "new-realm" })}>
+              <PlusIcon data-icon="inline-start" />
+              New sub-realm
+            </Button>
+          </span>
+        )}
+      </PageHeader>
+
+      <StatGrid className="sm:grid-cols-3 lg:grid-cols-3">
+        <StatTile label="Tier" value={g.deployment.tier} note="display only — not enforced" />
+        <StatTile label="pathLen" value={g.pathLen} note="signed into the chain; read back after verifying it" />
+        <StatTile
+          label="Levels left"
+          value={Math.max(0, g.pathLen - levelsUsed)}
+          note={
+            noDelegation
+              ? "no sub-realms at all"
+              : levelsUsed >= g.pathLen
+                ? "more sub-realms, but none beneath them"
+                : "sub-realms may have sub-realms"
+          }
+        />
+      </StatGrid>
+
+      {noDelegation && (
+        <Note className="flex gap-3 text-sm/relaxed text-foreground">
+          <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <p>
+            <b className="font-semibold">Sub-realms are not available on tier1.</b> The chain this guardian was given
+            has a pathLen of 0, so every node lives in the guardian realm and can exchange data with every other.
+            Separating machines is what a level of delegation buys.
+          </p>
+        </Note>
+      )}
+
+      <div className="flex flex-col">
+        {root && <GuardianRealmCard r={g.realmView(root)} />}
+        {subs.length > 0 && (
+          <>
+            <div aria-hidden className="ml-8 h-5 border-l border-dashed border-ring" />
+            <ul className="grid gap-4 border-t border-dashed border-ring pt-5 sm:grid-cols-2 xl:grid-cols-3">
+              {subs.map((r) => (
+                <li key={r.id} className="group/sub relative">
+                  {/* The drop from the tree line, drawn over the first row only. */}
+                  <span
+                    aria-hidden
+                    className="absolute -top-5 left-8 hidden h-5 w-px bg-ring group-first/sub:block sm:group-nth-2/sub:block xl:group-nth-3/sub:block"
+                  />
+                  <SubRealmCard r={r} />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+
+      {g.archived.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <Eyebrow>Archived</Eyebrow>
+          <ul className="flex flex-wrap gap-2">
+            {g.archived.map((r) => (
+              <li
+                key={`${r.id}:${r.archivedAt}`}
+                className="inline-flex h-7 items-center gap-2 border border-dashed px-2.5 text-sm text-muted-foreground"
+              >
+                {r.name}
+                <span className="font-mono text-xs">
+                  {r.cidr} · archived {r.archivedAt ? fdate(r.archivedAt) : "—"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Page>
+  )
+}
+
+const cardLink = "group/card-link block outline-none"
+const cardHover = "cursor-pointer group-hover/card-link:bg-muted group-focus-visible/card-link:bg-muted"
+
+function GuardianRealmCard({ r }: { r: RealmView }) {
+  return (
+    <Link href={`/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
+      <Card className={cn("grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t-3 border-t-sidebar-primary p-4", cardHover)}>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold">{r.title}</h2>
+            <Badge>root key held here</Badge>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Genesis tier — publicly reachable, the bootstrap list in every manifest, relays and collects for everything
+            beneath, carries no user data.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
+            <span>{r.realmIdShort}</span>
+            <span>{r.cidr}</span>
+            <span>depth 0</span>
+          </div>
+        </div>
+        <div className="flex flex-col items-end gap-1">
+          <span className="font-mono text-2xl font-semibold">{r.nodeCount}</span>
+          <span className="text-xs text-muted-foreground">genesis nodes</span>
+        </div>
+      </Card>
+    </Link>
+  )
+}
+
+function SubRealmCard({ r }: { r: RealmView }) {
+  return (
+    <Link href={`/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
+      <Card className={cn("h-full gap-2.5 p-4", cardHover)}>
+        <div className="flex items-center gap-2">
+          <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
+          <h2 className="min-w-0 truncate text-base font-semibold">{r.name}</h2>
+          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.nodeCount} {r.nodeCount === 1 ? "node" : "nodes"}</span>
+        </div>
+        <p className="min-h-9 text-sm text-muted-foreground">{r.desc}</p>
+        <div className="flex flex-wrap gap-1.5">
+          <Badge variant="outline" className="font-mono font-normal">
+            {r.cidr}
+          </Badge>
+          {r.sharesRangeWith.length > 0 && (
+            <Badge
+              variant="secondary"
+              className="font-normal"
+              title="Addresses only resolve inside one realm, so the same range in two sub-realms never meets."
+            >
+              range shared with {r.sharesRangeWith.join(", ")}
+            </Badge>
+          )}
+        </div>
+        <div className="mt-auto flex flex-col gap-1.5 border-t pt-2.5">
+          <div className="flex items-baseline gap-1.5 text-xs">
+            <span className="text-muted-foreground">Delegation</span>
+            <span className={cn("ml-auto font-medium", toneText[r.tone])}>{r.days} days</span>
+            <span className="font-mono text-muted-foreground">{r.notAfterLabel}</span>
+          </div>
+          <Meter value={r.pct} tone={r.tone} label={`${r.name} delegation remaining`} />
+        </div>
+      </Card>
+    </Link>
+  )
+}

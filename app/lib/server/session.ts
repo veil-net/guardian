@@ -1,0 +1,112 @@
+import { createHash, randomBytes } from "node:crypto"
+
+import { liveConfig } from "./config"
+
+/**
+ * Sessions live in this process and nowhere else: the browser holds an opaque
+ * random id in an httpOnly cookie, and the tokens it maps to never leave the
+ * server. A restart signs everyone out, which for one console container is the
+ * right side of the trade against putting tokens in a cookie.
+ *
+ * Kept on `globalThis` because Next.js may load this module more than once —
+ * once for route handlers and once for server components — and both must see
+ * the same sessions.
+ */
+export interface Tokens {
+  accessToken: string
+  refreshToken: string
+  idToken: string
+  accessExpiresAt: number
+  refreshExpiresAt: number
+}
+
+export interface SessionUser {
+  subject: string
+  username: string
+  email: string | null
+  roles: string[]
+}
+
+export interface Session {
+  tokens: Tokens
+  user: SessionUser
+}
+
+interface PendingLogin {
+  verifier: string
+  nonce: string
+  returnTo: string
+  expiresAt: number
+}
+
+const g = globalThis as unknown as {
+  __guardianBff?: { sessions: Map<string, Session>; pending: Map<string, PendingLogin> }
+}
+const store = (g.__guardianBff ??= { sessions: new Map(), pending: new Map() })
+
+export const SESSION_COOKIE = "guardian_session"
+export const STATE_COOKIE = "guardian_auth"
+
+export const randomToken = () => randomBytes(32).toString("base64url")
+
+/** The map is keyed by a hash, so a heap dump alone does not hand over live cookies. */
+const key = (id: string) => createHash("sha256").update(id).digest("base64url")
+
+function sweep() {
+  const now = Date.now()
+  for (const [k, s] of store.sessions) if (s.tokens.refreshExpiresAt <= now) store.sessions.delete(k)
+  for (const [k, p] of store.pending) if (p.expiresAt <= now) store.pending.delete(k)
+}
+
+export function createSession(session: Session): string {
+  sweep()
+  const id = randomToken()
+  store.sessions.set(key(id), session)
+  return id
+}
+
+export function readSession(id: string | undefined): Session | undefined {
+  if (!id) return undefined
+  const s = store.sessions.get(key(id))
+  if (!s) return undefined
+  if (s.tokens.refreshExpiresAt <= Date.now()) {
+    store.sessions.delete(key(id))
+    return undefined
+  }
+  return s
+}
+
+export function updateSession(id: string, session: Session) {
+  store.sessions.set(key(id), session)
+}
+
+export function destroySession(id: string | undefined) {
+  if (id) store.sessions.delete(key(id))
+}
+
+export function savePending(state: string, pending: PendingLogin) {
+  sweep()
+  store.pending.set(state, pending)
+}
+
+/** A pending login is single-use: reading it removes it. */
+export function takePending(state: string): PendingLogin | undefined {
+  const p = store.pending.get(state)
+  store.pending.delete(state)
+  return p && p.expiresAt > Date.now() ? p : undefined
+}
+
+/** A same-origin path to come back to, or the dashboard. Never an absolute URL. */
+export function safeReturnTo(value: string | null) {
+  return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") ? value : "/dashboard"
+}
+
+export function cookieOptions(maxAgeSeconds?: number) {
+  return {
+    httpOnly: true,
+    secure: liveConfig().appUrl.startsWith("https://"),
+    sameSite: "lax" as const,
+    path: "/",
+    ...(maxAgeSeconds !== undefined ? { maxAge: maxAgeSeconds } : {}),
+  }
+}

@@ -67,12 +67,19 @@ ENV KC_METRICS_ENABLED=true
 
 # kc.sh build bakes the provider set and DB dialect into the image so startup
 # does no augmentation -- required for a read-only container filesystem.
+#
+# Served under /auth, because Caddy puts Keycloak and the console on one name:
+# the console owns /, Keycloak /auth. Both paths are build-time options. The
+# management interface (health and metrics, port 9000, never proxied) stays at /
+# -- it would otherwise inherit /auth and the HEALTHCHECK below would miss it.
 RUN /opt/keycloak/bin/kc.sh build \
       --db=postgres \
       --features=fips \
       --fips-mode=strict \
       --health-enabled=true \
-      --metrics-enabled=true
+      --metrics-enabled=true \
+      --http-relative-path=/auth \
+      --http-management-relative-path=/
 
 # ---------------------------------------------------------------------------
 # Stage 3: runtime

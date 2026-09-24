@@ -1,0 +1,90 @@
+import AxeBuilder from "@axe-core/playwright"
+import { test as base, expect, type Locator, type Page } from "@playwright/test"
+
+/**
+ * Every test fails on a console error or an uncaught exception — a hydration
+ * mismatch, a missing key, a thrown handler — even if what it asserted passed.
+ */
+export const test = base.extend<{ expectAccessible: (scope?: string) => Promise<void> }>({
+  page: async ({ page }, use) => {
+    const errors: string[] = []
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(`console.error: ${m.text()}`)
+    })
+    page.on("pageerror", (e) => errors.push(`uncaught: ${e.message}`))
+    await use(page)
+    expect(errors, "console errors and uncaught exceptions").toEqual([])
+  },
+
+  /** WCAG 2.2 AA, as Section 508, the ISM and the UK public-sector regulations ask. */
+  expectAccessible: async ({ page }, use) => {
+    await use(async (scope?: string) => {
+      await settle(page)
+      const axe = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      if (scope) axe.include(scope)
+      const { violations } = await axe.analyze()
+      const found = violations.flatMap((v) =>
+        v.nodes.map((n) => `${v.id} (${v.impact}): ${n.target.join(" ")} — ${n.failureSummary?.split("\n")[1]?.trim()}`)
+      )
+      expect(found, "accessibility violations").toEqual([])
+    })
+  },
+})
+
+export { expect }
+
+/**
+ * The page at rest: the pointer off every control and entry animations done,
+ * so a check or a screenshot sees what a reader sees rather than a hover state
+ * or a dialog half faded in.
+ */
+export async function settle(page: Page) {
+  // The console's first read, if it is still in flight: its spinner animates
+  // forever, so waiting on animations alone would not wait for it.
+  await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
+  await page.mouse.move(0, 0)
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined))
+    )
+  )
+}
+
+export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768
+
+/** The sidebar's navigation, opening the phone's slide-over first where there is one. */
+export async function sidebar(page: Page): Promise<Locator> {
+  if (isMobile(page)) {
+    await page.locator("[data-slot=sidebar-trigger]").click()
+    const sheet = page.locator("[data-slot=sidebar][data-mobile=true]")
+    await expect(sheet).toBeVisible()
+    return sheet
+  }
+  return page.locator("[data-slot=sidebar-container]")
+}
+
+/** A dialog or sheet by its accessible name. Toasts are dialogs too, so the name matters. */
+export const dialog = (page: Page, name: string | RegExp) => page.getByRole("dialog", { name })
+
+/** No dialog or sheet is open, once exit animations have finished. */
+export async function expectNoOverlay(page: Page) {
+  await expect(page.locator("[data-slot=dialog-content], [data-slot=sheet-content]")).toHaveCount(0)
+}
+
+/** The toast region's latest message. */
+export const toast = (page: Page, text: string | RegExp) => page.locator("[data-slot=toast]").filter({ hasText: text })
+
+/** The node sheet: a dialog whose name is the node's. */
+export const nodeSheet = (page: Page, name: string) => page.locator("[data-slot=sheet-content]").filter({
+  has: page.getByRole("heading", { name, exact: true }),
+})
+
+/** Rows of the first table on the page, header excluded. */
+export const tableRows = (page: Page) => page.locator("table tbody tr")
+
+export async function horizontalOverflow(page: Page) {
+  return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+}

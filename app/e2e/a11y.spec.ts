@@ -1,0 +1,62 @@
+import { dialog, expect, nodeSheet, sidebar, test } from "./fixtures"
+
+/**
+ * Accessibility of what only appears on demand — sheets, dialogs, menus — which
+ * the route sweep never sees. Scoped to the overlay, since what sits behind it
+ * is inert and already covered.
+ */
+test.describe("overlays @a11y", () => {
+  test("the node sheet", async ({ page, expectAccessible }) => {
+    await page.goto("/nodes?filter=expiring")
+    await page.getByRole("button", { name: "Open rugged-04" }).click()
+    await expect(nodeSheet(page, "rugged-04")).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+  })
+
+  test("commissioning and its manifest", async ({ page, expectAccessible }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Commission node" }).click()
+    const form = dialog(page, "Commission a node")
+    await form.getByRole("button", { name: "Commission and sign" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+
+    await form.getByLabel("Name").fill("gateway-3")
+    await form.getByRole("button", { name: "Commission and sign" }).click()
+    await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("revoking", async ({ page, expectAccessible }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Revoke" }).click()
+    await expect(dialog(page, "Revoke gateway-1?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("minting, renaming and archiving", async ({ page, expectAccessible }) => {
+    await page.goto("/realms")
+    await page.getByRole("button", { name: "New sub-realm" }).click()
+    await expect(dialog(page, "New sub-realm")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+
+    await page.goto("/realms/lab")
+    await page.getByRole("button", { name: "Rename" }).click()
+    await expect(dialog(page, "Rename lab")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+
+    await page.getByRole("button", { name: "Archive" }).click()
+    await expect(dialog(page, "Archive lab?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("the user menu", async ({ page, expectAccessible }) => {
+    await page.goto("/dashboard")
+    await (await sidebar(page)).getByRole("button", { name: /Rhea Okafor/ }).click()
+    await expect(page.getByRole("menu")).toBeVisible()
+    await expectAccessible("[role=menu]")
+  })
+})

@@ -1,0 +1,286 @@
+"use client"
+
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { PlusIcon } from "lucide-react"
+import { Bar, BarChart, CartesianGrid, XAxis } from "recharts"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { RequireCredential } from "@/components/console/first-run"
+import {
+  FactList,
+  Meter,
+  Page,
+  PageHeader,
+  PanelHeader,
+  StatGrid,
+  StatTile,
+  StatusDot,
+} from "@/components/console/primitives"
+import { ftime, ms } from "@/lib/guardian/format"
+import { useConsole } from "@/hooks/use-console"
+import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
+
+export function DashboardView() {
+  return (
+    <RequireCredential>
+      <Dashboard />
+    </RequireCredential>
+  )
+}
+
+function Dashboard() {
+  const g = useConsole()
+  const router = useRouter()
+  const { deployment } = g
+  const genesisActive = g.active.filter(g.isGenesis).length
+
+  const openCommission = () =>
+    g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
+
+  return (
+    <Page>
+      <PageHeader
+        title="Dashboard"
+        description={`${deployment.name} · ${deployment.host} · ${deployment.profile} · ${deployment.identityMode}`}
+      >
+        {g.can.commission && (
+          <Button onClick={openCommission}>
+            <PlusIcon data-icon="inline-start" />
+            Commission node
+          </Button>
+        )}
+      </PageHeader>
+
+      <StatGrid>
+        <StatTile
+          label="Realms"
+          value={g.realms.length}
+          note={g.pathLen ? `1 guardian · ${g.realms.length - 1} sub-realms` : "guardian realm only · tier1"}
+          onClick={() => router.push("/realms")}
+        />
+        <StatTile
+          label="Active nodes"
+          value={g.active.length}
+          note={`${genesisActive} genesis · ${g.active.length - genesisActive} member`}
+          onClick={() => router.push("/nodes")}
+        />
+        <StatTile
+          label="Renewals · 24h"
+          value={g.renewed24}
+          note={`${g.refused24} refused`}
+          onClick={() => router.push("/renewals")}
+        />
+        <StatTile
+          label="Expiring ≤ 7 days"
+          value={g.expiring.length}
+          note="incl. expired, still renewable"
+          tone={g.expiring.length ? "warn" : "default"}
+          onClick={() => router.push("/nodes?filter=expiring")}
+        />
+      </StatGrid>
+
+      <div className="grid gap-4 xl:grid-cols-2">
+        <RenewalsCard hours={g.renewalsByHour} renewed={g.renewed24} refused={g.refused24} />
+        <CredentialCard />
+      </div>
+
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <RunwayCard />
+        <HealthCard />
+      </div>
+    </Page>
+  )
+}
+
+const renewalsChart = {
+  renewed: { label: "renewed", color: "var(--sidebar-primary)" },
+  refused: { label: "refused", color: "var(--destructive)" },
+} satisfies ChartConfig
+
+type Hour = { hour: string; renewed: number; refused: number }
+
+function RenewalsCard({ hours, renewed, refused }: { hours: Hour[]; renewed: number; refused: number }) {
+  // Every six hours, and the latest one labelled "now".
+  const ticks = [0, 6, 12, 18, hours.length - 1].map((i) => hours[i].hour)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Node renewals</CardTitle>
+        <CardDescription>Last 24 hours, by hour. Revocation is a refusal here — nothing is pushed.</CardDescription>
+        <CardAction className="flex flex-col gap-1 text-xs">
+          {(["renewed", "refused"] as const).map((k) => (
+            <span key={k} className="flex items-center gap-1.5">
+              <span className="size-2" style={{ background: renewalsChart[k].color }} />
+              {k} <b className="font-mono font-medium">{k === "renewed" ? renewed : refused}</b>
+            </span>
+          ))}
+        </CardAction>
+      </CardHeader>
+      <CardContent className="mt-auto">
+        <ChartContainer config={renewalsChart} className="aspect-auto h-44 w-full">
+          <BarChart data={hours} barCategoryGap={2} margin={{ left: 16, right: 12, top: 4, bottom: 0 }}>
+            <CartesianGrid vertical={false} />
+            <XAxis
+              dataKey="hour"
+              ticks={ticks}
+              interval={0}
+              tickLine={false}
+              axisLine={false}
+              tickMargin={6}
+              tickFormatter={(v: string) => (v === ticks[ticks.length - 1] ? "now" : v)}
+              className="font-mono"
+            />
+            <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+            <Bar dataKey="renewed" stackId="a" fill="var(--color-renewed)" isAnimationActive={false} />
+            <Bar dataKey="refused" stackId="a" fill="var(--color-refused)" isAnimationActive={false} />
+          </BarChart>
+        </ChartContainer>
+      </CardContent>
+    </Card>
+  )
+}
+
+function CredentialCard() {
+  const g = useConsole()
+  const c = g.credential
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Realm credential</CardTitle>
+        <CardDescription>Renews itself with Traveller. A failed renewal stops nothing inside this tree.</CardDescription>
+        <CardAction>
+          <Badge variant="secondary" className="font-mono">
+            {g.deployment.tier}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex items-baseline gap-2">
+          <span className={cn("font-mono text-3xl font-semibold tracking-tight", toneText[c.tone])}>{c.days}</span>
+          <span className="text-sm text-muted-foreground">days until {c.notAfterLabel}</span>
+        </div>
+        <Meter value={c.pct} tone={c.tone} label="Realm credential remaining" />
+        <FactList
+          className="border-t pt-3"
+          facts={[
+            { k: "Guardian ID", v: g.deployment.guardianId },
+            { k: "Parent", v: g.deployment.parent },
+            { k: "pathLen", v: `${g.pathLen} — read from the verified chain` },
+            g.upstreamFailing
+              ? { k: "Last renewal", v: `${g.deployment.lastRenewalAt ? ftime(g.deployment.lastRenewalAt) : "never"} · failing since`, tone: "bad" }
+              : g.deployment.lastRenewalAt
+                ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · ok`, tone: "ok" }
+                : { k: "Last renewal", v: "not yet due — renews in its last 14 days" },
+            { k: "Renews with", v: "Traveller · renewalUrl from the credential" },
+            { k: "Severed at", v: g.deployment.severedAt ? ftime(g.deployment.severedAt) : "—" },
+          ]}
+        />
+      </CardContent>
+    </Card>
+  )
+}
+
+function RunwayCard() {
+  const g = useConsole()
+  const runway = g.active
+    .slice()
+    .sort((a, b) => ms(a.notAfter) - ms(b.notAfter))
+    .slice(0, 7)
+    .map(g.nodeView)
+
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="Credential runway"
+        meta={`soonest first · ${g.credDays}-day window`}
+        action={
+          <Link href="/nodes" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
+            All nodes
+          </Link>
+        }
+      />
+      <ul className="flex flex-col gap-1 px-2 py-2">
+        {runway.map((n) => (
+          <li key={n.id}>
+            <button
+              type="button"
+              onClick={() => g.openNode(n.id)}
+              className="flex w-full items-center gap-3 px-2 py-1 text-left outline-none hover:bg-muted focus-visible:bg-muted"
+            >
+              <span className="w-30 shrink-0 truncate text-sm font-medium">{n.name}</span>
+              <span className="w-13 shrink-0 truncate text-xs text-muted-foreground" title={n.realmName}>
+                {n.realmName}
+              </span>
+              <span className="relative h-2.5 min-w-10 flex-1 bg-muted">
+                <span className={cn("absolute inset-y-0 left-0", toneFill[n.credTone])} style={{ width: `${n.pct}%` }} />
+              </span>
+              <span className={cn("w-18 shrink-0 text-right font-mono text-xs", toneText[n.credTone])}>
+                {n.days < 0 ? "expired" : `${n.days}d`}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="px-4 pb-3.5 text-xs/relaxed text-muted-foreground">
+        A node renews itself on a timer, and still can after it expires — a machine off a shelf renews on its next
+        start and keeps its address.
+      </p>
+    </Card>
+  )
+}
+
+function HealthCard() {
+  const g = useConsole()
+  const signerDown = g.signerDown
+  const store = g.store
+  const services: { name: string; note: string; ver: string; tone: Tone }[] = [
+    { name: "postgres", ver: "3 ms", note: "realms, nodes, renewal records and sealed keys", tone: "ok" },
+    { name: "keycloak", ver: "14 ms", note: "authentication — sign-in, MFA and the four operator roles", tone: "ok" },
+    {
+      name: "anchord",
+      ver: signerDown ? "down" : "up",
+      note: signerDown
+        ? "guardian genesis node — stopped after repeated restarts"
+        : "guardian genesis node with administrative capability",
+      tone: signerDown ? "bad" : "ok",
+    },
+    {
+      name: "metrics",
+      ver: store === "ok" ? "up" : store === "down" ? "503" : "—",
+      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — collecting telemetry from every node",
+      tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
+    },
+  ]
+
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="System health"
+        meta={<span className="font-mono">GET /health/ready · {signerDown ? "503" : "200"}</span>}
+        action={
+          <Link href="/deployment" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
+            Details
+          </Link>
+        }
+      />
+      <ul>
+        {services.map((v) => (
+          <li key={v.name} className="flex items-center gap-2.5 border-b px-4 py-2.5">
+            <StatusDot tone={v.tone} label={v.ver} />
+            <span className="w-23 shrink-0 font-mono text-xs">{v.name}</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{v.note}</span>
+            <span className="font-mono text-xs text-muted-foreground">{v.ver}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="px-4 py-2.5 text-xs/relaxed text-muted-foreground">
+        The probe reports the shape of an outage, never versions or hostnames.
+      </p>
+    </Card>
+  )
+}

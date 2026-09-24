@@ -81,7 +81,7 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
     'credentials',
     // Inside the container, where the certificate also names `localhost`.
     '--server',
-    'https://localhost:8443',
+    'https://localhost:8443/auth',
     '--realm',
     'master',
     '--user',

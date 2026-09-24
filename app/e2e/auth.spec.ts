@@ -1,0 +1,33 @@
+import { expect, test } from "./fixtures"
+
+test.describe("sign in", () => {
+  test("every field is required, and a complete form reaches the dashboard", async ({ page }) => {
+    await page.goto("/login")
+    const login = page.getByRole("button", { name: "Login" })
+
+    await login.click()
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByLabel("Username")).toHaveJSProperty("validity.valueMissing", true)
+
+    await page.getByLabel("Username").fill("r.okafor")
+    await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple")
+    await page.getByLabel("One-time code").fill("123456")
+    await page.getByLabel("One-time code").press("Enter")
+    await expect(page).toHaveURL(/\/dashboard$/)
+  })
+
+  test("fields carry the autocomplete hints password managers need", async ({ page }) => {
+    await page.goto("/login")
+    await expect(page.getByLabel("Username")).toHaveAttribute("autocomplete", "username")
+    await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("autocomplete", "current-password")
+    await expect(page.getByLabel("One-time code")).toHaveAttribute("autocomplete", "one-time-code")
+    await expect(page.getByLabel("One-time code")).toHaveAttribute("inputmode", "numeric")
+  })
+
+  test("offers no registration", async ({ page }) => {
+    await page.goto("/login")
+    // Operators' accounts are made in Keycloak; guardian has no self-service registration.
+    await expect(page.getByRole("link", { name: /create|sign up|register/i })).toHaveCount(0)
+    expect((await page.request.get("/signup")).status()).toBe(404)
+  })
+})

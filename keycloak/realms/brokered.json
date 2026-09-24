@@ -180,13 +180,13 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "rootUrl": "${GUARDIAN_PUBLIC_URL}",
+      "rootUrl": "${GUARDIAN_APP_URL}",
       "baseUrl": "/",
-      "redirectUris": ["${GUARDIAN_PUBLIC_URL}/api/auth/callback/*"],
-      "webOrigins": ["${GUARDIAN_PUBLIC_URL}"],
+      "redirectUris": ["${GUARDIAN_APP_URL}/api/auth/callback/*"],
+      "webOrigins": ["${GUARDIAN_APP_URL}"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "${GUARDIAN_PUBLIC_URL}/*",
+        "post.logout.redirect.uris": "${GUARDIAN_APP_URL}/*",
         "backchannel.logout.session.required": "true",
         "client.session.idle.timeout": "${KC_SSO_IDLE_TIMEOUT}"
       },
@@ -230,7 +230,6 @@
   },
 
   "attributes": {
-    "frontendUrl": "${KEYCLOAK_PUBLIC_URL}",
     "acr.loa.map": "{\"password\":1,\"mfa\":2,\"smartcard\":3}"
   }
 }

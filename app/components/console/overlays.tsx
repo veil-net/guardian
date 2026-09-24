@@ -1,0 +1,22 @@
+"use client"
+
+import { CommissionDialog } from "@/components/console/commission-dialog"
+import { ManifestDialog } from "@/components/console/manifest-dialog"
+import { NodeSheet } from "@/components/console/node-sheet"
+import { ArchiveRealmDialog, NewRealmDialog, RenameRealmDialog } from "@/components/console/realm-dialogs"
+import { RevokeDialog } from "@/components/console/revoke-dialog"
+
+/** Every sheet and dialog the console opens, mounted once and driven by the store. */
+export function ConsoleOverlays() {
+  return (
+    <>
+      <NodeSheet />
+      <CommissionDialog />
+      <ManifestDialog />
+      <NewRealmDialog />
+      <RenameRealmDialog />
+      <ArchiveRealmDialog />
+      <RevokeDialog />
+    </>
+  )
+}

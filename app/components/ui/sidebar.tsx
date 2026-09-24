@@ -510,6 +510,9 @@ function SidebarMenuButton({
     tooltip?: string | React.ComponentProps<typeof TooltipContent>
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
   const { isMobile, state } = useSidebar()
+  // No tooltip on a phone, where the sidebar is a slide-over: it would never
+  // show, and its trigger swallows the Escape that should close the slide-over.
+  if (isMobile) tooltip = undefined
   const comp = useRender({
     defaultTagName: "button",
     props: mergeProps<"button">(

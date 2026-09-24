@@ -104,8 +104,7 @@ services:
     networks:
       - guardian-internal
       - guardian-edge
-    ports:
-      - "${KEYCLOAK_BIND_ADDR:-127.0.0.1}:${KEYCLOAK_PORT:-8443}:8443"
+    # No published port: browsers reach Keycloak through caddy, at /auth.
     environment:
       # --- database ---
       KC_DB: postgres
@@ -131,9 +130,13 @@ services:
       # a privately-issued certificate. The JDBC connection trusts the CA
       # separately via sslrootcert on the URL.
       KC_TRUSTSTORE_PATHS: /opt/keycloak/tls/ca.crt
+      # https://<GUARDIAN_HOST>/auth. Pinning it keeps the issuer in every token
+      # the public one, whichever network a request arrived on.
       KC_HOSTNAME: "${KEYCLOAK_PUBLIC_URL}"
       KC_HOSTNAME_STRICT: "true"
-      KC_PROXY_HEADERS: "${KC_PROXY_HEADERS:-}"
+      # Behind caddy, which sets X-Forwarded-*. Nothing else can reach this
+      # port from outside the stack, so the headers are caddy's.
+      KC_PROXY_HEADERS: xforwarded
 
       # --- health / metrics on the management port (9000) ---
       KC_HEALTH_ENABLED: "true"
@@ -208,16 +211,11 @@ services:
     networks:
       - guardian-internal
       - guardian-edge
-    ports:
-      # **Published, and it did not used to be.** Every node this guardian
-      # commissions renews over this port, and a node whose credential has
-      # already expired has no other way in -- it cannot come over the overlay,
-      # because every peer it can still reach is equally stale.
-      #
-      # 0.0.0.0 by default rather than loopback, unlike the two below: a control
-      # plane its own fleet cannot reach is not one. Put it behind whatever
-      # terminates TLS for the deployment; see docs/deployment.md.
-      - "${API_BIND_ADDR:-0.0.0.0}:${API_PORT:-3001}:3001"
+    # No published port. Nodes renew through caddy, which forwards exactly one
+    # route here -- POST /nodes/<id>/credential -- and every operator route
+    # arrives from the BFF. A node whose credential has already expired still
+    # has that way in: it cannot come over the overlay, because every peer it
+    # can still reach is equally stale, but it can always reach caddy.
     environment:
       NODE_ENV: production
       PORT: "3001"
@@ -226,7 +224,7 @@ services:
       OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
       OIDC_AUDIENCE: guardian-api
       # Internal resolution avoids a trip through the edge for JWKS fetches.
-      OIDC_JWKS_URI_INTERNAL: "https://keycloak:8443/realms/guardian/protocol/openid-connect/certs"
+      OIDC_JWKS_URI_INTERNAL: "https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/certs"
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
 
@@ -239,11 +237,12 @@ services:
       # secret below always resolves.
       GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
 
-      # How a commissioned machine reaches this guardian. It goes into the
+      # How a commissioned machine reaches this API -- the port published
+      # above, or whatever terminates TLS in front of it. It goes into the
       # renewalUrl of every manifest issued, and the node checks the host it
       # names against its own configuration -- so it is the address the operator
-      # published, never a Host header.
-      GUARDIAN_PUBLIC_URL: "${GUARDIAN_PUBLIC_URL}"
+      # published, never a Host header. Not the console's address.
+      GUARDIAN_API_URL: "${GUARDIAN_API_URL}"
 
       # Where nodes send telemetry: host:port, because anchor decides the scheme
       # from the flag below rather than from a URL. Empty turns export off in
@@ -332,11 +331,8 @@ services:
     networks:
       - guardian-internal
       - guardian-edge
-    ports:
-      # Published, like the API and for the same reason: nodes in the field
-      # report over the IP network, and a collector they cannot reach collects
-      # nothing.
-      - "${OTLP_BIND_ADDR:-0.0.0.0}:${OTLP_PORT:-4317}:4317"
+    # No published port: nodes export to caddy on 443, which terminates TLS and
+    # forwards the OTLP/gRPC paths here in cleartext on the compose network.
     volumes:
       # Read-only here. The API writes it; this only checks against it.
       - guardian_collector:/etc/otelcol/credentials:ro
@@ -401,23 +397,39 @@ services:
         condition: service_healthy
     networks:
       - guardian-edge
-    ports:
-      - "${GUARDIAN_BIND_ADDR:-127.0.0.1}:${GUARDIAN_PORT:-3002}:3000"
+    # No published port: browsers reach the console through caddy.
     environment:
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
-      GUARDIAN_PUBLIC_URL: "${GUARDIAN_PUBLIC_URL}"
+      # Where the operator's browser reaches this console; Keycloak's redirect
+      # URIs are built from the same value. The API's address is only shown.
+      GUARDIAN_APP_URL: "${GUARDIAN_APP_URL}"
+      GUARDIAN_API_URL: "${GUARDIAN_API_URL:-}"
       API_INTERNAL_URL: "http://api:3001"
+      # The browser signs in at the public issuer; this server exchanges codes
+      # and refreshes at the internal one. Inside this container, localhost is
+      # not Keycloak -- and the issuer in every token stays the public one,
+      # because KC_HOSTNAME pins it.
       OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
+      OIDC_INTERNAL_ISSUER_URL: "https://keycloak:8443/auth/realms/guardian"
+      KEYCLOAK_PUBLIC_URL: "${KEYCLOAK_PUBLIC_URL}"
+      GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
+      GUARDIAN_MODE: "${GUARDIAN_MODE}"
+      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
+      # Shown on the settings pages; the app acts on neither.
+      GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
+      GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
+      GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
+      NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
       OIDC_CLIENT_ID: guardian-app
       OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak_app_client_secret
-      SESSION_SECRET_FILE: /run/secrets/session_secret
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    # No session secret: sessions are held server-side and the cookie carries
+    # only a random id, so there is nothing to sign.
     secrets:
       - keycloak_app_client_secret
-      - session_secret
     volumes:
       - guardian_catls:/srv/app/tls:ro
     read_only: true
@@ -440,6 +452,52 @@ services:
           memory: 1G
         reservations:
           memory: 256M
+
+  # The one published port. Everything a browser or a node reaches arrives
+  # here and is routed by path -- see caddy/Caddyfile. Nothing else in this
+  # file publishes anything, and Postgres and Prometheus are not even on the
+  # network caddy is on.
+  caddy:
+    build:
+      context: ./caddy
+    image: guardian/caddy:0.1.0
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      app:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks:
+      - guardian-edge
+    ports:
+      # 0.0.0.0 by default: nodes renew and export here, and a control plane
+      # its own fleet cannot reach is not one. Whether that means the internet
+      # or one private network is the host firewall's decision. TCP only --
+      # HTTP/3 is off, so there is no UDP 443 to publish.
+      - "${GUARDIAN_BIND_ADDR:-0.0.0.0}:443:8443/tcp"
+    environment:
+      GUARDIAN_HOST: "${GUARDIAN_HOST}"
+      GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
+      GUARDIAN_ACME_EMAIL: "${GUARDIAN_ACME_EMAIL:-}"
+    volumes:
+      # The certificate for GUARDIAN_HOST, staged by setup.sh.
+      - guardian_edgetls:/etc/caddy/tls:ro
+      # The stack's CA, to verify Keycloak's own certificate behind it.
+      - guardian_catls:/etc/caddy/ca:ro
+      - caddy-data:/data
+    read_only: true
+    tmpfs:
+      - /config:mode=0700,uid=10080,gid=10080
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
 
 # --- networks --------------------------------------------------------------
 
@@ -470,6 +528,9 @@ volumes:
     external: true
   guardian_catls:
     external: true
+  guardian_edgetls:
+    external: true
+  caddy-data:
 
   # The leaf node's config and its credential. Same reasoning: both hold
   # material that must be owned by the in-container uid, and both are written by
@@ -504,8 +565,6 @@ secrets:
     file: ./secrets/keycloak_truststore_password
   keycloak_app_client_secret:
     file: ./secrets/keycloak_app_client_secret
-  session_secret:
-    file: ./secrets/session_secret
 
   # The decoded guardian credential. Written empty by setup.sh when no
   # credential has been ingested -- compose refuses to start if a declared secret's
