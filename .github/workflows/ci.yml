@@ -43,7 +43,7 @@ jobs:
         working-directory: api
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: api/package.json
       - uses: actions/setup-node@v5
@@ -81,7 +81,7 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: app/package.json
       - uses: actions/setup-node@v5
@@ -112,7 +112,7 @@ jobs:
         run: app/e2e/docker.sh
       - name: Report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: |
