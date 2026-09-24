@@ -32,15 +32,18 @@ export interface GuardianConfig {
   sealKey: SealKey | null;
 
   /**
-   * This guardian's own base URL, as a node reaches it.
+   * This API's base URL, as a node reaches it: `GUARDIAN_API_URL`.
    *
    * **Required, and not derived from a request.** It is written into the
    * `renewalUrl` of every manifest issued, which is a value the node will hold
    * for the life of its credential and check against its own configuration —
    * so it has to be the address the operator published, not whichever Host
    * header the commissioning request happened to carry.
+   *
+   * Not the console's address (`GUARDIAN_APP_URL`): nodes renew against the
+   * API's own published port, and the console is a different listener.
    */
-  publicUrl: string;
+  apiUrl: string;
 
   /**
    * Where nodes send telemetry: `host:port` of the OTLP/gRPC collector.
@@ -130,10 +133,10 @@ export function loadGuardianConfig(
 ): GuardianConfig {
   const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
 
-  const publicUrl = (env.GUARDIAN_PUBLIC_URL ?? '').replace(/\/+$/, '');
-  if (!publicUrl) {
+  const apiUrl = (env.GUARDIAN_API_URL ?? '').replace(/\/+$/, '');
+  if (!apiUrl) {
     throw new Error(
-      'GUARDIAN_PUBLIC_URL is required. Every manifest this guardian issues ' +
+      'GUARDIAN_API_URL is required. Every manifest this guardian issues ' +
         'carries it as the renewal endpoint, and a node checks the host it ' +
         'names against its own configuration — so it has to be the address you ' +
         'published rather than whatever a request happened to arrive on.',
@@ -153,7 +156,7 @@ export function loadGuardianConfig(
     sealKey: sealKeyRaw
       ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
       : null,
-    publicUrl,
+    apiUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorHtpasswd: env.GUARDIAN_COLLECTOR_HTPASSWD ?? '',

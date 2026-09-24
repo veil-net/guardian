@@ -85,11 +85,11 @@ export class ConfluxNodeMachineController {
       id,
     );
 
-    // What was observed rather than what was claimed. Behind a reverse proxy
-    // this is the proxy unless it sets a forwarded header and Express is
-    // configured to trust it, which is a decision this code cannot make for an
-    // operator -- so the audit records the address the API actually saw and
-    // says so.
+    // What was observed rather than what was claimed: the address caddy saw.
+    // main.ts trusts exactly one proxy hop and caddy discards any
+    // X-Forwarded-For a client sent, so this is the node's own address -- and
+    // the one the throttle above counts per, rather than caddy's for the whole
+    // fleet.
     const sourceAddr = request.ip ?? request.socket.remoteAddress ?? null;
 
     return this.nodes.renew(nodeId, secret, body.anchorId, sourceAddr);

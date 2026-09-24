@@ -309,7 +309,7 @@ export class ConfluxNodeService {
           .open(node.renewalSecret)
           .toString('utf8')}`,
         bootstrap: await this.bootstrap(),
-        publicUrl: this.publicUrl(),
+        apiUrl: this.apiUrl(),
         exportConfig: exportConfig
           ? {
               ...exportConfig,
@@ -785,15 +785,13 @@ export class ConfluxNodeService {
   // --- helpers -------------------------------------------------------------
 
   /** Where a node is told to come back. Public and stable, never a Host header. */
-  private publicUrl(): string {
-    return this.config.getOrThrow<GuardianConfig['publicUrl']>(
-      'guardian.publicUrl',
-    );
+  private apiUrl(): string {
+    return this.config.getOrThrow<GuardianConfig['apiUrl']>('guardian.apiUrl');
   }
 
   /** For a response DTO that wants to show the operator the URL it wrote. */
   renewalUrlFor(nodeId: string): string {
-    return renewalUrl(this.publicUrl(), nodeId);
+    return renewalUrl(this.apiUrl(), nodeId);
   }
 
   private async guardianRow() {

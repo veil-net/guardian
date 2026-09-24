@@ -553,7 +553,9 @@ export async function deploy(): Promise<Deployment> {
     // Chosen up front: Keycloak puts the address it is reached at into every
     // token, and the API validates against the same string.
     const [kcPort, apiPort] = await Promise.all([freePort(), freePort()]);
-    const keycloakUrl = `https://localhost:${kcPort}`;
+    // Under /auth, which the image is built with: in a deployment caddy puts
+    // Keycloak and the console on one address, and Keycloak owns that path.
+    const keycloakUrl = `https://localhost:${kcPort}/auth`;
 
     const secretMount = (name: string) =>
       `${join(ROOT, 'secrets', name)}:/run/secrets/${name}:ro`;
@@ -709,7 +711,7 @@ export async function deploy(): Promise<Deployment> {
       // The address the suite reaches it at, which is therefore the `iss` of
       // every token and what the API is told to expect.
       '-e',
-      'KC_HOSTNAME=https://keycloak:8443',
+      'KC_HOSTNAME=https://keycloak:8443/auth',
       '-e',
       'KC_HOSTNAME_STRICT=true',
       '-e',
@@ -800,7 +802,7 @@ export async function deploy(): Promise<Deployment> {
       // Fetched over the private network rather than back out through the
       // forwarder, which is what a deployment does too.
       '-e',
-      'OIDC_JWKS_URI_INTERNAL=https://keycloak:8443/realms/guardian/protocol/openid-connect/certs',
+      'OIDC_JWKS_URI_INTERNAL=https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/certs',
       '-e',
       'DATABASE_URL_FILE=/run/secrets/guardian_database_url',
       '-e',
@@ -818,7 +820,7 @@ export async function deploy(): Promise<Deployment> {
       // forwarder regardless, because they are the client rather than the
       // document.
       '-e',
-      'GUARDIAN_PUBLIC_URL=http://api:3001',
+      'GUARDIAN_API_URL=http://api:3001',
       // The collector, by container alias, exactly as under compose. Every
       // manifest issued in this run carries it, so the export block and the
       // per-node credential are exercised rather than defaulted away.
@@ -957,14 +959,28 @@ export async function deploy(): Promise<Deployment> {
       network: NETWORK,
       // A leaf dials 7422 and a client dials 4222 on the same host. This
       // process is on the host already, so `localhost` needs no help here.
-      kcadm: (...args: string[]) =>
-        docker(
-          'exec',
-          '-i',
-          KC_CONTAINER,
-          '/opt/keycloak/bin/kcadm.sh',
-          ...args,
-        ),
+      kcadm: (...args: string[]) => {
+        try {
+          return docker(
+            'exec',
+            '-i',
+            KC_CONTAINER,
+            '/opt/keycloak/bin/kcadm.sh',
+            ...args,
+          );
+        } catch (error) {
+          // execFileSync puts the whole command line in its message, and kcadm
+          // takes its passwords as arguments -- they stay out of the report.
+          const hidden = args.filter((_, i) =>
+            ['--password', '--trustpass'].includes(args[i - 1]),
+          );
+          const message = hidden.reduce(
+            (m, value) => m.split(value).join('***'),
+            error instanceof Error ? error.message : String(error),
+          );
+          throw new Error(message);
+        }
+      },
       stop,
     };
   } catch (error) {

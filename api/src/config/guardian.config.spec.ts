@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { loadGuardianConfig } from './guardian.config';
 
-const base = () => ({ GUARDIAN_PUBLIC_URL: 'https://guardian.example.gov' });
+const base = () => ({ GUARDIAN_API_URL: 'https://guardian.example.gov' });
 
 function file(contents: string): string {
   const path = join(mkdtempSync(join(tmpdir(), 'guardian-config-')), 'secret');
@@ -44,15 +44,15 @@ describe('loadGuardianConfig', () => {
   });
 
   it('requires a public URL, because every manifest carries it', () => {
-    expect(() => loadGuardianConfig({})).toThrow(/GUARDIAN_PUBLIC_URL/);
+    expect(() => loadGuardianConfig({})).toThrow(/GUARDIAN_API_URL/);
   });
 
   it('strips a trailing slash so a renewal URL has one separator', () => {
     const config = loadGuardianConfig({
-      GUARDIAN_PUBLIC_URL: 'https://guardian.example.gov/',
+      GUARDIAN_API_URL: 'https://guardian.example.gov/',
     });
 
-    expect(config.publicUrl).toBe('https://guardian.example.gov');
+    expect(config.apiUrl).toBe('https://guardian.example.gov');
   });
 
   it('refuses a URL where anchor wants a host and a port', () => {
