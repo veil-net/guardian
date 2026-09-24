@@ -251,10 +251,10 @@ services:
       GUARDIAN_API_URL: "${GUARDIAN_API_URL}"
 
       # Where nodes send telemetry: host:port, because anchor decides the scheme
-      # from the flag below rather than from a URL. Empty turns export off in
+      # from GUARDIAN_OTLP_INSECURE rather than from a URL -- left unset, so
+      # false, since caddy terminates TLS on 443. Empty turns export off in
       # every manifest issued.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
-      GUARDIAN_OTLP_INSECURE: "${GUARDIAN_OTLP_INSECURE:-false}"
 
       GUARDIAN_COLLECTOR_HTPASSWD: /srv/app/collector/nodes.htpasswd
 

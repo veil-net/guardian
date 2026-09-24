@@ -160,16 +160,6 @@ fi
 info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
 info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
 
-# ./.env is compose's, and only a link to secrets/.env -- so `docker compose`
-# typed by hand reads the same settings the stack was set up with. A real file
-# there is the layout before the settings moved into ./secrets/.
-if [ -e "${ROOT}/.env" ] && [ ! -L "${ROOT}/.env" ]; then
-  if [ -e "$CONFIG" ]; then
-    die "./.env is a file, and the settings live in secrets/.env now -- ./.env is only compose's link to it. secrets/.env already exists, so remove ./.env and run setup again."
-  fi
-  die "./.env is a file, and the settings live in secrets/.env now -- ./.env is only compose's link to it. Move it (mkdir -p secrets && mv .env secrets/.env), check it against .env.example, and run setup again."
-fi
-
 # --------------------------------------------------------------------------
 # settings
 # --------------------------------------------------------------------------
@@ -1274,10 +1264,6 @@ info "delegation   until ${GUARDIAN_NOTAFTER}"
 # re-pointed in place through the admin CLI, as the bootstrap admin. Its password
 # reaches the container through the environment, never a command line.
 #
-# Realms imported before this stack moved behind caddy also carry a frontendUrl
-# attribute, which overrides KC_HOSTNAME and sends the sign-in form to the old
-# address. The templates no longer set it; where one is left, it is corrected.
-#
 # kcadm cannot read the BCFKS truststore (it does not register BC-FIPS), which
 # is why setup emits a PKCS12 copy holding only the CA certificate.
 repoint_app_client() {
@@ -1285,24 +1271,18 @@ repoint_app_client() {
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
        KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
-       APP_URL="$GUARDIAN_APP_URL" KC_URL="$KEYCLOAK_PUBLIC_URL" \
-       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e KC_URL keycloak bash -s) <<'KCADM'
+       APP_URL="$GUARDIAN_APP_URL" \
+       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
 kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null
 kc config credentials --server https://localhost:8443/auth --realm master \
   --user "$KC_ADMIN" --password "$KC_PW" >/dev/null
-changed=unchanged
-frontend="$(kc get realms/guardian --fields 'attributes(frontendUrl)' | sed -n 's/.*"frontendUrl" : "\(.*\)".*/\1/p')"
-if [ -n "$frontend" ] && [ "$frontend" != "$KC_URL" ]; then
-  kc update realms/guardian -s "attributes.frontendUrl=${KC_URL}" >/dev/null
-  changed=updated
-fi
 id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
 [ -n "$id" ]
 if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
-  echo "$changed"
+  echo unchanged
   exit 0
 fi
 kc update "clients/${id}" -r guardian \
@@ -1330,7 +1310,7 @@ if [ "$START" -eq 1 ]; then
   # run that failed after writing it would have already moved on. Quiet when the bootstrap
   # admin is gone and nothing moved: then there is nothing to re-point.
   if REPOINT="$(repoint_app_client 2>/dev/null)"; then
-    [ "$REPOINT" = updated ] && info "re-pointed Keycloak's realm and guardian-app client at https://${HOST}"
+    [ "$REPOINT" = updated ] && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
   elif [ "$APP_URL_MOVED" -eq 1 ]; then
     warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
   fi

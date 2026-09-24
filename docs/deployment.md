@@ -135,7 +135,7 @@ built from it:
 
 **Changing the address** means editing `GUARDIAN_HOST` in `secrets/.env` and
 re-running `setup.sh`. It issues a new certificate and re-points Keycloak's
-realm and its `guardian-app` client at the new address, as the bootstrap admin;
+`guardian-app` client at the new address, as the bootstrap admin;
 once that account is disabled, as it should be, setup says which four client
 URLs to change by hand. Nodes already
 commissioned keep renewing against the old address until they are given a fresh
@@ -292,8 +292,8 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
 8. Makes the realm credential readable to the API's uid, and changes nothing
    else about it
 9. Builds and starts the stack and waits for every service to be healthy
-   (`--no-start` stops before this), then checks Keycloak's realm and
-   `guardian-app` client name the current address and re-points them if not
+   (`--no-start` stops before this), then checks Keycloak's `guardian-app`
+   client names the current address and re-points it if not
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which

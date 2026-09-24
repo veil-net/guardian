@@ -16,9 +16,6 @@
 .DS_Store
 *.swp
 
-# guardian credentials
-*.cred
-
 # The given anchor binaries. Copied in from the anchor repository's `make release`
 # output -- 40 MB of opaque, garbled binary that does not belong in git, and that
 # a deployment host is handed rather than building. docker-compose.yml declares
