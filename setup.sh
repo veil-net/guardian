@@ -1322,8 +1322,8 @@ GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}
 GUARDIAN_OTLP_INSECURE=false
 
 # How long a node credential is signed for, which is the revocation latency and
-# the only dial on it: revocation here is expiry plus refusing to renew. anchor
-# caps it at 90.
+# the only dial on it: revocation here is expiry plus refusing to renew. At most
+# 90 -- this guardian's ceiling, since anchor no longer caps a lifetime.
 GUARDIAN_NODE_CREDENTIAL_DAYS=30
 
 # How long a sub-realm delegation is signed for, and how early both kinds of

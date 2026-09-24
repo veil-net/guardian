@@ -58,7 +58,7 @@ export function SettingsView() {
   ]
 
   const credentials: Row[] = [
-    { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. anchor enforces 90 days at most.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
+    { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. This guardian allows 90 days at most; anchor no longer caps it.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
     { k: "Clamp", d: "Each node credential is clamped to its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
     { k: "Export block", d: "Seeded into every manifest when an OTLP endpoint is set, with a collector credential of its own.", v: otlp ? `seeded · ${otlp}` : "not seeded — telemetry off", src: "setup.sh --telemetry" },
     { k: "Taints", d: "Chosen per node at commissioning. None means conflux mints its own at first start.", v: "per node", src: "POST /realms/:id/nodes" },
