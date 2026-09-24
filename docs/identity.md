@@ -250,6 +250,11 @@ an audience mapper so tokens it obtains are valid for `guardian-api`.
 
 ## x509 / CAC / PIV / smartcard
 
+**Not available behind caddy yet**: the TLS handshake that carries the card's
+certificate now ends at caddy, and nothing forwards it to Keycloak. See
+[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)
+for what closing it takes. What follows is the Keycloak half, for when it is.
+
 ```bash
 ./keycloak/scripts/configure-x509.sh
 # US DoD CACs commonly key on the SAN UPN rather than the subject CN:
@@ -269,7 +274,7 @@ out.
 Three things the script does **not** do, because the material is agency-supplied:
 
 1. Import the smartcard issuing CA chain into the Keycloak truststore.
-2. Set `KC_HTTPS_CLIENT_AUTH=request` (or `required` to mandate smartcards).
+2. Have the certificate reach Keycloak — at caddy, since that is where TLS ends.
 3. Verify that CRL/OCSP responders are actually reachable — in an air-gapped
    site they are not, and a locally staged CRL is required. A silently-failing
    revocation check is a finding.

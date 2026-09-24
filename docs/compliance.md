@@ -60,7 +60,7 @@ re-import.
 | AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
 | AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, and the node write surface is `manager` | `docs/identity.md#where-they-bite` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
-| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. **The API is now published — see gap 6** | `01-init-databases.sh`, `docker-compose.yml` |
+| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data, same-or-above for relaying and telemetry | `anchor/internal/realm/policy.go` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
@@ -86,7 +86,7 @@ identity store *are* forensically interesting. Enable per-database with
 
 | Control | Implementation | Where |
 |---|---|---|
-| SC-8 | TLS to Keycloak (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients | `pg_hba.conf`, compose |
+| SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | OpenSSL FIPS Provider 3.1.2 (cert #4985) + BC-FIPS; PBKDF2 for credentials | [fips.md](fips.md) |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |
 | SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level | [deployment.md](deployment.md) |
@@ -105,14 +105,16 @@ identity store *are* forensically interesting. Enable per-database with
 Recorded deliberately. An accreditation package that hides these is worse than
 one that states them.
 
-### 1. `app → api` runs over plaintext HTTP
+### 1. Hops behind caddy run over plaintext HTTP
 
-The BFF reaches the API over HTTP on the internal Docker network. Full mTLS
-between the Node services needs application code changes — HTTPS server config
-and client certificate presentation in both NestJS and Next.js — which is not
-implemented.
+TLS ends at caddy. Its hops to the console, the API and the collector, and the
+console's own hop to the API, run over HTTP on the compose network; only caddy →
+Keycloak is re-encrypted. Full mTLS between the services needs application code
+changes — HTTPS server config and client certificate presentation in both NestJS
+and Next.js — which is not implemented.
 
-**Contained by:** internal-only bridge network, no host publication of the API.
+**Contained by:** compose bridge networks, and no host publication of anything
+but caddy.
 **Against:** a strict reading of SC-8.
 **To close:** terminate both ends with mTLS, or place a FIPS-capable sidecar
 proxy in the path.
@@ -141,31 +143,27 @@ Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
-### 6. The API and the collector are published to the network
+### 6. One API route and the collector are reachable from the network
 
 The API used to be reachable only by the BFF over the internal network, and this
-register claimed that as an AC-6 control. It is no longer true and the claim is
-withdrawn rather than left standing.
+register claimed that as an AC-6 control. Nodes changed that: **renewal and
+telemetry are inbound calls from machines in the field**, and a node whose
+credential has already expired has no other route in — it cannot come over the
+overlay, because every peer it can still reach is equally stale. A control plane
+its own fleet cannot reach is not one.
 
-Both listeners are published because **provisioning, renewal and telemetry are
-inbound calls from machines in the field**. A node whose credential has already
-expired has no other route in: it cannot come over the overlay, because every
-peer it can still reach is equally stale. A control plane its own fleet cannot
-reach is not one.
-
-**Contained by:** the API's unauthenticated surface is two health probes and
-exactly one machine route, which is `@Public()` to the session guard and
-authenticated in its service by constant-time comparison against a sealed
-per-node secret. Every other route needs a Keycloak token with an audience, and
-all but one need a role — `GET /auth/me` echoes the caller's own principal and
-deliberately requires none, so that "which roles did my token actually carry" is
-answerable without decoding a JWT by hand. The collector accepts only OTLP/gRPC behind a per-node credential and
-exports to Prometheus, which is not published at all.
-**Against:** a strict reading of SC-7 — the surface reachable from an untrusted
-network went from one service to three.
-**To close:** terminate both at a reverse proxy with an allow-list of the
-deployment's own node addresses, where the fleet is static enough for that to be
-maintainable. It usually is not, which is why it is not the default.
+**Contained by:** caddy is the only published port, and forwards exactly one API
+route — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
+and authenticated in its service by constant-time comparison against a sealed
+per-node secret, throttled per source address. Every operator route is reached
+through the console and nowhere else, with a Keycloak token carrying an audience
+and a role. The collector accepts only OTLP/gRPC behind a per-node credential and
+exports to Prometheus, which is not on caddy's network at all.
+**Against:** a strict reading of SC-7 — machines on an untrusted network reach
+one route of the API and the collector, rather than nothing.
+**To close:** an allow-list of the deployment's own node addresses at caddy,
+where the fleet is static enough for that to be maintainable. It usually is not,
+which is why it is not the default.
 
 ### 7. `anchord` signs outside the validated provider — accepted
 
@@ -306,3 +304,20 @@ The rest an assessor will ask for:
 6. pgaudit output for a privileged action
 7. SBOM per image, with digests matching what is deployed
 8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)
+
+### 8. Smartcard sign-in does not reach Keycloak behind caddy
+
+Keycloak's x509 authenticator reads the client certificate from the TLS
+handshake, and the handshake now ends at caddy. Forwarding it takes caddy asking
+for the certificate, passing it on in a header Keycloak's x509 lookup is built to
+trust, and that lookup provider built into the Keycloak image — none of which is
+done. It cannot simply be required at caddy either: nodes share the listener and
+carry no smartcard, so "required" belongs in Keycloak's authentication flow, not
+the handshake.
+
+**Contained by:** the password + TOTP path, which `configure-x509.sh` would have
+kept as the fallback in any case.
+**Against:** IA-2(12) where PIV/CAC is mandated.
+**To close:** caddy `client_auth` in `verify_if_given` mode against the
+agency's smartcard CA, `header_up` of the certificate to Keycloak only, and
+`--spi-x509cert-lookup-provider` in `kc.sh build` — tested with a real card.

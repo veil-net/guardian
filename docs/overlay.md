@@ -228,15 +228,10 @@ who needs one can issue it with the realm root they hold.
 ## The operator flow, end to end
 
 ```console
-# 1. Deploy. No credential yet -- the stack comes up and says so.
-$ ./setup.sh --profile uk-mod --mode standalone \
-      --public-url https://guardian.example.gov \
-      --otlp guardian.example.gov:4317
-$ docker compose up -d --build
-
-# 2. Ingest the realm credential.
-$ ./setup.sh --profile uk-mod --mode standalone --credential ./guardian.cred
-$ docker compose up -d api
+# 1-2. Deploy with the realm credential dropped beside setup.sh. Without one the
+#      stack still comes up and says so; a later run of setup.sh picks it up.
+$ cp ~/guardian.cred .
+$ ./setup.sh --profile uk-mod --mode standalone --host guardian.example.gov --yes
 
 # 3. Commission the genesis tier, in the guardian realm. Publicly reachable,
 #    because every machine below is told to bootstrap from them.
@@ -289,10 +284,11 @@ sub-realm.** `MayExchangeData` allows nothing else.
 
 | | Port | Reached by | Network |
 |---|---|---|---|
-| API | 3001 | operators' browsers (through the BFF) **and every node, to renew** | `guardian-edge` |
-| OTLP/gRPC | 4317 | every node that exports | `guardian-edge` |
-| Keycloak | 8443 | operators' browsers | `guardian-edge` |
-| BFF | 3002 | operators' browsers | `guardian-edge` |
+| caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports | host, `guardian-edge` |
+| Console (BFF) | — | through caddy: everything not below | `guardian-edge` |
+| Keycloak | — | through caddy, at `/auth` | `guardian-edge` |
+| API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the console | `guardian-edge` |
+| OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
 
 **Genesis-node UDP listeners are not this deployment's.** They are on the operator's

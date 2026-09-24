@@ -249,7 +249,7 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
 ```json
 "export": {
   "enabled": true,
-  "endpoint": "guardian.example.gov:4317",
+  "endpoint": "guardian.example.gov:443",
   "metrics": true,
   "headers": { "authorization": "Basic <base64 nodeId:collectorSecret>" },
   "resourceAttributes": { "realm": "field", "node": "gateway-2" }
