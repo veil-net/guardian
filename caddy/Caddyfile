@@ -16,7 +16,6 @@
 # GUARDIAN_HOST is the one name (or address) operators and nodes both use.
 # Requests for any other name get no certificate, because Keycloak's redirect
 # URIs, its issuer and every manifest's renewalUrl are built from this one.
-
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
 	https_port 8443

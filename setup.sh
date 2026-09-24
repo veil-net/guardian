@@ -767,7 +767,10 @@ export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
 for key in "${!AGENCY[@]}"; do
   export "${key}=${AGENCY[$key]}"
 done
-export KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
+# Assigned, then exported: `export X="$(…)"` would report export's success and
+# hide a failed read.
+KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
+export KC_APP_CLIENT_SECRET
 
 if [ "$MODE" = "brokered" ]; then
   missing=()
