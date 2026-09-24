@@ -127,7 +127,7 @@ const useUiStore = create<UiState>()((set) => ({ drawer: null, openNode: (id) =>
 - **Signing out leaves, then forgets.** The sign-in page empties both layers
   on arrival — `queryClient.clear()` and every store's `reset()`
   (`useForgetSession`) — so whoever lands there, signed out or with a session
-  that ended, starts from nothing. Never clear while the console is mounted:
+  that ended, starts from nothing. Never clear while the signed-in pages are mounted:
   every mounted query rebuilds and refetches against the ended session.
 
 ## Providers
@@ -135,7 +135,7 @@ const useUiStore = create<UiState>()((set) => ({ drawer: null, openNode: (id) =>
 `QueryProvider` (TanStack's
 [App Router setup](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr):
 a new `QueryClient` per server render, one for the browser, `staleTime` above 0)
-in the root layout; `SessionHydrator` inside the console layout.
+in the root layout; `SessionHydrator` inside the signed-in `(console)` layout.
 
 # The BFF
 

@@ -10,7 +10,7 @@
 # Two suites are deliberately not here:
 #   - the API's e2e suite (api: pnpm test:e2e) runs setup.sh, which writes the
 #     stack's named TLS volumes -- on a shared runner, a deployment's own;
-#   - the console's live suite (app: pnpm test:e2e:live) needs a deployed stack
+#   - the app's live suite (app: pnpm test:e2e:live) needs a deployed stack
 #     holding a realm credential.
 
 name: CI
@@ -73,7 +73,7 @@ jobs:
           fi
 
   app:
-    name: Console · lint, typecheck
+    name: App · lint, typecheck
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     defaults:
@@ -99,13 +99,13 @@ jobs:
           pnpm exec tsc --noEmit
 
   app-e2e:
-    name: Console · fixture suite
+    name: App · browser tests
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       # In Playwright's own image, where the screenshot baselines are recorded,
-      # so they match whatever machine the runner is. Builds the console, then
+      # so they match whatever machine the runner is. Builds the app, then
       # runs every project: desktop, mobile and dark -- behaviour, axe WCAG 2.2
       # AA, and the screenshots.
       - name: Playwright
