@@ -1,0 +1,76 @@
+name: anchor-bins
+description: >
+  Put the anchord pair the API image bakes in -- anchord-linux-amd64 and
+  anchorctl-linux-amd64 -- into bin/, fetched from the `shelf` release of
+  veil-net/anchor and verified against its manifest. See ci/anchor-bins.mjs.
+
+inputs:
+  client-id:
+    description: >
+      The Client ID of the GitHub App that can read anchor. Pass
+      vars.ANCHOR_APP_CLIENT_ID; when it is empty the App ID is used instead.
+    required: false
+    default: ""
+  app-id:
+    description: The same App's ID. Pass secrets.ANCHOR_APP_ID.
+    required: false
+    default: ""
+  private-key:
+    description: >
+      The App's private key, whole, BEGIN and END lines included. Pass
+      secrets.ANCHOR_APP_PRIVATE_KEY.
+    required: true
+  image:
+    description: The image the fetcher runs in.
+    required: false
+    default: node:24-bookworm-slim
+
+runs:
+  using: composite
+  steps:
+    # A GitHub App rather than a personal access token, as conflux does: what is
+    # stored is a private key that has to be exchanged for a token, so the secret
+    # alone opens nothing; the token lasts an hour and is revoked when the job
+    # ends; and it belongs to no person, so it does not die when somebody leaves.
+    #
+    # owner and repositories are both needed. Without them the token is for the
+    # calling repository -- guardian -- and the fetch fails as a 404 on the
+    # release, which reads like a missing tag. Contents: read is all it asks for,
+    # whatever else the App may hold.
+    #
+    # Two steps, because v3 deprecates app-id for client-id: whichever the
+    # organisation has set is used, and the warning goes once it sets the Client ID.
+    - name: mint a token that can read anchor (Client ID)
+      id: by-client
+      if: inputs.client-id != ''
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: veil-net
+        repositories: anchor
+        permission-contents: read
+
+    - name: mint a token that can read anchor (App ID)
+      id: by-app
+      if: inputs.client-id == ''
+      uses: actions/create-github-app-token@v3
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: veil-net
+        repositories: anchor
+        permission-contents: read
+
+    # In a container like everything else, as the runner's own user. The token
+    # reaches it by variable name, so it is never on a command line -- this
+    # machine outlives the job, and a command line is visible to every user on it.
+    - name: fetch and verify the pinned pair
+      shell: bash
+      env:
+        ANCHOR_RELEASE_TOKEN: ${{ steps.by-client.outputs.token || steps.by-app.outputs.token }}
+        IMAGE: ${{ inputs.image }}
+      run: |
+        docker run --rm --user "$(id -u):$(id -g)" --env ANCHOR_RELEASE_TOKEN \
+          --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
+          "$IMAGE" node ci/anchor-bins.mjs

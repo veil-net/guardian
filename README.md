@@ -85,12 +85,23 @@ tests; the app's lint, typecheck and browser tests (in Playwright's image,
 where its screenshot baselines are recorded); ShellCheck, the compose file and
 the Caddyfile; and every image build.
 
-The anchord pair is never committed. Copy `anchord-linux-amd64` and
-`anchorctl-linux-amd64` onto the runner, into `~/.guardian/bin` (or a directory
-named by the `ANCHOR_BIN_DIR` Actions variable), and CI also runs the anchord
-unit spec and builds the API image; without them it skips both and says so on
-every run. The API's e2e suite and the app's live suite stay manual: one
-writes the stack's named volumes, the other needs a deployed stack.
+Every check runs in a container, through `ci/run.sh` — the runner needs Docker
+and nothing else, and the same script runs any check locally:
+
+```bash
+ci/run.sh node:24-bookworm-slim api pnpm exec jest
+ci/run.sh node:24-bookworm-slim app pnpm lint
+```
+
+The anchord pair is never committed. CI fetches anchor's pinned build from the
+`shelf` release of `veil-net/anchor`, verified against its manifest, with a
+one-hour token minted from the organisation's GitHub App — as conflux does
+(`.github/actions/anchor-bins`). With access to anchor, the same fetch fills
+`bin/` locally: `ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs`.
+Copying the pair in by hand works as ever.
+
+The API's e2e suite and the app's live suite stay manual: one writes the
+stack's named volumes, the other needs a deployed stack.
 
 ## Status
 
@@ -103,7 +114,7 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Keycloak — strict FIPS (`BCFIPS 2.1 Approved Mode`), BCFKS TLS, realm import | Verified healthy |
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
-| `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and `MaxCredLifetime` is ninety days and enforced |
+| `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor no longer caps it, so Guardian's ninety-day node window is its own |
 | Overlay — ingestion, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, against a realm credential minted with a real `anchord` |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |

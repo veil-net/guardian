@@ -80,9 +80,10 @@ export interface GuardianConfig {
    *
    * **This is the revocation latency and the only dial on it.** Revocation here
    * is expiry plus refusing to renew; nothing is pushed and there is no list to
-   * distribute, so the window *is* the policy. anchor caps it at ninety days
-   * (`MaxCredLifetime`) and refuses anything longer, so this is bounded above
-   * whatever is configured.
+   * distribute, so the window *is* the policy. It is bounded at ninety days,
+   * and that bound is this guardian's own: anchor signs whatever lifetime it is
+   * given (anchor #31 removed its ninety-day `MaxCredLifetime`), so nothing
+   * below would stop a longer window.
    */
   nodeCredentialDays: number;
 
@@ -168,11 +169,11 @@ export function loadGuardianConfig(
 }
 
 /**
- * Clamped rather than merely parsed.
- *
- * A node window above anchor's ninety-day cap is refused by the daemon at
- * issuance, which is a confusing way to learn that an environment variable was
- * set too high — so it is caught here, where the message can name the variable.
+ * Clamped rather than merely parsed: a value out of range is refused at boot,
+ * where the message can name the variable, rather than showing up as a node
+ * window nobody meant. For the node window the upper bound is this guardian's
+ * policy on revocation latency, not a limit borrowed from anchor, which no
+ * longer has one.
  */
 function positiveInt(
   value: string | undefined,

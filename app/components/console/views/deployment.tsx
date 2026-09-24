@@ -84,7 +84,7 @@ export function DeploymentView() {
     { k: "API URL", v: deployment.apiUrl || "not set" },
     { k: "Certificate", v: deployment.tls },
     { k: "OTLP endpoint", v: deployment.otlpEndpoint || "off" },
-    { k: "Node credential", v: `${g.credDays} days · anchor caps at 90` },
+    { k: "Node credential", v: `${g.credDays} days · 90 at most` },
     { k: "NODE_BASE", v: deployment.nodeBase },
     { k: "Keycloak realm", v: "guardian" },
   ]

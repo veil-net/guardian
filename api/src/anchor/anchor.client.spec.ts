@@ -237,14 +237,38 @@ describe('AnchorClient against a real anchord', () => {
   });
 
   /**
-   * The cap, asserted rather than taken from prose.
+   * No ceiling, asserted rather than taken from prose.
    *
-   * anchor's `MaxCredLifetime` is ninety days, and several doc comments in both
-   * reference repositories still say the cap was removed. Guardian picks a
-   * window inside this, so the number it is inside is worth pinning here rather
-   * than rediscovering when an issuance starts failing.
+   * anchor used to refuse any credential past ninety days (`MaxCredLifetime`),
+   * and Guardian leaned on that. anchor #31 removed it: a lifetime is the
+   * issuer's to choose. So the ninety-day bound on GUARDIAN_NODE_CREDENTIAL_DAYS
+   * is Guardian's own policy now -- nothing below it would stop a longer window
+   * -- and this pins that, so the day anchor changes its mind again is a red
+   * test rather than a surprise at issuance.
    */
-  it('refuses a credential longer than ninety days', async () => {
+  it("signs a credential past ninety days: the lifetime is the issuer's", async () => {
+    const root = await client.generateRealmRoot();
+    const member = await client.generateIdentity();
+    const notAfter = inDays(91);
+
+    const cred = await client.issueAnchorCred({
+      root: { source: { $case: 'inline', inline: root.seed } },
+      rootPassphrase: undefined,
+      parentChain: Buffer.alloc(0),
+      member: member.id,
+      notBeforeUnixNanos: now(),
+      notAfterUnixNanos: notAfter,
+      admin: false,
+    });
+
+    // Signed in whole seconds, so compared to the second.
+    expect(cred.notAfterUnixNanos / 1_000_000_000n).toBe(
+      notAfter / 1_000_000_000n,
+    );
+  });
+
+  /** What anchor kept when it dropped the ceiling: an expiry after the start. */
+  it('still refuses a credential that expires before it starts', async () => {
     const root = await client.generateRealmRoot();
     const member = await client.generateIdentity();
 
@@ -255,10 +279,10 @@ describe('AnchorClient against a real anchord', () => {
         parentChain: Buffer.alloc(0),
         member: member.id,
         notBeforeUnixNanos: now(),
-        notAfterUnixNanos: inDays(91),
+        notAfterUnixNanos: inDays(-1),
         admin: false,
       }),
-    ).rejects.toThrow(/longer than/);
+    ).rejects.toThrow(/must be after not_before/);
   });
 });
 

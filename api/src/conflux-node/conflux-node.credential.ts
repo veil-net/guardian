@@ -25,10 +25,10 @@ const DAY_MS = 86_400_000;
  *
  * Revocation here is expiry plus this guardian refusing to renew. Nothing is
  * pushed, there is no list to distribute, and no node consults anything before
- * using a credential it already holds — so the window *is* the policy. anchor
- * caps it at ninety days (`MaxCredLifetime`) and refuses anything longer, so
- * what this expresses is the window an operator chose to be wrong for, not the
- * longest one available.
+ * using a credential it already holds — so the window *is* the policy. This
+ * guardian caps it at ninety days; anchor signs whatever lifetime it is given
+ * (anchor #31 removed its `MaxCredLifetime`). What this expresses is the window
+ * an operator chose to be wrong for.
  *
  * ## The node's own realm's delegation — clamped, and correctly
  *
@@ -165,8 +165,9 @@ export async function issueNodeCredential(options: {
      * `CapAdmin` lets its holder make any anchor in the same realm a realm-wide
      * target — published, held by every member, and **impossible to take back**:
      * there is no `unkill`, no member may cancel another's order, and the
-     * lifetime is signed in. So one stolen credential in a sub-realm would be
-     * able to stop every machine in it for up to ninety days, with no remedy.
+     * lifetime is signed in -- and since anchor #31 no longer bounded. So one
+     * stolen credential in a sub-realm could stop every machine in it for as
+     * long as its holder cared to sign, with no remedy.
      *
      * Nothing on this side needs the bit either. Removing a node is refusing to
      * renew it, which is what the window above is for.

@@ -67,9 +67,9 @@ describe('loadGuardianConfig', () => {
     ).toThrow(/host:port/);
   });
 
-  it('refuses a node window anchor would refuse at issuance', () => {
-    // MaxCredLifetime is ninety days. Caught here, where the message can name
-    // the variable, rather than at the first commissioning.
+  it('refuses a node window longer than this guardian allows', () => {
+    // Ninety days is Guardian's ceiling on revocation latency. anchor no longer
+    // has one, so this is the only thing that stops a longer window.
     expect(() =>
       loadGuardianConfig({
         ...base(),

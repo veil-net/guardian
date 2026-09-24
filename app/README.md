@@ -68,9 +68,10 @@ pnpm test:e2e:docker                           # the suite as CI runs it
 pnpm test:e2e:docker --update-snapshots=all    # re-record after an intended visual change
 ```
 
-It needs Docker and nothing else, runs as you, and keeps its own `node_modules`
-under `~/.cache/guardian-ci`, so your local install is never touched. Review the
-image diff before committing new baselines.
+It needs Docker and nothing else. Like every CI check it runs through
+`../ci/run.sh`: as you, with its own `node_modules` under `~/.cache/guardian-ci`,
+so your local install is never touched. Review the image diff before committing
+new baselines.
 
 ### Against the deployed stack
 
