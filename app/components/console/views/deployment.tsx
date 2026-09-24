@@ -38,7 +38,7 @@ export function DeploymentView() {
   const checklist: Check[] = [
     {
       title: "Ingest the realm credential",
-      note: "setup.sh --credential ./guardian.cred · root seed sealed into Postgres.",
+      note: "secrets/guardian_credential · root seed sealed into Postgres.",
       done: g.adopted,
       by: "api",
     },
@@ -51,7 +51,7 @@ export function DeploymentView() {
     },
     {
       title: "Configure an OTLP endpoint",
-      note: "setup.sh --telemetry · optional, and supported without.",
+      note: "GUARDIAN_TELEMETRY=on in secrets/.env · optional, and supported without.",
       done: g.store !== "none",
       by: "api",
     },

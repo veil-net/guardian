@@ -191,7 +191,8 @@ ${B}Done.${N} ${TAG}
 
   Opt a deployment into it:
 
-      NODE_BASE=${TAG}     in .env, then ./setup.sh
+      NODE_BASE=${TAG}     in secrets/.env (.env.example before the
+                                    first run), then ./setup.sh
 
   setup.sh checks for the image and pulls it if the host can; it never builds
   it, and errors if it cannot be found.

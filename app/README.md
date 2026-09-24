@@ -77,7 +77,7 @@ new baselines.
 
 ```bash
 ../setup.sh --seed-test-users …    # a standalone dev stack, with one operator per tier
-pnpm test:e2e:live                  # through caddy, at GUARDIAN_APP_URL from ../.env
+pnpm test:e2e:live                  # through caddy, at GUARDIAN_APP_URL from ../secrets/.env
 ```
 
 `e2e-live/` signs in through Keycloak as each seeded operator and drives the real

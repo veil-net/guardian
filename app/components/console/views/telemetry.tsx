@@ -141,8 +141,8 @@ function Telemetry() {
             <EmptyTitle className="font-semibold">No metrics store is configured</EmptyTitle>
             <EmptyDescription>
               That is a supported deployment — nodes are commissioned and renew without it. To collect telemetry,
-              re-run setup.sh with <span className="font-mono">--telemetry on</span>; manifests issued after
-              that carry an export block.
+              set <span className="font-mono">GUARDIAN_TELEMETRY=on</span> in secrets/.env and re-run setup.sh;
+              manifests issued after that carry an export block.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

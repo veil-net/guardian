@@ -3,9 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -213,8 +211,8 @@ export function blocker(): string | null {
   for (const name of ['postgres_superuser_password', 'guardian_seal_key']) {
     if (!secret(name)) return `no secrets/${name} -- run ./setup.sh first`;
   }
-  if (!existsSync(join(ROOT, 'runtime', 'realms'))) {
-    return 'no rendered realm in runtime/realms -- run ./setup.sh first';
+  if (!existsSync(join(ROOT, 'secrets', 'realms'))) {
+    return 'no rendered realm in secrets/realms -- run ./setup.sh first';
   }
   for (const volume of ['guardian_pgtls', 'guardian_kctls', 'guardian_catls']) {
     try {
@@ -241,23 +239,14 @@ export interface StagedCredential {
 }
 
 /**
- * Where a real credential is.
- *
- * A `*.cred` in the project root is the ordinary case: enrolling this Guardian
- * with a traveller drops one there, and the suite is meant to find it without
- * being told. Newest wins -- re-enrolling leaves the old file beside the new
- * one, and picking whichever the filesystem listed first would make a run
- * depend on directory order.
+ * Where a real credential is: `GUARDIAN_CREDENTIAL` when it names one, else
+ * where a deployment keeps it -- `secrets/guardian_credential`, which the
+ * deployer puts there before running setup.sh, and the suite is meant to find
+ * without being told.
  */
 function credentialPath(): string | null {
   const explicit = process.env.GUARDIAN_CREDENTIAL;
   if (explicit && existsSync(explicit)) return explicit;
-
-  const loose = readdirSync(ROOT)
-    .filter((f) => f.endsWith('.cred'))
-    .map((f) => join(ROOT, f))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  if (loose.length > 0) return loose[0];
 
   return secret('guardian_credential')
     ? join(ROOT, 'secrets', 'guardian_credential')
@@ -278,8 +267,8 @@ function isRealmCredential(path: string): boolean {
 function readCredential(path: string): GuardianCredential {
   const raw = readFileSync(path, 'utf8');
   const packed = raw.replace(/\s/g, '');
-  // setup.sh writes the secret decoded; a file handed straight from the
-  // traveller is still base64. Both are the same credential.
+  // Base64 as the traveller hands it over, or the JSON inside it. Both are the
+  // same credential, and setup.sh accepts either.
   const json = /^[A-Za-z0-9+/=_-]+$/.test(packed)
     ? Buffer.from(packed, 'base64').toString('utf8')
     : raw;

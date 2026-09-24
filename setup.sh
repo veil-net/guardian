@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 #
-# Guardian control plane -- first-run setup.
+# Guardian control plane -- setup.
 #
-# Generates secrets, the internal PKI, the BCFKS keystores Keycloak requires
-# under strict FIPS, and renders the realm for the chosen jurisdiction profile.
-# With --credential it also validates and installs the realm credential, which is
-# what gives this deployment its own root of the overlay realm tree.
+# Two inputs, both the deployer's:
 #
-# Idempotent: existing secrets and certificates are left alone unless --force is
-# given. Re-running after a profile change re-renders only the realm.
+#   secrets/guardian_credential   the realm credential Traveller issued this
+#                                 guardian, put there by hand
+#   .env.example                  this deployment's settings, filled in
 #
-#   ./setup.sh --profile us-dod --mode standalone
-#   ./setup.sh --profile au-ism --mode brokered
-#   ./setup.sh --profile us-dod --mode standalone --credential ./guardian-credential.b64
+# Setup checks every value and stops, naming each one, before it changes
+# anything. Then it populates ./secrets/ with everything the stack runs on --
+# the generated secrets, the internal PKI, the BCFKS keystores Keycloak requires
+# under strict FIPS, the rendered Keycloak realm, and the settings themselves as
+# secrets/.env -- and brings the stack up. The containers take all of it from
+# ./secrets/, so a backup of that directory is a backup of the deployment's
+# configuration.
+#
+# Idempotent. Nothing already in ./secrets/ is overwritten without --force: a
+# re-run fills in whatever is missing, re-derives what follows from the settings
+# (the names on a certificate, the rendered realm), and changes nothing else.
+#
+#   ./setup.sh
+#   ./setup.sh --no-start
 #
 # See docs/deployment.md.
 
@@ -21,20 +30,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SECRETS="${ROOT}/secrets"
 TLS="${SECRETS}/tls"
-RUNTIME="${ROOT}/runtime"
+REALMS="${SECRETS}/realms"
+CONFIG="${SECRETS}/.env"
+TEMPLATE="${ROOT}/.env.example"
+CREDENTIAL="${SECRETS}/guardian_credential"
 
-PROFILE=""
-MODE=""
 FORCE=0
 SKIP_BUILD=0
-CREDENTIAL=""
-HOST=""
-TLS_MODE=""
-TLS_CERT=""
-TLS_KEY=""
-ACME_EMAIL=""
-TELEMETRY=""
-YES=0
 START=1
 SEED_TEST_USERS=0
 
@@ -61,50 +63,33 @@ usage() {
   cat <<'EOF'
 Usage: ./setup.sh [options]
 
-Put the realm credential Traveller gave you -- a .cred file -- in this
-directory, then run this with no options. It asks for everything else, shows
-what it is about to do, and brings the stack up. Every question can also be
-answered with an option below, for an unattended install; on a re-run the
-answers from last time are the defaults.
+Before the first run:
+  1. Put the realm credential Traveller issued this guardian at
+     secrets/guardian_credential.
+  2. Fill in .env.example -- GUARDIAN_HOST at least. Every setting is
+     explained there.
 
-What it asks:
-  --profile <name>     Jurisdiction profile from profiles/ (us-dod | au-ism | uk-mod)
-  --mode <mode>        Who holds the operators' accounts:
-                         standalone -- Keycloak itself
-                         brokered   -- your agency's identity provider
-  --credential <path>  The realm credential issued to this guardian: its own
-                       realm root, the delegation proving that root was blessed,
-                       and where to renew it. Default: the newest *.cred in this
-                       directory. Validated and installed into ./secrets/. A
-                       guardian with none still runs -- it just cannot mint
-                       anything yet.
-  --host <name|ip>     The one address operators' browsers and every node use:
-                       a DNS name you control, or this machine's IP address.
-                       Caddy answers on it at 443, the only port this stack
-                       publishes. It need not be public, but every node must be
-                       able to reach it, and it is written into every manifest
-                       -- so it cannot change later without re-issuing them.
-                       Default: this machine's primary IPv4 address.
-  --tls <source>       Where the certificate for https://<host> comes from:
-                         internal -- issued now by this stack's own CA (default).
-                                     Works offline; browsers and nodes must
-                                     trust secrets/tls/ca-public/ca.crt.
-                         own      -- one you already have: --tls-cert, --tls-key
-                         acme     -- fetched and renewed automatically: needs
-                                     <host> in public DNS and internet access.
-  --tls-cert <path>    With --tls own: the certificate, PEM, with its chain.
-  --tls-key <path>     With --tls own: its private key, PEM.
-  --acme-email <addr>  With --tls acme: where the CA sends expiry notices.
-  --telemetry <on|off> Whether nodes export telemetry (OTLP/gRPC over 443, kept
-                       in Prometheus inside the stack). Default on.
+Setup checks every value and stops, naming each one, if anything is missing or
+wrong; nothing is changed until they all pass. Then it populates ./secrets/
+with everything the stack runs on -- generated secrets, the internal PKI, the
+rendered Keycloak realm, and the settings as secrets/.env -- and builds and
+starts the stack. The containers take all of it from ./secrets/. Back that
+directory up.
 
-How it runs:
-  --yes                Ask nothing: take the default for every question an
-                       option did not answer. Also implied with no terminal.
-  --no-start           Configure only; do not build and start the stack.
-  --force              Regenerate secrets and PKI even if they already exist.
-                       DESTRUCTIVE: invalidates existing sessions and any data
-                       encrypted with the current keys.
+From then on secrets/.env is the configuration and .env.example is not read
+again: to change a setting, edit secrets/.env and run setup again. Running it
+again is always safe. Nothing already in ./secrets/ is overwritten without
+--force.
+
+Options:
+  --no-start           Populate ./secrets/ only; do not build and start the stack.
+  --force              Overwrite what setup put in ./secrets/: regenerate every
+                       secret and the PKI, and rebuild secrets/.env from
+                       .env.example. The realm credential is never touched.
+                       DESTRUCTIVE on a deployment that has run: the databases
+                       keep the passwords they were created with, sessions are
+                       invalidated, and whatever was sealed with the old key is
+                       unreadable.
   --skip-build         Do not build the Keycloak image. Requires that
                        guardian/keycloak already exists locally, because the
                        BCFKS keystores are generated using its BC-FIPS jars.
@@ -113,8 +98,9 @@ How it runs:
                        actually be signed in as. Standalone mode only, and NOT
                        FOR AN ACCREDITED DEPLOYMENT: the accounts bypass the
                        realm's CONFIGURE_TOTP requirement and their passwords are
-                       written to ./secrets/test-users.env in plaintext.
-                       Seeded into runtime/realms/ only, never the template, and
+                       written to ./secrets/test-users.env in plaintext -- and
+                       kept there, so a later run seeds the same ones.
+                       Seeded into secrets/realms/ only, never the template, and
                        only effective on a Keycloak that has not yet imported its
                        realm.
   -h, --help           This message.
@@ -126,16 +112,6 @@ EOF
 # --------------------------------------------------------------------------
 while [ $# -gt 0 ]; do
   case "$1" in
-    --profile)    PROFILE="${2:-}"; shift 2 ;;
-    --mode)       MODE="${2:-}"; shift 2 ;;
-    --credential)     CREDENTIAL="${2:-}"; shift 2 ;;
-    --host)           HOST="${2:-}"; shift 2 ;;
-    --tls)            TLS_MODE="${2:-}"; shift 2 ;;
-    --tls-cert)       TLS_CERT="${2:-}"; shift 2 ;;
-    --tls-key)        TLS_KEY="${2:-}"; shift 2 ;;
-    --acme-email)     ACME_EMAIL="${2:-}"; shift 2 ;;
-    --telemetry)      TELEMETRY="${2:-}"; shift 2 ;;
-    --yes)        YES=1; shift ;;
     --no-start)   START=0; shift ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
@@ -146,77 +122,84 @@ while [ $# -gt 0 ]; do
 done
 
 # --------------------------------------------------------------------------
-# questions
+# preflight
 # --------------------------------------------------------------------------
 #
-# Every answer comes from an option, else from the .env a previous run wrote,
-# else from asking -- with the .env value as the question's default. With --yes,
-# or with no terminal to ask on, defaults are taken and nothing is asked.
-#
-# Nothing on disk changes until the answers are confirmed.
+# Everything from here to "Settings" only reads. Nothing on disk changes until
+# every check has passed, so a run that stops leaves things as they were.
+step "Preflight"
 
-INTERACTIVE=0
-if [ "$YES" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-  INTERACTIVE=1
+for cmd in docker openssl python3; do
+  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: ${cmd}"
+done
+docker compose version >/dev/null 2>&1 || die "docker compose plugin not available"
+docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
+info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?'), compose $(docker compose version --short 2>/dev/null || echo '?')"
+info "openssl $(openssl version | awk '{print $2}')"
+
+# Given, never built here. `make release` in the anchor repository produces them
+# -- garbled, with the genesis realm compiled into anchord -- and they are copied
+# into ./bin before the API image is built. docker-compose.yml declares ./bin as
+# a named build context so the image can take them without widening the primary
+# one to this directory, which would sweep ./secrets into every build upload.
+#
+# Checked here rather than at `docker compose build`, where the failure is a COPY
+# that cannot resolve a context and says nothing about what is missing.
+ANCHOR_BIN_MISSING=0
+for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
+  if [ ! -f "${ROOT}/bin/${binary}" ]; then
+    warn "bin/${binary} is missing"
+    ANCHOR_BIN_MISSING=1
+  fi
+done
+
+if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
+  die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
 fi
 
-# prior <KEY> -- the value an earlier run wrote into .env, or nothing.
-prior() {
-  [ -r "${ROOT}/.env" ] || return 0
-  sed -n "s/^$1=//p" "${ROOT}/.env" | tail -n 1
-}
+info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
+info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
 
-# ask <var> <question> [default] -- one line from the terminal; Enter takes the default.
-ask() {
-  local reply=""
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    read -r -p "    $2${3:+ [$3]}: " reply </dev/tty || true
+# ./.env is compose's, and only a link to secrets/.env -- so `docker compose`
+# typed by hand reads the same settings the stack was set up with. A real file
+# there is the layout before the settings moved into ./secrets/.
+if [ -e "${ROOT}/.env" ] && [ ! -L "${ROOT}/.env" ]; then
+  if [ -e "$CONFIG" ]; then
+    die "./.env is a file, and the settings live in secrets/.env now -- ./.env is only compose's link to it. secrets/.env already exists, so remove ./.env and run setup again."
   fi
-  printf -v "$1" '%s' "${reply:-${3:-}}"
-}
+  die "./.env is a file, and the settings live in secrets/.env now -- ./.env is only compose's link to it. Move it (mkdir -p secrets && mv .env secrets/.env), check it against .env.example, and run setup again."
+fi
 
-# ask_secret <var> <question> -- as ask, not echoed, and no default is shown.
-ask_secret() {
-  local reply=""
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    read -r -s -p "    $2: " reply </dev/tty || true
-    printf '\n'
-  fi
-  printf -v "$1" '%s' "$reply"
-}
+# --------------------------------------------------------------------------
+# settings
+# --------------------------------------------------------------------------
+#
+# From secrets/.env when an earlier run wrote one: that is the deployment's
+# configuration, and it is never overwritten without --force. From .env.example
+# otherwise -- the first run, or --force starting over.
 
-# choose <var> <question> <default> <value>=<meaning>... -- one of a list.
-choose() {
-  local var="$1" question="$2" default="$3" reply opt
-  shift 3
-  if [ "$INTERACTIVE" -eq 0 ]; then
-    printf -v "$var" '%s' "$default"
-    return 0
-  fi
-  printf '    %s\n' "$question"
-  for opt in "$@"; do
-    printf '      %s%-10s%s %s\n' "$B" "${opt%%=*}" "$N" "${opt#*=}"
-  done
-  while :; do
-    read -r -p "    choose [${default}]: " reply </dev/tty || true
-    reply="${reply:-$default}"
-    for opt in "$@"; do
-      if [ "$reply" = "${opt%%=*}" ]; then
-        printf -v "$var" '%s' "$reply"
-        return 0
-      fi
-    done
-    printf '    %s is not one of those\n' "$reply"
-  done
-}
-
-# yesno <question> <y|n> -- the answer as a status; the default without a terminal.
-yesno() {
-  local reply=""
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    read -r -p "    $1 [$([ "$2" = y ] && echo Y/n || echo y/N)]: " reply </dev/tty || true
-  fi
-  case "${reply:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
+# load_conf <file> <array> -- the KEY=value lines of an env file, as compose
+# reads them: surrounding quotes dropped, and a ' #' comment after an unquoted
+# value. Read rather than sourced, because compose's format is not shell -- an
+# unquoted value with a space in it, which the agency's display name usually is,
+# would run as a command.
+load_conf() {
+  local -n into="$2"
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ ]] || [[ "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      value="${value%%[[:space:]]#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    # shellcheck disable=SC2004,SC2034 # a nameref to an associative array: assigns the caller's, and the key needs its $
+    into[$key]="$value"
+  done < "$1"
 }
 
 # This machine's primary IPv4 address: the source of its default route. A route
@@ -229,216 +212,465 @@ detect_host() {
   printf '%s' "${ip:-localhost}"
 }
 
-step "Questions"
-[ "$INTERACTIVE" -eq 1 ] && info "Enter takes the value in brackets. Nothing changes until you confirm."
-
-if [ -z "$CREDENTIAL" ]; then
-  FOUND="$(ls -t "${ROOT}"/*.cred 2>/dev/null | head -n 1 || true)"
-  if [ -n "$FOUND" ]; then
-    if yesno "Install the realm credential ${FOUND#"${ROOT}/"}?" y; then
-      CREDENTIAL="$FOUND"
-    fi
-  elif [ -s "${SECRETS}/guardian_credential" ]; then
-    info "keeping the realm credential an earlier run installed"
-  elif [ "$INTERACTIVE" -eq 1 ]; then
-    info "No realm credential in ${ROOT}. Put the .cred file Traveller gave you here,"
-    info "or give its path now. Without one the stack runs but cannot mint anything."
-    ask CREDENTIAL "Path to the credential (Enter to go on without one)" ""
-  fi
-fi
-
-if [ -z "$PROFILE" ]; then
-  choose PROFILE "Jurisdiction profile -- password policy, session lengths, audit settings:" \
-    "$(prior GUARDIAN_PROFILE | grep . || echo us-dod)" \
-    "us-dod=US DoD / FedRAMP: NIST SP 800-53, DISA STIGs, FIPS 140-3" \
-    "uk-mod=UK NCSC / MOD: Cyber Assessment Framework, JSP 604" \
-    "au-ism=Australian ISM / PSPF: ISM, Essential Eight"
-fi
-
-if [ -z "$MODE" ]; then
-  choose MODE "Who holds the operators' accounts?" \
-    "$(prior GUARDIAN_MODE | grep . || echo standalone)" \
-    "standalone=Keycloak itself: accounts, passwords and one-time codes live in this stack" \
-    "brokered=your agency's identity provider, which Keycloak federates to over OIDC"
-fi
-
-if [ -z "$HOST" ]; then
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    info ""
-    info "The one address operators' browsers and every node use to reach this guardian:"
-    info "a DNS name you control, or this machine's IP address. It need not be public,"
-    info "but nodes must be able to reach it on 443, and every manifest carries it."
-  fi
-  ask HOST "Address" "$(prior GUARDIAN_HOST | grep . || detect_host)"
-fi
-HOST="${HOST#https://}"
-HOST="${HOST%/}"
-case "$HOST" in
-  ""|*[!A-Za-z0-9.-]*)
-    die "the address wants a DNS name or an IPv4 address -- no scheme, port or path; got '${HOST}'" ;;
-esac
-if [ "$HOST" = localhost ] || [ "$HOST" = 127.0.0.1 ]; then
-  HOST_KIND=local
-  warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
-elif printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-  HOST_KIND=ip
+if [ -f "$CONFIG" ] && [ "$FORCE" -eq 0 ]; then
+  SOURCE="$CONFIG"
 else
-  HOST_KIND=dns
+  [ -r "$TEMPLATE" ] || die "no .env.example in ${ROOT}"
+  SOURCE="$TEMPLATE"
+fi
+SRC="${SOURCE#"${ROOT}/"}"
+
+step "Settings, from ${SRC}"
+
+declare -A CONF=()
+load_conf "$SOURCE" CONF
+
+# What the last run derived, before this one replaces it: an address that moved
+# strands nodes and leaves Keycloak's client naming the old one.
+PRIOR_APP_URL=""
+PRIOR_API_URL=""
+if [ -f "$CONFIG" ]; then
+  PRIOR_APP_URL="$(sed -n 's/^GUARDIAN_APP_URL=//p' "$CONFIG" | tail -n 1)"
+  PRIOR_API_URL="$(sed -n 's/^GUARDIAN_API_URL=//p' "$CONFIG" | tail -n 1)"
 fi
 
-if [ -z "$TLS_MODE" ]; then
-  if [ -n "${TLS_CERT}${TLS_KEY}" ]; then
-    TLS_MODE=own
-  elif [ -n "$ACME_EMAIL" ]; then
-    TLS_MODE=acme
-  else
-    TLS_OPTIONS=(
-      "internal=issued now by this stack's own CA; works offline, and browsers and nodes must trust secrets/tls/ca-public/ca.crt"
-      "own=a certificate and key you already have for ${HOST}"
-    )
-    [ "$HOST_KIND" = dns ] && TLS_OPTIONS+=("acme=fetched and renewed automatically; needs ${HOST} in public DNS pointing here, and internet access")
-    TLS_DEFAULT="$(prior GUARDIAN_TLS | grep . || echo internal)"
-    [ "$HOST_KIND" = dns ] || [ "$TLS_DEFAULT" != acme ] || TLS_DEFAULT=internal
-    choose TLS_MODE "Where does the certificate for https://${HOST} come from?" "$TLS_DEFAULT" "${TLS_OPTIONS[@]}"
-  fi
-fi
-case "$TLS_MODE" in
-  internal) ;;
-  own)
-    if [ -s "${TLS}/edge/server.crt" ] && [ -z "$TLS_CERT" ]; then
-      ask TLS_CERT "Certificate file, PEM with its chain (Enter keeps the one installed)" ""
-    else
-      [ -n "$TLS_CERT" ] || ask TLS_CERT "Certificate file, PEM with its chain" ""
-    fi
-    if [ -n "$TLS_CERT" ]; then
-      [ -n "$TLS_KEY" ] || ask TLS_KEY "Its private key, PEM" ""
-      [ -r "$TLS_CERT" ] || die "cannot read the certificate ${TLS_CERT}"
-      [ -r "$TLS_KEY" ] || die "cannot read the private key ${TLS_KEY}"
-      [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ] \
-        || die "${TLS_KEY} is not the key for ${TLS_CERT}"
-      if [ "$HOST_KIND" = dns ] || [ "$HOST_KIND" = local ]; then
-        CHECK=(-checkhost "$HOST")
-      else
-        CHECK=(-checkip "$HOST")
-      fi
-      openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match' \
-        || die "${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
-    elif [ ! -s "${TLS}/edge/server.crt" ]; then
-      die "--tls own needs --tls-cert and --tls-key"
-    fi
-    ;;
-  acme)
-    [ "$HOST_KIND" = dns ] || die "--tls acme needs a DNS name; ${HOST} cannot be given a public certificate"
-    [ -n "$ACME_EMAIL" ] || ask ACME_EMAIL "Email the certificate authority sends expiry notices to" "$(prior GUARDIAN_ACME_EMAIL)"
-    ;;
-  *) die "--tls must be internal, own or acme, got '${TLS_MODE}'" ;;
-esac
+# Every problem is collected and reported together, so a first run is one round
+# of edits rather than one per missing value.
+problems=()
+problem() { problems+=("$*"); }
 
-if [ -z "$TELEMETRY" ]; then
-  TELEMETRY_DEFAULT=y
-  if [ -r "${ROOT}/.env" ] && grep -q '^GUARDIAN_OTLP_ENDPOINT=$' "${ROOT}/.env"; then
-    TELEMETRY_DEFAULT=n
-  fi
-  if yesno "Collect telemetry from nodes (OTLP over 443, kept in Prometheus inside the stack)?" "$TELEMETRY_DEFAULT"; then
-    TELEMETRY=on
-  else
-    TELEMETRY=off
-  fi
-fi
-case "$TELEMETRY" in
-  on)  OTLP_ENDPOINT="${HOST}:443" ;;
-  off) OTLP_ENDPOINT="" ;;
-  *)   die "--telemetry must be on or off, got '${TELEMETRY}'" ;;
-esac
+for key in GUARDIAN_PROFILE GUARDIAN_MODE GUARDIAN_TLS GUARDIAN_TELEMETRY \
+           GUARDIAN_BIND_ADDR KC_BOOTSTRAP_ADMIN_USERNAME KC_LOG_LEVEL NODE_BASE \
+           GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
+  [ -n "${CONF[$key]:-}" ] || problem "${key} is not set"
+done
 
-# Brokered: what the agency's identity provider gave you. Asked for the ones
-# neither the environment nor .env holds, and written into .env with the rest.
-AGENCY_KEYS=(AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET
-             AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL
-             AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER
-             AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR)
-declare -A AGENCY=()
-if [ "$MODE" = brokered ]; then
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    info ""
-    info "Your identity provider registers this guardian as an OIDC client with the"
-    info "redirect URI https://${HOST}/auth/realms/guardian/broker/agency-idp/endpoint"
-  fi
-  for key in "${AGENCY_KEYS[@]}"; do
-    value="${!key:-$(prior "$key")}"
-    if [ -z "$value" ]; then
-      case "$key" in
-        AGENCY_IDP_DISPLAY_NAME) ask value "Name on the sign-in button" "" ;;
-        AGENCY_IDP_CLIENT_ID)    ask value "Client ID the identity provider issued" "" ;;
-        AGENCY_IDP_CLIENT_SECRET) ask_secret value "Client secret the identity provider issued" ;;
-        AGENCY_IDP_AUTH_URL)     ask value "Authorization endpoint URL" "" ;;
-        AGENCY_IDP_TOKEN_URL)    ask value "Token endpoint URL" "" ;;
-        AGENCY_IDP_JWKS_URL)     ask value "JWKS (signing keys) URL" "" ;;
-        AGENCY_IDP_ISSUER)       ask value "Issuer" "" ;;
-        AGENCY_GROUP_ADMIN)      ask value "Group whose members are guardian-admin" "" ;;
-        AGENCY_GROUP_MANAGER)    ask value "Group whose members are guardian-manager" "" ;;
-        AGENCY_GROUP_USER)       ask value "Group whose members are guardian-user" "" ;;
-        AGENCY_GROUP_AUDITOR)    ask value "Group whose members are guardian-auditor" "" ;;
-      esac
-    fi
-    AGENCY[$key]="$value"
-  done
-fi
-
-# Exported now, so every docker compose call from here on -- the Keycloak image
-# build included -- resolves the file with this run's address.
-export GUARDIAN_HOST="$HOST" GUARDIAN_TLS="$TLS_MODE" GUARDIAN_ACME_EMAIL="$ACME_EMAIL"
-export GUARDIAN_APP_URL="https://${HOST}" GUARDIAN_API_URL="https://${HOST}" KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
-
-if [ "$INTERACTIVE" -eq 1 ]; then
-  printf '\n    %sAbout to set up%s\n' "$B" "$N"
-  info "  credential   $([ -n "$CREDENTIAL" ] && echo "$CREDENTIAL" || ([ -s "${SECRETS}/guardian_credential" ] && echo "the one already installed" || echo "none yet"))"
-  info "  profile      ${PROFILE}"
-  info "  accounts     ${MODE}"
-  info "  address      https://${HOST} -- the app, sign-in at /auth, node renewal"
-  info "  certificate  ${TLS_MODE}"
-  info "  telemetry    ${TELEMETRY}$([ -n "$OTLP_ENDPOINT" ] && echo " (${OTLP_ENDPOINT})")"
-  info "  then         $([ "$START" -eq 1 ] && echo "build and start the stack" || echo "stop (--no-start)")"
-  yesno "Go ahead?" y || die "stopped; nothing was changed"
-fi
-
-
+PROFILE="${CONF[GUARDIAN_PROFILE]:-}"
 PROFILE_FILE="${ROOT}/profiles/${PROFILE}.env"
-[ -r "$PROFILE_FILE" ] || die "no such profile: ${PROFILE_FILE}"
+if [ -n "$PROFILE" ]; then
+  case "$PROFILE" in
+    *[!a-z0-9-]*) PROFILE_FILE="" ;;
+  esac
+  if [ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ]; then
+    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: $(cd "${ROOT}/profiles" && ls -1 -- *.env | sed 's/\.env$//' | paste -sd ' ' -)"
+  fi
+fi
 
-[ -z "$CREDENTIAL" ] || [ -r "$CREDENTIAL" ] || die "no such credential: ${CREDENTIAL}"
-
+MODE="${CONF[GUARDIAN_MODE]:-}"
 case "$MODE" in
-  brokered)   REALM_TEMPLATE="brokered.json" ;;
-  standalone) REALM_TEMPLATE="standalone.json" ;;
-  *) die "--mode must be 'brokered' or 'standalone', got '${MODE}'" ;;
+  ""|standalone|brokered) ;;
+  *) problem "GUARDIAN_MODE=${MODE} must be standalone or brokered" ;;
 esac
+REALM_TEMPLATE="${MODE}.json"
+
+HOST="${CONF[GUARDIAN_HOST]:-}"
+HOST_KIND=""
+case "$HOST" in
+  "")
+    problem "GUARDIAN_HOST is not set. It is the one address operators' browsers and every node use: a DNS name you control, or this machine's IP address ($(detect_host)). It need not be public, but nodes must reach it on 443, and every manifest carries it -- so it cannot change later without re-issuing them." ;;
+  *[!A-Za-z0-9.-]*)
+    problem "GUARDIAN_HOST=${HOST} wants a DNS name or an IPv4 address -- no scheme, port or path" ;;
+  localhost|127.0.0.1)
+    HOST_KIND=local ;;
+  *)
+    if printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+      HOST_KIND=ip
+    else
+      HOST_KIND=dns
+    fi ;;
+esac
+# For messages about other settings: never an address that was itself refused.
+SHOW_HOST="${HOST_KIND:+${HOST}}"
+SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
+
+# The certificate caddy presents for GUARDIAN_HOST.
+TLS_MODE="${CONF[GUARDIAN_TLS]:-}"
+TLS_CERT="${CONF[GUARDIAN_TLS_CERT]:-}"
+TLS_KEY="${CONF[GUARDIAN_TLS_KEY]:-}"
+ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
+# Relative to this directory, wherever setup was run from.
+case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
+case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
+INSTALL_EDGE=0
+case "$TLS_MODE" in
+  ""|internal) ;;
+  own)
+    if [ -n "$TLS_CERT" ] && [ -r "$TLS_CERT" ]; then
+      if [ -z "$TLS_KEY" ] || [ ! -r "$TLS_KEY" ]; then
+        problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_KEY, the private key for ${TLS_CERT}$([ -n "$TLS_KEY" ] && echo " -- cannot read ${TLS_KEY}")"
+      elif [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]; then
+        problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
+      elif [ -n "$HOST_KIND" ]; then
+        if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
+        if openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
+          INSTALL_EDGE=1
+        else
+          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
+        fi
+      fi
+    elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
+      # Installed into ./secrets/ by an earlier run; the files it came from need
+      # not still be there -- on a host restored from a backup they will not be.
+      [ -z "$TLS_CERT" ] || warn "cannot read GUARDIAN_TLS_CERT ${TLS_CERT}; keeping the certificate an earlier run installed"
+    else
+      problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
+    fi ;;
+  acme)
+    case "$HOST_KIND" in
+      ip|local) problem "GUARDIAN_TLS=acme needs a DNS name in GUARDIAN_HOST; ${HOST} cannot be given a public certificate" ;;
+    esac
+    [ -n "$ACME_EMAIL" ] || problem "GUARDIAN_TLS=acme needs GUARDIAN_ACME_EMAIL, where the certificate authority sends expiry notices" ;;
+  *) problem "GUARDIAN_TLS=${TLS_MODE} must be internal, own or acme" ;;
+esac
+
+TELEMETRY="${CONF[GUARDIAN_TELEMETRY]:-}"
+case "$TELEMETRY" in
+  on)     OTLP_ENDPOINT="${HOST}:443" ;;
+  ""|off) OTLP_ENDPOINT="" ;;
+  *)      problem "GUARDIAN_TELEMETRY=${TELEMETRY} must be on or off" ;;
+esac
+
+for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
+  value="${CONF[$key]:-}"
+  [ -z "$value" ] || [[ "$value" =~ ^[1-9][0-9]*$ ]] || problem "${key}=${value} must be a whole number of days"
+done
+
+# Brokered: what the agency's identity provider gave you. Refused rather than
+# rendered with a gap, because Keycloak would import a realm with a literal
+# placeholder where a URL or a group name should be.
+if [ "$MODE" = brokered ]; then
+  missing=()
+  for key in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
+             AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
+             AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
+             AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+    [ -n "${CONF[$key]:-}" ] || missing+=("$key")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    problem "brokered mode needs these from your agency's identity provider: ${missing[*]}. It registers this guardian with the redirect URI https://${SHOW_HOST}/auth/realms/guardian/broker/agency-idp/endpoint."
+  fi
+fi
 
 # Refused rather than ignored in brokered mode. There the agency IdP is the user
 # store and local accounts are the break-glass exception -- four unmanaged ones
 # sitting outside the agency's joiner/leaver process is the opposite of what
 # brokering is for, and they would be invisible to whoever believes the IdP is
 # the only way in.
-if [ "$SEED_TEST_USERS" = "1" ] && [ "$MODE" != "standalone" ]; then
-  die "--seed-test-users is standalone only; in brokered mode the agency IdP holds the users"
+if [ "$SEED_TEST_USERS" = "1" ] && [ "$MODE" = brokered ]; then
+  problem "--seed-test-users is standalone only; in brokered mode the agency IdP holds the users"
 fi
 
 # --------------------------------------------------------------------------
-# preflight
+# The realm credential
 # --------------------------------------------------------------------------
-step "Preflight"
+#
+# One base64 artifact, put in ./secrets/ by hand. It carries this deployment's
+# own realm root -- the private half -- the delegation proving that root was
+# blessed, and where to come back for a fresh one. With it this guardian admits
+# its own machines and delegates its own sub-realms, offline, at whatever
+# lifetime it chooses, and never asks anybody about any of them.
+#
+# A file rather than an upload to a running API, and that is deliberate: the
+# material in it is a realm root seed, and a file placed once is a smaller
+# surface than a route accepting it over HTTP for the life of the deployment. The
+# API reads it at boot, seals the seed into Postgres, and never returns it.
+#
+# Validated here rather than at the API's first boot. An operator running this is
+# present to read a message; a container restarting every five seconds is not a
+# diagnosis.
+#
+# formatVersion and kind are compared for EQUALITY and refused on mismatch, which
+# is the rule anchor's own loader applies. `kind` matters more than it looks: a
+# realm manifest and an anchor manifest are both base64 of JSON holding a private
+# key, so handing over the wrong one is indistinguishable at a glance -- and an
+# anchor manifest ingested here would report thirty missing fields rather than
+# the one true thing.
+SUMMARY=""
+if [ ! -s "$CREDENTIAL" ]; then
+  problem "no realm credential at secrets/guardian_credential. Put the one Traveller issued this guardian there -- it is the one file in ./secrets/ that is yours to provide."
+elif ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
+import base64, json, sys
 
-for cmd in docker openssl python3; do
-  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: ${cmd}"
-done
-docker compose version >/dev/null 2>&1 || die "docker compose plugin not available"
-docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
-info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?'), compose $(docker compose version --short 2>/dev/null || echo '?')"
-info "openssl $(openssl version | awk '{print $2}')"
+path = 'secrets/guardian_credential'
+raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'replace').strip()
+
+if raw.startswith('{'):
+    text = raw
+else:
+    try:
+        text = base64.b64decode(''.join(raw.split()), validate=True).decode('utf-8')
+    except Exception as exc:
+        sys.exit(f'{path} is neither base64 nor JSON: {exc}')
+
+try:
+    doc = json.loads(text)
+except Exception as exc:
+    sys.exit(f'{path} is not a JSON document: {exc}')
+
+if doc.get('formatVersion') != 1:
+    sys.exit(
+        f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
+        'understands 1. The two sides change together: download the credential '
+        'again against a build that knows this version, or upgrade this one.')
+
+if doc.get('kind') != 'realm':
+    sys.exit(
+        f"{path} is a {doc.get('kind')!r} manifest and this guardian needs a "
+        "'realm' one. An 'anchor' manifest starts a single machine; a 'realm' "
+        'manifest is what mints them. Both are base64 of JSON holding a private '
+        'key, so check which file was downloaded.')
+
+required = ['guardianId', 'guardianName', 'tier', 'realmId', 'genesis', 'parent',
+            'pub', 'key', 'renewalUrl', 'renewalToken', 'issuedAt']
+missing = [f for f in required if not doc.get(f)]
+if missing:
+    sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
+             'truncated download or the wrong file entirely.')
+
+if not doc.get('chain') or not doc.get('notAfter'):
+    sys.exit(f'{path} carries no delegation chain. Without one this guardian '
+             'cannot verify where its realm sits and cannot issue anything.')
+
+tier = doc['tier']
+print('|'.join([
+    doc['guardianName'], tier, doc['realmId'],
+    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '?')),
+    doc['notAfter'],
+]))
+PYEOF
+)"; then
+  problem "secrets/guardian_credential was refused -- see above"
+fi
+
+if [ "${#problems[@]}" -gt 0 ]; then
+  printf '%sfatal%s nothing was changed. Fix these and run setup again:\n' "$R" "$N" >&2
+  printf '  - %s\n' "${problems[@]}" >&2
+  if [ "$SOURCE" = "$TEMPLATE" ] && [ -f "$CONFIG" ]; then
+    printf '  (--force rebuilds secrets/.env from .env.example, so the settings above are that file'"'"'s.)\n' >&2
+  fi
+  exit 1
+fi
+
+GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
+GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
+GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
+GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
+GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
+
+# One address for everything: the app at /, Keycloak at /auth, the renewal route
+# and OTLP alongside -- caddy routes by path.
+GUARDIAN_APP_URL="https://${HOST}"
+GUARDIAN_API_URL="https://${HOST}"
+KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
+KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
+NODE_BASE_IMAGE="${CONF[NODE_BASE]}"
+
+# secrets/.env is kept, so a change made in .env.example after the first run
+# goes nowhere. Said, rather than left to be discovered -- but only once that
+# file has been filled in: a fresh checkout's template differs from every
+# deployment, and a host restored from a backup has exactly that.
+if [ "$SOURCE" = "$CONFIG" ]; then
+  declare -A EXAMPLE=()
+  load_conf "$TEMPLATE" EXAMPLE
+  if [ -n "${EXAMPLE[GUARDIAN_HOST]:-}" ]; then
+    differ=()
+    for key in "${!EXAMPLE[@]}"; do
+      [ "${EXAMPLE[$key]}" = "${CONF[$key]:-}" ] || differ+=("$key")
+    done
+    if [ "${#differ[@]}" -gt 0 ]; then
+      warn ".env.example differs from secrets/.env in $(printf '%s\n' "${differ[@]}" | sort | paste -sd ' ' -). secrets/.env is this deployment's configuration and is not overwritten; make the change there. (--force would rebuild it from .env.example, and regenerate every secret with it.)"
+    fi
+  fi
+fi
+
+info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}"
+info "profile      ${PROFILE}"
+info "accounts     ${MODE}"
+info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
+info "certificate  ${TLS_MODE}"
+info "telemetry    ${TELEMETRY}$([ -n "$OTLP_ENDPOINT" ] && echo " (${OTLP_ENDPOINT})")"
+
+if [ "$HOST_KIND" = local ]; then
+  warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
+fi
+
+# Said at setup rather than discovered when an operator has already designed a
+# tree they cannot build. A pathLen of 0 is the common case, not an edge one.
+if [ "$GUARDIAN_PATHLEN" = "0" ]; then
+  warn "tier ${GUARDIAN_TIER} is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a tier that buys a level of delegation."
+fi
+
+# --------------------------------------------------------------------------
+# Node base image
+# --------------------------------------------------------------------------
+#
+# FIPS is **opt-in**. The default base is stock Node, so this deployment builds
+# on any host without first compiling one; set NODE_BASE=guardian/node-fips:<v>
+# to opt in, and build that image with ./build-node-fips.sh.
+#
+# The check here is present-or-pullable and nothing more. Building the FIPS base
+# takes 30-60 minutes, and a setup script that could silently start doing that
+# is a setup script nobody can time.
+step "Node base image"
+
+case "$NODE_BASE_IMAGE" in
+  guardian/node-fips:*|*/node-fips:*)
+    if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      skip "${NODE_BASE_IMAGE} (present)"
+    elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      info "pulled ${NODE_BASE_IMAGE}"
+    else
+      die "${NODE_BASE_IMAGE} is neither present locally nor pullable.
+
+    NODE_BASE opts this deployment into the FIPS base. Producing that image
+    compiles OpenSSL and Node from source and takes 30-60 minutes, so it is a
+    release job rather than a deployment step:
+
+      ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
+
+    Or drop the opt-in: set NODE_BASE=node:24-bookworm-slim in ${SRC}. Nothing
+    Guardian does changes with the base -- what changes is whether its crypto
+    runs inside a CMVP-validated module, which matters only where the
+    deployment has to assert that. See docs/fips.md."
+    fi
+    ;;
+  *)
+    info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
+    ;;
+esac
+
+# Read off the configured base and written into secrets/.env, because compose
+# reads it in two places and both fail in ways nobody notices.
+#
+# `node` is uid 1000 in the stock image and 10001 in the FIPS one. The app's
+# cache tmpfs owned by the wrong uid fails every Next.js cache write silently --
+# serving does not depend on it, so the healthcheck stays green. The collector
+# runs as this uid to read a 0600 credential file the API wrote, and gets that
+# one wrong loudly: it exits at startup on a file that is there.
+#
+# **Exporting it is not enough.** compose reads the env file, and this shell
+# exits before the operator next runs `docker compose up` -- so an exported value
+# would reach nothing and the default of 1000 would apply, silently wrong on a
+# FIPS deployment.
+if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
+   && [ -n "$NODE_UID" ]; then
+  info "node runs as uid ${NODE_UID} in ${NODE_BASE_IMAGE}"
+else
+  NODE_UID=""
+  warn "could not read the 'node' uid from ${NODE_BASE_IMAGE}; compose will assume 1000"
+fi
+
+# --------------------------------------------------------------------------
+# secrets/.env
+# --------------------------------------------------------------------------
+#
+# The first change on disk. Every check above has passed.
+step "Settings file"
 
 umask 077
-mkdir -p "$SECRETS" "$TLS" "$RUNTIME/realms"
+mkdir -p "$SECRETS" "$TLS"
 chmod 700 "$SECRETS"
+
+# The settings, copied from .env.example on the first run -- with its comments,
+# which explain each one and are as much use here -- under a header saying what
+# this file is now. Never rewritten after that without --force.
+if [ "$SOURCE" = "$TEMPLATE" ]; then
+  python3 - "$TEMPLATE" "$CONFIG" <<'WRITECONF'
+import datetime, os, sys
+
+src, dst = sys.argv[1:3]
+lines = open(src, encoding="utf-8").read().splitlines()
+
+# The template's opening comment block is addressed to somebody filling it in.
+body = next((i for i, l in enumerate(lines) if not l.startswith("#")), len(lines))
+header = [
+    "# Guardian -- this deployment's settings.",
+    "#",
+    "# Written by setup.sh from .env.example on %s. This is the configuration" % datetime.date.today().isoformat(),
+    "# now: the containers read it (./.env is a link here), a backup of ./secrets/",
+    "# carries it, and setup.sh never overwrites it without --force. To change a",
+    "# setting, edit it here and run ./setup.sh again.",
+]
+
+if os.path.exists(dst):
+    os.unlink(dst)
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(header + lines[body:]) + "\n")
+WRITECONF
+  info "wrote secrets/.env from .env.example"
+else
+  skip "secrets/.env (exists)"
+fi
+
+# The block at the bottom is setup's: what follows from the settings above, and
+# what compose needs spelled out -- the realm file for the mode, the three URLs
+# built from the address, the OTLP endpoint, the uid read off the base image. It
+# is recomputed on every run, and written only when it comes out different, so
+# a run over an unchanged file leaves it untouched.
+DERIVED=(
+  "KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}"
+  "GUARDIAN_APP_URL=${GUARDIAN_APP_URL}"
+  "GUARDIAN_API_URL=${GUARDIAN_API_URL}"
+  "KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}"
+  "GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}"
+)
+[ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
+
+rc=0
+python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
+import sys
+
+path, pairs = sys.argv[1], sys.argv[2:]
+MARK = "# --- derived by setup.sh "
+NOTE = "# Recomputed from the settings above on every run; edit those, not these."
+keys = tuple(p.split("=", 1)[0] + "=" for p in pairs)
+
+old = open(path, encoding="utf-8").read()
+lines = old.splitlines()
+
+# Only the block's own lines go -- its heading and the derived keys, wherever
+# they are. A setting added below the block is the operator's, and is kept: it
+# ends up above the block, which goes back at the bottom.
+kept, i = [], 0
+while i < len(lines):
+    if lines[i].startswith(MARK):
+        if kept and not kept[-1].strip():
+            kept.pop()
+        i += 1
+        while i < len(lines) and lines[i] in ("#", NOTE):
+            i += 1
+        continue
+    if not lines[i].startswith(keys):
+        kept.append(lines[i])
+    i += 1
+while kept and not kept[-1].strip():
+    kept.pop()
+lines = kept + ["", MARK + "-" * (79 - len(MARK)), "#", NOTE, *pairs]
+
+new = "\n".join(lines) + "\n"
+if new == old:
+    sys.exit(10)
+open(path, "w", encoding="utf-8").write(new)
+DERIVE
+case "$rc" in
+  0)  info "derived the URLs, OTLP endpoint and node uid into secrets/.env" ;;
+  10) skip "derived settings (unchanged)" ;;
+  *)  die "could not write the derived settings into secrets/.env" ;;
+esac
+
+# Nodes renew against the address their manifest names, so a new one strands
+# every node already out there until it is given a fresh manifest. Said by the
+# run that records the new address, since the next one reads it back as prior.
+if [ -n "$PRIOR_API_URL" ] && [ "$PRIOR_API_URL" != "$GUARDIAN_API_URL" ]; then
+  warn "the address changed from ${PRIOR_API_URL#https://} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_API_URL#https://}; download each one's manifest again from the app and re-enrol it."
+fi
+
+# Relative, so the link survives the directory being moved or restored.
+if [ "$(readlink "${ROOT}/.env" 2>/dev/null || true)" != "secrets/.env" ]; then
+  ln -sfn secrets/.env "${ROOT}/.env"
+  info "linked ./.env to secrets/.env, for docker compose"
+fi
 
 # --------------------------------------------------------------------------
 # secrets
@@ -463,6 +695,8 @@ gen_secret() {
     skip "${name} (exists)"
     return 0
   fi
+  # Removed first: the one there is 0444, which its owner cannot write either.
+  rm -f "$path"
   openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$path"
   chmod 444 "$path"
   info "generated ${name}"
@@ -486,6 +720,7 @@ done
 GUARDIAN_DB_PASSWORD="$(cat "${SECRETS}/guardian_db_password")"
 DSN="postgresql://guardian:${GUARDIAN_DB_PASSWORD}@postgres:5432/guardian?sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt"
 if [ ! -s "${SECRETS}/guardian_database_url" ] || [ "$FORCE" -eq 1 ]; then
+  rm -f "${SECRETS}/guardian_database_url"
   printf '%s' "$DSN" > "${SECRETS}/guardian_database_url"
   chmod 444 "${SECRETS}/guardian_database_url"
   info "generated guardian_database_url"
@@ -505,6 +740,9 @@ if [ -s "${TLS}/ca/ca.crt" ] && [ "$FORCE" -eq 0 ]; then
 else
   # P-384 rather than RSA: smaller, faster, and unambiguously in the
   # FIPS-approved set. pathlen:0 stops this CA from minting sub-CAs.
+  #
+  # The old pair is removed first: 0400 and 0444, its owner cannot write either.
+  rm -f "${TLS}/ca/ca.key" "${TLS}/ca/ca.crt"
   openssl ecparam -name secp384r1 -genkey -noout -out "${TLS}/ca/ca.key"
   chmod 400 "${TLS}/ca/ca.key"
   openssl req -x509 -new -key "${TLS}/ca/ca.key" \
@@ -541,6 +779,8 @@ issue_cert() {
     fi
     info "reissuing ${base} certificate: it does not name all of ${san}"
   fi
+  # Removed first: 0400 and 0444, which their owner cannot write either.
+  rm -f "${dir}/${base}.key" "${dir}/${base}.crt"
   openssl ecparam -name prime256v1 -genkey -noout -out "${dir}/${base}.key"
   chmod 400 "${dir}/${base}.key"
   openssl req -new -key "${dir}/${base}.key" \
@@ -576,12 +816,18 @@ case "$TLS_MODE" in
     issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS"
     ;;
   own)
-    if [ -n "$TLS_CERT" ]; then
+    # Copied into ./secrets/ so the backup carries it. Replaced only when the
+    # files GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY name have changed -- a renewed
+    # certificate is new input, not an overwrite of anything setup made.
+    if [ "$INSTALL_EDGE" -eq 0 ]; then
+      skip "edge certificate (keeping the one installed)"
+    elif cmp -s "$TLS_CERT" "${TLS}/edge/server.crt" && cmp -s "$TLS_KEY" "${TLS}/edge/server.key"; then
+      skip "edge certificate (yours, installed)"
+    else
+      rm -f "${TLS}/edge/server.crt" "${TLS}/edge/server.key"
       install -m 444 "$TLS_CERT" "${TLS}/edge/server.crt"
       install -m 400 "$TLS_KEY" "${TLS}/edge/server.key"
       info "installed your certificate for ${HOST}"
-    else
-      skip "edge certificate (keeping the one installed)"
     fi
     ;;
   acme)
@@ -628,8 +874,11 @@ stage_volume() {
 
 # Each service's TLS directory needs the CA alongside its own key pair:
 # postgres for ssl_ca_file, keycloak for the JDBC verify-full connection.
-cp -f "${TLS}/ca/ca.crt" "${TLS}/postgres/ca.crt"
-cp -f "${TLS}/ca/ca.crt" "${TLS}/keycloak/ca.crt"
+#
+# Copied only when it differs, so a re-run leaves ./secrets/ untouched.
+copy_ca() { cmp -s "${TLS}/ca/ca.crt" "$1" || cp -f "${TLS}/ca/ca.crt" "$1"; }
+copy_ca "${TLS}/postgres/ca.crt"
+copy_ca "${TLS}/keycloak/ca.crt"
 
 # The trust bundle handed to the application containers holds the CA
 # CERTIFICATE ONLY. ${TLS}/ca also contains ca.key -- the private key that signs
@@ -637,7 +886,7 @@ cp -f "${TLS}/ca/ca.crt" "${TLS}/keycloak/ca.crt"
 # mount the signing key into two internet-facing services that have no use for
 # it. A separate directory makes that impossible to do by accident.
 mkdir -p "${TLS}/ca-public"
-cp -f "${TLS}/ca/ca.crt" "${TLS}/ca-public/ca.crt"
+copy_ca "${TLS}/ca-public/ca.crt"
 chmod 444 "${TLS}/ca-public/ca.crt"
 
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
@@ -705,7 +954,9 @@ else
       BCJAR=$(ls /opt/keycloak/providers/bc-fips-*.jar | head -1)
       BCPROV=org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider
 
-      rm -f /work/keycloak.bcfks /work/truststore.bcfks
+      # All three: keytool -importcert adds to a store that exists, and refuses
+      # an alias already in it.
+      rm -f /work/keycloak.bcfks /work/truststore.bcfks /work/truststore.p12
 
       keytool -importkeystore \
         -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
@@ -749,49 +1000,37 @@ stage_volume guardian_kctls "${TLS}/keycloak" 1000 0
 # --------------------------------------------------------------------------
 # render realm
 # --------------------------------------------------------------------------
-step "Realm (${MODE}, profile ${PROFILE})"
+step "Keycloak realm (${MODE}, profile ${PROFILE})"
 
+# The profile, then the settings over it -- as they were validated, not sourced:
+# compose's env format is not shell. Only the families the realm templates draw
+# on, so nothing in the file reaches this shell's PATH or the like.
 set -a
 # shellcheck disable=SC1090
 . "$PROFILE_FILE"
-[ -r "${ROOT}/.env" ] && . "${ROOT}/.env"
 set +a
-
-# The answers above, not whatever an earlier run left in .env. One address for
-# everything: the app at /, Keycloak at /auth, the renewal route and OTLP
-# alongside -- caddy routes by path.
-GUARDIAN_APP_URL="https://${HOST}"
-GUARDIAN_API_URL="https://${HOST}"
-KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
-export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
-for key in "${!AGENCY[@]}"; do
-  export "${key}=${AGENCY[$key]}"
+for key in "${!CONF[@]}"; do
+  case "$key" in
+    GUARDIAN_*|AGENCY_*|KC_*) export "${key}=${CONF[$key]}" ;;
+  esac
 done
+export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
 # Assigned, then exported: `export X="$(…)"` would report export's success and
 # hide a failed read.
 KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
 export KC_APP_CLIENT_SECRET
 
-if [ "$MODE" = "brokered" ]; then
-  missing=()
-  for v in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
-           AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-           AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
-           AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
-    [ -n "${!v:-}" ] || missing+=("$v")
-  done
-  if [ "${#missing[@]}" -gt 0 ]; then
-    printf '%s\n' "brokered mode needs these set in .env (from your agency IdP):" >&2
-    printf '  - %s\n' "${missing[@]}" >&2
-    die "incomplete brokered configuration"
-  fi
-fi
+# Rendered beside the current one and swapped in only if it differs, so an
+# unchanged realm is left exactly as it was.
+mkdir -p "$REALMS"
+RENDERED="${REALMS}/.${REALM_TEMPLATE}.new"
+rm -f "$RENDERED"
 
 # Substitution is done in Python rather than envsubst so that an unresolved
 # placeholder is a hard error. A realm silently imported with a literal
 # "${KC_SSO_IDLE_TIMEOUT}" in it would be a compliance defect that no test
 # catches until an assessor reads the config.
-python3 - "$ROOT/keycloak/realms/${REALM_TEMPLATE}" "$RUNTIME/realms/${REALM_TEMPLATE}" <<'PY'
+python3 - "$ROOT/keycloak/realms/${REALM_TEMPLATE}" "$RENDERED" <<'PY'
 import json, os, re, sys
 
 src, dst = sys.argv[1], sys.argv[2]
@@ -874,9 +1113,6 @@ with open(dst, "w", encoding="utf-8") as fh:
     fh.write("\n")
 PY
 
-chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
-info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
-
 # --------------------------------------------------------------------------
 # test operators
 # --------------------------------------------------------------------------
@@ -886,20 +1122,28 @@ info "rendered and validated runtime/realms/${REALM_TEMPLATE}"
 # human -- the bootstrap admin, in the master realm -- and no way to see what a
 # manager or a user actually gets.
 #
-# **Seeded into the rendered realm, never the template.** runtime/ is gitignored
-# and regenerated; keycloak/realms/*.json is the shipped artifact and must stay
+# **Seeded into the rendered realm, never the template.** secrets/ is gitignored
+# and rendered into; keycloak/realms/*.json is the shipped artifact and must stay
 # free of accounts. That also means the seeding cannot reach a deployment by
 # being committed, only by somebody typing the flag.
 if [ "$SEED_TEST_USERS" = "1" ]; then
   step "Test operators"
 
-  # The previous one is 0400, which the owner cannot open for writing either.
-  rm -f "${SECRETS}/test-users.env"
+  # The passwords are kept once written, like every other secret here: a
+  # Keycloak that has imported its realm ignores a re-seed, so fresh ones would
+  # only make ./secrets/test-users.env stop matching the accounts it describes.
+  # --force draws new ones.
+  SEEDED="$(python3 - "$RENDERED" "${SECRETS}/test-users.env" "$FORCE" <<'SEEDPY'
+import json, os, secrets, string, sys
 
-  python3 - "$RUNTIME/realms/${REALM_TEMPLATE}" "${SECRETS}/test-users.env" <<'SEEDPY'
-import json, secrets, string, sys
+realm_path, secrets_path, force = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 
-realm_path, secrets_path = sys.argv[1], sys.argv[2]
+kept = {}
+if not force and os.path.exists(secrets_path):
+    for line in open(secrets_path, encoding="utf-8"):
+        key, sep, value = line.strip().partition("=")
+        if sep and not key.startswith("#") and value:
+            kept[key] = value
 
 TIERS = [
     ("test-admin",   "guardian-admin",   "Every tier. Shapes the overlay realm tree."),
@@ -930,9 +1174,12 @@ for _, role, _desc in TIERS:
         print("realm declares no %s -- cannot seed a user for it" % role, file=sys.stderr)
         sys.exit(1)
 
-users, lines = [], []
+users, lines, drawn = [], [], False
 for username, role, desc in TIERS:
-    pw = password()
+    key = "%s_PASSWORD" % username.upper().replace("-", "_")
+    pw = kept.get(key)
+    if not pw:
+        pw, drawn = password(), True
     users.append({
         "username": username,
         "enabled": True,
@@ -953,7 +1200,7 @@ for username, role, desc in TIERS:
         "realmRoles": [role],
     })
     lines.append("# %s -- %s" % (role, desc))
-    lines.append("%s_PASSWORD=%s" % (username.upper().replace("-", "_"), pw))
+    lines.append("%s=%s" % (key, pw))
 
 realm["users"] = users
 
@@ -961,393 +1208,60 @@ with open(realm_path, "w", encoding="utf-8") as fh:
     json.dump(realm, fh, indent=2)
     fh.write("\n")
 
-with open(secrets_path, "w", encoding="utf-8") as fh:
-    fh.write("# Seeded by setup.sh --seed-test-users. Test accounts for a standalone\n")
-    fh.write("# dev deployment; delete them before an assessment sees this stack.\n")
-    fh.write("# Each holds ONE Keycloak realm role -- the composites supply the\n")
-    fh.write("# tiers below it, which is the thing worth checking by hand.\n\n")
-    fh.write("\n".join(lines) + "\n")
-SEEDPY
+if drawn:
+    # The one there is 0400, which its owner cannot open for writing either.
+    if os.path.exists(secrets_path):
+        os.unlink(secrets_path)
+    fd = os.open(secrets_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("# Seeded by setup.sh --seed-test-users. Test accounts for a standalone\n")
+        fh.write("# dev deployment; delete them before an assessment sees this stack.\n")
+        fh.write("# Each holds ONE Keycloak realm role -- the composites supply the\n")
+        fh.write("# tiers below it, which is the thing worth checking by hand.\n\n")
+        fh.write("\n".join(lines) + "\n")
 
-  chmod 600 "$RUNTIME/realms/${REALM_TEMPLATE}"
-  chmod 400 "${SECRETS}/test-users.env"
+print("drawn" if drawn else "kept")
+SEEDPY
+)"
+
   info "seeded test-admin, test-manager, test-auditor, test-user"
-  info "passwords in ./secrets/test-users.env"
+  if [ "$SEEDED" = drawn ]; then
+    info "passwords in ./secrets/test-users.env"
+  else
+    skip "passwords (kept from ./secrets/test-users.env)"
+  fi
   warn "these accounts skip the realm's CONFIGURE_TOTP policy -- never accredit a deployment carrying them"
   warn "a Keycloak that has already imported its realm will ignore them; see docs/deployment.md#upgrades"
+fi
+
+# 0444 in a 0755 directory, inside the 0700 ./secrets/ -- the pattern every
+# secret here follows, for the same reason. Keycloak reads it through a bind
+# mount as uid 1000, which is not the host user's uid on most hosts, and the
+# mount skips the 0700 parent: that stays the host-side control.
+chmod 444 "$RENDERED"
+chmod 755 "$REALMS"
+if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
+  rm -f "$RENDERED"
+  skip "secrets/realms/${REALM_TEMPLATE} (unchanged)"
+else
+  mv -f "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"
+  info "rendered and validated secrets/realms/${REALM_TEMPLATE}"
 fi
 
 # --------------------------------------------------------------------------
 # The realm credential
 # --------------------------------------------------------------------------
 #
-# One base64 artifact, fed in once. It carries this deployment's own realm root
-# -- the private half -- the delegation proving that root was blessed, and where
-# to come back for a fresh one. With it this guardian admits its own machines and
-# delegates its own sub-realms, offline, at whatever lifetime it chooses, and
-# never asks anybody about any of them.
-#
-# It is written to ./secrets/ rather than uploaded to a running API, and that is
-# deliberate: the material in it is a realm root seed, and a deployment step that
-# writes it once is a smaller surface than a route accepting it over HTTP for the
-# life of the deployment. The API reads the file at boot, seals the seed into
-# Postgres, and never returns it.
-#
-# **A guardian with no credential still runs.** The stack comes up, Keycloak
-# authenticates, the UI serves, and everything that would mint or renew something
-# refuses with a reason. Stand it up first and feed it a credential second.
+# Validated with the settings, before anything changed. The file is the
+# deployer's and is never rewritten -- only made readable to the API, whose uid
+# is not the host user's. 0444 inside a 0700 directory, like every secret above.
 step "Realm credential"
 
-# Declared unconditionally so compose can name the secret on a deployment that
-# has not been given one. An empty file reads as "none" rather than as a parse
-# failure -- see api/src/config/guardian.config.ts.
-if [ ! -f "${SECRETS}/guardian_credential" ]; then
-  : > "${SECRETS}/guardian_credential"
-  chmod 444 "${SECRETS}/guardian_credential"
-fi
-
-if [ -n "$CREDENTIAL" ]; then
-  # Validated here rather than at the API's first boot. An operator running this
-  # is present to read a message; a container restarting every five seconds is
-  # not a diagnosis.
-  #
-  # formatVersion and kind are compared for EQUALITY and refused on mismatch,
-  # which is the rule anchor's own loader applies. `kind` matters more than it
-  # looks: a realm manifest and an anchor manifest are both base64 of JSON
-  # holding a private key, so handing over the wrong one is indistinguishable at
-  # a glance -- and an anchor manifest ingested here would report thirty missing
-  # fields rather than the one true thing.
-  if ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
-import base64, json, sys
-
-path = sys.argv[1]
-raw = open(path, 'rb').read().decode('utf-8', 'replace').strip()
-
-if raw.startswith('{'):
-    text = raw
-else:
-    try:
-        text = base64.b64decode(''.join(raw.split()), validate=True).decode('utf-8')
-    except Exception as exc:
-        sys.exit(f'{path} is neither base64 nor JSON: {exc}')
-
-try:
-    doc = json.loads(text)
-except Exception as exc:
-    sys.exit(f'{path} is not a JSON document: {exc}')
-
-if doc.get('formatVersion') != 1:
-    sys.exit(
-        f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
-        'understands 1. The two sides change together: download the credential '
-        'again against a build that knows this version, or upgrade this one.')
-
-if doc.get('kind') != 'realm':
-    sys.exit(
-        f"{path} is a {doc.get('kind')!r} manifest and this guardian needs a "
-        "'realm' one. An 'anchor' manifest starts a single machine; a 'realm' "
-        'manifest is what mints them. Both are base64 of JSON holding a private '
-        'key, so check which file was downloaded.')
-
-required = ['guardianId', 'guardianName', 'tier', 'realmId', 'genesis', 'parent',
-            'pub', 'key', 'renewalUrl', 'renewalToken', 'issuedAt']
-missing = [f for f in required if not doc.get(f)]
-if missing:
-    sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
-             'truncated download or the wrong file entirely.')
-
-if not doc.get('chain') or not doc.get('notAfter'):
-    sys.exit(f'{path} carries no delegation chain. Without one this guardian '
-             'cannot verify where its realm sits and cannot issue anything.')
-
-tier = doc['tier']
-print('|'.join([
-    doc['guardianName'], tier, doc['realmId'],
-    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '?')),
-    doc['notAfter'],
-]))
-PYEOF
-  )"; then
-    die "the realm credential was refused"
-  fi
-
-  GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
-  GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
-  GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
-  GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
-  GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
-
-  install -m 444 "$CREDENTIAL" "${SECRETS}/guardian_credential"
-
-  info "guardian     ${GUARDIAN_NAME}"
-  info "tier         ${GUARDIAN_TIER}"
-  info "realm        ${GUARDIAN_REALM}"
-  info "delegation   until ${GUARDIAN_NOTAFTER}"
-
-  # Said at setup rather than discovered when an operator has already designed a
-  # tree they cannot build. A pathLen of 0 is the common case, not an edge one.
-  if [ "$GUARDIAN_PATHLEN" = "0" ]; then
-    warn "tier ${GUARDIAN_TIER} is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a tier that buys a level of delegation."
-  fi
-else
-  skip "realm credential (none given; nothing can be minted until one is)"
-fi
-
-# --------------------------------------------------------------------------
-# Anchor binaries
-# --------------------------------------------------------------------------
-#
-# Given, never built here. `make release` in the anchor repository produces them
-# -- garbled, with the genesis realm compiled into anchord -- and they are copied
-# into ./bin before the API image is built. docker-compose.yml declares ./bin as
-# a named build context so the image can take them without widening the primary
-# one to this directory, which would sweep ./secrets into every build upload.
-#
-# Checked here rather than at `docker compose build`, where the failure is a COPY
-# that cannot resolve a context and says nothing about what is missing.
-step "Anchor binaries"
-
-ANCHOR_BIN_MISSING=0
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  if [ ! -f "${ROOT}/bin/${binary}" ]; then
-    warn "bin/${binary} is missing"
-    ANCHOR_BIN_MISSING=1
-  fi
-done
-
-if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
-  die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
-fi
-
-info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
-info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
-
-# --------------------------------------------------------------------------
-# Node base image
-# --------------------------------------------------------------------------
-#
-# FIPS is **opt-in**. The default base is stock Node, so this deployment builds
-# on any host without first compiling one; set NODE_BASE=guardian/node-fips:<v>
-# in .env to opt in, and build that image with ./build-node-fips.sh.
-#
-# The check here is present-or-pullable and nothing more. Building the FIPS base
-# takes 30-60 minutes, and a setup script that could silently start doing that
-# is a setup script nobody can time.
-step "Node base image"
-
-NODE_BASE_IMAGE="${NODE_BASE:-node:24-bookworm-slim}"
-
-case "$NODE_BASE_IMAGE" in
-  guardian/node-fips:*|*/node-fips:*)
-    if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
-      skip "${NODE_BASE_IMAGE} (present)"
-    elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
-      info "pulled ${NODE_BASE_IMAGE}"
-    else
-      die "${NODE_BASE_IMAGE} is neither present locally nor pullable.
-
-    NODE_BASE opts this deployment into the FIPS base. Producing that image
-    compiles OpenSSL and Node from source and takes 30-60 minutes, so it is a
-    release job rather than a deployment step:
-
-      ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
-
-    Or drop the opt-in: set NODE_BASE=node:24-bookworm-slim in .env. Nothing
-    Guardian does changes with the base -- what changes is whether its crypto
-    runs inside a CMVP-validated module, which matters only where the
-    deployment has to assert that. See docs/fips.md."
-    fi
-    ;;
-  *)
-    info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
-    ;;
-esac
-
-# Read off the configured base and written into .env, because compose reads it in
-# two places now and both fail in ways nobody notices.
-#
-# `node` is uid 1000 in the stock image and 10001 in the FIPS one. The app's
-# cache tmpfs owned by the wrong uid fails every Next.js cache write silently --
-# serving does not depend on it, so the healthcheck stays green. The collector
-# runs as this uid to read a 0600 credential file the API wrote, and gets that
-# one wrong loudly: it exits at startup on a file that is there.
-#
-# **Exporting it is not enough**, which is what this used to do. compose reads
-# .env, and this shell exits before the operator runs `docker compose up` -- so
-# an exported value reached nothing and the default of 1000 applied, silently
-# wrong on a FIPS deployment.
-if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
-   && [ -n "$NODE_UID" ]; then
-  export NODE_UID
-  info "node runs as uid ${NODE_UID} in ${NODE_BASE_IMAGE}"
-else
-  warn "could not read the 'node' uid from ${NODE_BASE_IMAGE}; compose will assume 1000"
-fi
-
-# --------------------------------------------------------------------------
-# .env
-# --------------------------------------------------------------------------
-step "Deployment configuration"
-
-# Writes one key into an existing .env.
-#
-#   env_put KEY VALUE default|set COMMENT
-#
-# `default` appends the key only when it is absent, so an operator's own value
-# -- including one deliberately emptied -- is never touched. `set` also rewrites
-# an existing line, and is used only where this run was told the answer: a flag,
-# or a field read out of the credential. Exit status says whether anything
-# changed, so the caller can report only what it actually did.
-env_put() {
-  python3 - "${ROOT}/.env" "$1" "$2" "$3" "$4" <<'ENVPUT'
-import sys
-
-path, key, value, mode, comment = sys.argv[1:6]
-lines = open(path, encoding="utf-8").read().splitlines()
-
-for i, line in enumerate(lines):
-    if line.startswith(key + "="):
-        if mode != "set" or line == "%s=%s" % (key, value):
-            sys.exit(1)          # present already, and not ours to rewrite
-        lines[i] = "%s=%s" % (key, value)
-        break
-else:
-    if lines and lines[-1].strip():
-        lines.append("")
-    if comment:
-        lines.append("# " + comment)
-    lines.append("%s=%s" % (key, value))
-
-open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
-ENVPUT
-}
-
-# env_del KEY... -- drops keys an earlier layout of this stack used.
-env_del() {
-  python3 - "${ROOT}/.env" "$@" <<'ENVDEL'
-import sys
-
-path, keys = sys.argv[1], sys.argv[2:]
-lines = open(path, encoding="utf-8").read().splitlines()
-kept = [l for l in lines if not any(l.startswith(k + "=") for k in keys)]
-open(path, "w", encoding="utf-8").write("\n".join(kept) + "\n")
-ENVDEL
-}
-
-PRIOR_HOST="$(prior GUARDIAN_HOST)"
-# The app's address as the last run left it -- under its old name, too.
-PRIOR_APP_URL="$(prior GUARDIAN_APP_URL | grep . || prior GUARDIAN_PUBLIC_URL)"
-
-if [ -s "${ROOT}/.env" ]; then
-  # The answers are this run's to write; everything else in .env is the
-  # operator's, and left alone.
-  if grep -q '^GUARDIAN_PORT=' "${ROOT}/.env"; then
-    # The layout before caddy: every service had its own port, and
-    # GUARDIAN_BIND_ADDR held the app to loopback. It binds caddy's 443
-    # now, which nodes must reach, so the old value is not carried over.
-    env_del GUARDIAN_PUBLIC_URL GUARDIAN_PORT GUARDIAN_BIND_ADDR KEYCLOAK_BIND_ADDR \
-      KEYCLOAK_PORT KC_PROXY_HEADERS API_BIND_ADDR API_PORT OTLP_BIND_ADDR OTLP_PORT
-    info "dropped the per-service ports of the layout before caddy from .env"
-  fi
-  env_put GUARDIAN_PROFILE "$PROFILE" set "" || true
-  env_put GUARDIAN_MODE "$MODE" set "" || true
-  env_put KC_IMPORT_REALM_FILE "$REALM_TEMPLATE" set "" || true
-  env_put GUARDIAN_HOST "$HOST" set "The one address operators and nodes use." || true
-  env_put GUARDIAN_TLS "$TLS_MODE" set "Where caddy's certificate comes from: internal | own | acme." || true
-  env_put GUARDIAN_ACME_EMAIL "$ACME_EMAIL" set "" || true
-  env_put GUARDIAN_APP_URL "$GUARDIAN_APP_URL" set "" || true
-  env_put GUARDIAN_API_URL "$GUARDIAN_API_URL" set "" || true
-  env_put KEYCLOAK_PUBLIC_URL "$KEYCLOAK_PUBLIC_URL" set "" || true
-  env_put GUARDIAN_OTLP_ENDPOINT "$OTLP_ENDPOINT" set "" || true
-  env_put GUARDIAN_BIND_ADDR 0.0.0.0 default \
-    "The host address caddy's 443 is published on. Nodes must reach it." || true
-  for key in "${!AGENCY[@]}"; do
-    env_put "$key" "${AGENCY[$key]}" set "" || true
-  done
-  info "updated .env"
-else
-  cat > "${ROOT}/.env" <<EOF
-# Generated by setup.sh. Safe to edit and re-run setup.sh, which rewrites only
-# the answers it asked for and leaves everything else here alone.
-# Contains no secrets -- those live in ./secrets/ as 0400 files.
-
-GUARDIAN_PROFILE=${PROFILE}
-GUARDIAN_MODE=${MODE}
-KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}
-
-# --- The address -----------------------------------------------------------
-
-# The one address operators' browsers and every node use. caddy answers on it at
-# 443 -- the only port this stack publishes -- and routes by path: the app at
-# /, Keycloak at /auth, the node renewal route and OTLP alongside.
-#
-# It need not be public, but the browser and the nodes have to use exactly this
-# address: Keycloak's redirect URIs and issuer, and the renewalUrl in every
-# manifest, are built from it. Changing it means re-importing the Keycloak realm
-# and re-issuing every manifest.
-GUARDIAN_HOST=${HOST}
-
-# Where caddy's certificate comes from: internal (this stack's CA -- browsers and
-# nodes trust secrets/tls/ca-public/ca.crt), own (installed by setup.sh), or acme.
-GUARDIAN_TLS=${TLS_MODE}
-GUARDIAN_ACME_EMAIL=${ACME_EMAIL}
-
-# Derived from GUARDIAN_HOST; kept separate because different services read them.
-#   GUARDIAN_APP_URL     the app -- Keycloak's redirect URIs
-#   GUARDIAN_API_URL     the renewalUrl in every manifest
-#   KEYCLOAK_PUBLIC_URL  the issuer in every token
-GUARDIAN_APP_URL=${GUARDIAN_APP_URL}
-GUARDIAN_API_URL=${GUARDIAN_API_URL}
-KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}
-
-# The host address caddy's 443 is published on. 0.0.0.0 because nodes renew and
-# export there; whether that means the internet or one private network is the
-# host firewall's decision -- see docs/deployment.md.
-GUARDIAN_BIND_ADDR=0.0.0.0
-
-KC_BOOTSTRAP_ADMIN_USERNAME=bootstrap-admin
-KC_LOG_LEVEL=info
-
-# FIPS is opt-in. The default builds on any host; set the line below and run
-# ./build-node-fips.sh to opt in. See docs/fips.md.
-#
-#   NODE_BASE=guardian/node-fips:24.19.0
-NODE_BASE=node:24-bookworm-slim
-
-# --- The overlay -----------------------------------------------------------
-
-# Where nodes send telemetry: GUARDIAN_HOST:443, which caddy forwards to the
-# collector. Empty turns export off in every manifest issued.
-GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}
-GUARDIAN_OTLP_INSECURE=false
-
-# How long a node credential is signed for, which is the revocation latency and
-# the only dial on it: revocation here is expiry plus refusing to renew. At most
-# 90 -- this guardian's ceiling, since anchor no longer caps a lifetime.
-GUARDIAN_NODE_CREDENTIAL_DAYS=30
-
-# How long a sub-realm delegation is signed for, and how early both kinds of
-# renewal are attempted. The delegation window is deliberately longer than the
-# node window: node credentials are clamped to their realm's delegation, so a
-# shorter one here would silently shorten every credential beneath it.
-GUARDIAN_DELEGATION_DAYS=90
-GUARDIAN_RENEWAL_LEAD_DAYS=14
-$(for key in "${!AGENCY[@]}"; do printf '%s=%s\n' "$key" "${AGENCY[$key]}"; done)
-EOF
-  chmod 600 "${ROOT}/.env"
-  info "wrote .env"
-fi
-
-if [ -n "$NODE_UID" ]; then
-  env_put NODE_UID "$NODE_UID" set \
-    "The uid 'node' has in the configured base image. The app's cache mount and the collector both need it -- see docker-compose.yml." || true
-fi
-
-# Nodes renew against the address their manifest names, so a new one strands
-# every node already out there until it is given a fresh manifest.
-if [ -n "$PRIOR_HOST" ] && [ "$PRIOR_HOST" != "$HOST" ]; then
-  warn "the address changed from ${PRIOR_HOST} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_HOST}; download each one's manifest again from the app and re-enrol it."
-fi
+chmod 444 "$CREDENTIAL"
+info "guardian     ${GUARDIAN_NAME}"
+info "tier         ${GUARDIAN_TIER}"
+info "realm        ${GUARDIAN_REALM}"
+info "delegation   until ${GUARDIAN_NOTAFTER}"
 
 # --------------------------------------------------------------------------
 # start
@@ -1412,8 +1326,8 @@ if [ "$START" -eq 1 ]; then
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
 
-  # Checked against Keycloak itself rather than the last .env, which a run that
-  # failed after writing it would have already moved on. Quiet when the bootstrap
+  # Checked against Keycloak itself rather than the last secrets/.env, which a
+  # run that failed after writing it would have already moved on. Quiet when the bootstrap
   # admin is gone and nothing moved: then there is nothing to re-point.
   if REPOINT="$(repoint_app_client 2>/dev/null)"; then
     [ "$REPOINT" = updated ] && info "re-pointed Keycloak's realm and guardian-app client at https://${HOST}"
@@ -1433,10 +1347,11 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 
   address     https://${HOST}
   profile     ${PROFILE} (${MODE})
-  credential  $([ -s "${SECRETS}/guardian_credential" ] && echo "installed${GUARDIAN_NAME:+ -- ${GUARDIAN_NAME} at ${GUARDIAN_TIER}}" || echo "none -- put the .cred file here and run setup again")
+  credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
   telemetry   $([ -n "$OTLP_ENDPOINT" ] && echo "${OTLP_ENDPOINT}" || echo "off in every manifest")
-  secrets     ./secrets/ (0400, gitignored)
+  secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
+              generated secret and the PKI. Back it up, apart from the database.
   operators   $([ "$SEED_TEST_USERS" = "1" ] && echo "test-admin / test-manager / test-auditor / test-user -- passwords in ./secrets/test-users.env${N}${Y} NOT FOR AN ACCREDITED DEPLOYMENT${N}" || echo "none seeded by this run -- they are made in Keycloak (step 3)")
 
 ${B}Next${N}
@@ -1444,7 +1359,7 @@ $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build -
   1. Open https://${HOST} -- the app. Keycloak is at /auth on the same address.
 $([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to https://${HOST}/auth/admin as
-     '${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}'. The password is in
+     '${KC_BOOTSTRAP_ADMIN_USERNAME}'. The password is in
      ./secrets/keycloak_bootstrap_password. It is not printed here, because
      terminal scrollback, session recordings and CI logs all keep it.
 
@@ -1452,6 +1367,8 @@ ${Y}  3. Rotate immediately.${N} The bootstrap admin is a setup artefact, not th
      break-glass account. Create the documented break-glass admin and the
      operators, verify you can sign in as it, then disable the bootstrap
      account. See docs/identity.md.
+
+  To change a setting later, edit secrets/.env and run ./setup.sh again.
 
 ${D}  This deployment assumes the host provides FIPS mode, encrypted volumes, time
   sync, and log shipping. Those are prerequisites, not defaults -- confirm them

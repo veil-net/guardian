@@ -71,8 +71,8 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested yet.
    *
    * At bootstrap rather than on a route, because the artifact arrives as a
-   * mounted file rather than as a request — `setup.sh --credential` writes it
-   * into `./secrets/` and compose mounts it. There is no operator-facing upload
+   * mounted file rather than as a request — the deployer puts it in
+   * `./secrets/`, setup.sh validates it, and compose mounts it. There is no operator-facing upload
    * and deliberately not: the root seed would then cross a session, a log and a
    * request body on its way in.
    */
@@ -85,7 +85,8 @@ export class GuardianService implements OnApplicationBootstrap {
       this.logger.warn(
         'No realm credential is mounted. The API is up and Keycloak will ' +
           'authenticate, but nothing can be minted or renewed until one is ' +
-          'ingested: run setup.sh --credential <path>.',
+          'ingested: put it at secrets/guardian_credential, run setup.sh, ' +
+          'and restart the API.',
       );
 
       return;
@@ -176,7 +177,7 @@ export class GuardianService implements OnApplicationBootstrap {
       // 254 machines that are all publicly reachable, and a deployment needing
       // more of those has a different problem.
       cidr: '10.0.0.0/24',
-      createdBy: 'setup.sh --credential',
+      createdBy: 'setup.sh',
     });
 
     this.logger.log(
@@ -195,8 +196,8 @@ export class GuardianService implements OnApplicationBootstrap {
 
     if (!found) {
       throw new ServiceUnavailableException(
-        'This guardian has not been given a realm credential. Run setup.sh ' +
-          '--credential <path>.',
+        'This guardian has not been given a realm credential. Put it at ' +
+          'secrets/guardian_credential and run setup.sh.',
       );
     }
 

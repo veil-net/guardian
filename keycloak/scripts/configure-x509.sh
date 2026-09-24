@@ -34,11 +34,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -r "${ROOT}/.env" ] || { echo "fatal: ${ROOT}/.env not found; run ./setup.sh first" >&2; exit 1; }
-# shellcheck disable=SC1091
-set -a; . "${ROOT}/.env"; set +a
+[ -r "${ROOT}/secrets/.env" ] || { echo "fatal: ${ROOT}/secrets/.env not found; run ./setup.sh first" >&2; exit 1; }
 
-ADMIN_USER="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}"
+# Read, not sourced: compose's env format is not shell.
+ADMIN_USER="$(sed -n 's/^KC_BOOTSTRAP_ADMIN_USERNAME=//p' "${ROOT}/secrets/.env" | tail -n 1)"
+ADMIN_USER="${ADMIN_USER:-bootstrap-admin}"
 ADMIN_PASS="$(cat "${ROOT}/secrets/keycloak_bootstrap_password")"
 
 kc() {

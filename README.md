@@ -45,23 +45,30 @@ attention to the known-gaps register.
 # 0. The anchor pair, given rather than built. The API supervises anchord.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. The realm credential Traveller issued this guardian, dropped here.
-cp ~/guardian.cred .
+# 1. The realm credential Traveller issued this guardian, into secrets/.
+mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
-# 2. Setup finds it and asks for the rest -- profile, who holds the accounts,
-#    the one address operators and nodes use, where its certificate comes from,
-#    telemetry -- then builds and starts the stack. caddy on 443 is the only
-#    port it publishes.
+# 2. The settings: GUARDIAN_HOST -- the one address operators and nodes use --
+#    at least. The profile, who holds the accounts, where the certificate comes
+#    from and telemetry have defaults, each explained in the file.
+$EDITOR .env.example
+
+# 3. Setup checks both, populates secrets/ with everything the stack runs on --
+#    the settings included, as secrets/.env -- then builds and starts it. caddy
+#    on 443 is the only port it publishes.
 ./setup.sh
 ```
 
-Every question has an option, for an unattended install:
-`./setup.sh --profile us-dod --mode standalone --host guardian.example.gov --yes`.
-See [docs/deployment.md](docs/deployment.md#first-run).
+Nothing asks questions, so the same three steps are an unattended install.
+`secrets/` is the deployment: back it up. Re-running setup is always safe —
+nothing in `secrets/` is overwritten without `--force`, and a setting is changed
+by editing `secrets/.env` and running it again. See
+[docs/deployment.md](docs/deployment.md#first-run).
 
 **FIPS is opt-in.** The default base is stock Node, so this builds on any host.
 To opt in, produce the base once — it compiles OpenSSL and Node from source and
-takes 30–60 minutes — then name it in `.env`:
+takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` once
+setup has run:
 
 ```bash
 ./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push

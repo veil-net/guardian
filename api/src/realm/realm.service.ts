@@ -66,8 +66,9 @@ export class RealmService {
 
     if (!row) {
       throw new ServiceUnavailableException(
-        'This guardian has not been given a realm credential. Run setup.sh ' +
-          '--credential <path> with the artifact downloaded from your account.',
+        'This guardian has not been given a realm credential. Put the ' +
+          'artifact downloaded from your account at ' +
+          'secrets/guardian_credential and run setup.sh.',
       );
     }
 

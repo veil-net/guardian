@@ -800,7 +800,8 @@ export class ConfluxNodeService {
     if (!row) {
       throw new ConflictException(
         'This guardian has not been given a realm credential, so it has no ' +
-          'realm to admit a machine to. Run setup.sh --credential <path>.',
+          'realm to admit a machine to. Put it at secrets/guardian_credential ' +
+          'and run setup.sh.',
       );
     }
 

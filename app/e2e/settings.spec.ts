@@ -7,7 +7,7 @@ test.describe("settings", () => {
 
   test("each section names where its values are set", async ({ page }) => {
     const sections = page.getByRole("tablist", { name: "Settings sections" })
-    await expect(page.getByText("GUARDIAN_BIND_ADDR · .env")).toBeVisible()
+    await expect(page.getByText("GUARDIAN_BIND_ADDR · secrets/.env")).toBeVisible()
 
     await sections.getByRole("tab", { name: "Node credentials" }).click()
     await expect(page.getByText("GUARDIAN_NODE_CREDENTIAL_DAYS")).toBeVisible()

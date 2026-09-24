@@ -115,9 +115,28 @@ jobs:
             docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning
       - name: setup.sh parses and answers --help
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash ./setup.sh --help >/dev/null
-      # The template stands in for the .env setup.sh writes.
+      # Against what setup.sh would write into secrets/.env: the template with an
+      # address filled in, and the block setup derives from it. A variable that
+      # neither sets is a failure here, not a warning -- compose would start the
+      # stack with it blank.
       - name: Compose file resolves
-        run: docker compose --env-file .env.example config --quiet
+        run: |
+          env="${RUNNER_TEMP}/guardian.env"
+          sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
+          {
+            echo KC_IMPORT_REALM_FILE=standalone.json
+            echo GUARDIAN_APP_URL=https://guardian.example.gov
+            echo GUARDIAN_API_URL=https://guardian.example.gov
+            echo KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth
+            echo GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443
+            echo NODE_UID=1000
+          } >> "$env"
+          out="$(docker compose --env-file "$env" config --quiet 2>&1)"
+          [ -z "$out" ] || printf '%s\n' "$out"
+          if grep -q 'variable is not set' <<<"$out"; then
+            echo "::error::docker-compose.yml reads a variable neither .env.example nor setup.sh provides"
+            exit 1
+          fi
       - name: Caddyfile is formatted, and adapts in each certificate mode
         run: |
           docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \

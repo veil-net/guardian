@@ -17,18 +17,18 @@ function FirstRun() {
   const steps = [
     {
       t: "Put the credential on the host",
-      d: "One base64 artifact from whoever delegates this realm. It carries the realm root’s private half.",
-      cmd: `scp guardian.cred admin@${deployment.host}:~/guardian/`,
+      d: "One base64 artifact from whoever delegates this realm. It carries the realm root’s private half, so it goes in secrets/ with everything else the stack keeps.",
+      cmd: `scp guardian_credential admin@${deployment.host}:~/guardian/secrets/`,
     },
     {
-      t: "Validate and install it",
+      t: "Validate it",
       d: "formatVersion and kind are checked by equality. A tier with pathLen 0 is flagged now, before you design a tree you cannot build.",
-      cmd: `./setup.sh --profile ${deployment.profile} --mode ${deployment.identityMode} --credential ./guardian.cred`,
+      cmd: "./setup.sh",
     },
     {
       t: "Restart the API",
       d: "It reads the credential at boot, seals the root seed into Postgres and never returns it.",
-      cmd: "docker compose up -d api",
+      cmd: "docker compose restart api",
     },
   ]
   return (

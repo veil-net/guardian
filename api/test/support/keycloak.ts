@@ -91,7 +91,7 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
   );
 
   // A Keycloak realm is imported once, on first boot, from the copy setup.sh
-  // rendered into runtime/realms -- so a deployment whose realm was rendered
+  // rendered into secrets/realms -- so a deployment whose realm was rendered
   // before a role existed is still running without it.
   //
   // **This used to create the missing role and warn, and that has to stop.** A
@@ -104,7 +104,7 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
       kc('get', `roles/${role}`, '-r', REALM, '--fields', 'name');
     } catch {
       throw new Error(
-        `the Keycloak realm has no ${role}. runtime/realms is out of date -- ` +
+        `the Keycloak realm has no ${role}. secrets/realms is out of date -- ` +
           're-run ./setup.sh. On a deployment that has already booted, that is ' +
           'not enough on its own: --import-realm does nothing over a Keycloak ' +
           'realm that exists, and the realm lives in the keycloak database on ' +

@@ -49,18 +49,18 @@ export function SettingsView() {
 
   const general: Row[] = [
     { k: "Deployment name", d: "Taken from the realm credential; shown in the sidebar and on every manifest.", v: deployment.name, src: "guardian.guardian_name" },
-    { k: "App URL", d: "Where an operator’s browser reaches this console. Keycloak’s redirect URIs are built from it, so the browser has to use exactly this address.", v: deployment.appUrl, src: "setup.sh --host" },
-    { k: "API URL", d: "Where a node renews: written into the renewalUrl of every manifest issued. Changing it strands every node already out there.", v: deployment.apiUrl || "not set — nodes cannot be commissioned", src: "setup.sh --host", tone: deployment.apiUrl ? undefined : "warn" },
-    { k: "Jurisdiction profile", d: "Password policy, session lengths and audit settings rendered into the Keycloak realm.", v: deployment.profile, src: "setup.sh --profile" },
-    { k: "Published", d: "caddy on 443 is the only port this stack publishes; the console, Keycloak, the renewal route and OTLP are all behind it. Where it is published is the host firewall owner’s call.", v: `${deployment.bindAddr}:443`, src: "GUARDIAN_BIND_ADDR · .env" },
-    { k: "Certificate", d: "Where caddy’s certificate comes from. With the stack’s own CA, browsers and nodes must trust secrets/tls/ca-public/ca.crt.", v: deployment.tls, src: "setup.sh --tls" },
-    { k: "Node base image", d: "FIPS in the Node layer is opt-in: a 30–60 minute build, named here.", v: deployment.nodeBase, src: "NODE_BASE · .env", tone: fips ? "ok" : "warn" },
+    { k: "App URL", d: "Where an operator’s browser reaches this console. Keycloak’s redirect URIs are built from it, so the browser has to use exactly this address.", v: deployment.appUrl, src: "GUARDIAN_HOST · secrets/.env" },
+    { k: "API URL", d: "Where a node renews: written into the renewalUrl of every manifest issued. Changing it strands every node already out there.", v: deployment.apiUrl || "not set — nodes cannot be commissioned", src: "GUARDIAN_HOST · secrets/.env", tone: deployment.apiUrl ? undefined : "warn" },
+    { k: "Jurisdiction profile", d: "Password policy, session lengths and audit settings rendered into the Keycloak realm.", v: deployment.profile, src: "GUARDIAN_PROFILE · secrets/.env" },
+    { k: "Published", d: "caddy on 443 is the only port this stack publishes; the console, Keycloak, the renewal route and OTLP are all behind it. Where it is published is the host firewall owner’s call.", v: `${deployment.bindAddr}:443`, src: "GUARDIAN_BIND_ADDR · secrets/.env" },
+    { k: "Certificate", d: "Where caddy’s certificate comes from. With the stack’s own CA, browsers and nodes must trust secrets/tls/ca-public/ca.crt.", v: deployment.tls, src: "GUARDIAN_TLS · secrets/.env" },
+    { k: "Node base image", d: "FIPS in the Node layer is opt-in: a 30–60 minute build, named here.", v: deployment.nodeBase, src: "NODE_BASE · secrets/.env", tone: fips ? "ok" : "warn" },
   ]
 
   const credentials: Row[] = [
     { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. This guardian allows 90 days at most; anchor no longer caps it.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
     { k: "Clamp", d: "Each node credential is clamped to its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
-    { k: "Export block", d: "Seeded into every manifest when an OTLP endpoint is set, with a collector credential of its own.", v: otlp ? `seeded · ${otlp}` : "not seeded — telemetry off", src: "setup.sh --telemetry" },
+    { k: "Export block", d: "Seeded into every manifest when an OTLP endpoint is set, with a collector credential of its own.", v: otlp ? `seeded · ${otlp}` : "not seeded — telemetry off", src: "GUARDIAN_TELEMETRY · secrets/.env" },
     { k: "Taints", d: "Chosen per node at commissioning. None means conflux mints its own at first start.", v: "per node", src: "POST /realms/:id/nodes" },
     { k: "Renewal route", d: "The one machine route. Works after expiry; refusals all look the same to the caller.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
@@ -78,14 +78,14 @@ export function SettingsView() {
   ]
 
   const identity: Row[] = [
-    { k: "Mode", d: mode === "brokered" ? "Keycloak brokers to the agency IdP, which is authoritative." : "Keycloak holds the user store and enforces TOTP itself.", v: mode, src: "setup.sh --mode" },
+    { k: "Mode", d: mode === "brokered" ? "Keycloak brokers to the agency IdP, which is authoritative." : "Keycloak holds the user store and enforces TOTP itself.", v: mode, src: "GUARDIAN_MODE · secrets/.env" },
     { k: "Keycloak realm", d: "Where people sign in and the four roles live. Not an overlay realm.", v: "guardian", src: `keycloak/realms/${mode}.json` },
     { k: "Clients", d: "The BFF uses authorization code + PKCE; the API only validates tokens.", v: "guardian-app · guardian-api", src: "realm import" },
     { k: "Break-glass", d: "One local admin for IdP outages. PBKDF2-HMAC-SHA512 at 210,000 iterations. Not visible to this stack — confirm in Keycloak.", v: "held in Keycloak", src: "Keycloak · master realm" },
   ]
 
   const telemetry: Row[] = [
-    { k: "OTLP endpoint", d: "Written into each manifest’s export block. Leaving it unset is supported.", v: otlp || "not configured", src: "setup.sh --telemetry", tone: otlp ? "default" : "muted" },
+    { k: "OTLP endpoint", d: "Written into each manifest’s export block. Leaving it unset is supported.", v: otlp || "not configured", src: "GUARDIAN_TELEMETRY · secrets/.env", tone: otlp ? "default" : "muted" },
     { k: "Metrics store", d: "Internal only, no authentication of its own. Only the API queries it.", v: store === "ok" ? "prometheus:9090 · up" : store === "down" ? "prometheus:9090 · unreachable" : "none", src: "guardian-internal", tone: store === "down" ? "bad" : "default" },
     { k: "Retention", d: "A starting point. Size the volume against the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
     { k: "Scrape interval", d: "Prometheus reads what the collector has accumulated.", v: "30s", src: "prometheus.yml" },
@@ -129,9 +129,9 @@ export function SettingsView() {
               rows={delegation}
             >
               <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-                Renewal with Traveller is automatic and unattended. Replacing the credential outright is{" "}
-                <span className="font-mono">setup.sh --credential</span> on the host — the root key never passes
-                through a browser.
+                Renewal with Traveller is automatic and unattended. The credential itself is{" "}
+                <span className="font-mono">secrets/guardian_credential</span> on the host, read once at first boot —
+                the root key never passes through a browser.
               </p>
             </Section>
           </TabsContent>

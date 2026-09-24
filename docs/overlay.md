@@ -118,9 +118,10 @@ to this guardian's delegation from above. The argument is at the clamp site, in
 
 ## The credential this guardian is given
 
-One base64 artifact, once, at deploy time. `setup.sh --credential <path>` validates
-it and writes it into `./secrets/`; the API reads it at boot, seals the root seed
-into Postgres, and never returns it.
+One base64 artifact, once, at deploy time. The deployer puts it at
+`secrets/guardian_credential` and setup.sh validates it there, refusing to go on
+without one; the API reads it at boot, seals the root seed into Postgres, and
+never returns it.
 
 | field | what it is |
 |---|---|
@@ -228,10 +229,12 @@ who needs one can issue it with the realm root they hold.
 ## The operator flow, end to end
 
 ```console
-# 1-2. Deploy with the realm credential dropped beside setup.sh. Without one the
-#      stack still comes up and says so; a later run of setup.sh picks it up.
-$ cp ~/guardian.cred .
-$ ./setup.sh --profile uk-mod --mode standalone --host guardian.example.gov --yes
+# 1-2. Deploy: the realm credential into secrets/, the settings into
+#      .env.example (GUARDIAN_PROFILE=uk-mod, GUARDIAN_HOST=guardian.example.gov),
+#      then setup, which checks both and brings the stack up.
+$ mkdir -m 700 secrets && cp ~/guardian_credential secrets/
+$ $EDITOR .env.example
+$ ./setup.sh
 
 # 3. Commission the genesis tier, in the guardian realm. Publicly reachable,
 #    because every machine below is told to bootstrap from them.

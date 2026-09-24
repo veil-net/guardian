@@ -125,18 +125,19 @@ built from it:
   `https://localhost`. No node can renew against that; it is for trying the
   app.
 
-**The certificate** comes from one of three places (`setup.sh --tls`):
+**The certificate** comes from one of three places (`GUARDIAN_TLS`):
 
 | | |
 |---|---|
 | `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' machines and on every node, or browsers warn and nodes refuse to renew. The default. |
-| `own` | The deployer's, from `--tls-cert`/`--tls-key`. setup.sh checks the key matches and the certificate names the address. |
+| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names the address, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
 | `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. |
 
-**Changing the address** means re-running `setup.sh --host`. It issues a new
-certificate and re-points Keycloak's realm and its `guardian-app` client at the
-new address, as the bootstrap admin; once that account is disabled, as it should
-be, setup says which four client URLs to change by hand. Nodes already
+**Changing the address** means editing `GUARDIAN_HOST` in `secrets/.env` and
+re-running `setup.sh`. It issues a new certificate and re-points Keycloak's
+realm and its `guardian-app` client at the new address, as the bootstrap admin;
+once that account is disabled, as it should be, setup says which four client
+URLs to change by hand. Nodes already
 commissioned keep renewing against the old address until they are given a fresh
 manifest.
 
@@ -181,26 +182,50 @@ storage this page already assumes. See
 #    this deployment.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. The realm credential Traveller issued this guardian, dropped here. Without
-#    one the stack still runs -- Keycloak authenticates, the app serves, and
-#    everything that would mint or renew says why it cannot -- and a later run
-#    of setup.sh picks it up.
-cp ~/guardian.cred .
+# 1. The realm credential Traveller issued this guardian, into secrets/. It is
+#    the one file there that is yours to provide; setup makes everything else.
+mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
-# 2. Setup. It asks for the profile, who holds the operators' accounts, the one
-#    address operators and nodes use, where its certificate comes from, and
-#    whether nodes export telemetry; shows what it is about to do; then builds
-#    and starts the stack. Re-running it offers the last answers as defaults.
+# 2. The settings. GUARDIAN_HOST -- the one address operators and nodes use --
+#    has no default; the profile, who holds the operators' accounts, where the
+#    certificate comes from and whether nodes export telemetry do. Each is
+#    explained where it is set.
+$EDITOR .env.example
+
+# 3. Setup. It checks every setting and the credential, and stops naming every
+#    problem before it changes anything; then populates secrets/ and builds and
+#    starts the stack.
 ./setup.sh
 ```
 
-Unattended, every question is an option, and `--yes` takes the default for any
-left out:
+Nothing asks questions, so the same steps are an unattended install.
 
-```bash
-./setup.sh --profile us-dod --mode standalone \
-    --host guardian.example.gov --tls internal --telemetry on --yes
-```
+**`secrets/` is the deployment.** Setup writes everything the containers take
+from the host there, beside the credential:
+
+| In `secrets/` | What it is |
+|---|---|
+| `guardian_credential` | the realm credential — yours, validated and never rewritten |
+| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the `node` uid) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
+| `postgres_superuser_password` … `guardian_seal_key` | eight generated secrets and the database URL, mounted as docker secrets |
+| `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
+| `realms/` | the Keycloak realm rendered for the profile and mode |
+| `test-users.env` | only with `--seed-test-users` |
+
+From the first run on, `secrets/.env` is the configuration and `.env.example`
+is not read again. **To change a setting, edit `secrets/.env` and run
+`./setup.sh` again.** If `.env.example` has been filled in and differs, setup
+says which settings differ and leaves `secrets/.env` alone. `git checkout
+.env.example` puts the template back — worth doing if you wrote the agency
+client secret into it.
+
+**Re-running is always safe.** Nothing already in `secrets/` is overwritten
+without `--force`: a run fills in what is missing, re-derives what follows from
+the settings — a certificate that no longer names the address, the rendered
+realm, the derived block — and leaves the rest byte for byte as it was.
+`--force` regenerates every secret and the PKI and rebuilds `secrets/.env` from
+`.env.example`; on a deployment that has run, that strands the databases on the
+passwords they were created with, so it is for starting over.
 
 Then commission the genesis tier and carve up sub-realms:
 [overlay.md](overlay.md#the-operator-flow-end-to-end).
@@ -213,34 +238,49 @@ because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 ./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
 ```
 
-Then set `NODE_BASE` in `.env` and re-run setup.sh. It checks the image is
-present or pullable and stops if it is not; it never builds one, so a deployment
-can be timed. Keycloak runs in strict FIPS regardless of this choice.
+Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
+and re-run setup.sh. It checks the image is present or pullable and stops if it
+is not; it never builds one, so a deployment can be timed. Keycloak runs in strict FIPS regardless of this choice.
 
 ### What setup.sh does
 
-1. Asks what no option answered — or, with `--yes` or no terminal, takes the
-   defaults — and changes nothing until the answers are confirmed. Preflight:
-   docker, compose, openssl, python3
-2. Generates eight secrets under `./secrets/` (never environment variables —
+1. Checks, changing nothing: docker, compose, openssl and python3; `./bin` for
+   the anchor pair, refusing without it — at setup rather than at
+   `docker compose build`, where the failure is a `COPY` that reads as a
+   registry pull and says nothing about what is missing; every setting, from
+   `secrets/.env` or, before the first run, `.env.example`, reporting every
+   problem at once; and the realm credential — `formatVersion` and `kind` by
+   **equality**, then every required field. Warns loudly when the tier's
+   `pathLen` is 0, because sub-realms are then unavailable and that is better
+   learned now than after a tree has been designed. Checks the image
+   `NODE_BASE` names is present or pullable when it opts into FIPS, and reads
+   the `node` uid off it; it never builds that image — see
+   `build-node-fips.sh`
+2. Writes `secrets/.env` — on the first run only, from `.env.example` — and the
+   block of derived settings at its bottom, which is rewritten only when it
+   comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
+   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`. Links `./.env` to it
+   for compose
+3. Generates eight secrets under `./secrets/` (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
    in the container still owned by the host user and is unreadable to uid 999
    (postgres), 1000 (keycloak) or 10001 (node). The directory mode is the
    host-side control
-3. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
+4. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
    Postgres and Keycloak for their compose names, and caddy's for
    `GUARDIAN_HOST` unless the deployer brings one or chooses ACME. A certificate
    that no longer names what it must is reissued
-4. Stages TLS material into named volumes with correct **in-container**
+5. Stages TLS material into named volumes with correct **in-container**
    ownership — Postgres refuses to start unless its key is mode 0600 owned by
    the database uid, which a host bind-mount cannot satisfy
-5. Builds the Keycloak image and generates BCFKS keystores using its BC-FIPS
+6. Builds the Keycloak image and generates BCFKS keystores using its BC-FIPS
    provider (the host's `keytool` has no such provider). Also emits a PKCS12
    copy of the truststore for the `kcadm` CLI, which does not register the
    BC-FIPS provider and cannot read a BCFKS store
-6. Renders the Keycloak realm from the chosen profile, failing hard on any
+7. Renders the Keycloak realm from the chosen profile into `secrets/realms/`,
+   replacing the one there only if it differs, failing hard on any
    unresolved placeholder, validating the JSON before writing it, refusing a
    required action with no `providerId` — which Keycloak resolves the action
    factory by, and which makes every login against the realm a 500 when it is
@@ -249,26 +289,16 @@ can be timed. Keycloak runs in strict FIPS regardless of this choice.
    With `--seed-test-users`, also seeds one local account per operator tier;
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
    for what that costs
-7. Checks the image `NODE_BASE` names is present or pullable when it opts into
-   FIPS, and reads the `node` uid off it for the app's cache mount. It never
-   builds that image — see `build-node-fips.sh`
-8. Checks `./bin` for the anchor pair, and refuses without it — at setup rather
-   than at `docker compose build`, where the failure is a `COPY` that reads as a
-   registry pull and says nothing about what is missing
-9. Validates the realm credential when `--credential` is given — `formatVersion`
-   and `kind` by **equality**, then every required field, before installing it
-   into `./secrets/`. Warns loudly when the tier's `pathLen` is 0, because
-   sub-realms are then unavailable and that is better learned now than after a
-   tree has been designed
-10. Writes `.env` — on a re-run, only the answers it asked for, leaving the rest
-   as the operator left it. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
-   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`
-11. Builds and starts the stack and waits for every service to be healthy
-    (`--no-start` stops before this), then checks Keycloak's realm and
-    `guardian-app` client name the current address and re-points them if not
+8. Makes the realm credential readable to the API's uid, and changes nothing
+   else about it
+9. Builds and starts the stack and waits for every service to be healthy
+   (`--no-start` stops before this), then checks Keycloak's realm and
+   `guardian-app` client name the current address and re-points them if not
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
-`--force` regenerates secrets and PKI, which invalidates existing sessions.
+`--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
+invalidates existing sessions and strands a database created with the old
+passwords.
 
 ## After first run
 
@@ -314,8 +344,8 @@ is carried for an operator to read rather than acted on.
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh` and `docker compose up -d` with `--build` omitted.
 
-**The realm credential transfers separately, and by hand.** It carries this
-deployment's realm root — the private half — so it belongs with the secrets
+**The realm credential transfers separately, and by hand**, into
+`secrets/guardian_credential`. It carries this deployment's realm root — the private half — so it belongs with the secrets
 rather than with the images. Whoever issued it has held it at least once, and
 once it is handed over it cannot be taken back: revocation is the delegation
 expiring, never the key. See
@@ -354,11 +384,19 @@ Both databases live in `pgdata`. At minimum:
 docker compose exec postgres pg_dumpall -U postgres | gzip > backup.sql.gz
 ```
 
-Back up `./secrets/` **separately and under different custody**. Losing the
-internal CA means reissuing all service certificates; losing
-`keycloak_keystore_password` means the keystore is unreadable. A backup that
-contains both the database and the keys protecting it is a single point of
-compromise.
+Back up `./secrets/` **separately and under different custody**. It is the
+whole of the deployment's configuration — the settings (`secrets/.env`), the
+realm credential, every generated secret, the internal CA — and nothing the
+stack needs from the host lives anywhere else. Losing the internal CA means
+reissuing all service certificates; losing `keycloak_keystore_password` means
+the keystore is unreadable; losing `guardian_seal_key` makes everything sealed
+in the database unreadable. A backup that contains both the database and the
+keys protecting it is a single point of compromise.
+
+**Restoring** onto a fresh host is a checkout, the anchor pair in `./bin`,
+`./secrets/` copied back, and `./setup.sh`. Setup finds `secrets/.env` and
+every secret in place, overwrites none of them, stages the TLS volumes, and
+brings the stack up; `.env.example` is not read. Then restore the database dump.
 
 ## Upgrades
 
@@ -396,7 +434,7 @@ compromise.
 > `keycloak/realms/*.json` — a new role, a new identity-provider mapper, a changed
 > password policy — does not reach a deployment that has already run.
 >
-> Re-running `setup.sh` re-renders `runtime/realms/` and is **not** enough on its
+> Re-running `setup.sh` re-renders `secrets/realms/` and is **not** enough on its
 > own. That is the step people stop at, and the symptom is silent: the operator
 > tier that was just added does not exist, so everybody who should hold it is
 > refused with a 403 and nothing in any log says why.

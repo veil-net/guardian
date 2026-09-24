@@ -43,11 +43,9 @@ The expected posture in defence and government. The agency's IdP is
 authoritative; Keycloak brokers to it and issues Guardian-scoped tokens.
 Guardian never holds a password.
 
-```bash
-./setup.sh --profile us-dod --mode brokered
-```
-
-Requires these in `.env`, supplied by the agency:
+`GUARDIAN_MODE=brokered` in `.env.example` (in `secrets/.env` once setup has
+run), with these beside it, supplied by the agency — setup.sh refuses to run
+with any of them missing:
 
 ```
 AGENCY_IDP_DISPLAY_NAME=Agency Single Sign-On
@@ -95,9 +93,8 @@ directory couples your release cycle to their change process.
 Keycloak is authoritative: it holds the user store and performs MFA itself. For
 deployments with no upstream IdP, or air-gapped sites.
 
-```bash
-./setup.sh --profile us-dod --mode standalone
-```
+`GUARDIAN_MODE=standalone` in `.env.example` (in `secrets/.env` once setup has
+run) — the default.
 
 MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
 created account cannot reach the app with a password alone. x509 smartcard
@@ -122,7 +119,7 @@ the `master` Keycloak realm — and no way to see what a manager or a user
 actually gets. `--seed-test-users` adds one local account per tier:
 
 ```bash
-./setup.sh --profile uk-mod --mode standalone --seed-test-users
+./setup.sh --seed-test-users        # with GUARDIAN_MODE=standalone
 ```
 
 | Account | Keycloak realm role | Reaches |
@@ -134,7 +131,9 @@ actually gets. `--seed-test-users` adds one local account per tier:
 
 Each holds **one** role — the composites supply the tiers below, which is the
 part worth checking by hand. Passwords are generated into
-`./secrets/test-users.env` (0400, gitignored).
+`./secrets/test-users.env` (0400, gitignored) and kept there: a later run with
+the flag seeds the same ones, so the file goes on matching the accounts Keycloak
+imported. `--force` draws new ones.
 
 **Not for an accredited deployment.** These accounts are the one thing in this
 stack that does not satisfy the realm's own policy: they are seeded with no
@@ -143,7 +142,7 @@ brokered mode outright — there the agency IdP is the user store and four local
 accounts outside its joiner/leaver process are exactly what brokering exists to
 prevent.
 
-They are written into `runtime/realms/` and never into `keycloak/realms/`, so
+They are written into `secrets/realms/` and never into `keycloak/realms/`, so
 the seeding cannot reach a deployment by being committed — only by somebody
 typing the flag. Because a Keycloak realm is imported once, the flag has no
 effect on a stack that has already booted; see

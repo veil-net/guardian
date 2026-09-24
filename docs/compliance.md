@@ -37,8 +37,8 @@ Two of those are worth explaining rather than just tabulating:
   frequent rotation, hence the longer maximum age with a higher history depth.
 
 The architecture, images, and control implementations are identical across all
-three. Switching jurisdiction is one `setup.sh --profile` run and a realm
-re-import.
+three. Switching jurisdiction is one line in `secrets/.env` (`GUARDIAN_PROFILE`),
+a `setup.sh` run, and a realm re-import.
 
 ## Control mapping
 

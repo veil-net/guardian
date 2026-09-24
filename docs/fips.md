@@ -13,7 +13,7 @@ a route to the sources.
 
 ```bash
 ./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push   # release job
-# NODE_BASE=guardian/node-fips:24.19.0                          # in .env
+# NODE_BASE=guardian/node-fips:24.19.0                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -29,7 +29,7 @@ verification.
 
 Deployments that must assert FIPS for the whole stack opt in. Deployments that
 must not fail to build on an air-gapped host do not. Both are supported, and the
-difference is one line in `.env`.
+difference is one line in `secrets/.env`.
 
 ## The claim, precisely
 
