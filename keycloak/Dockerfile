@@ -10,8 +10,8 @@
 # BC-FIPS jars (MIT licensed, FIPS 140-3 certified) dropped into providers/ and
 # a rebuild. In strict mode the keystore type becomes BCFKS.
 
-ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.7.1@sha256:f1f1f01e472c8a78df40d8f2a49a925274eda4d3d80d5f6edbb5c880ee3c01c6
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.8.0@sha256:b0f60d489d51c5d113390bdf5461d4c06e6051be026c05549f2e1e10ec352bcc
+ARG DEBIAN_BASE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
 # ---------------------------------------------------------------------------
 # Stage 1: fetch and verify BC-FIPS jars
@@ -26,31 +26,37 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-# Versions are independent per artifact -- they do not move in lockstep.
-ARG BC_FIPS_VERSION=2.1.0
-ARG BCTLS_FIPS_VERSION=2.1.20
-ARG BCUTIL_FIPS_VERSION=2.1.4
-ARG BCPKIX_FIPS_VERSION=2.1.9
+# The versions the Keycloak release above is built and tested against (its pom's
+# bouncycastle.*fips.version properties). Independent per artifact -- they do
+# not move in lockstep -- and moved with Keycloak, never past it.
+ARG BC_FIPS_VERSION=2.1.3
+ARG BC_FIPS_SHA256=f55fc476ede820d5c03fe87e6ced5bb0095e1dc30b387445846a3ff0274f8c0e
+ARG BCTLS_FIPS_VERSION=2.1.25
+ARG BCTLS_FIPS_SHA256=af604aa5b337725872651067a819ebc03aa298685572b0b2ad5343c786faad0a
+ARG BCUTIL_FIPS_VERSION=2.1.8
+ARG BCUTIL_FIPS_SHA256=f44904f61552c823bcc3686a24052ee3135212d547754eaa2ff6532e210103cb
+ARG BCPKIX_FIPS_VERSION=2.1.13
+ARG BCPKIX_FIPS_SHA256=cf161ba2f6b4505816f4661663b3e0771184a50ee5b178a0018c817b336f0e5c
 ARG MAVEN_BASE=https://repo1.maven.org/maven2/org/bouncycastle
 
 WORKDIR /tmp/bcfips
 
-# Each jar is fetched with its published .sha1 from Maven Central and verified.
-# An unverified crypto provider is worse than no crypto provider.
+# Each jar is checked against a SHA-256 recorded here when its version was
+# bumped, not against a checksum fetched from the same place as the jar: one
+# fetched beside it proves only that the download completed. An unverified
+# crypto provider is worse than no crypto provider.
 RUN set -eu; \
     for spec in \
-      "bc-fips:${BC_FIPS_VERSION}" \
-      "bctls-fips:${BCTLS_FIPS_VERSION}" \
-      "bcutil-fips:${BCUTIL_FIPS_VERSION}" \
-      "bcpkix-fips:${BCPKIX_FIPS_VERSION}" ; do \
-      artifact="${spec%%:*}"; version="${spec##*:}"; \
+      "bc-fips:${BC_FIPS_VERSION}:${BC_FIPS_SHA256}" \
+      "bctls-fips:${BCTLS_FIPS_VERSION}:${BCTLS_FIPS_SHA256}" \
+      "bcutil-fips:${BCUTIL_FIPS_VERSION}:${BCUTIL_FIPS_SHA256}" \
+      "bcpkix-fips:${BCPKIX_FIPS_VERSION}:${BCPKIX_FIPS_SHA256}" ; do \
+      artifact="${spec%%:*}"; rest="${spec#*:}"; version="${rest%%:*}"; sha256="${rest#*:}"; \
       url="${MAVEN_BASE}/${artifact}/${version}/${artifact}-${version}.jar"; \
       echo "fetching ${artifact}-${version}.jar"; \
       curl -fsSLO "${url}"; \
-      curl -fsSL  "${url}.sha1" -o "${artifact}-${version}.jar.sha1"; \
-      echo "$(cat ${artifact}-${version}.jar.sha1)  ${artifact}-${version}.jar" | sha1sum -c -; \
-    done; \
-    rm -f *.sha1
+      echo "${sha256}  ${artifact}-${version}.jar" | sha256sum -c -; \
+    done
 
 # ---------------------------------------------------------------------------
 # Stage 2: Keycloak build with FIPS strict

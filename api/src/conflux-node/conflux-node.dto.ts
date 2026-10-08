@@ -16,26 +16,24 @@ import type { NodeRenewalRow, NodeRow } from '../database/schema';
 const NAME = /^[A-Za-z0-9 _-]+$/;
 
 /**
- * What conflux will carry as a compartment label.
+ * What conflux will carry as a compartment label (`internal/config/spec.go`,
+ * `ValidateTaint`).
  *
- * Printable ASCII, no space and no comma: `\x21-\x2b` is `!` to `+`, and
- * `\x2d-\x7e` is `-` to `~`, so the gap at `\x2c` is the comma and everything
- * at or below `\x20` and at `\x7f` is out. A comma would split one label into
- * two compartments on the other side; a space or control character conflux
- * rejects outright.
+ * Printable ASCII, and none of space, comma, `+` or `@`: a comma would split one
+ * label into two, and `+` and `@` bind a served network to compartments
+ * (`SUBNET@a+b`), so conflux refuses all three at import. The ranges below are
+ * `!` to `*`, `-` to `?` and `A` to `~`.
  *
- * Deliberately a shade stricter than conflux, which checks bytes and therefore
- * tolerates UTF-8 above `\x7f`. Excluding those keeps `@Length` below exact:
- * conflux's limit is 64 *bytes*, and a JavaScript string length only equals a
- * byte count while the characters are ASCII. A wider grammar here would mean two
- * implementations of one limit disagreeing on a label somebody typed in Cyrillic.
+ * Deliberately a shade stricter than conflux, which accepts any printing UTF-8.
+ * Excluding it keeps `@Length` exact: the limit is 64 *bytes*, and a JavaScript
+ * string length only equals a byte count while the characters are ASCII.
  *
  * Restated rather than imported because this is the last point a bad label can
  * be refused to somebody's face. Past here it reaches a manifest, and the
- * complaint arrives from anchor at first start, about a value chosen at
+ * complaint arrives from conflux at import, about a value chosen at
  * commissioning.
  */
-const TAINT = /^[\x21-\x2b\x2d-\x7e]+$/;
+const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -108,13 +106,12 @@ export class CommissionNodeDto {
   address?: string;
 
   /**
-   * The compartments this machine sits in, inside its realm.
+   * The compartments this machine sits in, inside its realm. Its credential
+   * commits to them, so it starts under exactly these and no others.
    *
-   * Empty or omitted means this guardian is not deciding: conflux then mints a
-   * taint at first start and says so. That is the right default for one machine
-   * and the wrong one for a fleet — every node would mint a different label and
-   * come up unable to reach any of the others — so a guardian commissioning more
-   * than one machine into the same network should set this.
+   * Empty or omitted is the realm's default compartment, which every untainted
+   * node in the realm shares: one flat network, which is what a sub-realm
+   * usually is.
    *
    * anchor's rule is containment rather than overlap: two anchors exchange data
    * only if one carries every taint the other does. So listing two here narrows
@@ -137,11 +134,26 @@ export class ListNodesDto {
   status?: 'active' | 'revoked';
 }
 
-/** What a machine presents to renew. Its bearer is in the header. */
+/**
+ * What a machine presents to renew, as conflux sends it: `{anchorId, taints}`.
+ * Its bearer is in the header.
+ */
 export class RenewNodeDto {
   @IsString()
   @Matches(/^anchor[a-z0-9]+$/, { message: 'anchorId must be an AnchorID' })
   anchorId!: string;
+
+  /**
+   * The taints the node's current credential grants. Accepted and not acted on:
+   * the renewed credential commits to the set this node was commissioned with,
+   * which is what it runs, and a node cannot widen its own compartments by
+   * asking.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @IsString({ each: true })
+  taints?: string[];
 }
 
 /**

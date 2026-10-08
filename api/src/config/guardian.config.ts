@@ -82,18 +82,17 @@ export interface GuardianConfig {
    * is expiry plus refusing to renew; nothing is pushed and there is no list to
    * distribute, so the window *is* the policy. It is bounded at ninety days,
    * and that bound is this guardian's own: anchor signs whatever lifetime it is
-   * given (anchor #31 removed its ninety-day `MaxCredLifetime`), so nothing
-   * below would stop a longer window.
+   * given, so nothing below would stop a longer window. Ninety by default.
    */
   nodeCredentialDays: number;
 
   /**
    * How long a sub-realm delegation is signed for, and how early it is renewed.
    *
-   * Longer than a node credential on purpose. Node credentials are clamped to
-   * their realm's delegation, so a delegation shorter than the node window would
-   * silently shorten every credential beneath it and make the configured node
-   * window a number that never applies.
+   * Longer than a node credential on purpose, 180 days by default. Member node
+   * credentials are clamped to their sub-realm's delegation, so a delegation
+   * shorter than the node window would silently shorten every credential
+   * beneath it and make the configured node window a number that never applies.
    */
   delegationDays: number;
 
@@ -144,11 +143,40 @@ export function loadGuardianConfig(
     );
   }
 
-  const otlpEndpoint = env.GUARDIAN_OTLP_ENDPOINT ?? '';
-  if (otlpEndpoint.includes('://')) {
+  // An origin and nothing else. conflux renews only against the host it was
+  // enrolled with and keeps no path, and caddy routes `/nodes/<id>/credential`
+  // from the root, so a path here would be written into every manifest and
+  // answered by nothing.
+  let origin: URL | null = null;
+  try {
+    origin = new URL(apiUrl);
+  } catch {
+    // Refused below.
+  }
+  if (
+    !origin ||
+    !['https:', 'http:'].includes(origin.protocol) ||
+    origin.pathname !== '/' ||
+    origin.search ||
+    origin.hash ||
+    origin.username
+  ) {
     throw new Error(
-      `GUARDIAN_OTLP_ENDPOINT is ${otlpEndpoint} and wants a host:port rather ` +
-        'than a URL. The scheme follows GUARDIAN_OTLP_INSECURE.',
+      `GUARDIAN_API_URL is ${apiUrl} and wants an origin — https://host[:port] ` +
+        'with no path — because every manifest carries it as the renewal ' +
+        'endpoint and conflux keeps nothing after the host.',
+    );
+  }
+
+  const otlpEndpoint = env.GUARDIAN_OTLP_ENDPOINT ?? '';
+  if (
+    otlpEndpoint &&
+    !/^(?:\[[0-9A-Fa-f:.]+\]|[^\s/:[\]]+):\d{1,5}$/.test(otlpEndpoint)
+  ) {
+    throw new Error(
+      `GUARDIAN_OTLP_ENDPOINT is ${otlpEndpoint} and wants a host:port, which ` +
+        'conflux refuses every manifest without. The scheme follows ' +
+        'GUARDIAN_OTLP_INSECURE.',
     );
   }
 
@@ -162,8 +190,8 @@ export function loadGuardianConfig(
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorHtpasswd: env.GUARDIAN_COLLECTOR_HTPASSWD ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
-    nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 30, 90),
-    delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 90, 3650),
+    nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 90, 90),
+    delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 180, 3650),
     renewalLeadDays: positiveInt(env.GUARDIAN_RENEWAL_LEAD_DAYS, 14, 365),
   };
 }

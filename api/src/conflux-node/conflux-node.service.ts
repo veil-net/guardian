@@ -100,15 +100,27 @@ export class ConfluxNodeService {
     return row;
   }
 
-  /** Every active genesis node, as `host:port`. The bootstrap list. */
+  /**
+   * The bootstrap list: every active genesis node as `host:port`, then the
+   * issuer's addresses from the last credential or renewal.
+   *
+   * This guardian's own first, so a fleet cut from the tree above still
+   * bootstraps from the nodes that are always its own; the issuer's after, so
+   * while the link above holds the fleet can also reach the tree through them.
+   */
   async bootstrap(): Promise<string[]> {
-    const rows = await this.db
-      .select({ publicAddr: nodes.publicAddr })
-      .from(nodes)
-      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
-      .orderBy(nodes.issuedAt);
+    const [rows, [upstream]] = await Promise.all([
+      this.db
+        .select({ publicAddr: nodes.publicAddr })
+        .from(nodes)
+        .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
+        .orderBy(nodes.issuedAt),
+      this.db.select({ bootstrap: guardian.bootstrap }).from(guardian).limit(1),
+    ]);
 
-    return rows.map((r) => r.publicAddr!).filter(Boolean);
+    const own = rows.map((r) => r.publicAddr!).filter(Boolean);
+
+    return [...new Set([...own, ...(upstream?.bootstrap ?? [])])];
   }
 
   // --- commissioning -------------------------------------------------------
@@ -183,6 +195,7 @@ export class ConfluxNodeService {
         realm: options.realm,
         rootSeed: this.realms.rootSeed(options.realm),
         anchorId: identity.id,
+        taints: options.taints ?? [],
         days,
       });
     } catch (error) {
@@ -336,7 +349,7 @@ export class ConfluxNodeService {
    * honest way to treat that is as an event worth a record.
    */
   async manifest(realmId: string, id: string): Promise<string> {
-    const node = await this.findOne(realmId, id);
+    let node = await this.findOne(realmId, id);
 
     if (node.status !== 'active') {
       throw new ConflictException(
@@ -347,6 +360,33 @@ export class ConfluxNodeService {
     }
 
     const realm = await this.realms.findActive(node.realmId);
+
+    // A lapsed chain is re-signed first: conflux refuses to import a manifest
+    // whose credential has expired, so a rebuilt machine would otherwise be
+    // stuck with a document it cannot install. The same identity, the same
+    // realm, a fresh window -- a renewal the operator asked for.
+    if (node.notAfter <= new Date()) {
+      const credential = await issueNodeCredential({
+        client: this.anchor,
+        realm,
+        rootSeed: this.realms.rootSeed(realm),
+        anchorId: node.anchorId,
+        taints: this.taintsOf(node),
+        days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+          'guardian.nodeCredentialDays',
+        ),
+      });
+      [node] = await this.db
+        .update(nodes)
+        .set({
+          chain: credential.chain,
+          notAfter: new Date(credential.notAfter),
+          lastRenewedAt: new Date(credential.issuedAt),
+        })
+        .where(eq(nodes.id, node.id))
+        .returning();
+      await this.record(node.id, 'renewed', 'manifest re-issued', null, null);
+    }
 
     this.logger.warn(
       `Re-issued the manifest for ${node.anchorId} (${node.name}); it carries ` +
@@ -387,7 +427,7 @@ export class ConfluxNodeService {
     secret: string,
     anchorId: string,
     sourceAddr: string | null = null,
-  ): Promise<{ chain: string; notAfter: string }> {
+  ): Promise<{ chain: string; notAfter: string; bootstrap: string[] }> {
     const [row] = await this.db
       .select()
       .from(nodes)
@@ -452,6 +492,7 @@ export class ConfluxNodeService {
       realm,
       rootSeed: this.realms.rootSeed(realm),
       anchorId: row.anchorId,
+      taints: this.taintsOf(row),
       days,
     });
 
@@ -472,10 +513,14 @@ export class ConfluxNodeService {
     );
 
     // The layout conflux expects, and the timestamp layout anchor parses. See
-    // docs/contracts/guardian-node.md.
+    // docs/contracts/guardian-node.md. `bootstrap` is optional there and conflux
+    // writes it into the manifest, so a change to the genesis tier reaches the
+    // fleet at its next renewal rather than only at its next manifest.
     return {
       chain: credential.chain,
+      // Whole seconds, as anchor signs them.
       notAfter: notAfter.toISOString().replace(/\.\d{3}Z$/, '.000Z'),
+      bootstrap: await this.bootstrap(),
     };
   }
 
@@ -591,7 +636,8 @@ export class ConfluxNodeService {
       this.logger.error(
         `Could not read the taints for ${node.anchorId}: ${
           (error as Error).message
-        }. The manifest is issued without them, so conflux will mint one.`,
+        }. The manifest is issued without them, in the realm's default ` +
+          'compartment.',
       );
 
       return [];

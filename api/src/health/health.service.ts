@@ -28,13 +28,13 @@ export class HealthService {
   ) {}
 
   /**
-   * Whether the signer has given up.
+   * Whether the signer keeps failing.
    *
-   * `AnchorDaemon` restarts anchord with backoff and stops after enough
-   * consecutive failures, because a daemon that cannot start is not one a
-   * restart loop fixes. **Nothing read that**, which meant a deployment that had
-   * stopped being able to mint or renew anything reported itself ready, and the
-   * first sign of it was a node failing to renew days later.
+   * `AnchorDaemon` restarts anchord with backoff, and marks itself degraded
+   * after enough consecutive failures until a spawn reaches its socket again.
+   * Without this a deployment that could not mint or renew anything would
+   * report itself ready, and the first sign of it would be a node failing to
+   * renew days later.
    *
    * Reported here rather than made fatal: the process stays up on purpose, so an
    * operator can still sign in and read what state their fleet is in. A control

@@ -13,15 +13,15 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/auth.go`, `internal/cli/enrol.go`, `internal/config/export.go` |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/renewal.go` (branch `version3`) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---
 
 ## 1. The envelope
 
-A guardian-issued node manifest is **anchor's anchor manifest**: base64 (standard or
-unpadded) of a JSON object. Guardian does not invent the format — `anchord` writes most
+A guardian-issued node manifest is **anchor's anchor manifest**: padded standard
+base64 of a JSON object. Both anchor and conflux refuse any other variant. Guardian does not invent the format — `anchord` writes most
 of it — and the fields below are the ones guardian adds or constrains.
 
 `conflux` compares two of them for equality and refuses on mismatch. Neither is
@@ -34,9 +34,9 @@ negotiated, and neither ever will be:
 
 Everything else conflux does not recognise is **round-tripped untouched**. That is
 structural rather than polite: `enrol.Manifest` holds the document as
-`map[string]json.RawMessage`, and the only mutation is `SetChain`, which rewrites
-`chain` and `notAfter` and nothing else. So guardian may add fields, and a renewal
-will not delete them.
+`map[string]json.RawMessage`, and the only mutation is `WithRenewal`, which rewrites
+`chain`, `notAfter` and `issuedAt`, and `bootstrap` when the renewal carries a usable
+one. So guardian may add fields, and a renewal will not delete them.
 
 **Guardian must never require conflux to understand a new field.** A field conflux
 ignores is fine; a field conflux must read to function is a coordinated release.
@@ -45,15 +45,17 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 
 | Field | Required | Notes |
 |---|---|---|
-| `identity` | yes | the **inline raw seed**, never a path. Decomposed to a file it fails as `identity: file is corrupt` |
+| `identity` | yes | the **inline raw seed**, hex, never a path. Decomposed to a file it fails as `identity: file is corrupt` |
+| `genesis` | yes | hex, the genesis public key every anchor in the tree pins |
+| `realm` | yes | the node's realm, as anchor names it |
 | `chain` | yes | base64. conflux rewrites this in place on renewal |
-| `notAfter`, `issuedAt` | yes | `2006-01-02T15:04:05.000Z`, or plain RFC3339 |
+| `notAfter`, `issuedAt` | yes | `2006-01-02T15:04:05.000Z`; conflux parses RFC 3339 |
 | `renewalUrl` | **yes, always** | see §2 |
 | `renewalAuth` | yes | `"node-secret"`; see §3 |
 | `renewalSecret` | yes | the bearer; see §3 |
-| `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port` |
+| `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it |
 | `telemetrySecret` | yes | hex, one value for the whole tree, forever; see §6 |
-| `taints` | yes | may be empty; empty means the issuer did not decide, **not** "no compartment" |
+| `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
 | `ipv4` | no | see §4 |
 | `export` | no | see §5 |
 
@@ -65,11 +67,10 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 https://<guardian host>/nodes/<nodeId>/credential
 ```
 
-**A manifest without it points the node at a ghost route on its own host.**
-`conflux/internal/enrol/client.go:34` defaults the renewal path to
-`<apiBaseUrl>/ghosts/alpha/renew` when the document omits the field — which is correct
-for the public realm and catastrophic here, because guardian serves no such route and
-never will. The node would renew against a 404 until its credential lapsed.
+**A manifest without it never renews.** conflux treats a manifest with no renewal
+fields as fixed-term (`internal/enrol/auth.go`, `internal/cli/enrol.go`) and lets it
+lapse at the end of its first window, and refuses one that names `renewalAuth` but no
+URL at import. There is no default route to fall back on.
 
 Guardian asserts the field is present in a test. It is not a default and it is not
 conditional.
@@ -88,8 +89,9 @@ and the renewal bearer, so anybody able to rewrite `renewalUrl` already holds ev
 a redirect would steal. `enrol.SameHost` is still enforced at every renewal against the
 configured base, which is the check that was doing the work.
 
-Absolute, therefore, and guardian asserts that too — a relative URL has no origin to
-read.
+Absolute, therefore, and guardian asserts that too: `GUARDIAN_API_URL` must be an
+origin with no path, refused at boot otherwise, because conflux keeps nothing after the
+host and caddy routes `/nodes/<id>/credential` from the root.
 
 https is required. conflux refuses anything else, `CONFLUX_ALLOW_INSECURE_API=1`
 excepted, which is for tests.
@@ -140,12 +142,15 @@ split is on the **first** dot.
 | anything else | **refused, naming the value.** Never a silent fallback to unauthenticated |
 
 **guardian**: parses the header, requires the token's id to equal the path's id,
-compares the secret in **constant time** against the sealed per-node value, and
-requires the request body's `anchorId` to equal the row's stored AnchorID. Three
-checks, one answer.
+compares the secret in **constant time** against the sealed per-node value, requires
+the request body's `anchorId` to equal the row's stored AnchorID, and requires the node
+and its realm to be active.
 
-Every refusal is the same status with the same body. Which nodes exist, and why one
-stopped being renewable, are not things a token holder learns from the answer.
+A request that is malformed — a header that is not `Bearer <id>.<secret>`, a token
+naming another node than the path, a body that is not the one below — is a `400`.
+Every refusal of a well-formed request is the same `403` with the same body. Which
+nodes exist, and why one stopped being renewable, are not things a token holder learns
+from the answer.
 
 ### Revocation
 
@@ -162,16 +167,27 @@ POST /nodes/<nodeId>/credential
 Authorization: Bearer <renewalSecret>
 Content-Type: application/json
 
-{"anchorId": "anchor1qxy…"}
+{"anchorId": "anchor1qxy…", "taints": []}
 ```
 
 ```json
-{ "chain": "<base64>", "notAfter": "2026-11-13T04:12:00.000Z" }
+{ "chain": "<base64>", "notAfter": "2026-11-13T04:12:00.000Z", "bootstrap": ["genesis-1.example.gov:4700"] }
 ```
 
+conflux always sends `taints`, the set its current credential grants, `[]` when it
+grants none. Guardian accepts it and does not act on it: the renewed credential commits
+to the set the node was commissioned with.
+
 `chain` arrives base64 and conflux decodes it once, because the file
-`anchorctl renew -cred` reads wants raw bytes. `notAfter` is parsed as
-`2006-01-02T15:04:05.000Z`, RFC3339Nano or RFC3339.
+`anchorctl renew -cred` reads wants raw bytes. `notAfter` is RFC 3339 in whole seconds,
+as anchor signs it. `bootstrap` is optional, and when it carries a usable list conflux
+writes it into the manifest, so a change to the genesis tier reaches the fleet at its
+next renewal.
+
+conflux's client: https only (`CONFLUX_ALLOW_INSECURE_API=1` excepted, for tests), the
+same host as its configured API base, at most three same-host redirects, 30 seconds and
+1 MiB. It renews at two thirds of `issuedAt..notAfter` and at every start, and retries a
+failure once a minute.
 
 Three properties this exchange must have, each of which is a bug if lost:
 
@@ -210,30 +226,28 @@ second, because they are different mistakes with different fixes.
 ### `taints`
 
 The compartments the machine belongs in, inside its realm. A list of labels, possibly
-empty, and **guardian now decides it** rather than always sending `[]`.
+empty, and **guardian decides it**: the credential it issues commits to exactly this
+set (`IssueAnchorCredRequest.taints`), at commissioning and at every renewal, and an
+anchor may start under no other.
 
 anchor's rule is containment, not overlap: two anchors exchange data only if one carries
 every taint the other does. A realm is the outer fence — `MayExchangeData` is
 same-realm-only — and taints are the finer one inside it.
 
-**Empty is not "no restriction", and that is why this field matters.** An anchor with no
-taints sits in the realm's shared compartment, and conflux will not put a machine there
-silently: `up` mints a fresh label for any machine whose configuration has none, and
-says so. For a laptop drawing its own identity from the public realm that is right. For
-a fleet commissioned by a guardian it is a disaster — every machine mints a *different*
-label, every machine comes up in a compartment of one, and nothing anywhere says why
-they cannot reach each other.
+**Empty is the realm's default compartment.** For a credential an issuer granted with
+no taints, conflux takes that as it is and mints nothing (`importedTaints` in
+`internal/cli/enrol.go`); only an alpha credential granting none is refused. So an
+untainted sub-realm is one flat network, which is what a sub-realm usually is, and
+taints divide it further. conflux writes the list into `conflux.json` at import; there
+is no flag to override it, because the chain commits to it.
 
-So a guardian commissioning more than one machine into the same network sets this, and
-conflux writes it into `conflux.json` at import. `conflux enrol --taint T` overrides it,
-repeatably. An empty list still means "the issuer did not decide" and still ends with
-conflux minting and explaining.
-
-**Grammar.** Guardian refuses at commissioning what conflux would refuse at import:
-non-empty, at most 64 bytes, no comma — which would split one label into two
-compartments — no whitespace or control character, no duplicates, and at most 32 of
-them, which is anchor's limit. Guardian is a shade stricter and confines a label to
-printable ASCII, so that its 64 is the same 64 conflux counts in bytes.
+**Grammar.** Guardian refuses at commissioning what conflux would refuse at import
+(`ValidateTaint` in `internal/config/spec.go`): non-empty, at most 64 bytes, no comma —
+which would split one label into two compartments — no `+` or `@`, which bind a served
+network to compartments, no whitespace or non-printing character, and at most 32 of
+them, which is anchor's limit. conflux collapses a repeated label; guardian refuses one.
+Guardian is a shade stricter and confines a label to printable ASCII, so that its 64 is
+the same 64 conflux counts in bytes.
 
 Guardian seals this column, so it is absent from every response body, as the identity
 seed and the renewal bearer are. Read across a fleet it is the deployment's compartment
@@ -250,9 +264,14 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
 "export": {
   "enabled": true,
   "endpoint": "guardian.example.gov:443",
+  "insecure": false,
   "metrics": true,
+  "serviceName": "anchord",
   "headers": { "authorization": "Basic <base64 nodeId:collectorSecret>" },
-  "resourceAttributes": { "realm": "field", "node": "gateway-2" }
+  "resourceAttributes": {
+    "guardian_node": "<node uuid>", "guardian_node_name": "gateway-2",
+    "guardian_realm": "realm…", "guardian_realm_name": "field", "guardian_role": "member"
+  }
 }
 ```
 
@@ -267,7 +286,8 @@ from the renewal secret, so that a compromise of the edge-facing collector — w
 every node in the fleet talks to — does not yield credentials that mint anchor chains.
 
 **conflux copies this into `conflux.json` once, at import**, and never re-reads it.
-From then on it is ordinary configuration, visible in `conflux config`. That is
+An `export` block already in `conflux.json` wins over the manifest's. From then on it is
+ordinary configuration, visible in `conflux status`. That is
 deliberate and is argued in `conflux/internal/enrol/manifest.go`: a document making a
 suggestion once at commissioning time is a different thing from one that keeps deciding
 on every boot, which is why the exit flags are refused outright and this is not.
@@ -279,33 +299,35 @@ on every boot, which is why the exit flags are refused outright and this is not.
 One value for the **whole tree**, generated when the guardian realm is created and
 never regenerated.
 
-It is anchor's gate on in-band telemetry, and it is **start-time configuration with no
-`renew`**. A second value does not rotate anything: it leaves every node commissioned
-before it answering under a secret nothing proves, until each of them is restarted. The
-only symptom is a fleet that silently reports nothing.
-
 Guardian enforces single-generation with a uniqueness constraint in the database rather
-than with a code path that remembers.
+than with a code path that remembers, and re-adopting a fresh realm credential leaves it
+alone.
+
+**Current anchor and conflux read no such field.** In-band telemetry is gated by
+`CAPABILITY_TELEMETRY` now, which guardian grants no node, and the fleet reports over
+the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
+nothing on a node; it stays because guardian's design names one secret per tree.
 
 ---
 
 ## 7. What guardian must never do
 
 - **Omit `renewalUrl`.** §2.
-- **Clamp a node credential to guardian's own delegation from us.** A node's `notAfter`
-  is `min(the configured window, the sub-realm delegation)` and nothing else. Clamping
+- **Clamp a node credential to guardian's own delegation from us.** A member node's
+  `notAfter` is `min(the configured window, the sub-realm delegation)`, a genesis node's
+  is the configured window, and nothing else. Clamping
   to the upstream delegation would let a lapse in *our* relationship with the operator
   stop the operator renewing their own fleet, which is the opposite of what self-hosting
   is for. anchor cuts rather than revokes; see `anchor/internal/realm/policy.go`.
 - **Serve an enrolment route.** Machines are commissioned; `conflux enrol` installs.
 - **Require conflux to read a new field.** §1.
 - **Return the identity seed, the renewal secret or the collector secret in any
-  response body** other than the one manifest download.
+  response body** other than the manifest: the commissioning response and
+  `GET /realms/:id/nodes/:id/manifest`.
 
 ## What conflux must never do
 
 - **Fall back to unauthenticated** on an unrecognised `renewalAuth`. §3.
-- **Derive `apiBaseUrl` from the manifest's own `renewalUrl`.** §2.
 - **Overwrite an existing manifest.** That is re-enrolment by another name.
 - **Re-read `ipv4` or `export` from the document after import.** §4, §5.
 - **Change what a manifest with no `renewalAuth`, or `"anchor-id"`, sends.** Pinned by

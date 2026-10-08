@@ -15,10 +15,10 @@
 # NODE_BASE defaults to the stock Node image, so this builds on any host without
 # first compiling one. FIPS is opt-in -- setup.sh checks the base when NODE_BASE
 # names it, and it can be passed here directly:
-#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.19.0 api
+#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.21.0 api
 
 ARG NODE_BASE=node:24-bookworm-slim
-ARG PNPM_VERSION=11.21.0
+ARG PNPM_VERSION=12.10.1
 
 # ---------------------------------------------------------------------------
 # Stage 0: the anchor binaries, which are GIVEN
@@ -54,9 +54,13 @@ RUN set -eu; \
     /out/anchord -h 2>&1 | grep -q -- '-socket'; \
     # And anchorctl must be the *locked* build. An unrestricted anchoradmin
     # renamed to anchorctl would ship a realm-root minting tool into every
-    # deployment -- the one mistake with no way back.
-    if /out/anchorctl -h 2>&1 | grep -qE '^ *root '; then \
-      echo "bin/anchorctl-linux-amd64 has a 'root' command: that is anchoradmin, not the lockdown build" >&2; \
+    # deployment -- the one mistake with no way back. Asked rather than read
+    # off its help, as anchor's scripts/client-is-locked.sh asks: the lockdown
+    # build answers `root` as an unknown command, with exit status 2.
+    if out=$(/out/anchorctl -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1); \
+      then status=0; else status=$?; fi; \
+    if [ "$status" -ne 2 ] || ! printf '%s' "$out" | grep -q 'unknown command "root"'; then \
+      echo "bin/anchorctl-linux-amd64 is not the lockdown build: asked for 'root', it answered (exit $status) $out" >&2; \
       exit 1; \
     fi
 

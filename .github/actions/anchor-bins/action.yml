@@ -1,8 +1,21 @@
 name: anchor-bins
 description: >
-  Put the anchord pair the API image bakes in -- anchord-linux-amd64 and
-  anchorctl-linux-amd64 -- into bin/, fetched from the `shelf` release of
-  veil-net/anchor and verified against its manifest. See ci/anchor-bins.mjs.
+  Both anchor pairs this repository needs, once per run. The pinned pair the
+  API image bakes in -- anchord-linux-amd64 and anchorctl-linux-amd64 -- into
+  bin/, fetched from the `shelf` release of veil-net/anchor and verified against
+  its manifest (ci/anchor-bins.mjs). And the unpinned test pair the suites run
+  into api/bin/, built by anchor's own `make dist` at the commit
+  api/proto/anchor.lock.json names, as `pnpm anchor:build` builds it locally.
+
+# Two pairs because a pinned anchord refuses the throwaway genesis every test
+# mints, and the shelf carries only pinned builds. Both run in containers, so
+# the runner needs only Docker: the fetch in the Node image, the build in the Go
+# image anchor's go.mod names, with Go's module and build caches kept under the
+# runner's cache directory between runs.
+#
+# anchor is private, so both need a credential: the organisation's GitHub App,
+# exchanged for a one-hour token that can read anchor's contents and nothing
+# else.
 
 inputs:
   client-id:
@@ -28,18 +41,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # A GitHub App rather than a personal access token, as conflux does: what is
-    # stored is a private key that has to be exchanged for a token, so the secret
-    # alone opens nothing; the token lasts an hour and is revoked when the job
-    # ends; and it belongs to no person, so it does not die when somebody leaves.
-    #
-    # owner and repositories are both needed. Without them the token is for the
-    # calling repository -- guardian -- and the fetch fails as a 404 on the
-    # release, which reads like a missing tag. Contents: read is all it asks for,
-    # whatever else the App may hold.
-    #
-    # Two steps, because v3 deprecates app-id for client-id: whichever the
-    # organisation has set is used, and the warning goes once it sets the Client ID.
     - name: mint a token that can read anchor (Client ID)
       id: by-client
       if: inputs.client-id != ''
@@ -62,9 +63,6 @@ runs:
         repositories: anchor
         permission-contents: read
 
-    # In a container like everything else, as the runner's own user. The token
-    # reaches it by variable name, so it is never on a command line -- this
-    # machine outlives the job, and a command line is visible to every user on it.
     - name: fetch and verify the pinned pair
       shell: bash
       env:
@@ -74,3 +72,31 @@ runs:
         docker run --rm --user "$(id -u):$(id -g)" --env ANCHOR_RELEASE_TOKEN \
           --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
           "$IMAGE" node ci/anchor-bins.mjs
+
+    - name: the anchor commit this repository is locked to
+      id: lock
+      shell: bash
+      run: echo "commit=$(jq -r .commit api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
+
+    - name: check out anchor at the lock
+      uses: actions/checkout@v7
+      with:
+        repository: veil-net/anchor
+        ref: ${{ steps.lock.outputs.commit }}
+        token: ${{ steps.by-client.outputs.token || steps.by-app.outputs.token }}
+        path: .ci/anchor
+        persist-credentials: false
+
+    - name: build the unpinned test pair into api/bin
+      shell: bash
+      run: |
+        go=$(awk '/^go /{print $2; exit}' .ci/anchor/go.mod)
+        cache="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}/go"
+        mkdir -p "$cache/mod" "$cache/build" api/bin
+        docker run --rm --user "$(id -u):$(id -g)" \
+          --env GOMODCACHE=/go-cache/mod --env GOCACHE=/go-cache/build \
+          --volume "$GITHUB_WORKSPACE/.ci/anchor:/anchor" --volume "$cache:/go-cache" \
+          "golang:${go}-bookworm" \
+          make -C /anchor dist DIST=.bin/guardian-test DIST_TARGETS=linux/amd64
+        install -m 0755 .ci/anchor/.bin/guardian-test/anchord-linux-amd64 \
+          .ci/anchor/.bin/guardian-test/anchorctl-linux-amd64 api/bin/

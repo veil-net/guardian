@@ -1,3 +1,10 @@
 allowBuilds:
   sharp: false
   unrs-resolver: false
+
+# sharp is next's optional image optimiser, and its native half
+# (@img/sharp-libvips) is LGPL-3.0: copyleft, which nothing in this stack may
+# ship. The console serves no optimised images -- next.config.ts turns the
+# optimiser off -- so it is not installed at all.
+ignoredOptionalDependencies:
+  - sharp

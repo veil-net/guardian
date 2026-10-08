@@ -1,6 +1,11 @@
 import request from 'supertest';
 
-import { blocker, deploy, type Deployment } from './support/deployment';
+import {
+  blocker,
+  deploy,
+  renewalAnswer,
+  type Deployment,
+} from './support/deployment';
 import {
   claims,
   GUARDIAN_AUDIENCE,
@@ -13,9 +18,10 @@ import {
  * The deployment, end to end, against its own images.
  *
  * Postgres, Keycloak in strict FIPS, and the API with a real `anchord` inside
- * it, brought up from a clean database on every run. The realm credential is
- * minted with a real anchord too, so what the API verifies is a chain that was
- * actually signed rather than a document shaped like one.
+ * it, brought up from a clean database on every run, on a network with no
+ * egress. The realm credential is minted with a real anchord too, so what the
+ * API verifies is a chain that was actually signed rather than a document
+ * shaped like one, and traveller is a stub built from its contract.
  *
  * Nothing is mocked and nothing is skipped. A machine that cannot bring this up
  * fails the run rather than passing a suite that covered nothing.
@@ -24,11 +30,14 @@ jest.setTimeout(600_000);
 
 interface GuardianStatusView {
   adopted: boolean;
-  tier?: string;
+  tier?: string | null;
   realmId?: string;
   pathLen?: number;
   notAfter?: string;
   severedAt?: string | null;
+  renewal?: 'online' | 'offline' | 'failed';
+  cut?: boolean;
+  lastRenewalAt?: string | null;
   lastRenewalError?: string | null;
 }
 
@@ -123,6 +132,25 @@ describe('Guardian (e2e)', () => {
   /** No token at all, for the machine routes and the health probes. */
   const anonymous = () => request(deployment.apiUrl);
 
+  /**
+   * The guardian status once it satisfies `ready`. The renewal tick runs in the
+   * background after boot, so a case about its outcome waits for it.
+   */
+  const statusWhen = async (
+    ready: (status: GuardianStatusView) => boolean,
+  ): Promise<GuardianStatusView> => {
+    let status: GuardianStatusView = { adopted: false };
+    // Every two seconds, well inside the API's per-caller rate limit.
+    for (let i = 0; i < 45; i += 1) {
+      status = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      if (ready(status)) return status;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    throw new Error(`the status never settled: ${JSON.stringify(status)}`);
+  };
+
   beforeAll(async () => {
     const why = blocker();
     if (why) {
@@ -137,8 +165,8 @@ describe('Guardian (e2e)', () => {
 
     console.log(
       [
-        `credential: ${deployment.staged.source ?? 'minted here with a real anchord'}`,
-        `tier: ${deployment.staged.credential.tier}`,
+        'credential: minted here with a real anchord',
+        `tier: ${deployment.tree.credential.tier}`,
         `realm: ${deployment.realmId}`,
         `api: ${deployment.apiUrl}`,
       ].join('\n  '),
@@ -327,21 +355,28 @@ describe('Guardian (e2e)', () => {
     /**
      * **The property the whole product rests on.**
      *
-     * The credential minted for this run points its renewal URL at a host that
-     * does not resolve, so the one outbound call this deployment makes has
-     * failed by the time these run. Everything below still works: sub-realms are
-     * minted, nodes are commissioned, and credentials are renewed — all with a
-     * realm root this deployment holds.
+     * The credential minted for this run is due for renewal, and the stub
+     * answers 503 until a later case says otherwise, so the one outbound call
+     * this deployment makes has failed by the time these run. Everything below
+     * still works: sub-realms are minted, nodes are commissioned, and
+     * credentials are renewed — all with a realm root this deployment holds.
      */
     it('records a failed delegation renewal without stopping anything', async () => {
-      const status = body<GuardianStatusView>(
-        await as('admin').get('/guardian').expect(200),
+      const status = await statusWhen((s) => s.renewal === 'failed');
+
+      expect(status.adopted).toBe(true);
+      expect(status.cut).toBe(false);
+      expect(status.lastRenewalError).toMatch(
+        /^503 from https:\/\/traveller\//,
       );
 
-      // It is allowed to be null if the scheduler has not reached it yet; what
-      // must never happen is the failure taking the API with it.
-      expect(status.adopted).toBe(true);
-      expect(status.notAfter).toBeTruthy();
+      // What traveller's contract asks for: the route, the method, and the
+      // renewal token as the bearer, verbatim.
+      const [sent] = deployment.traveller.requests();
+      const { credential } = deployment.tree;
+      expect(sent.method).toBe('POST');
+      expect(sent.path).toBe(new URL(credential.renewal!.url).pathname);
+      expect(sent.authorization).toBe(`Bearer ${credential.renewal!.token}`);
     });
   });
 
@@ -500,12 +535,11 @@ describe('Guardian (e2e)', () => {
     });
 
     /**
-     * **`renewalUrl` is mandatory, and this is the test the brief asked for.**
+     * **`renewalUrl` is always set.**
      *
-     * conflux defaults to `<apiBaseUrl>/ghosts/alpha/renew` when the field is
-     * absent. Guardian serves no such route, so an omitted field would send its
-     * own nodes to a 404 on its own host until their credentials lapsed —
-     * silently, for a month.
+     * conflux treats a manifest with no renewal fields as fixed-term and never
+     * renews it, and refuses one with `renewalAuth` but no URL at import. So an
+     * omitted field would leave a node to lapse at the end of its first window.
      */
     it('always sets renewalUrl, and names this node in it', () => {
       expect(manifest.renewalUrl).toBeTruthy();
@@ -604,9 +638,9 @@ describe('Guardian (e2e)', () => {
           .expect(201),
       );
 
-      // Empty reaches conflux as "not my decision", and conflux mints one and
-      // is loud about it. A default chosen here would be a compartment nobody
-      // asked for, decided silently, which is the one thing neither side does.
+      // Empty is the realm's default compartment, which conflux takes as it
+      // is for a credential it did not issue itself. A label chosen here would
+      // be a compartment nobody asked for, decided silently.
       expect(openManifest(plain.manifest).taints).toEqual([]);
     });
 
@@ -621,6 +655,15 @@ describe('Guardian (e2e)', () => {
         .post(`/realms/${subRealmId}/nodes`)
         .send({ name: 'bad-taint-2', taints: ['a,b'] })
         .expect(400);
+
+      // `+` and `@` bind a served network to compartments, `SUBNET@a+b`, so
+      // conflux refuses both in a label at import.
+      for (const taint of ['a+b', 'lab@site']) {
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'bad-taint-3', taints: [taint] })
+          .expect(400);
+      }
     });
 
     /**
@@ -994,15 +1037,38 @@ describe('Guardian (e2e)', () => {
         node.node.anchorId,
       ).expect(200);
 
-      const payload = body<{ chain: string; notAfter: string }>(response);
+      const payload = body<{
+        chain: string;
+        notAfter: string;
+        bootstrap: string[];
+      }>(response);
 
       expect(payload.chain.length).toBeGreaterThan(0);
       expect(payload.chain).not.toBe(manifest.chain);
+
+      // This guardian's own genesis nodes first, the issuer's after, so a fleet
+      // cut from the tree above still bootstraps from its own.
+      expect(payload.bootstrap.at(-1)).toBe('traveller-bootstrap.e2e:4700');
+      expect(payload.bootstrap.indexOf('traveller-bootstrap.e2e:4700')).toBe(
+        payload.bootstrap.length - 1,
+      );
 
       // The layout anchor parses, milliseconds always present.
       expect(payload.notAfter).toMatch(
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/,
       );
+    });
+
+    /**
+     * The body conflux actually sends: `{anchorId, taints}`, always, with `[]`
+     * when its credential grants none (`internal/enrol/client.go`, `Renew`).
+     */
+    it("accepts conflux's own body, taints and all", async () => {
+      await anonymous()
+        .post(`/nodes/${node.node.id}/credential`)
+        .set('Authorization', `Bearer ${manifest.renewalSecret}`)
+        .send({ anchorId: node.node.anchorId, taints: [] })
+        .expect(200);
     });
 
     it('refuses a wrong secret, a wrong anchor and a malformed header differently', async () => {
@@ -1095,6 +1161,138 @@ describe('Guardian (e2e)', () => {
       await as('admin')
         .delete(`/realms/${realmId}/nodes/${other.node.id}`)
         .expect(409);
+    });
+  });
+
+  // ==========================================================================
+  // the delegation above: online, slow, expired, rejoined, refused
+  // ==========================================================================
+
+  /**
+   * One deployment walking the life of its delegation, in the order an
+   * operator meets it. Each step restarts the API, which reads the mounted
+   * credential at boot and runs its renewal tick, and each ends with the same
+   * check: the operator's own tree goes on working whatever happened above it.
+   *
+   * Last in the file, because it replaces the delegation everything before it
+   * ran under.
+   */
+  describe('the delegation above', () => {
+    let realmId: string;
+    let node: CommissionedNodeView;
+    let manifest: Manifest;
+
+    /** Commissions, mints and renews: the tree working, from its own root. */
+    const treeWorks = async () => {
+      const genesis = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      ).find((r) => r.parentRealmId === null)!;
+      await as('admin')
+        .post(`/realms/${genesis.id}/nodes`)
+        .send({
+          name: `genesis-${Date.now()}`,
+          publicAddr: `genesis-${Date.now()}.e2e:4700`,
+        })
+        .expect(201);
+      await as('admin')
+        .post(`/realms/${realmId}/nodes`)
+        .send({ name: `member-${Date.now()}` })
+        .expect(201);
+      await anonymous()
+        .post(`/nodes/${node.node.id}/credential`)
+        .set('Authorization', `Bearer ${manifest.renewalSecret}`)
+        .send({ anchorId: node.node.anchorId, taints: [] })
+        .expect(200);
+    };
+
+    beforeAll(async () => {
+      realmId = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      ).find((r) => r.name === 'office')!.id;
+      node = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'survivor' })
+          .expect(201),
+      );
+      manifest = openManifest(node.manifest);
+    });
+
+    it('renews against the traveller contract, and re-signs the sub-realms', async () => {
+      const before = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      ).find((r) => r.id === realmId)!;
+
+      deployment.traveller.set(renewalAnswer(deployment.tree.renewed));
+      await deployment.restartApi();
+
+      const status = await statusWhen((s) => s.renewal === 'online');
+      expect(status.notAfter).toBe(deployment.tree.renewed.notAfter);
+      expect(status.cut).toBe(false);
+
+      const after = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      ).find((r) => r.id === realmId)!;
+      expect(after.notAfter).not.toBe(before.notAfter);
+
+      await treeWorks();
+    });
+
+    it('holds nothing up while traveller is slow', async () => {
+      deployment.traveller.set({
+        status: 503,
+        delayMs: 20_000,
+        body: { statusCode: 503, message: 'slow' },
+      });
+      await deployment.restartApi();
+
+      // The renewal is in flight for twenty seconds; nothing waits on it.
+      const started = Date.now();
+      await treeWorks();
+      expect(Date.now() - started).toBeLessThan(10_000);
+    });
+
+    it('adopts an expired credential with a warning, and keeps working', async () => {
+      deployment.traveller.set({
+        status: 503,
+        body: { statusCode: 503, message: 'down' },
+      });
+      await deployment.restartApi(deployment.tree.expired);
+
+      const status = await statusWhen((s) => s.cut === true);
+      expect(status.notAfter).toBe(deployment.tree.expired.notAfter);
+      expect(deployment.apiLogs()).toMatch(/cut from the genesis tree/);
+
+      await treeWorks();
+    });
+
+    it('rejoins from a fresh offline credential, with nothing re-commissioned', async () => {
+      const asked = deployment.traveller.requests().length;
+      await deployment.restartApi(deployment.tree.fresh);
+
+      const status = await statusWhen((s) => s.renewal === 'offline');
+      expect(status.cut).toBe(false);
+      expect(status.notAfter).toBe(deployment.tree.fresh.notAfter);
+
+      // The same node, renewing on the same bearer it was commissioned with.
+      await treeWorks();
+
+      // Offline is offline: nothing was asked of traveller after the restart.
+      expect(deployment.traveller.requests().length).toBe(asked);
+    });
+
+    it('refuses a credential for another realm, and keeps the one it runs', async () => {
+      await deployment.restartApi(deployment.tree.otherRealm);
+
+      const status = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      expect(status.realmId).toBe(deployment.realmId);
+      expect(deployment.apiLogs()).toMatch(
+        /is for realm .* and this guardian runs/,
+      );
+
+      await treeWorks();
     });
   });
 });

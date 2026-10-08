@@ -42,13 +42,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   /** Fires after every spawn that reached a socket we could connect to. */
   readonly started$ = new Subject<void>();
 
-  /** Fires whenever the child exits, deliberately or otherwise. */
-  readonly exited$ = new Subject<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-  }>();
-
   private child?: Anchord;
+  /** Whether any spawn has reached its socket yet. */
+  private listened = false;
   private currentToken = '';
   private stopping = false;
   private failures = 0;
@@ -93,8 +89,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   }
 
   /**
-   * Set when the daemon has failed enough times that we have stopped trying.
-   * The health route reports it; nothing else acts on it.
+   * Set while the daemon is down after failing `DEGRADED_AFTER` times in a row.
+   * The supervisor keeps restarting it regardless; the health route reports it.
    */
   get degraded(): string | null {
     return this.degradedReason;
@@ -113,15 +109,18 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     }
 
     // The first spawn throws. Every later one does not: a deployment that
-    // cannot host an anchor should fail to boot rather than come up green and
-    // fail at the first guardian, but a crash three days in must not take down
-    // an API that also terminates Stripe webhooks and serves every session.
+    // cannot sign should fail to boot rather than come up green and fail at the
+    // first commissioning, but a crash three days in must not take down an API
+    // an operator still needs to sign in to and read their fleet from.
     await this.spawn();
   }
 
   private async spawn(): Promise<void> {
     this.currentToken = randomBytes(32).toString('hex');
-    this.writeTokenFile(this.currentToken);
+    // A file rather than the environment, following the daemon's own
+    // preference: a token on a command line is in every `ps` listing, and one
+    // in the environment is readable by anything running as the same user.
+    writeFile(this.config.tokenFile, this.currentToken);
 
     const child = spawn(
       this.config.binary,
@@ -158,23 +157,38 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // ANCHORD_TOKEN in particular would be a second, stale source for the
         // one thing it authenticates with.
         env: { PATH: process.env.PATH ?? '' },
+        // A process group of its own, so a Ctrl-C at the terminal reaches this
+        // process alone and the SIGTERM `onApplicationShutdown` sends is the
+        // only signal the daemon gets.
+        detached: true,
       },
     );
 
     this.child = child;
     this.pipeLogs(child);
 
+    // Why this child ended, once it has: the socket wait gives up on it then.
+    let ended: string | null = null;
     child.once('error', (error) => {
       this.logger.error(`anchord failed to spawn: ${error.message}`);
+      // A child that never started emits no 'exit', so this is the only notice
+      // the supervisor gets. Without it a missing binary stalls the restarts.
+      if (child.pid === undefined) {
+        ended = `failed to spawn (${error.message})`;
+        this.onExit(null, null);
+      }
     });
-    child.once('exit', (code, signal) => this.onExit(code, signal));
+    child.once('exit', (code, signal) => {
+      ended ??= `exited (${signal ?? `code ${code}`})`;
+      this.onExit(code, signal);
+    });
 
     if (child.pid) {
       writeFile(this.config.pidFile, String(child.pid));
     }
 
     try {
-      await this.waitForSocket();
+      await this.waitForSocket(() => ended);
     } catch (error) {
       // Take the logs with us. Once the child is killed they are unrecoverable,
       // and they are the only thing that explains a daemon which started and
@@ -183,10 +197,13 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       const tail = this.recentLogs.slice(-20).join('\n  ');
       throw new Error(
         `${(error as Error).message}\n\nThe last of anchord's output:\n  ${tail}`,
+        { cause: error },
       );
     }
 
     this.upSince = Date.now();
+    this.degradedReason = null;
+    this.listened = true;
     this.logger.log(`anchord listening on ${this.config.socketPath}`);
     this.started$.next();
   }
@@ -199,42 +216,21 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    * is true for a stale socket left by a corpse. Only a connection that
    * completes proves there is something on the other end.
    */
-  private async waitForSocket(): Promise<void> {
+  private async waitForSocket(ended: () => string | null): Promise<void> {
     const deadline = Date.now() + this.config.startTimeoutMs;
 
     while (Date.now() < deadline) {
-      if (this.child?.exitCode !== null && this.child?.exitCode !== undefined) {
-        throw new Error(
-          `anchord exited with code ${this.child.exitCode} before it listened`,
-        );
-      }
+      const why = ended();
+      if (why) throw new Error(`anchord ${why} before it listened`);
 
       if (await connects(this.config.socketPath)) return;
-      await sleep(100);
+      await sleep(20);
     }
 
     throw new Error(
       `anchord did not answer on ${this.config.socketPath} within ` +
         `${this.config.startTimeoutMs}ms`,
     );
-  }
-
-  /**
-   * Writes the token where the daemon will read it.
-   *
-   * Unlinked first, because `mode` is honoured only when a file is created —
-   * writing over an existing one silently keeps whatever mode it already had,
-   * which for a token is the difference between 0600 and whatever a previous
-   * umask allowed.
-   *
-   * A file rather than the environment, following the daemon's own preference:
-   * an environment variable is readable by anything running as the same user,
-   * and there is no flag to pass a token literally because a token on a command
-   * line is in every `ps` listing.
-   */
-  private writeTokenFile(token: string): void {
-    rmSync(this.config.tokenFile, { force: true });
-    writeFileSync(this.config.tokenFile, token, { mode: 0o600, flag: 'wx' });
   }
 
   /**
@@ -263,10 +259,11 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   // --- crashing ------------------------------------------------------------
 
   private onExit(code: number | null, signal: NodeJS.Signals | null): void {
-    this.exited$.next({ code, signal });
     this.child = undefined;
 
-    if (this.stopping) return;
+    // Nothing to supervise yet when the boot's own first spawn fails: that
+    // failure fails the boot, and a respawn would outlive it.
+    if (this.stopping || !this.listened) return;
 
     // Reset the failure count only after the daemon has been up long enough to
     // count as healthy. Resetting on every successful spawn turns a process
@@ -279,22 +276,23 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.failures += 1;
     this.upSince = 0;
 
-    if (this.failures > MAX_FAILURES) {
-      this.degradedReason = `anchord has failed ${this.failures} times; no longer restarting it`;
-      this.logger.error(
-        `${this.degradedReason}. Nothing can be minted or renewed until it ` +
-          'comes back, but the API stays up: an operator still has to be able ' +
-          'to sign in and read what state their fleet is in, and a control ' +
-          'plane that exits because it cannot sign is one that takes the ' +
-          'diagnosis away with it.',
-      );
-      return;
+    // Reported, never a reason to stop. Nothing can be minted or renewed while
+    // the daemon is down, so a supervisor that gave up would keep it that way
+    // until somebody restarted the API; one that goes on trying at the backoff
+    // ceiling costs a spawn every half minute. The API stays up either way: an
+    // operator still has to be able to sign in and read what state their fleet
+    // is in.
+    if (this.failures > DEGRADED_AFTER) {
+      this.degradedReason = `anchord has failed ${this.failures} times in a row`;
     }
 
     const delay = backoff(this.failures);
-    this.logger.warn(
-      `anchord exited (${signal ?? `code ${code}`}); restarting in ${delay}ms`,
-    );
+    const message = `anchord exited (${signal ?? `code ${code}`}); restarting in ${delay}ms`;
+    if (this.degradedReason) {
+      this.logger.error(`${this.degradedReason}. ${message}`);
+    } else {
+      this.logger.warn(message);
+    }
 
     setTimeout(() => {
       if (this.stopping) return;
@@ -311,13 +309,15 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.stopping = true;
 
     const child = this.child;
-    if (!child || child.exitCode !== null) return;
+    if (!child || child.exitCode !== null) {
+      rmSync(this.config.pidFile, { force: true });
+      rmSync(this.config.tokenFile, { force: true });
+      return;
+    }
 
-    // SIGTERM, not `Lifecycle.Stop`. The daemon's own signal handler stops the
-    // anchor gracefully — it says goodbye to the realm, so peers learn of the
-    // departure instead of waiting a record out by timeout — and then removes
-    // the socket. Asking over gRPC first buys nothing and adds a call that can
-    // hang at exactly the moment we are trying to leave.
+    // SIGTERM: the daemon's own handler stops serving and removes the socket.
+    // It hosts no anchor, so there is nothing to say goodbye to and nothing a
+    // gRPC call first would add but a call that can hang on the way out.
     const exited = new Promise<void>((resolve) =>
       child.once('exit', () => resolve()),
     );
@@ -325,9 +325,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
     const kill = setTimeout(() => {
       this.logger.error(
-        `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it. ` +
-          'The anchor did not say goodbye, so peers will time its record out ' +
-          'rather than learning it left.',
+        `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
       );
       child.kill('SIGKILL');
     }, this.config.shutdownGraceMs);
@@ -345,15 +343,15 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    * Clears an anchord left behind by an API process that was killed hard.
    *
    * Inside a container this cannot happen — if the node process dies the
-   * runtime tears the namespace down with it. Outside one it happens routinely:
-   * a `pnpm start:dev` reload, a SIGKILLed test run. The orphan keeps holding
-   * the socket, and `control.Listen` **refuses to displace a daemon that
-   * answers** — it only clears a socket nothing is listening on. That refusal
-   * is correct and loud, and it would otherwise mean a fresh spawn failing
-   * every time until somebody went looking.
+   * runtime tears the namespace down with it. Outside one it happens whenever
+   * this process dies without its shutdown hooks, such as a SIGKILLed test run.
+   * The orphan keeps the lock on `<socket>.lock`, and `control.Listen`
+   * **refuses to displace the daemon holding it**. That refusal is correct and
+   * loud, and it would otherwise mean a fresh spawn failing every time until
+   * somebody went looking.
    *
-   * Reclaimed rather than adopted: we hold none of its stdio, and the anchor it
-   * hosts was configured from a `Start` call we can no longer see.
+   * Reclaimed rather than adopted: we hold none of its stdio, nor the token it
+   * was started with.
    */
   private async reclaimOrphan(): Promise<void> {
     const pid = Number(readFileIfExists(this.config.pidFile));
@@ -387,8 +385,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 /** How long a daemon must stay up before its predecessors stop counting. */
 const STABLE_MS = 60_000;
 
-/** After this many consecutive failures, stop and report degraded. */
-const MAX_FAILURES = 8;
+/** After this many consecutive failures, report the daemon degraded. */
+const DEGRADED_AFTER = 8;
 
 /** Exponential with jitter, so a restarting fleet does not synchronise. */
 function backoff(attempt: number): number {
@@ -416,6 +414,11 @@ function connects(path: string): Promise<boolean> {
   });
 }
 
+/**
+ * Writes a 0600 file afresh. Unlinked first, because `mode` is honoured only
+ * when a file is created: writing over an existing one keeps whatever mode it
+ * already had.
+ */
 function writeFile(path: string, contents: string): void {
   rmSync(path, { force: true });
   writeFileSync(path, contents, { mode: 0o600, flag: 'wx' });

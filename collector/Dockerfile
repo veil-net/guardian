@@ -11,9 +11,11 @@
 # contrib rather than core, for one extension: `basicauth`, which is what makes
 # a credential per node possible. Core ships no server-side authenticator that
 # can tell two callers apart.
-ARG COLLECTOR_VERSION=0.144.0
+#
+# Pinned by digest, as every base image here is: a tag can be moved.
+ARG COLLECTOR_IMAGE=otel/opentelemetry-collector-contrib:0.162.0@sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6
 
-FROM otel/opentelemetry-collector-contrib:${COLLECTOR_VERSION}
+FROM ${COLLECTOR_IMAGE}
 
 # Baked in, not mounted. The configuration is part of what is accredited, and a
 # collector whose config arrives from a bind mount is one whose behaviour is not

@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -26,10 +28,12 @@ import type { GuardianCredential } from '../../src/guardian/guardian.credential'
 /**
  * A whole Guardian deployment, brought up for the run and taken down after.
  *
- * Postgres, Keycloak in strict FIPS mode and the API -- the deployment's real
- * images with the deployment's real TLS material, on a private docker network,
- * **publishing nothing**. What the suite exercises is the stack a deployment is
- * accredited on, not a convenient stand-in for it.
+ * Postgres, Keycloak in strict FIPS mode, the API, Prometheus and the
+ * collector -- the deployment's real images with the deployment's real TLS
+ * material, on a private docker network, **publishing nothing and reaching
+ * nothing**: the network is `--internal`, so no container in it has egress, and
+ * every case runs as an offline deployment does. What the suite exercises is
+ * the stack a deployment is accredited on, not a convenient stand-in for it.
  *
  * The services find each other by container alias, exactly as they do under
  * compose: `postgres:5432`, `keycloak:8443`. The suite runs on the host, so it
@@ -37,20 +41,22 @@ import type { GuardianCredential } from '../../src/guardian/guardian.credential'
  * 127.0.0.1, closed at teardown. TLS stays honest through them, because every
  * certificate names `localhost` alongside its service name.
  *
- * **Nothing here assumes a traveller on this machine any more.** It used to:
- * the leaf node dialled a URL a traveller had written into a credential, where
- * `localhost` meant the host rather than the container, so both the leaf and the
- * API were given an `/etc/hosts` in which `localhost` was this network's
- * gateway. That went with the leaf node. Guardian makes exactly one outbound
- * call now -- its own delegation renewal -- and nothing in this suite needs it
- * to succeed, because a failed renewal is required not to stop anything.
+ * **Traveller is a stub on that network** (`traveller-stub.mjs`), built from
+ * traveller's contract and answering `POST /guardians/:id/delegation` over
+ * HTTPS as `deployment.traveller` tells it to. No test reaches the live API.
  *
- * The realm credential is **minted here, with a real `anchord`**, rather than
- * being stood in for. A genesis root, a guardian realm root, and a real
- * delegation between them: so the API verifies a chain that was actually signed,
- * against a genesis it was actually given, and the `pathLen` it enforces is one
- * anchor put there. A hand-written document would test the parser and nothing
- * else.
+ * The realm credential is **always minted here, with a real `anchord`** — the
+ * unpinned test pair in `api/bin/` (`pnpm anchor:build`) — never read from
+ * `secrets/guardian_credential`: that is a deployment's own credential, and a
+ * suite that ingested it would present its renewal bearer to a real
+ * `renewalUrl`. A genesis root, a guardian realm root, and real delegations
+ * between them: so the API verifies chains that were actually signed, against
+ * a genesis it was actually given, and the `pathLen` it enforces is one anchor
+ * put there.
+ *
+ * The API image is built from that pair under its own tag, as is every other
+ * image here, so nothing this suite builds ever takes a tag the deployment
+ * runs.
  *
  * Everything created here is named `guardian-e2e-*` and labelled `guardian-e2e`,
  * and `sweep()` removes anything wearing either. A run killed half way through
@@ -72,6 +78,7 @@ const KC_CONTAINER = `${PREFIX}-keycloak`;
 const API_CONTAINER = `${PREFIX}-api`;
 const COLLECTOR_CONTAINER = `${PREFIX}-collector`;
 const PROMETHEUS_CONTAINER = `${PREFIX}-prometheus`;
+const TRAVELLER_CONTAINER = `${PREFIX}-traveller`;
 
 /**
  * The volume the API writes node credentials into and the collector reads.
@@ -82,11 +89,22 @@ const PROMETHEUS_CONTAINER = `${PREFIX}-prometheus`;
  */
 const COLLECTOR_VOLUME = `${PREFIX}-collector-credentials`;
 
-const PG_IMAGE = 'guardian/postgres:18.6';
-const KC_IMAGE = 'guardian/keycloak:26.7.1';
-const API_IMAGE = 'guardian/api:0.1.0';
-const COLLECTOR_IMAGE = 'guardian/collector:0.144.0';
-const PROMETHEUS_IMAGE = 'guardian/prometheus:3.8.1';
+/** Never a tag the deployment runs: see the note at the top. */
+const image = (service: string) => `${PREFIX}/${service}:test`;
+const PG_IMAGE = image('postgres');
+const KC_IMAGE = image('keycloak');
+const API_IMAGE = image('api');
+const COLLECTOR_IMAGE = image('collector');
+const PROMETHEUS_IMAGE = image('prometheus');
+
+const NODE_BASE = process.env.NODE_BASE ?? 'node:24-bookworm-slim';
+
+/**
+ * The unpinned `anchord` and lockdown `anchorctl` every suite runs, named as
+ * the release pair is so the directory is an `anchorbin` build context as it
+ * stands. A pinned `anchord` refuses the throwaway genesis minted below.
+ */
+export const TEST_BIN = join(ROOT, 'api', 'bin');
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -105,8 +123,13 @@ const docker = (...args: string[]): string =>
  * ready. That is exactly what happened, and it is why this exists separately
  * rather than as a flag on the one above.
  */
-const dockerLogs = (container: string): string => {
-  const result = spawnSync('docker', ['logs', container], { encoding: 'utf8' });
+const dockerLogs = (container: string, sinceStart = false): string => {
+  const since = sinceStart
+    ? ['--since', docker('inspect', '-f', '{{ .State.StartedAt }}', container)]
+    : [];
+  const result = spawnSync('docker', ['logs', ...since, container], {
+    encoding: 'utf8',
+  });
 
   return `${result.stdout ?? ''}${result.stderr ?? ''}`;
 };
@@ -208,6 +231,11 @@ export const CA_PATH = join(ROOT, 'secrets', 'tls', 'ca-public', 'ca.crt');
  * mount error -- so this says the useful thing once instead.
  */
 export function blocker(): string | null {
+  for (const name of ['anchord-linux-amd64', 'anchorctl-linux-amd64']) {
+    if (!existsSync(join(TEST_BIN, name))) {
+      return `no api/bin/${name} -- run \`pnpm anchor:build\` first`;
+    }
+  }
   for (const name of ['postgres_superuser_password', 'guardian_seal_key']) {
     if (!secret(name)) return `no secrets/${name} -- run ./setup.sh first`;
   }
@@ -229,77 +257,59 @@ export function blocker(): string | null {
   return null;
 }
 
-// --- the guardian credential -------------------------------------------------
+// --- the realm credential -------------------------------------------------
 
-export interface StagedCredential {
+/** A guardian id as traveller issues them: twenty alphanumerics. */
+const GUARDIAN_ID = 'E2EGuardian000000001';
+
+/** Where the stub answers, as the API on the network reaches it. */
+const RENEWAL_URL = `https://traveller/guardians/${GUARDIAN_ID}/delegation`;
+
+/** One delegation of the throwaway tree, as the stub or a credential carries it. */
+export interface Delegation {
+  chain: string;
+  notAfter: string;
+}
+
+/**
+ * The throwaway tree a run is deployed from, minted once with a real `anchord`.
+ *
+ * Every credential here is for the same guardian realm under the same genesis,
+ * except `otherRealm`, and each is issued later than the one before it, which is
+ * the order a deployment would be handed them in:
+ *
+ *  - `credential`: what the deployment ingests. Online, with a renewal pair
+ *    pointing at the stub, and due for renewal (seven days left against a
+ *    fourteen-day lead), so the API asks the stub at every boot.
+ *  - `renewed`: the delegation the stub answers a renewal with.
+ *  - `expired`: a re-issue whose delegation lapsed yesterday.
+ *  - `fresh`: a re-issue for an offline deployment, with no renewal pair.
+ *  - `otherRealm`: a credential for a different realm under the same genesis.
+ */
+export interface Tree {
   credential: GuardianCredential;
-  /** Where it came from, or null when it was minted for this run. */
-  source: string | null;
-  enrolled: boolean;
+  renewed: Delegation;
+  expired: GuardianCredential;
+  fresh: GuardianCredential;
+  otherRealm: GuardianCredential;
 }
 
 /**
- * Where a real credential is: `GUARDIAN_CREDENTIAL` when it names one, else
- * where a deployment keeps it -- `secrets/guardian_credential`, which the
- * deployer puts there before running setup.sh, and the suite is meant to find
- * without being told.
- */
-function credentialPath(): string | null {
-  const explicit = process.env.GUARDIAN_CREDENTIAL;
-  if (explicit && existsSync(explicit)) return explicit;
-
-  return secret('guardian_credential')
-    ? join(ROOT, 'secrets', 'guardian_credential')
-    : null;
-}
-
-/** Whether a file on disk is an artifact this build reads at all. */
-function isRealmCredential(path: string): boolean {
-  try {
-    const doc = readCredential(path) as Partial<GuardianCredential>;
-
-    return doc.formatVersion === 1 && doc.kind === 'realm';
-  } catch {
-    return false;
-  }
-}
-
-function readCredential(path: string): GuardianCredential {
-  const raw = readFileSync(path, 'utf8');
-  const packed = raw.replace(/\s/g, '');
-  // Base64 as the traveller hands it over, or the JSON inside it. Both are the
-  // same credential, and setup.sh accepts either.
-  const json = /^[A-Za-z0-9+/=_-]+$/.test(packed)
-    ? Buffer.from(packed, 'base64').toString('utf8')
-    : raw;
-  return JSON.parse(json) as GuardianCredential;
-}
-
-/**
- * A realm credential, minted for this run with a real `anchord`.
- *
- * A genesis root, a guardian realm root, and a genuine delegation between them.
- * Nothing here is stood in for, and that is the point: the API verifies this
- * chain the way it verifies a real one — by minting a throwaway anchor under it
- * and checking that against the genesis — so a hand-written document would fail
- * at the first thing that matters rather than exercising it.
- *
  * `pathLen: 1`, which is what tier2 buys: one level of sub-realms. That is the
- * arrangement the product is for, so it is the one the suite runs against. A
- * separate case covers 0, where sub-realms are refused.
+ * arrangement the product is for, so it is the one the suite runs against.
  *
- * The daemon runs on the host from `./bin`, lives for the length of this call,
- * and is stopped before it returns. Nothing about it reaches the deployment —
- * the API spawns its own inside its own container.
+ * The daemon runs on the host from `api/bin`, lives for the length of this
+ * call, and is stopped before it returns. Nothing about it reaches the
+ * deployment — the API spawns its own inside its own container.
  */
-export async function mintRealmCredential(
-  options: { pathLen?: number; delegationDays?: number } = {},
-): Promise<GuardianCredential> {
+export async function mintTree(
+  options: { pathLen?: number } = {},
+): Promise<Tree> {
   const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-e2e-anchor-'));
 
   const config: AnchorConfig = {
     ...loadAnchorConfig({}),
-    binary: join(ROOT, 'bin', 'anchord-linux-amd64'),
+    binary: join(TEST_BIN, 'anchord-linux-amd64'),
     runtimeDir,
     credentialsDir: join(runtimeDir, 'creds'),
     socketPath: join(runtimeDir, 'd.sock'),
@@ -309,62 +319,180 @@ export async function mintRealmCredential(
 
   const daemon = new AnchorDaemon(config);
   const client = new AnchorClient(daemon, config);
+  const pathLen = options.pathLen ?? 1;
+  const day = 86_400_000;
+  const now = Date.now();
+  const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 
   try {
     await client.ready();
 
     const genesis = await client.generateRealmRoot();
     const realm = await client.generateRealmRoot();
+    const other = await client.generateRealmRoot();
 
-    const now = new Date();
-    const notAfter = new Date(
-      now.getTime() + (options.delegationDays ?? 90) * 86_400_000,
-    );
+    const delegate = async (
+      subject: Buffer,
+      from: number,
+      until: number,
+    ): Promise<Delegation> => {
+      const { chain } = await client.issueRealmCred({
+        root: { source: { $case: 'inline', inline: genesis.seed } },
+        rootPassphrase: undefined,
+        parentChain: Buffer.alloc(0),
+        subjectPublicKey: subject,
+        pathLen,
+        notBeforeUnixNanos: nanos(from),
+        notAfterUnixNanos: nanos(until),
+        caps: [],
+      });
 
-    const { chain } = await client.issueRealmCred({
-      root: { source: { $case: 'inline', inline: genesis.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
-      subjectPublicKey: realm.publicKey,
-      pathLen: options.pathLen ?? 1,
-      notBeforeUnixNanos: BigInt(now.getTime()) * 1_000_000n,
-      notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
+      return {
+        chain: Buffer.from(chain).toString('base64'),
+        notAfter: new Date(until).toISOString(),
+      };
+    };
+
+    const credentialFor = (
+      root: typeof realm,
+      delegation: Delegation,
+      issuedAt: number,
+      online: boolean,
+    ): GuardianCredential => ({
+      formatVersion: 1,
+      kind: 'realm',
+      guardianId: GUARDIAN_ID,
+      guardianName: 'E2E',
+      // tier2 is the pathLen the delegation above actually carries. The two
+      // agree here on purpose; the signature is what decides.
+      tier: pathLen >= 1 ? 'tier2' : 'tier1',
+      realmId: root.realmId,
+      genesis: genesis.publicKey.toString('hex'),
+      parent: genesis.realmId,
+      pub: root.publicKey.toString('hex'),
+      key: root.seed.toString('hex'),
+      chain: delegation.chain,
+      notAfter: delegation.notAfter,
+      severedAt: null,
+      bootstrap: ['traveller-bootstrap.e2e:4700'],
+      renewal: online
+        ? {
+            url: RENEWAL_URL,
+            token: `${GUARDIAN_ID}.${randomBytes(24).toString('base64url')}`,
+          }
+        : null,
+      release: { manifestUrl: '', pin: genesis.realmId, binaries: [] },
+      issuedAt: new Date(issuedAt).toISOString(),
     });
 
     return {
-      formatVersion: 1,
-      kind: 'realm',
-      guardianId: 'g-e2e',
-      guardianName: 'E2E',
-      // tier2 is the pathLen the delegation above actually carries. The two
-      // agree here on purpose; a case that makes them disagree asserts the
-      // warning rather than a refusal, because the signature is what decides.
-      tier: (options.pathLen ?? 1) >= 1 ? 'tier2' : 'tier1',
-      realmId: realm.realmId,
-      genesis: genesis.publicKey.toString('hex'),
-      parent: genesis.realmId,
-      pub: realm.publicKey.toString('hex'),
-      key: realm.seed.toString('hex'),
-      chain: Buffer.from(chain).toString('base64'),
-      notAfter: notAfter.toISOString(),
-      severedAt: null,
-      bootstrap: [],
-      // Pointed at a host nothing answers on, deliberately. The delegation
-      // renewal is required to fail without stopping anything, and a suite that
-      // never exercises the failing path never checks that.
-      renewalUrl: 'https://renewal.invalid/guardians/g-e2e/delegation',
-      renewalToken: 'g-e2e.not-a-real-secret',
-      release: {
-        manifestUrl: 'https://renewal.invalid/anchor/release',
-        pin: null,
-        binaries: [],
-      },
-      issuedAt: now.toISOString(),
+      credential: credentialFor(
+        realm,
+        await delegate(realm.publicKey, now, now + 7 * day),
+        now - 4 * 3_600_000,
+        true,
+      ),
+      renewed: await delegate(realm.publicKey, now, now + 120 * day),
+      expired: credentialFor(
+        realm,
+        await delegate(realm.publicKey, now - 30 * day, now - day),
+        now - 3 * 3_600_000,
+        true,
+      ),
+      fresh: credentialFor(
+        realm,
+        await delegate(realm.publicKey, now, now + 365 * day),
+        now - 2 * 3_600_000,
+        false,
+      ),
+      otherRealm: credentialFor(
+        other,
+        await delegate(other.publicKey, now, now + 90 * day),
+        now - 3_600_000,
+        true,
+      ),
     };
   } finally {
     await daemon.onApplicationShutdown();
     rmSync(runtimeDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The credential as the artifact is handed over: base64 of anchor's realm
+ * manifest plus traveller's fields, with the renewal pair spelled as traveller
+ * spells it and left out entirely when there is none.
+ */
+export function encodeCredential(credential: GuardianCredential): string {
+  const { renewal, ...rest } = credential;
+
+  return Buffer.from(
+    JSON.stringify({
+      ...rest,
+      ...(renewal
+        ? { renewalUrl: renewal.url, renewalToken: renewal.token }
+        : {}),
+    }),
+  ).toString('base64');
+}
+
+// --- the traveller stub ------------------------------------------------------
+
+/** What the stub answers next, until told otherwise. */
+export interface StubState {
+  status: number;
+  delayMs?: number;
+  body: unknown;
+}
+
+export interface Traveller {
+  /** Changes what the stub answers from the next request on. */
+  set(state: StubState): void;
+  /** Every request it has been sent, oldest first. */
+  requests(): { method: string; path: string; authorization: string | null }[];
+}
+
+/** traveller's answer to a renewal, as `GuardianDelegationResponseSchema` has it. */
+export function renewalAnswer(delegation: Delegation): StubState {
+  return {
+    status: 200,
+    body: {
+      chain: delegation.chain,
+      link: delegation.chain,
+      notAfter: delegation.notAfter,
+      severedAt: null,
+      bootstrap: ['traveller-bootstrap.e2e:4700'],
+    },
+  };
+}
+
+/** A self-signed certificate for `traveller`, which the API is told to trust. */
+function stubCertificate(dir: string): void {
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-days',
+      '2',
+      '-subj',
+      '/CN=traveller',
+      '-addext',
+      'subjectAltName=DNS:traveller',
+      '-addext',
+      'basicConstraints=critical,CA:TRUE',
+      '-keyout',
+      join(dir, 'tls.key'),
+      '-out',
+      join(dir, 'tls.crt'),
+    ],
+    { stdio: 'ignore' },
+  );
 }
 
 // --- loopback forwarders -----------------------------------------------------
@@ -456,8 +584,10 @@ const healthy = (container: string) => () =>
 // --- the deployment ----------------------------------------------------------
 
 export interface Deployment {
-  /** The credential the leaf node and the API were started from. */
-  staged: StagedCredential;
+  /** The throwaway tree this deployment was minted from. */
+  tree: Tree;
+  /** The traveller stub on the network. */
+  traveller: Traveller;
   /** The deployed API, as this process calls it. */
   apiUrl: string;
   /** Keycloak, as this process dials it. */
@@ -472,6 +602,13 @@ export interface Deployment {
   network: string;
   /** Runs kcadm inside the deployment's own Keycloak. */
   kcadm(...args: string[]): string;
+  /**
+   * Mounts another credential and restarts the API, which reads it at boot:
+   * ingests, re-adopts or refuses it, and runs its renewal tick.
+   */
+  restartApi(credential?: GuardianCredential): Promise<void>;
+  /** The API container's log since it last started. */
+  apiLogs(): string;
   stop(): Promise<void>;
 }
 
@@ -496,48 +633,94 @@ export async function deploy(): Promise<Deployment> {
 
   try {
     await sweep();
-    docker('network', 'create', '--label', LABEL, NETWORK);
+    // Internal: no route out of it from any container. The host still reaches
+    // each container's address, which is what the forwarders below dial.
+    docker('network', 'create', '--internal', '--label', LABEL, NETWORK);
 
-    // The API is built every run. It is the thing under test, and a suite that
-    // silently exercised whatever image happened to be on the machine would
-    // pass just as happily against last week's code. Docker's layer cache makes
-    // an unchanged tree cheap. Postgres and Keycloak are built only when
-    // missing: they are the deployment's furniture, not its subject.
+    // Every image is built every run, under this suite's own tags. The API is
+    // the thing under test, and the rest are built from the same Dockerfiles a
+    // deployment is, so a suite that silently ran whatever happened to be on
+    // the machine would pass just as happily against last week's tree. Docker's
+    // layer cache makes an unchanged one cheap.
     docker(
       'build',
       '-q',
       '--build-arg',
-      `NODE_BASE=${process.env.NODE_BASE ?? 'node:24-bookworm-slim'}`,
-      // The named context compose declares, spelled the way `docker build`
-      // spells it. The image supervises anchord, so without this the build
-      // fails on a COPY that reads as a registry pull and says nothing about
-      // ./bin -- which is the failure this line exists to avoid.
+      `NODE_BASE=${NODE_BASE}`,
+      // The named context compose declares, here the unpinned test pair: the
+      // throwaway genesis this run mints is refused by a pinned anchord.
       '--build-context',
-      `anchorbin=${join(ROOT, 'bin')}`,
+      `anchorbin=${TEST_BIN}`,
       '-t',
       API_IMAGE,
       join(ROOT, 'api'),
     );
-    if (!imageExists(PG_IMAGE)) {
-      docker(
-        'build',
-        '-q',
-        '--build-arg',
-        'PG_MAJOR=18',
-        '-t',
-        PG_IMAGE,
-        join(ROOT, 'postgres'),
-      );
+    docker(
+      'build',
+      '-q',
+      '--build-arg',
+      'PG_MAJOR=18',
+      '-t',
+      PG_IMAGE,
+      join(ROOT, 'postgres'),
+    );
+    for (const [tag, dir] of [
+      [COLLECTOR_IMAGE, 'collector'],
+      [PROMETHEUS_IMAGE, 'prometheus'],
+      [KC_IMAGE, 'keycloak'],
+    ]) {
+      docker('build', '-q', '-t', tag, join(ROOT, dir));
     }
-    if (!imageExists(COLLECTOR_IMAGE)) {
-      docker('build', '-q', '-t', COLLECTOR_IMAGE, join(ROOT, 'collector'));
-    }
-    if (!imageExists(PROMETHEUS_IMAGE)) {
-      docker('build', '-q', '-t', PROMETHEUS_IMAGE, join(ROOT, 'prometheus'));
-    }
-    if (!imageExists(KC_IMAGE)) {
-      docker('build', '-q', '-t', KC_IMAGE, join(ROOT, 'keycloak'));
-    }
+
+    // --- the traveller stub -------------------------------------------------
+    //
+    // On the private network as `traveller`, over HTTPS with a certificate the
+    // API is told to trust and nothing else is.
+    const stubDir = join(work, 'traveller');
+    mkdirSync(stubDir);
+    stubCertificate(stubDir);
+    writeFileSync(join(stubDir, 'requests.log'), '');
+    const traveller: Traveller = {
+      set: (state) =>
+        writeFileSync(join(stubDir, 'state.json'), JSON.stringify(state)),
+      requests: () =>
+        readFileSync(join(stubDir, 'requests.log'), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as ReturnType<Traveller['requests']>[number],
+          ),
+    };
+    // Failing until a case says otherwise: a renewal that fails is required to
+    // stop nothing, and the cases before the renewal ones run against that.
+    traveller.set({ status: 503, body: { statusCode: 503, message: 'stub' } });
+    docker(
+      'run',
+      '-d',
+      '--name',
+      TRAVELLER_CONTAINER,
+      '--label',
+      LABEL,
+      '--network',
+      NETWORK,
+      '--network-alias',
+      'traveller',
+      '-v',
+      `${stubDir}:/stub`,
+      '-v',
+      `${join(__dirname, 'traveller-stub.mjs')}:/srv/stub.mjs:ro`,
+      NODE_BASE,
+      'node',
+      '/srv/stub.mjs',
+    );
+    // The API trusts the deployment's CA, as it does under compose, and this
+    // run's stub.
+    const caBundle = join(work, 'ca-bundle.crt');
+    writeFileSync(
+      caBundle,
+      `${readFileSync(CA_PATH, 'utf8')}\n${readFileSync(join(stubDir, 'tls.crt'), 'utf8')}`,
+    );
 
     // Chosen up front: Keycloak puts the address it is reached at into every
     // token, and the API validates against the same string.
@@ -617,43 +800,9 @@ export async function deploy(): Promise<Deployment> {
     });
 
     // --- the realm credential ----------------------------------------------
-    //
-    // Whatever a real deployment was given, or one minted here with a real
-    // anchord. Both paths end in a document the API has to verify against a
-    // genesis it was handed, which is the thing worth exercising.
-    // A real deployment's own credential when there is one, so the suite
-    // exercises the artifact an operator was actually handed. One from a
-    // product version that no longer exists is not that, and is stepped over
-    // loudly rather than failing a run on a developer machine that still has an
-    // old deployment sitting beside this checkout.
-    let source = credentialPath();
-    if (source && !isRealmCredential(source)) {
-      console.warn(
-        `${source} is not a realm credential this build can read; minting one ` +
-          'with anchord instead.',
-      );
-      source = null;
-    }
-
-    const credential = source
-      ? readCredential(source)
-      : await mintRealmCredential();
-    const staged: StagedCredential = {
-      credential,
-      source,
-      enrolled: source !== null,
-    };
-
-    if (credential.formatVersion !== 1 || credential.kind !== 'realm') {
-      throw new Error(
-        `${source ?? 'the minted credential'} is formatVersion ` +
-          `${credential.formatVersion} kind ${String(credential.kind)}, and this ` +
-          'guardian reads formatVersion 1 kind "realm". Both are compared for ' +
-          'equality and refused on mismatch, which is what the deployment does ' +
-          'too. Move the old artifact aside, or set GUARDIAN_CREDENTIAL to one ' +
-          'this build can read; with neither, the suite mints its own.',
-      );
-    }
+    const tree = await mintTree();
+    const credentialFile = join(work, 'credential');
+    writeFileSync(credentialFile, encodeCredential(tree.credential));
 
     // --- Keycloak ----------------------------------------------------------
     //
@@ -726,7 +875,7 @@ export async function deploy(): Promise<Deployment> {
       '-v',
       'guardian_kctls:/opt/keycloak/tls:ro',
       '-v',
-      `${join(ROOT, 'runtime', 'realms')}:/opt/keycloak/data/import-available:ro`,
+      `${join(ROOT, 'secrets', 'realms')}:/opt/keycloak/data/import-available:ro`,
       // 'exec' is required, not incidental: BouncyCastle FIPS dlopen()s a probe
       // library out of /tmp during self-test, and a noexec mount disables FIPS.
       '--tmpfs',
@@ -764,11 +913,6 @@ export async function deploy(): Promise<Deployment> {
     ).issuer;
 
     // --- the API -----------------------------------------------------------
-    //
-    // Enrolled with the same credential the leaf node runs, so its callout
-    // admits conflux clients on both paths.
-    writeFileSync(join(work, 'credential'), JSON.stringify(credential));
-
     docker(
       'run',
       '-d',
@@ -795,7 +939,7 @@ export async function deploy(): Promise<Deployment> {
       '-e',
       'DATABASE_URL_FILE=/run/secrets/guardian_database_url',
       '-e',
-      'NODE_EXTRA_CA_CERTS=/srv/app/tls/ca.crt',
+      'NODE_EXTRA_CA_CERTS=/srv/app/extra-ca/bundle.crt',
       '-e',
       'GUARDIAN_CREDENTIAL_FILE=/run/secrets/guardian_credential',
       // What a commissioned machine is told to come back to: the container
@@ -835,7 +979,9 @@ export async function deploy(): Promise<Deployment> {
       '-v',
       secretMount('guardian_seal_key'),
       '-v',
-      `${join(work, 'credential')}:/run/secrets/guardian_credential:ro`,
+      `${credentialFile}:/run/secrets/guardian_credential:ro`,
+      '-v',
+      `${caBundle}:/srv/app/extra-ca/bundle.crt:ro`,
       '-v',
       'guardian_catls:/srv/app/tls:ro',
       // Shared with the collector, and written from this side. Named for the
@@ -939,15 +1085,22 @@ export async function deploy(): Promise<Deployment> {
     });
 
     return {
-      staged,
+      tree,
+      traveller,
       apiUrl: `http://localhost:${apiPort}`,
       keycloakUrl,
       issuer,
-      realmId: credential.realmId,
+      realmId: tree.credential.realmId!,
       otlpEndpoint: 'collector:4317',
       network: NETWORK,
-      // A leaf dials 7422 and a client dials 4222 on the same host. This
-      // process is on the host already, so `localhost` needs no help here.
+      restartApi: async (credential?: GuardianCredential) => {
+        // Rewritten in place, so the single-file bind mount keeps its inode.
+        if (credential)
+          writeFileSync(credentialFile, encodeCredential(credential));
+        docker('restart', '-t', '20', API_CONTAINER);
+        await waitFor('api', healthy(API_CONTAINER));
+      },
+      apiLogs: () => dockerLogs(API_CONTAINER, true),
       kcadm: (...args: string[]) => {
         try {
           return docker(
@@ -967,6 +1120,9 @@ export async function deploy(): Promise<Deployment> {
             (m, value) => m.split(value).join('***'),
             error instanceof Error ? error.message : String(error),
           );
+          // No `cause`, deliberately: the original's message is the command
+          // line, passwords included, which is what this rewrites.
+          // eslint-disable-next-line preserve-caught-error
           throw new Error(message);
         }
       },
@@ -979,6 +1135,7 @@ export async function deploy(): Promise<Deployment> {
       KC_CONTAINER,
       API_CONTAINER,
       COLLECTOR_CONTAINER,
+      TRAVELLER_CONTAINER,
     ]
       .map((c) => {
         try {
@@ -989,15 +1146,6 @@ export async function deploy(): Promise<Deployment> {
       })
       .join('');
     await stop();
-    throw new Error(`${(error as Error).message}${logs}`);
-  }
-}
-
-function imageExists(image: string): boolean {
-  try {
-    docker('image', 'inspect', image);
-    return true;
-  } catch {
-    return false;
+    throw new Error(`${(error as Error).message}${logs}`, { cause: error });
   }
 }

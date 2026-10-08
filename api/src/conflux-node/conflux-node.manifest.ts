@@ -58,29 +58,30 @@ export interface NodeManifest {
    * whoever delegated this guardian stops answering the moment that delegation
    * lapses — and a fleet that cannot find a peer cannot be told anything,
    * including that it should renew. Pointing at the operator's own machines
-   * means a separated branch is still a working network with an address to dial.
+   * first means a separated branch is still a working network with an address
+   * to dial; the issuer's addresses follow, for while the link above holds.
    */
   bootstrap: string[];
 
-  /** Compartment labels. Empty unless the operator set some. */
+  /**
+   * Compartment labels. Empty is the realm's default compartment. The chain
+   * commits to exactly these, so the node starts under them and no others.
+   */
   taints: string[];
 
   /**
-   * The secret this anchor answers in-band telemetry under, hex.
-   *
-   * One value for the whole tree, generated once. Without it an anchor reports
-   * to nobody at all, its own parent included — collection is default-closed in
-   * anchor, and this is the half of the gate a signature cannot express.
+   * The tree's telemetry secret, hex: one value for the whole tree, generated
+   * once. Current anchor and conflux read no such field — in-band telemetry is
+   * gated by `CAPABILITY_TELEMETRY` — so it is a field conflux ignores.
    */
   telemetrySecret: string;
 
   /**
    * Where to come back for a fresh chain. **Always set, never conditional.**
    *
-   * conflux defaults to `<apiBaseUrl>/ghosts/alpha/renew` when the field is
-   * absent, which is correct for the public realm and catastrophic here: this
-   * guardian serves no such route, so an omitted field would send its own nodes
-   * to a 404 on its own host until their credentials lapsed. A test asserts it.
+   * conflux treats a manifest with no renewal fields as fixed-term and lets it
+   * lapse at the end of its first window, and refuses one that names
+   * `renewalAuth` but no URL. A test asserts it.
    */
   renewalUrl: string;
 
@@ -103,13 +104,22 @@ export interface NodeManifest {
   export?: Record<string, unknown>;
 
   /**
-   * Whether this machine offers itself as a way out to the public internet.
+   * The UDP port a genesis node binds, from the port in its `publicAddr`.
    *
-   * **Always false here, and conflux would ignore it anyway.** conflux passes
-   * both exit flags explicitly in whichever direction its own configuration sets
-   * them, because "an anchor that became an internet exit because a document
-   * said so is the worst kind of surprise". It is written because the field is
-   * part of the shape, not because it decides anything.
+   * A genesis node is dialled at that address by every machine in the tree, so
+   * it has to listen there; absent, anchor lets the kernel pick one. conflux
+   * passes the manifest to `anchorctl start` and does not read this, so the
+   * field is anchor's, and `conflux up --port` still overrides it. A member
+   * node is dialled by nobody and has none.
+   */
+  listenPort?: number;
+
+  /**
+   * Whether this machine sends its own internet traffic over the overlay
+   * through an exit. **Always false here, and conflux reads neither exit field
+   * from a document anyway** — it passes both exit flags explicitly, because an
+   * anchor whose routing changed because a document said so is the worst kind
+   * of surprise. Written because the field is part of anchor's shape.
    */
   useExit: false;
 }
@@ -122,16 +132,9 @@ export interface ManifestInputs {
   telemetrySecret: string;
   identitySeed: Buffer;
   renewalSecret: string;
-  /**
-   * The compartments this machine belongs in, already unsealed.
-   *
-   * Empty is a real answer: conflux reads it as "the issuer did not decide",
-   * keeps no taint in its configuration, and mints one at first start while
-   * saying so. Sending one is how a fleet ends up able to talk to itself — every
-   * machine minting its own would be a set of one-machine networks.
-   */
+  /** The compartments this machine belongs in, already unsealed. */
   taints: string[];
-  /** `host:port` of every active genesis node. */
+  /** This guardian's genesis nodes as `host:port`, then the issuer's. */
   bootstrap: string[];
   apiUrl: string;
   /** Null when this deployment has no collector configured. */
@@ -151,7 +154,9 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     identity: inputs.identitySeed.toString('hex'),
     chain: inputs.node.chain,
     notAfter: inputs.node.notAfter.toISOString(),
-    issuedAt: inputs.node.issuedAt.toISOString(),
+    // When the chain in this document was signed, which is what conflux
+    // schedules its next renewal from: the last renewal, or commissioning.
+    issuedAt: (inputs.node.lastRenewedAt ?? inputs.node.issuedAt).toISOString(),
     bootstrap: inputs.bootstrap,
     taints: inputs.taints,
     telemetrySecret: inputs.telemetrySecret,
@@ -161,8 +166,15 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     useExit: false,
   };
 
-  if (inputs.node.address) {
+  // IPv4 only: conflux refuses anything else in this field, and an anchor
+  // derives its IPv6 address from its identity anyway.
+  if (inputs.node.address && !inputs.node.address.includes(':')) {
     manifest.ipv4 = `${inputs.node.address}/${prefixLength(inputs.realm.cidr)}`;
+  }
+
+  const port = inputs.node.publicAddr?.match(/:(\d{1,5})$/)?.[1];
+  if (inputs.node.role === 'genesis' && port) {
+    manifest.listenPort = Number(port);
   }
 
   if (inputs.exportConfig) {

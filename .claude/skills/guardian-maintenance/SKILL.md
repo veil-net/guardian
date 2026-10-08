@@ -41,8 +41,10 @@ These cost something that can't be undone. Check each one before acting.
   `GENESIS_DIR` pointed at a scratch folder holding only the production pin
   (`reference.md`, Binaries).
 - **A pinned `anchord` refuses every throwaway tree.** Tests run on the unpinned
-  test pair. `bin/` holds only the pinned pair, and test images never take the
-  deployment's tags.
+  test pair in `api/bin/` (`pnpm anchor:build`). `bin/` holds only the pinned
+  pair, and test images never take the deployment's tags: the e2e suite builds
+  `guardian-e2e/*`, and compose's own `guardian/*:<version>` tags are the
+  deployment's, so anything built from a second checkout must not reuse them.
 - **Applied migrations are frozen.** Never edit or regenerate a file in
   `api/drizzle/`. A schema change is a new, data-preserving migration.
 - **Tests never reach a real `renewalUrl`.** The e2e suite mints its own tree and
@@ -53,24 +55,20 @@ These cost something that can't be undone. Check each one before acting.
 ### 1. Sync
 
 Check out `main`, pull, and branch `maintenance/<date>`. Then fetch `../anchor`,
-`../traveller` and `../conflux`, and fast-forward each to its default branch.
-The commands are in `siblings.md`. Record which branch each sibling was on. If
+`../traveller` and `../conflux`, and fast-forward each to the branch
+`siblings.md` names for it (conflux's current code is not on its default
+branch). The commands are in `siblings.md`. Record which branch each sibling was on. If
 anchor or traveller is missing, stop and say so. If conflux is missing, note it
 and skip the conflux suite. A dirty or stale sibling is never synced or built
 against.
 
 ### 2. Sync with anchor and traveller (before dependencies)
 
-1. **Proto.** Compare `api/proto/anchor/v1` with `../anchor/proto/anchor/v1`. If
-   guardian still has no sync/gen/check tooling and lock, add it, mirroring
-   traveller's `api/scripts/proto-*.mjs` and `api/proto/anchor.lock.json`:
-   - the lock names the anchor commit
-   - only the sync script writes `proto/`
-   - the check fails on any drift
-   - protoc is anchor's `PROTOC_VERSION`
-
-   Then `pnpm proto:sync`, `pnpm proto`, and `pnpm proto:check`, and adapt the code
-   to the regenerated types.
+1. **Proto.** `pnpm proto:sync`, `pnpm proto`, `pnpm proto:check` (in `api/`),
+   then adapt the code to the regenerated types. The lock covers the
+   Credentials service's import closure; `PROTOC_VERSION` in
+   `api/scripts/protoc.mjs` must equal anchor's Makefile, and a bump needs its
+   checksums added there.
 2. **Anchor surface.** Diff every anchor surface in `siblings.md` against
    guardian's users of it:
    - `anchor.daemon.ts` (flags, env)
@@ -113,8 +111,9 @@ Follow `reference.md` (Binaries):
    - no `anchoradmin*` anywhere
    - the pin matches the `release` pin a credential names
    - the API image builds with the `anchorbin` context
-4. Build the unpinned test pair from the same commit.
-5. Build conflux with `make -C ../conflux build` for `conflux.e2e-spec.ts`.
+4. Build the unpinned test pair from the same commit: `pnpm anchor:build`.
+5. Build conflux against an unpinned anchor for `conflux.e2e-spec.ts`, and
+   restore its own build afterwards (`reference.md`, Binaries).
 
 Never commit a binary. Afterwards, the anchor and conflux trees show no
 tracked-file change.
@@ -181,9 +180,10 @@ Run everything below and fix what fails.
   - `actionlint`
   - every image build on the stock Node base (the FIPS base only if an image
     already exists)
-- **Clean slate**, if the host allows it: teardown, `setup.sh`, `up` with a
-  throwaway credential and egress blocked, then `test:e2e:live`
-  (`reference.md`).
+- **Clean slate**, if the host allows it: a throwaway credential, egress
+  blocked, `setup.sh --skip-build`, then `test:e2e:live` (`reference.md`). Not
+  on a host whose own stack would have to give up its image tags or TLS volumes
+  without them being restored exactly.
 - **Local utility checks:** vulnerability and licence scans, `proto:check`, and
   docs checks (links resolve, commands in docs exist).
 - **Numbers:** re-measure the baseline.

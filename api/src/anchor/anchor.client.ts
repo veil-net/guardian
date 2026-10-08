@@ -23,8 +23,6 @@ import { AnchorDaemon } from './anchor.daemon';
 import { mapGrpcError } from './anchor.errors';
 import {
   CredentialsClient,
-  type DeriveAnchorIdRequest,
-  type DeriveAnchorIdResponse,
   type GenerateIdentityResponse,
   type GenerateRealmRootResponse,
   type InspectCredentialRequest,
@@ -33,21 +31,22 @@ import {
   type IssueAnchorCredResponse,
   type IssueRealmCredRequest,
   type IssueRealmCredResponse,
-  type RenewRealmLinkRequest,
-  type RenewRealmLinkResponse,
 } from './gen/anchor/v1/credentials';
 
 /**
  * The gRPC connection to the daemon: one channel, one stub, and a deadline on
  * everything.
  *
- * **One service, and that is the whole surface guardian has.** Lifecycle, Node,
- * Messaging and Observability are deliberately absent rather than merely
- * unused: guardian's `anchord` is started with `-allow-observability=false` and
- * is never asked to host an anchor, so a stub for any of them would be a stub
- * for something that would answer `FAILED_PRECONDITION` or `UNIMPLEMENTED`, and
- * a method that exists is a method somebody eventually calls. See
- * `anchor.config.ts` for why the daemon is a signer.
+ * **One service, five of its calls, and that is the whole surface guardian
+ * has.** Lifecycle, Node, Messaging and Observability are deliberately absent
+ * rather than merely unused: guardian's `anchord` is started with
+ * `-allow-observability=false` and is never asked to host an anchor, so a stub
+ * for any of them would be a stub for something that would answer
+ * `FAILED_PRECONDITION` or `UNIMPLEMENTED`, and a method that exists is a method
+ * somebody eventually calls. `RenewRealmLink` and `DeriveAnchorId` are left out
+ * for the same reason: a sub-realm's delegation is renewed by re-issuing it
+ * whole (see `RealmService.renewDelegations`), and nothing here derives an
+ * address. See `anchor.config.ts` for why the daemon is a signer.
  *
  * This class knows nothing about processes. `AnchorDaemon` owns the child and
  * says when a fresh one is listening; the channel is rebuilt when it does,
@@ -227,40 +226,12 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** What AnchorID an identity derives, and its overlay addresses. */
-  deriveAnchorId(
-    request: DeriveAnchorIdRequest,
-  ): Promise<DeriveAnchorIdResponse> {
-    return this.unary<DeriveAnchorIdResponse>((md, opts, cb) =>
-      this.credentials.deriveAnchorId(request, md, opts, cb),
-    );
-  }
-
   /** Delegates a sub-realm to another root key. Spends one `pathLen` level. */
   issueRealmCred(
     request: IssueRealmCredRequest,
   ): Promise<IssueRealmCredResponse> {
     return this.unary<IssueRealmCredResponse>((md, opts, cb) =>
       this.credentials.issueRealmCred(request, md, opts, cb),
-    );
-  }
-
-  /**
-   * Signs a replacement for one delegation, and nothing else.
-   *
-   * The renewal artifact, where `issueRealmCred` is the creation one. A new
-   * sub-realm's root needs a whole chain; renewing an existing delegation needs
-   * only the one link, because every anchor beneath it already holds the rest.
-   *
-   * **Never narrow `pathLen`.** A replacement carrying a smaller one is refused
-   * by any anchor offered it, which keeps the one it has — and that lapses on
-   * schedule and cuts the subtree, with nothing connecting the two events.
-   */
-  renewRealmLink(
-    request: RenewRealmLinkRequest,
-  ): Promise<RenewRealmLinkResponse> {
-    return this.unary<RenewRealmLinkResponse>((md, opts, cb) =>
-      this.credentials.renewRealmLink(request, md, opts, cb),
     );
   }
 

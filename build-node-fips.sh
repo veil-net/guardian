@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Kept in step with node-fips/Dockerfile. The Node version is in the tag because
 # the image *is* that Node build -- there is no floating "latest" worth having
 # for a base whose whole value is being a known, auditable artifact.
-DEFAULT_TAG="guardian/node-fips:24.19.0"
+DEFAULT_TAG="guardian/node-fips:24.21.0"
 
 TAG="$DEFAULT_TAG"
 PUSH=0
@@ -59,7 +59,7 @@ it errors if the image is missing. Produce it here, push it, deploy from the
 registry.
 
 Options:
-  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.19.0
+  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.21.0
   --push             Push after a successful build and verify.
   --force            Rebuild from source even if the image is already present.
   --platform P       Build for a specific platform, e.g. linux/arm64. Requires
@@ -97,7 +97,7 @@ info "target ${TAG}"
 if [ "$PUSH" -eq 1 ]; then
   case "$TAG" in
     */*) : ;;
-    *)   die "--push needs a tag with a registry path, e.g. ghcr.io/veilnet-admin/node-fips:24.19.0
+    *)   die "--push needs a tag with a registry path, e.g. ghcr.io/veilnet-admin/node-fips:24.21.0
     A bare name like '${TAG}' has nowhere to go." ;;
   esac
   info "will push to ${TAG}"

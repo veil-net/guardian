@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   GatewayTimeoutException,
   HttpException,
@@ -8,7 +9,10 @@ import {
   NotImplementedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { BinaryReader } from '@bufbuild/protobuf/wire';
 import { status, type ServiceError } from '@grpc/grpc-js';
+
+import { Reason, reasonFromJSON } from './gen/anchor/v1/common';
 
 /**
  * Turns the daemon's vocabulary into ours.
@@ -17,59 +21,52 @@ import { status, type ServiceError } from '@grpc/grpc-js';
  * translation lives here rather than at each call site because most of these
  * conditions have exactly one right answer, and a second copy of this switch is
  * one route away from disagreeing with the first about what a caller should be
- * told.
+ * told. Traveller's `anchor.errors.ts` is the same mapping for a daemon that
+ * also hosts an anchor; guardian's only ever signs.
  */
 export function mapGrpcError(error: ServiceError): HttpException {
   switch (error.code) {
     /**
-     * No anchor is running. Every Node and Messaging method answers this way,
-     * and it is temporary by nature — the supervisor is already starting one.
+     * A state a retry reaches again, and the daemon's message names it. Only
+     * `REASON_NOT_RUNNING` is temporary by nature, and a signer that hosts no
+     * anchor should never see it.
      */
     case status.FAILED_PRECONDITION:
-      return new ServiceUnavailableException('The anchor is not running');
+      if (anchorReason(error) === Reason.REASON_NOT_RUNNING) {
+        return new ServiceUnavailableException('The anchor is not running');
+      }
+      return ourFault(error) ?? new ConflictException(error.details);
 
-    /**
-     * A network condition, and the daemon chooses it deliberately over
-     * `INTERNAL` for `Messaging.Send` so a caller knows it is worth retrying.
-     * Also what the channel reports when the socket has gone.
-     */
+    /** What the channel reports when the socket has gone. Worth retrying. */
     case status.UNAVAILABLE:
       return new ServiceUnavailableException(error.details);
 
-    /**
-     * `RouteTo` with no route. An answer, not a fault: a realm that has not
-     * converged yet has no path to somewhere it will reach in a moment.
-     */
     case status.NOT_FOUND:
       return new NotFoundException(error.details);
 
     case status.INVALID_ARGUMENT:
-      return new BadRequestException(error.details);
+      return ourFault(error) ?? new BadRequestException(error.details);
 
     /**
-     * A **peer** refused, not this caller. `CollectTelemetry` answers this way when
-     * the realm rule holds: an anchor reports to the realm directly above it and to
-     * nobody else, so a request that runs uphill or sideways is declined by design.
-     *
-     * Deliberately not `Unauthorized`: nothing about the caller's own credentials are
-     * in question, and telling them to sign in again would send them somewhere
-     * useless. Anchor goes to real trouble to keep a refusal distinguishable from a
-     * broken anchor — a dedicated error, and a `%v`->`%w` fix so the code survives
-     * the trip — and flattening it into a 500 here would throw all of that away.
+     * A rule refused, not this caller: a path outside `-credentials-dir`, for
+     * one. Deliberately not `Unauthorized`, which would send an operator to sign
+     * in again for a refusal that has nothing to do with them.
      */
     case status.PERMISSION_DENIED:
       return new ForbiddenException(error.details);
 
     /**
-     * The daemon was started with `-allow-credentials=false`. The service is
-     * left unregistered rather than stubbed, and the contract asks callers to
-     * read that as policy rather than as a missing feature — so this is a
-     * deployment decision surfacing, not a bug to retry.
+     * Bare, the daemon was started with `-allow-credentials=false`: the service
+     * is left unregistered rather than stubbed, and the contract asks callers to
+     * read that as policy. With a reason, the binary does not match the
+     * contract this API was generated from.
      */
     case status.UNIMPLEMENTED:
-      return new NotImplementedException(
-        'This daemon does not serve the Credentials service',
-      );
+      return anchorReason(error) === Reason.REASON_UNSPECIFIED
+        ? new NotImplementedException(
+            'This daemon does not serve the Credentials service',
+          )
+        : new InternalServerErrorException(error.details);
 
     /**
      * Our token, not the caller's. A 401 here would tell an API consumer to
@@ -87,6 +84,30 @@ export function mapGrpcError(error: ServiceError): HttpException {
   }
 }
 
+/**
+ * A refusal of something only this deployment could have got wrong, as a 500
+ * so it is logged rather than read as the caller's mistake.
+ *
+ * Every root and chain guardian signs with is its own, so a pinned daemon
+ * refusing one (`REASON_REALM_ROOT_PINNED`) means `bin/` was built for another
+ * genesis than the credential descends from. And every taint set guardian
+ * issues under is one it chose, so `REASON_CRED_TAINTS` is a bug here.
+ */
+function ourFault(error: ServiceError): HttpException | null {
+  switch (anchorReason(error)) {
+    case Reason.REASON_REALM_ROOT_PINNED:
+      return new InternalServerErrorException(
+        `${error.details}. The anchord in this image is pinned to a different ` +
+          'genesis than the realm credential descends from: rebuild it from ' +
+          "the credential's release pin.",
+      );
+    case Reason.REASON_CRED_TAINTS:
+      return new InternalServerErrorException(error.details);
+    default:
+      return null;
+  }
+}
+
 /** Whether an error is a gRPC one, so a caller can tell it from a bug. */
 export function isServiceError(error: unknown): error is ServiceError {
   return (
@@ -95,4 +116,53 @@ export function isServiceError(error: unknown): error is ServiceError {
     'code' in error &&
     typeof (error as ServiceError).code === 'number'
   );
+}
+
+const ERROR_INFO = 'type.googleapis.com/google.rpc.ErrorInfo';
+
+/**
+ * The anchor `Reason` a refusal carries, or `REASON_UNSPECIFIED` when it
+ * carries none.
+ *
+ * It travels as a `google.rpc.ErrorInfo` detail in `grpc-status-details-bin`,
+ * under the domain `anchor.v1`. Decoded field by field rather than through the
+ * googleapis protos: `google.rpc.Status` keeps its details in field 3 as `Any`
+ * (type URL 1, value 2), and `ErrorInfo` puts the reason and domain in fields 1
+ * and 2, which is all of either this needs.
+ */
+export function anchorReason(error: ServiceError): Reason {
+  for (const details of error.metadata?.get('grpc-status-details-bin') ?? []) {
+    const status = new BinaryReader(details as Buffer);
+    while (status.pos < status.len) {
+      const [field, wireType] = status.tag();
+      if (field !== 3) {
+        status.skip(wireType);
+        continue;
+      }
+
+      const any = new BinaryReader(status.bytes());
+      let typeUrl = '';
+      let value: Uint8Array = new Uint8Array();
+      while (any.pos < any.len) {
+        const [anyField, anyWireType] = any.tag();
+        if (anyField === 1) typeUrl = any.string();
+        else if (anyField === 2) value = any.bytes();
+        else any.skip(anyWireType);
+      }
+      if (typeUrl !== ERROR_INFO) continue;
+
+      const info = new BinaryReader(value);
+      let reason = '';
+      let domain = '';
+      while (info.pos < info.len) {
+        const [infoField, infoWireType] = info.tag();
+        if (infoField === 1) reason = info.string();
+        else if (infoField === 2) domain = info.string();
+        else info.skip(infoWireType);
+      }
+      if (domain === 'anchor.v1') return reasonFromJSON(reason);
+    }
+  }
+
+  return Reason.REASON_UNSPECIFIED;
 }

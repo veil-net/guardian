@@ -45,8 +45,8 @@ import { ConfluxNodeService } from './conflux-node.service';
  * this must not make it necessary.
  *
  * The request and response shapes are `docs/contracts/guardian-node.md`, which
- * conflux implements on the other side. `{"anchorId": "anchor…"}` in,
- * `{"chain": "<base64>", "notAfter": "<timestamp>"}` out.
+ * conflux implements on the other side. `{"anchorId": "anchor…", "taints": […]}`
+ * in, `{"chain": "<base64>", "notAfter": "<timestamp>", "bootstrap": […]}` out.
  *
  * **Throttled, and not because the secret is guessable.** It is 256 bits of
  * CSPRNG output compared in constant time, so a brute force is not the threat.
@@ -65,11 +65,14 @@ export class ConfluxNodeMachineController {
   /**
    * Ten a minute per address.
    *
-   * A machine renews at two thirds of its window — once every twenty days on
-   * the default — and retries a failure with backoff, so an honest caller is
-   * nowhere near this. Ten leaves room for a NAT with a rack of machines behind
-   * it to come back together after an outage, which is the one legitimate burst
-   * this route sees.
+   * A machine renews at two thirds of its window — once every sixty days on the
+   * default — and on every start, and retries a failure once a minute
+   * (conflux's `MinSleep`, no backoff). So an honest machine asks once a minute
+   * at most while something is wrong, and ten leaves room for a NAT with a rack
+   * of machines behind it to come back together after an outage. More than ten
+   * machines behind one address all failing at once will be throttled and
+   * catch up a minute later, which is the cost of a bound on the one route an
+   * unauthenticated caller can reach.
    */
   @Post()
   @HttpCode(HttpStatus.OK)
@@ -79,7 +82,7 @@ export class ConfluxNodeMachineController {
     @Req() request: Request,
     @Param('id') id: string,
     @Body() body: RenewNodeDto,
-  ): Promise<{ chain: string; notAfter: string }> {
+  ): Promise<{ chain: string; notAfter: string; bootstrap: string[] }> {
     const { id: nodeId, secret } = parseMachineToken(
       request.headers.authorization,
       id,

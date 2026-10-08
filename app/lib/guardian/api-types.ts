@@ -6,15 +6,19 @@
 
 export interface ApiGuardian {
   adopted: boolean
-  guardianId?: string
+  guardianId?: string | null
   guardianName?: string
-  tier?: string
+  tier?: string | null
   realmId?: string
   genesis?: string
   parent?: string
   pathLen?: number
   notAfter?: string
   severedAt?: string | null
+  /** Renewal of this guardian's own delegation: offline when the credential carries no renewal pair. */
+  renewal?: "online" | "offline" | "failed"
+  /** Whether the delegation has lapsed or the link above was severed. Nothing here stops when it is. */
+  cut?: boolean
   lastRenewalAt?: string | null
   lastRenewalError?: string | null
   issuedAt?: string

@@ -10,7 +10,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 
 | Path | What |
 |---|---|
-| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait`. Flags: `--no-start`, `--force`, `--skip-build`, `--seed-test-users`, `-h`. |
+| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait`. Flags: `--no-start`, `--force`, `--skip-build` (build and pull nothing: the air-gapped path), `--seed-test-users`, `-h`. |
 | `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `KC_*`, `GUARDIAN_TELEMETRY`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, `NODE_BASE`. After the first run, `secrets/.env` is the configuration. |
 | `profiles/{us-dod,au-ism,uk-mod}.env` | Session, password, lockout, and banner settings per baseline |
 | `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`. The api build takes `bin/` as the named context `anchorbin`. The `guardian_{pg,kc,ca,edge}tls` volumes are external. |
@@ -19,10 +19,10 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm}`, `proto/anchor/v1/`, ts-proto output in `src/anchor/gen/`, `drizzle/` migrations, `test/` e2e |
+| `api/` | NestJS: `src/{anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/` |
 | `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
-| `.github/` | `workflows/ci.yml` (jobs `api`, `app`, `app-e2e`, `deploy`, `images`), `actions/anchor-bins/action.yml`, `actionlint.yaml` |
+| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`), `actions/anchor-bins/action.yml` (pinned pair from the shelf, test pair by `make dist` at the lock), `actionlint.yaml` |
 | `bin/` | Gitignored. Exactly `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned, lockdown). |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
@@ -33,10 +33,20 @@ command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
 `node:24-bookworm-slim`). Host-side commands (`pnpm test:e2e`,
-`pnpm test:e2e:live`, `drizzle-kit`) need `pnpm install --frozen-lockfile` in
-that package first. The host has node, pnpm, go, docker (compose v2),
-`actionlint`, `gh`, `jq`, `protoc`, and `make`. It has no `shellcheck`, so use
-the container as CI does.
+`pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`, `pnpm anchor:build`) need
+`pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
+go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
+`PROTOC=$(command -v protoc)` or let `scripts/protoc.mjs` fetch the pinned one),
+`openssl`, `make`, and non-interactive `sudo`. It has no `shellcheck`, so use
+the container.
+
+Inside `ci/run.sh`, a pnpm command that writes the lockfile needs
+`--store-dir /pnpm-store`. A change pnpm refuses to apply under
+`--frozen-lockfile` (a new pnpm major, `ignoredOptionalDependencies`) needs one
+non-frozen install: the `docker run` line in `ci/run.sh` with
+`pnpm install --store-dir /pnpm-store --no-frozen-lockfile`. pnpm rewrites
+`pnpm-workspace.yaml` when a new package wants a build script; settle it by name
+under `allowBuilds`.
 
 ## API (`api/`)
 
@@ -45,6 +55,7 @@ N=node:24-bookworm-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
+(cd api && pnpm anchor:build)                    # the unpinned test pair into api/bin, from ../anchor at the lock
 ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anchor.client.spec.ts against a real anchord
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
 (cd api && pnpm test:e2e -- -t '<describe>')     # one area
@@ -53,33 +64,32 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
 
 - e2e prerequisites (`blocker()` in `api/test/support/deployment.ts`): `secrets/`
   populated, the `guardian_{pg,kc,ca}tls` volumes staged (`./setup.sh --no-start`
-  does both), Docker, `bin/`, and for `conflux.e2e-spec.ts` a conflux checkout
-  with `bin/conflux` (`CONFLUX_SRC`, default `../conflux`). The suite builds the
-  API image every run, and builds Postgres, Keycloak, the collector, and
-  Prometheus when missing. Everything is named `guardian-e2e-*`. Clear leftovers
-  by hand with `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
+  does both), Docker, `api/bin/` (`pnpm anchor:build`), and for
+  `conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` built against an
+  unpinned anchor (`CONFLUX_SRC`, default `../conflux`; see Binaries). The suite
+  mints its own tree, runs on an `--internal` network with no egress, stubs
+  traveller, and builds every image every run as `guardian-e2e/*:test`. The two
+  specs share container names, so never run them concurrently. Everything is
+  named `guardian-e2e-*`. Clear leftovers by hand with
+  `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
   `docker network rm $(docker network ls -qf name=guardian-e2e)`.
 - **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. A new
-  migration is `(cd api && pnpm exec drizzle-kit generate --name <what_changed>)`.
-  The `db:generate` script hard-codes `--name initial_schema`, so don't use it
-  for a second migration. Migrations are applied at boot by `database.module.ts`
-  from `drizzle/`. Never edit an applied `.sql` file or `drizzle/meta/`.
-- **Proto:** today `api/proto/anchor/v1/` holds `common.proto` and
-  `credentials.proto`, hand-copied, and `src/anchor/gen/` is ts-proto output with
-  no script or lock. Step 2 adds the tooling, mirroring traveller (see
-  `siblings.md`). Once it exists: `(cd api && pnpm proto:sync && pnpm proto && pnpm proto:check)`.
-  ts-proto options are `outputServices=grpc-js,esModuleInterop=true,env=node,forceLong=bigint,oneof=unions,useOptionals=messages`.
-  protoc must be the version anchor's Makefile pins (`PROTOC_VERSION`).
+  migration is `(cd api && pnpm db:generate <what_changed>)`. Migrations are
+  applied at boot by `database.module.ts` from `drizzle/`. Never edit an applied
+  `.sql` file or snapshot; drizzle-kit appends to `meta/_journal.json`.
+- **Proto:** `(cd api && PROTOC=$(command -v protoc) pnpm proto:sync && pnpm proto && pnpm proto:check)`.
+  The lock covers `credentials.proto`'s import closure. ts-proto options are
+  `outputServices=grpc-js,esModuleInterop=true,env=node,forceLong=bigint,oneof=unions,useOptionals=messages`.
 
 ## Console (`app/`)
 
 ```bash
 ci/run.sh $N app pnpm lint
 ci/run.sh $N app sh -c 'pnpm exec next typegen && pnpm exec tsc --noEmit'
-app/e2e/docker.sh                          # Playwright in mcr.microsoft.com/playwright:v<lockfile version>-noble: desktop, mobile, dark, axe, screenshots
+app/e2e/docker.sh                          # Playwright against the standalone server the image ships: desktop, mobile, dark, axe, screenshots. Never alongside a heavy build: the 500s it then shows are load, not a regression
 app/e2e/docker.sh --update-snapshots=all   # only for an intended visual change
 (cd app && pnpm test:e2e:live)             # against a deployed stack; reads secrets/.env and the seeded test users
-ci/run.sh $N app pnpm build                # console build: record "First Load JS" and du -sb app/.next/static
+ci/run.sh $N app pnpm build                # console build: record du -sb app/.next/static (Next 16 prints no First Load JS)
 ```
 
 `app/AGENTS.md` carries a block that `next dev` rewrites. Leave it as Next writes
@@ -119,20 +129,26 @@ Find them with `git grep -nE 'node:2[0-9]-|guardian/(keycloak|postgres|collector
 
 | Pin | Lives in |
 |---|---|
-| Node base `node:24-bookworm-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml` (3×), `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `.github/actions/anchor-bins/action.yml` (`image`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, the `app/components/console/views/deployment.tsx` text, README, docs |
-| pnpm | `packageManager` in both `package.json`, `PNPM_VERSION` in both Dockerfiles |
-| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `docs/fips.md`, README. Keep its Node major equal to the stock base's. |
-| Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, `BC_FIPS_VERSION`, `BCTLS_FIPS_VERSION`, `BCUTIL_FIPS_VERSION`, `BCPKIX_FIPS_VERSION`), compose `image:`, `setup.sh` `KC_IMAGE`, `deployment.ts` `KC_IMAGE`, `docs/deployment.md` `docker save` list |
-| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` tag@digest, `PG_MAJOR`), compose (`PG_MAJOR` arg, `image:`), `deployment.ts`, `docs/deployment.md` |
-| Collector, Prometheus | their `Dockerfile` `ARG …_VERSION`, compose args and `image:`, `deployment.ts`, `docs/deployment.md` |
-| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (2×) |
-| ShellCheck | `ci.yml` `koalaman/shellcheck:v…` |
+| Node base `node:24-bookworm-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `.github/actions/anchor-bins/action.yml` (`image`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, README, docs. Stays on the current LTS major. |
+| pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
+| TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
+| NestJS | held at 11 while `context.md` names it (12 is out) |
+| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep its Node major equal to the stock base's. Hash the tarballs yourself. |
+| Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`), compose `image:`, `setup.sh` `KC_IMAGE`, `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
+| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` tag@digest, `PG_MAJOR`), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
+| Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.htpasswd` mounted) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. |
+| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job), this file's deployment checks |
+| ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh`, so bump `@playwright/test` |
-| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/create-github-app-token` in `ci.yml` and `action.yml` |
+| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `action.yml`; `golang:<anchor go.mod>-bookworm` follows anchor |
 
 Re-resolve each `@sha256:` digest for the new tag
-(`docker buildx imagetools inspect <image>:<tag>`). Confirm each upstream licence
-is unchanged.
+(`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
+repos/<owner>/<repo>/releases/latest --jq .tag_name` (keycloak/keycloak,
+prometheus/prometheus, open-telemetry/opentelemetry-collector-releases,
+caddyserver/caddy, koalaman/shellcheck), Docker Hub's tag API for Postgres,
+`https://nodejs.org/dist/index.json`, Maven metadata for the jars. Confirm each
+upstream licence is unchanged.
 
 ## Dependencies, vulnerabilities, licences
 
@@ -144,8 +160,13 @@ ci/run.sh $N api pnpm licenses list --json > "$S/api-licences.json"   # likewise
 ```
 
 `pnpm-workspace.yaml` `allowBuilds` gates postinstall scripts one package at a
-time. Keep new packages denied unless one needs its build. The repo has no image
-scanner, so image scanning is skipped unless one is added.
+time. Keep new packages denied unless one needs its build. A transitive
+advisory with a patched release is fixed with `pnpm audit --fix --store-dir
+/pnpm-store`, which writes range-scoped `overrides`; delete an override once
+nothing resolves into its range. Licences: check `pnpm licenses list --prod`
+for copyleft (console: `sharp`'s LGPL libvips is kept out with
+`ignoredOptionalDependencies`); MPL in test or build tooling does not ship. The
+repo has no image scanner, so image scanning is skipped unless one is added.
 
 ## Binaries (step 3)
 
@@ -201,19 +222,27 @@ it.
 - `docker build --build-context anchorbin=bin api` succeeds
 
 **The test pair.** A pinned `anchord` refuses to issue as any genesis but its own
-(`pinIssuing` in anchor's `config.go`), and to start an anchor under any other
-root. Every guardian suite mints a throwaway tree, so the suites need an
-**unpinned** `anchord` and lockdown `anchorctl` built from the same anchor commit,
-kept apart from `bin/`. Traveller's `api/scripts/anchor-build.mjs` builds that
-pair into a gitignored `api/bin/`, and its `.github/actions/anchor` builds it in
-CI. The production image keeps the pinned `bin/`. The e2e image is built from the
-test pair under its own tag, never over the deployment's `guardian/api` tag. The
-same applies to conflux: its `make anchor-bins` embeds `../anchor/release/`
-first, then `../anchor/dist/`. For nodes that must run anchors under a throwaway
-tree, build conflux against an unpinned `make -C ../anchor dist
-DIST_TARGETS=linux/amd64`, passing `ANCHOR_SRC` set to a scratch folder that holds
-only that `dist/`. Afterwards restore conflux's `anchor/bin/` and `bin/conflux`
-(`make -C ../conflux anchor-bins build`).
+(`pinIssuing`). Every suite mints a throwaway tree, so the suites run the
+**unpinned** pair: `(cd api && pnpm anchor:build)` runs anchor's `make dist` at
+the lock commit into `../anchor/.bin/guardian-test` and copies it into the
+gitignored `api/bin/`; CI's `anchor` job does the same in a Go container, and the
+two builds are byte-identical. A pinned `anchord` refusing a throwaway tree with
+"realm root is not the pinned genesis" is the proof the pin works.
+
+**conflux for the e2e** runs anchors under the throwaway tree too, so it embeds
+an unpinned anchor:
+
+```bash
+make -C ../anchor dist DIST=.bin/guardian-dist DIST_TARGETS=linux/amd64
+rm -rf "$S/anchor-src" && mkdir -p "$S/anchor-src" && cp -r ../anchor/.bin/guardian-dist "$S/anchor-src/dist"
+make -C ../conflux anchor-bins build ANCHOR_SRC="$S/anchor-src" ONLY=linux-amd64
+# ... run the e2e, then restore conflux's own build:
+make -C ../conflux anchor-bins build
+```
+
+Record `sha256sum bin/conflux anchor/bin/*` in conflux before, and compare after
+the restore. Remove `../anchor/.bin/guardian-*` when done; it is build output in
+a gitignored folder.
 
 ## Baseline (step 5; re-measure in step 7)
 
@@ -224,35 +253,41 @@ noted either way. Numbers go to `$S`, never into the repo.
 |---|---|
 | Stack cold start | `time ./setup.sh …` on the clean slate (images built and the stack healthy), then `docker compose down && time docker compose up -d --wait` warm |
 | API boot to ready | `docker compose restart api` then poll `docker compose exec -T api node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"` |
-| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against the test pair, as `mintRealmCredential` in `api/test/support/deployment.ts` does: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential) |
+| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `api/bin/anchord-linux-amd64`, as `mintTree` in `api/test/support/deployment.ts` does: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
 | Route latency | `(cd api && pnpm test:e2e -- --verbose)` durations for the commissioning, manifest, and renewal cases, or a timing loop in `$S` against a kept (`E2E_KEEP=1`) stack |
 | Postgres statements per route | with `E2E_KEEP=1`, run `ALTER SYSTEM SET log_min_duration_statement = 0; SELECT pg_reload_conf();` as `postgres` in `guardian-e2e-postgres`, replay one request per route, then count `duration:` lines in `/var/log/postgresql/` |
 | Image sizes | `docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' \| grep '^guardian'` |
-| Console build size | "First Load JS" from `pnpm build`, and `du -sb app/.next/static` |
+| Console build size | `du -sb app/.next/static` after `pnpm build` |
 | Suite durations | wall time of `jest`, `test:e2e`, `app/e2e/docker.sh`, `test:e2e:live` |
 
 ## Clean slate (step 7)
 
 The host may run the operator's own stack, and its `secrets/` holds a realm
-credential that can't be re-derived. Never tear it down. Run the clean slate in a
-separate worktree instead:
+credential that can't be re-derived. Never tear it down. And **a second checkout
+shares more than port 443**: compose names its images with fixed tags
+(`guardian/api:0.1.0`, …), and the `guardian_{pg,kc,ca,edge}tls` volumes are
+external, so a clean slate built in a worktree overwrites the deployment's image
+tags and re-stages its TLS volumes. Only run it where all of that is restored
+exactly:
 
-1. `git worktree add "$S/clean" HEAD`. Its `secrets/` is empty and its compose
+1. Record the deployment's state: `docker compose ps`, and `docker tag` every
+   image `docker compose config --images` names to `guardian-backup/<name>`.
+2. `git worktree add "$S/clean" HEAD`. Its `secrets/` is empty and its compose
    project (`clean`) has its own named volumes. Put the **test pair** in its
    `bin/` (a throwaway tree needs an unpinned `anchord`).
-2. Stop the host's stack if it is running (`docker compose stop`, never `down -v`),
-   because 443 and the external `guardian_*tls` volumes are shared.
-3. Mint a throwaway credential with the test pair (`mintRealmCredential()` in
-   `api/test/support/deployment.ts`, base64 of its JSON) into
-   `$S/clean/secrets/guardian_credential`. Use no renewal pair for the offline
-   case. Fill `.env.example` there (`GUARDIAN_HOST=localhost`).
-4. Block egress if the host allows it, e.g. `sudo iptables -I DOCKER-USER -s
-   <guardian-edge and internal subnets> ! -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP`.
-   Remove the rule afterwards. Without sudo, say egress wasn't enforced.
-5. `time ./setup.sh --seed-test-users` in `$S/clean`, then `pnpm test:e2e:live`
-   from `$S/clean/app` (after `pnpm install`), then the
-   `docs/deployment.md#verifying-a-deployment` commands.
+3. Mint a throwaway credential with the test pair (`mintTree()` and
+   `encodeCredential()` in `api/test/support/deployment.ts`; `tree.fresh` has
+   no renewal pair) into `$S/clean/secrets/guardian_credential`. Fill
+   `.env.example` there (`GUARDIAN_HOST=localhost`).
+4. Stop the host's stack (`docker compose stop`, never `down -v`). Build the
+   clean images with egress still open (`docker compose build` in `$S/clean`).
+5. Block egress, e.g. `sudo iptables -I DOCKER-USER -s 172.16.0.0/12 ! -d
+   10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP`, then
+   `time ./setup.sh --skip-build --seed-test-users` in `$S/clean`, then
+   `pnpm test:e2e:live` from `$S/clean/app` (after `pnpm install`), then the
+   `docs/deployment.md#verifying-a-deployment` commands. Remove the rule.
 6. Tear down: `docker compose down -v` in `$S/clean`, then
-   `git worktree remove --force "$S/clean"`. Re-stage the host's TLS volumes with
-   `./setup.sh --no-start` in the main checkout (it overwrites nothing in
-   `secrets/`), and `docker compose up -d --wait` if the stack was running.
+   `git worktree remove --force "$S/clean"`. Restore the image tags from
+   `guardian-backup/*`, re-stage the TLS volumes with `./setup.sh --no-start`
+   from the commit the deployment runs, and `docker compose up -d --wait` if it
+   was running.

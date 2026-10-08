@@ -4,8 +4,11 @@
 #
 # Two inputs, both the deployer's:
 #
-#   secrets/guardian_credential   the realm credential Traveller issued this
-#                                 guardian, put there by hand
+#   secrets/guardian_credential   the realm credential issued for this
+#                                 guardian -- by traveller, or handed over
+#                                 directly for an offline deployment -- put
+#                                 there by hand. A fresh one for the same realm
+#                                 is adopted at the API's next start.
 #   .env.example                  this deployment's settings, filled in
 #
 # Setup checks every value and stops, naming each one, before it changes
@@ -64,7 +67,7 @@ usage() {
 Usage: ./setup.sh [options]
 
 Before the first run:
-  1. Put the realm credential Traveller issued this guardian at
+  1. Put the realm credential issued for this guardian at
      secrets/guardian_credential.
   2. Fill in .env.example -- GUARDIAN_HOST at least. Every setting is
      explained there.
@@ -90,9 +93,10 @@ Options:
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
                        unreadable.
-  --skip-build         Do not build the Keycloak image. Requires that
-                       guardian/keycloak already exists locally, because the
-                       BCFKS keystores are generated using its BC-FIPS jars.
+  --skip-build         Build nothing, and pull nothing: use the guardian/*
+                       images already loaded, as an air-gapped install does
+                       (docker load). Every image the stack runs must be
+                       present; setup names any that is not.
   --seed-test-users    Seed one local account per operator tier -- test-admin,
                        test-manager, test-auditor, test-user -- so each tier can
                        actually be signed in as. Standalone mode only, and NOT
@@ -157,8 +161,23 @@ if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
   die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
 fi
 
+# And anchorctl must be the *locked* build. Asked, not read off its help, as
+# anchor's own scripts/client-is-locked.sh asks: the lockdown build answers
+# `root` as an unknown command with exit status 2, and anything else -- the
+# unrestricted build failing to dial a socket that is not there, a placeholder,
+# a help text laid out differently -- is refused. Only on the platform the pair
+# is for; elsewhere the image build asks the same question.
+if [ "$(uname -m)" = x86_64 ]; then
+  lockdown_status=0
+  lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
+    -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
+  if [ "$lockdown_status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$lockdown_answer"; then
+    die "bin/anchorctl-linux-amd64 is not the lockdown anchorctl: asked for 'root', it answered (exit ${lockdown_status}) ${lockdown_answer}. The unrestricted build is anchoradmin under the wrong name, and would ship a realm-root minting tool into this deployment."
+  fi
+fi
+
 info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
-info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
+info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1) (lockdown)"
 
 # --------------------------------------------------------------------------
 # settings
@@ -377,7 +396,7 @@ fi
 # the one true thing.
 SUMMARY=""
 if [ ! -s "$CREDENTIAL" ]; then
-  problem "no realm credential at secrets/guardian_credential. Put the one Traveller issued this guardian there -- it is the one file in ./secrets/ that is yours to provide."
+  problem "no realm credential at secrets/guardian_credential. Put the one issued for this guardian there -- it is the one file in ./secrets/ that is yours to provide."
 elif ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
 import base64, json, sys
 
@@ -410,22 +429,56 @@ if doc.get('kind') != 'realm':
         'manifest is what mints them. Both are base64 of JSON holding a private '
         'key, so check which file was downloaded.')
 
-required = ['guardianId', 'guardianName', 'tier', 'realmId', 'genesis', 'parent',
-            'pub', 'key', 'renewalUrl', 'renewalToken', 'issuedAt']
+# anchor's realm manifest is required as anchor writes it. What traveller adds
+# -- guardianId, guardianName, tier, realmId, the renewal pair -- is optional,
+# because a credential handed over for an offline deployment is anchor's alone.
+# The API applies the same rules (api/src/guardian/guardian.credential.ts).
+required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
 missing = [f for f in required if not doc.get(f)]
 if missing:
     sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
              'truncated download or the wrong file entirely.')
 
-if not doc.get('chain') or not doc.get('notAfter'):
-    sys.exit(f'{path} carries no delegation chain. Without one this guardian '
-             'cannot verify where its realm sits and cannot issue anything.')
+from datetime import datetime, timezone
+def when(field):
+    value = doc.get(field)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
 
-tier = doc['tier']
+tier = doc.get('tier') or ''
+if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
+    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
+
+url, token = doc.get('renewalUrl'), doc.get('renewalToken')
+if bool(url) != bool(token):
+    sys.exit(f'{path} carries half a renewal pair; it is both renewalUrl and '
+             'renewalToken, or neither for a deployment with no egress.')
+if url and not url.startswith('https://'):
+    sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
+
+now = datetime.now(timezone.utc)
+not_after, severed = when('notAfter'), when('severedAt')
+when('issuedAt')
+cut = ''
+if not_after <= now:
+    cut = f'its delegation expired at {doc["notAfter"]}'
+elif severed and severed <= now:
+    cut = f'the link above it was severed at {doc["severedAt"]}'
+
 print('|'.join([
-    doc['guardianName'], tier, doc['realmId'],
-    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '?')),
+    doc.get('guardianName') or 'a realm credential',
+    tier or 'no tier named',
+    doc.get('realmId') or 'named by its chain',
+    'online' if url else 'offline',
     doc['notAfter'],
+    cut,
+    # A hint only: the signed pathLen is what binds, and the API reads it from
+    # the verified chain at ingestion.
+    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
 ]))
 PYEOF
 )"; then
@@ -444,8 +497,10 @@ fi
 GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
 GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
 GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
-GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
+GUARDIAN_RENEWAL="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
 GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
+GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
+GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -473,7 +528,10 @@ if [ "$SOURCE" = "$CONFIG" ]; then
   fi
 fi
 
-info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}"
+info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+# Adopted, never refused for expiry alone: a cut realm keeps running everything
+# beneath it, and a fresh credential rejoins it without re-commissioning.
+[ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
@@ -503,6 +561,13 @@ fi
 # is a setup script nobody can time.
 step "Node base image"
 
+# With --skip-build nothing is built on it, so it is neither needed nor pulled;
+# the uid below is read off the loaded API image instead.
+UID_IMAGE="$NODE_BASE_IMAGE"
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  UID_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/api:' || true)"
+  skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
+else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*)
     if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
@@ -528,6 +593,7 @@ case "$NODE_BASE_IMAGE" in
     info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
     ;;
 esac
+fi
 
 # Read off the configured base and written into secrets/.env, because compose
 # reads it in two places and both fail in ways nobody notices.
@@ -542,12 +608,13 @@ esac
 # exits before the operator next runs `docker compose up` -- so an exported value
 # would reach nothing and the default of 1000 would apply, silently wrong on a
 # FIPS deployment.
-if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
+if [ -n "$UID_IMAGE" ] \
+   && NODE_UID="$(docker run --rm --pull never --entrypoint id "$UID_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
-  info "node runs as uid ${NODE_UID} in ${NODE_BASE_IMAGE}"
+  info "node runs as uid ${NODE_UID} in ${UID_IMAGE}"
 else
   NODE_UID=""
-  warn "could not read the 'node' uid from ${NODE_BASE_IMAGE}; compose will assume 1000"
+  warn "could not read the 'node' uid from ${UID_IMAGE:-the API image}; compose will assume 1000"
 fi
 
 # --------------------------------------------------------------------------
@@ -898,11 +965,18 @@ stage_volume guardian_edgetls "${TLS}/edge" 10080 10080
 # --------------------------------------------------------------------------
 step "Keycloak image"
 
-KC_IMAGE="guardian/keycloak:26.7.1"
+KC_IMAGE="guardian/keycloak:26.8.0"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  docker image inspect "$KC_IMAGE" >/dev/null 2>&1 \
-    || die "--skip-build given but ${KC_IMAGE} is not present locally"
-  skip "build (--skip-build)"
+  # Every image, not only Keycloak's: the stack is started with --no-build, and
+  # an image missing on a host with no egress is one compose could neither
+  # build nor pull.
+  missing=()
+  while IFS= read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
+  done < <(cd "$ROOT" && docker compose config --images 2>/dev/null)
+  [ "${#missing[@]}" -eq 0 ] \
+    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
+  skip "build (--skip-build: every image is loaded)"
 else
   info "building ${KC_IMAGE} (fetches and verifies BC-FIPS jars)"
   docker compose build keycloak
@@ -1301,8 +1375,14 @@ fi
 
 if [ "$START" -eq 1 ]; then
   step "Starting the stack"
-  info "building the images and starting every service -- the first run takes several minutes"
-  (cd "$ROOT" && docker compose up -d --build --remove-orphans --wait --wait-timeout 900) \
+  if [ "$SKIP_BUILD" -eq 1 ]; then
+    up=(--no-build --pull never)
+    info "starting every service from the loaded images"
+  else
+    up=(--build)
+    info "building the images and starting every service -- the first run takes several minutes"
+  fi
+  (cd "$ROOT" && docker compose up -d "${up[@]}" --remove-orphans --wait --wait-timeout 900) \
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
 

@@ -9,8 +9,6 @@ export const inline = (value: Buffer) => ({
 });
 
 export const toNanos = (at: Date): bigint => BigInt(at.getTime()) * 1_000_000n;
-export const fromNanos = (nanos: bigint): Date =>
-  new Date(Number(nanos / 1_000_000n));
 
 /** What a verified chain says about the realm at the end of it. */
 export interface VerifiedChain {
@@ -19,15 +17,6 @@ export interface VerifiedChain {
 
   /** How many further levels the last delegation permits. */
   pathLen: number;
-
-  /** The earliest expiry anywhere in the chain. */
-  earliestNotAfter: Date;
-
-  /**
-   * Where the tree is cut above this realm — the index at which the still-live
-   * subtree begins. Zero means nothing above has lapsed.
-   */
-  cutDepth: number;
 }
 
 /**
@@ -82,7 +71,8 @@ export class RealmChainVerifier {
       // process, so the window only has to be long enough not to be refused as
       // already closed.
       notAfterUnixNanos: toNanos(new Date(now.getTime() + 60_000)),
-      admin: false,
+      caps: [],
+      taints: [],
     });
 
     const read = await this.anchor.inspectCredential(
@@ -122,11 +112,6 @@ export class RealmChainVerifier {
       );
     }
 
-    return {
-      realmPath: read.realmPath,
-      pathLen: last.pathLen,
-      earliestNotAfter: fromNanos(read.notAfterUnixNanos),
-      cutDepth: read.cutDepth,
-    };
+    return { realmPath: read.realmPath, pathLen: last.pathLen };
   }
 }

@@ -2,10 +2,13 @@
  * What a guardian is given to stand its realm up: one base64 artifact, fed in
  * once at deploy time.
  *
- * **This is anchor's realm manifest**, and most of the field names below are
- * anchor's rather than ours — `genesis`, `parent`, `pub`, `key`, `chain`,
- * `notAfter`, `bootstrap`, `release`, `issuedAt`. The two the issuing service
- * supplies and anchor's own commands never write are the renewal pair.
+ * **This is anchor's realm manifest** (`anchor/cmd/anchorctl/manifest.go`,
+ * `realmManifest`): `genesis`, `parent`, `pub`, `key`, `chain`, `notAfter`,
+ * `severedAt`, `bootstrap`, `release` and `issuedAt` are anchor's, and required
+ * as anchor requires them. What traveller adds when it issues one —
+ * `guardianId`, `guardianName`, `tier`, `realmId` and the renewal pair — is
+ * optional here, because a credential handed over directly for an offline
+ * deployment is anchor's manifest alone. The renewal pair is both or neither.
  *
  * **One artifact, three things in it**: a realm root, the delegation proving
  * that root was blessed, and where to come back to renew it. Nothing else — no
@@ -56,28 +59,41 @@ export interface CredentialRelease {
    * The genesis realm id compiled into every `anchord` we are shipped.
    *
    * A stack finding it different from the realm its own delegation descends from
-   * has been handed binaries for another tree and should refuse before starting
-   * anything. A public identifier, so carrying it here leaks nothing.
+   * has been handed binaries for another tree. A public identifier, so carrying
+   * it here leaks nothing.
    */
   pin: string | null;
   binaries: { name: string; bytes: number; sha256: string }[];
+}
+
+/** Where this stack renews its delegation, unattended. Absent offline. */
+export interface CredentialRenewal {
+  /** `https://…/guardians/<id>/delegation`, as traveller issues it. */
+  url: string;
+
+  /** Presented as `Authorization: Bearer <token>`. */
+  token: string;
 }
 
 export interface GuardianCredential {
   formatVersion: number;
   kind: string;
 
-  guardianId: string;
-  guardianName: string;
-  tier: string;
+  /** Traveller's name for this guardian, when traveller issued it. */
+  guardianId: string | null;
+  guardianName: string | null;
+  tier: string | null;
 
-  /** This realm, named by its own root key. */
-  realmId: string;
+  /**
+   * This realm, named by its own root key, when the issuer says so. Checked
+   * against the verified chain, which is what names it when this is absent.
+   */
+  realmId: string | null;
 
   /** Hex. The genesis root every anchor in the tree pins. */
   genesis: string;
 
-  /** The realm this one was delegated from. Its anchors bootstrap and relay for ours. */
+  /** The realm this one was delegated from. */
   parent: string;
 
   /** Hex ML-DSA public key. Safe to share. */
@@ -94,10 +110,10 @@ export interface GuardianCredential {
   key: string;
 
   /** The chain proving this realm was delegated, base64. */
-  chain: string | null;
+  chain: string;
 
   /** When **this** delegation lapses — the window renewing moves. */
-  notAfter: string | null;
+  notAfter: string;
 
   /**
    * When the chain **above** this realm first lapses, if sooner. Null when
@@ -111,13 +127,11 @@ export interface GuardianCredential {
    */
   severedAt: string | null;
 
+  /** The issuer's bootstrap addresses, listed after this guardian's own. */
   bootstrap: string[];
 
-  /** Where this stack comes back for a fresh delegation, unattended. */
-  renewalUrl: string;
-
-  /** Presented as `Authorization: Bearer <renewalToken>`. */
-  renewalToken: string;
+  /** Null for a credential issued for a deployment with no egress. */
+  renewal: CredentialRenewal | null;
 
   release: CredentialRelease;
 
@@ -134,6 +148,10 @@ export interface GuardianCredential {
  * Every missing field is collected and reported **at once**. One per run turns
  * provisioning into a guessing game, and the fields are all present or all absent
  * in practice: what is being read is either the right document or the wrong one.
+ *
+ * **An expired credential parses.** Expiry cuts this realm from the tree above
+ * and stops nothing beneath it, so it is ingested with a warning
+ * (`GuardianService`), never refused for that alone.
  */
 export function parseGuardianCredential(
   raw: string,
@@ -155,7 +173,7 @@ export function parseGuardianCredential(
   const doc = parsed as Record<string, unknown>;
 
   // Version and kind first, and before any field check, so that a document from
-  // another shape is refused as such rather than as thirty missing fields.
+  // another shape is refused as such rather than as a list of missing fields.
   if (doc.formatVersion !== CREDENTIAL_FORMAT_VERSION) {
     throw new Error(
       `${source} is format version ${String(doc.formatVersion)} and this ` +
@@ -176,11 +194,12 @@ export function parseGuardianCredential(
   }
 
   const missing: string[] = [];
+  const invalid: string[] = [];
 
-  const str = (key: keyof GuardianCredential): string => {
+  const required = (key: string): string => {
     const value = doc[key];
     if (typeof value !== 'string' || value === '') {
-      missing.push(String(key));
+      missing.push(key);
 
       return '';
     }
@@ -188,33 +207,38 @@ export function parseGuardianCredential(
     return value;
   };
 
-  const nullable = (key: keyof GuardianCredential): string | null => {
+  const optional = (key: string): string | null => {
     const value = doc[key];
 
     return typeof value === 'string' && value !== '' ? value : null;
   };
 
+  const timestamp = (key: string, value: string | null): void => {
+    if (value !== null && Number.isNaN(Date.parse(value))) {
+      invalid.push(`${key} is not a timestamp`);
+    }
+  };
+
   const credential: GuardianCredential = {
     formatVersion: CREDENTIAL_FORMAT_VERSION,
     kind: CREDENTIAL_KIND,
-    guardianId: str('guardianId'),
-    guardianName: str('guardianName'),
-    tier: str('tier'),
-    realmId: str('realmId'),
-    genesis: str('genesis'),
-    parent: str('parent'),
-    pub: str('pub'),
-    key: str('key'),
-    chain: nullable('chain'),
-    notAfter: nullable('notAfter'),
-    severedAt: nullable('severedAt'),
+    guardianId: optional('guardianId'),
+    guardianName: optional('guardianName'),
+    tier: optional('tier'),
+    realmId: optional('realmId'),
+    genesis: required('genesis'),
+    parent: required('parent'),
+    pub: required('pub'),
+    key: required('key'),
+    chain: required('chain'),
+    notAfter: required('notAfter'),
+    severedAt: optional('severedAt'),
     bootstrap: Array.isArray(doc.bootstrap)
       ? doc.bootstrap.filter((v): v is string => typeof v === 'string')
       : [],
-    renewalUrl: str('renewalUrl'),
-    renewalToken: str('renewalToken'),
+    renewal: null,
     release: release(doc.release),
-    issuedAt: str('issuedAt'),
+    issuedAt: required('issuedAt'),
   };
 
   if (missing.length > 0) {
@@ -224,27 +248,60 @@ export function parseGuardianCredential(
     );
   }
 
+  for (const key of ['genesis', 'pub', 'key'] as const) {
+    if (!/^(?:[0-9a-f]{2})+$/i.test(credential[key])) {
+      invalid.push(`${key} is not hex`);
+    }
+  }
+  timestamp('notAfter', credential.notAfter);
+  timestamp('severedAt', credential.severedAt);
+  timestamp('issuedAt', credential.issuedAt);
+  if (credential.tier !== null && !TIERS.includes(credential.tier)) {
+    invalid.push(`tier is ${credential.tier}, not one of ${TIERS.join(', ')}`);
+  }
+
   /**
-   * A delegation is required, and a guardian without one is refused rather than
-   * ingested as a realm that cannot reach anything.
+   * The renewal pair: both, or neither.
    *
-   * The unpaid tier is issued with a window that has **already closed** — a
-   * chain every verifier refuses — rather than with no chain at all, precisely
-   * so a stack can be deployed and see it verify its own tree before money
-   * moves. So a null here is not "not yet paid for"; it is a document that
-   * cannot be used for anything, and ingesting it would leave this guardian
-   * unable to explain why nothing works.
+   * Neither is a credential for a deployment with no egress, and this guardian
+   * reports renewal as offline. One without the other is a document cut short,
+   * and guessing which half was meant would either call out to the internet from
+   * a deployment that was promised it would not, or never renew one that could.
+   *
+   * HTTPS only: the bearer is the one credential this deployment presents to
+   * anybody, and it does not travel in the clear.
    */
-  if (!credential.chain || !credential.notAfter) {
-    throw new Error(
-      `${source} carries no delegation chain. Without one this guardian cannot ` +
-        `verify where its realm sits and cannot issue anything. Download the ` +
-        `credential again.`,
+  const url = optional('renewalUrl');
+  const token = optional('renewalToken');
+  if (url && token) {
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      invalid.push('renewalUrl is not a URL');
+    }
+    if (parsedUrl && parsedUrl.protocol !== 'https:') {
+      invalid.push(
+        `renewalUrl is ${parsedUrl.protocol}// and must be https://`,
+      );
+    }
+    credential.renewal = { url, token };
+  } else if (url || token) {
+    invalid.push(
+      `it carries ${url ? 'renewalUrl' : 'renewalToken'} without ` +
+        `${url ? 'renewalToken' : 'renewalUrl'}; the renewal pair is both or neither`,
     );
+  }
+
+  if (invalid.length > 0) {
+    throw new Error(`${source} is not usable: ${invalid.join('; ')}.`);
   }
 
   return credential;
 }
+
+/** The tiers traveller issues. Display only: the signed `pathLen` is what binds. */
+const TIERS = ['tier0', 'tier1', 'tier2', 'tier3'];
 
 function decode(raw: string, source: string): string {
   if (raw.startsWith('{')) return raw;

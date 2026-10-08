@@ -35,7 +35,7 @@ const nobody: Pick<SessionState, "ready" | "mode" | "session" | "settings"> = {
     bindAddr: "",
     tls: "internal",
     nodeBase: "",
-    nodeCredentialDays: 30,
+    nodeCredentialDays: 90,
   },
 }
 

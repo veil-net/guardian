@@ -12,7 +12,7 @@ key that never leaves this host — so a deployment goes on running its own flee
 whatever happens to the one edge that reaches upward.
 
 ```
-keycloak 26.7.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.0   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 — OIDC resource server; overlay realms and nodes
   └── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
@@ -45,7 +45,7 @@ attention to the known-gaps register.
 # 0. The anchor pair, given rather than built. The API supervises anchord.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. The realm credential Traveller issued this guardian, into secrets/.
+# 1. The realm credential issued for this guardian, into secrets/.
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
 # 2. The settings: GUARDIAN_HOST -- the one address operators and nodes use --
@@ -71,8 +71,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
-# NODE_BASE=guardian/node-fips:24.19.0
+./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
+# NODE_BASE=guardian/node-fips:24.21.0
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -122,47 +122,42 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
 | `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor no longer caps it, so Guardian's ninety-day node window is its own |
-| Overlay — ingestion, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, against a realm credential minted with a real `anchord` |
+| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, against realm credentials minted with a real `anchord` |
+| The delegation above — online renewal, a failing or slow traveller, offline, expired, rejoin | Verified against a stub built from traveller's contract, on a network with no egress |
+| conflux — install, two members exchanging data through a genesis node, renew, reboot, after the delegation lapsed, revocation | Verified with conflux built from its checkout |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
-Run it yourself:
+Run it yourself — [api/README.md](api/README.md) has the prerequisites:
 
 ```bash
 cd api
-pnpm test           # units — including six against a real anchord
-pnpm run test:e2e   # one suite, against real containers
+pnpm anchor:build   # the unpinned anchord pair every suite runs
+pnpm exec jest      # unit, including cases against a real anchord
+pnpm test:e2e       # the whole stack, and conflux, against real containers
 ```
 
-There is one e2e suite — [api/test/app.e2e-spec.ts](api/test/app.e2e-spec.ts) —
-and it deploys a **whole Guardian** to run against: Postgres, Keycloak in strict
-FIPS, the API with a real `anchord` inside it, and the collector, on a private
-docker network that **publishes nothing**, removed when the run ends. Postgres
-has no volume, so every run starts from an empty database and the single
-bootstrap migration is exercised on each one. Everything is named
-`guardian-e2e-*` and labelled, so a run killed half way through is swept by the
-next one.
+The e2e suite deploys a **whole Guardian** to run against: Postgres, Keycloak in
+strict FIPS, the API with a real `anchord` inside it, Prometheus and the
+collector, on a private docker network that **publishes nothing and has no
+egress**, removed when the run ends. Postgres has no volume, so every run starts
+from an empty database and every migration is applied on each one. Everything is
+named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
+the next one.
 
 **The realm credential is minted with a real `anchord`** — a genesis root, a
-realm root, and a genuine delegation between them — so what the API verifies is a
-chain that was actually signed rather than a document shaped like one. Its
-renewal URL points at a host that does not resolve, deliberately: a failed
-delegation renewal is *required* not to stop anything, and a suite that never
-exercises the failing path never checks it.
-
-It found two bugs on its first outing: a telemetry secret encoded twice, so every
-node would have held a value matching nothing; and an address range with host
-bits set escaping as a 500 instead of naming the character to change.
-
-**Not yet wired: the frontend.** `app/` is still the generated Next.js scaffold
-and needs its OIDC callback route and session cookie handling before the BFF is
-functional — and then the per-node state pages telemetry is collected for. Bring
-the stack up as `postgres keycloak api` until then.
+realm root, and genuine delegations between them — so what the API verifies is a
+chain that was actually signed rather than a document shaped like one. It never
+reads `secrets/guardian_credential`. Traveller is a stub built from its contract,
+which the suite drives through success, failure and a slow answer, and then the
+deployment is handed an expired credential, a fresh offline one, and one for
+another realm. Beside it, `conflux.e2e-spec.ts` runs three conflux machines
+against the same stack.
 
 ## Layout
 
 ```
-docker-compose.yml      Six services, two networks, external TLS volumes
+docker-compose.yml      Seven services, two networks, external TLS volumes
 setup.sh                Secrets, PKI, BCFKS keystores, Keycloak realm, credential
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
@@ -249,9 +244,9 @@ These are covered properly in the docs, but they surprise people:
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
   distribute, so the credential window is the revocation latency and the only
-  dial on it. anchor has something faster — a realm-wide stop order — and
-  guardian deliberately issues no credential carrying the capability it needs,
-  because an order cannot be taken back.
+  dial on it. anchor has something faster — a block order — and guardian
+  deliberately issues no credential carrying any capability, because revocation
+  is by expiry and a stolen one could act on every machine in its realm.
   → [compliance.md](docs/compliance.md)
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs

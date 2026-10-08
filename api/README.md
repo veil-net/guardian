@@ -1,98 +1,58 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Guardian API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+The NestJS 11 resource server behind the console: OIDC bearer tokens from
+Keycloak checked by `JwtAuthGuard` and `RolesGuard`, Postgres through Drizzle,
+and an `anchord` it supervises as a signer over a `0600` Unix socket. What it
+does and why is in [docs/architecture.md](../docs/architecture.md) and
+[docs/overlay.md](../docs/overlay.md).
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+Run commands the way CI does, in a container, from the repository root:
+`ci/run.sh node:24-bookworm-slim api <command>`. Host-side commands need
+`pnpm install --frozen-lockfile` here first.
 
-## Description
+## The anchor binaries
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Two pairs, never committed:
 
-## Project setup
+| | where | what for |
+|---|---|---|
+| pinned `anchord` and lockdown `anchorctl` | `../bin/` | the image a deployment runs; from anchor's `make release` or its `shelf` release ([docs/deployment.md](../docs/deployment.md)) |
+| the same pair, **unpinned** | `bin/` | every test suite, which mints a throwaway genesis a pinned `anchord` refuses. `pnpm anchor:build`, from the anchor checkout beside this repository at the commit `proto/anchor.lock.json` names |
+
+## Tests
 
 ```bash
-$ pnpm install
+pnpm exec jest                    # unit, including src/anchor/anchor.client.spec.ts against a real anchord (needs bin/)
+pnpm test:e2e                     # the whole stack on a private network with no egress, and conflux
+pnpm test:e2e -- -t '<describe>'  # one area
+E2E_KEEP=1 pnpm test:e2e          # leave guardian-e2e-* up to inspect; the next run sweeps them
 ```
 
-## Compile and run the project
+The e2e suite needs `../secrets/` and the stack's TLS volumes
+(`./setup.sh --no-start` stages both), Docker, `bin/`, and for
+`test/conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` (`CONFLUX_SRC`,
+default `../../conflux`). It mints its own realm credential, never reads
+`secrets/guardian_credential`, and renews against a stub built from traveller's
+contract (`test/support/traveller-stub.mjs`). Everything it builds or starts is
+named `guardian-e2e-*`.
+
+## The anchor contract
+
+`proto/` is a verbatim copy of what guardian uses of anchor's `proto/` — the
+Credentials service and what it imports — recorded in `proto/anchor.lock.json`.
+`src/anchor/gen/` is generated from it and committed.
 
 ```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+pnpm proto:sync    # copy from ../../anchor (or ANCHOR_REPO) and rewrite the lock
+pnpm proto         # regenerate src/anchor/gen with the pinned protoc
+pnpm proto:check   # fail if the copy, the lock or the generated client drifted
 ```
 
-## Run tests
+## Migrations
+
+Applied at start from `drizzle/`, in order. An applied migration is never edited
+or regenerated; a schema change is a new one that keeps existing rows:
 
 ```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
+pnpm db:generate <what_changed>
 ```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).

@@ -38,8 +38,13 @@ export interface Deployment {
   credential: "adopted" | "not ingested"
   /** anchord, the signer the API supervises. */
   signer: "up" | "degraded"
-  /** Renewal of this guardian's own delegation with Traveller. */
-  upstream: "healthy" | "failing"
+  /**
+   * Renewal of this guardian's own delegation with Traveller: offline when the
+   * credential carries no renewal pair, which is a deployment with no egress.
+   */
+  upstream: "online" | "offline" | "failing"
+  /** Cut from the genesis tree: the delegation lapsed or the link above was severed. */
+  cut: boolean
   metricsStore: MetricsStore
   nodeCredentialDays: number
   /** The signed pathLen of this guardian's own delegation. */

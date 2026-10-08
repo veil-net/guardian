@@ -20,7 +20,7 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   await form.getByRole("button", { name: "Commission and sign" }).click()
 
   const manifest = dialog(page, "gateway-3 is commissioned")
-  await expect(manifest).toContainText("Signed from the office sub-realm root · valid 30 days.")
+  await expect(manifest).toContainText("Signed from the office sub-realm root · valid 90 days.")
   await expect(manifest).toContainText("Shown once.")
   await expect(manifest).toContainText("sudo conflux enrol --manifest gateway-3.b64")
   await expect(manifest).toContainText("returns to 10.20.0.2 after a reboot")
@@ -42,7 +42,7 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   await expectNoOverlay(page)
   await page.getByRole("searchbox", { name: "Search nodes" }).fill("gateway-3")
   await expect(tableRows(page)).toHaveCount(1)
-  await expect(tableRows(page)).toContainText("30 days")
+  await expect(tableRows(page)).toContainText("90 days")
   await expect(tableRows(page)).toContainText("never")
   await expect(page.getByRole("tab", { name: "All 19" })).toBeVisible()
 })

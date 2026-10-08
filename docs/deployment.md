@@ -144,9 +144,34 @@ manifest.
 **Smartcard sign-in does not pass through caddy yet** — see
 [compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
-**Outbound**: exactly one call, to whoever delegated this realm, to renew the
-delegation. It is allowed to fail — a lapse cuts this tree from theirs and stops
-nothing inside it. An air-gapped deployment simply never makes it.
+**Outbound**: exactly one call, to the credential's `renewalUrl`, to renew the
+delegation, over HTTPS with no redirect followed. It is allowed to fail, and a
+credential with no renewal pair never makes it. Nothing else in the stack needs
+the internet: with `GUARDIAN_TLS` at `internal` or `own`, a standalone or
+in-infrastructure brokered identity provider, and the anchor pair in `./bin`, a
+deployment with no egress at all sets up, boots, commissions, issues, renews,
+revokes and collects telemetry.
+
+**Online, offline, expired:**
+
+- **Online** — the credential carries a renewal pair. Guardian renews its
+  delegation in the background as it nears `notAfter`; a failure is recorded on
+  the status route and stops nothing.
+- **Offline** — it carries none. Guardian never calls out, and the status route
+  reports renewal as `offline`, which is a state rather than an error. A fresh
+  credential is handed over before the old one lapses.
+- **Expired** — the delegation passed `notAfter`, or the link above was severed.
+  The status route reports the tree as **cut**: guardian keeps commissioning,
+  issuing, renewing and revoking everything beneath it, and every anchor in a
+  sub-realm keeps exchanging data. What is lost is the tree above — its link,
+  bootstrap nodes, relays and peers — until a fresh credential arrives. An
+  expired credential is still ingested, with a warning.
+
+**A fresh credential** for the same realm — renewed, or re-issued for an offline
+deployment — replaces `secrets/guardian_credential`, and is adopted at the API's
+next start: `docker compose restart api`. Nothing is re-commissioned: sub-realms,
+nodes and the telemetry secret stay as they are. One for another realm is refused,
+and the realm already held goes on running.
 
 **Genesis-node UDP listeners are not this host's.** They are on the operator's
 own machines, and this stack opens no port for them. See
@@ -163,7 +188,10 @@ own machines, and this stack opens no port for them. See
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
 
-Roughly 2.7 GB reserved, 10 GB ceiling, plus host overhead. Keycloak in strict
+The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
+budget: they are set well above each service's working set, so they contain a
+fault in one container rather than slow any of them. Roughly 2.7 GB reserved,
+10 GB ceiling, plus host overhead. Keycloak in strict
 FIPS is noticeably heavier at startup than in default mode, and the API now
 carries a Go daemon beside Node.
 
@@ -182,8 +210,8 @@ storage this page already assumes. See
 #    this deployment.
 cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 
-# 1. The realm credential Traveller issued this guardian, into secrets/. It is
-#    the one file there that is yours to provide; setup makes everything else.
+# 1. The realm credential issued for this guardian, into secrets/. It is the
+#    one file there that is yours to provide; setup makes everything else.
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
 # 2. The settings. GUARDIAN_HOST -- the one address operators and nodes use --
@@ -235,7 +263,7 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
+./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
@@ -323,13 +351,14 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.7.1 \
+  guardian/keycloak:26.8.0 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
-  guardian/collector:0.144.0 \
-  guardian/prometheus:3.8.1 \
-  guardian/node-fips:24.19.0 \
+  guardian/caddy:0.1.0 \
+  guardian/collector:0.162.0 \
+  guardian/prometheus:3.15.0 \
+  guardian/node-fips:24.21.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
@@ -342,7 +371,9 @@ is why the credential's `release` block (a manifest URL and a digest per binary)
 is carried for an operator to read rather than acted on.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
-`./setup.sh` and `docker compose up -d` with `--build` omitted.
+`./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
+names of any image that is not loaded, and starts the stack from the loaded
+images. Every compose image must be in the list above.
 
 **The realm credential transfers separately, and by hand**, into
 `secrets/guardian_credential`. It carries this deployment's realm root — the private half — so it belongs with the secrets
@@ -400,32 +431,18 @@ brings the stack up; `.env.example` is not read. Then restore the database dump.
 
 ## Upgrades
 
-> ### Upgrading guardian's own schema **drops the database**
+> ### Guardian's own schema migrates in place, keeping every row
 >
-> Read this before planning an upgrade, not during one.
+> Migrations accumulate in `api/drizzle/` — `0000_initial_schema.sql`, then
+> `0001_*` onward — and are applied at the API's start, in order, each once.
+> An applied migration is never edited or regenerated, and every new one keeps
+> the rows already there: the sealed realm root, the sealed renewal token, the
+> telemetry secret, every sub-realm chain and every node record survive an
+> upgrade, so no machine in the fleet is re-commissioned.
 >
-> Guardian ships **one** migration, `drizzle/0000_initial_schema.sql`, and
-> rewrites it in place rather than accumulating `0001_*` files. drizzle records
-> a hash per migration file in `__drizzle_migrations`; a rewritten `0000` has a
-> new hash, so drizzle applies it to a database that already has those tables,
-> and it fails.
->
-> **There is no upgrade path for an existing deployment across a schema change.**
-> Drop the database and recreate it. Every realm, every sub-realm, every
-> commissioned node and every sealed key goes with it — which means **every
-> machine in the fleet has to be re-commissioned**, with new identities and new
-> overlay addresses, because the seeds that derived the old ones were in the
-> table that was dropped.
->
-> This is deliberate, and it is the right call while guardian is pre-release:
-> carrying migration history for a schema that is still being designed means
-> carrying a path through every shape it ever had. It is stated here rather than
-> discovered during an accreditation. **The position changes at 1.0**, after
-> which `0000` is frozen and changes arrive as `0001` onward.
->
-> Practically: keep the realm credential (`./secrets/guardian_credential`) and
-> the sealing key (`./secrets/guardian_seal_key`), because a fresh database
-> re-ingests the first with the second. Everything below the realm is remade.
+> drizzle records a hash per applied file in `__drizzle_migrations`, so an edited
+> one would be applied again over tables that already exist and fail. That is why
+> they are frozen.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

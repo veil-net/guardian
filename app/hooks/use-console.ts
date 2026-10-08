@@ -211,6 +211,8 @@ export function useConsole() {
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
     upstreamFailing: deployment.upstream === "failing",
+    upstreamOffline: deployment.upstream === "offline",
+    cut: deployment.cut,
     store: deployment.metricsStore,
     realms,
     archived,

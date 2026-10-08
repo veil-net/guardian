@@ -11,7 +11,24 @@
 # generated ahead of time by ts-proto and reads no .proto at run time. Denying it
 # keeps the install free of arbitrary code on a build host, which is the whole
 # point of the default this file overrides one package at a time.
+#
+# @parcel/watcher is denied too: it is the file watcher behind `nest start
+# --watch`, ships prebuilt binaries as optional dependencies, and its build
+# script is only a fallback compile for a platform without one.
 allowBuilds:
+  '@parcel/watcher': false
   esbuild: true
   protobufjs: false
   unrs-resolver: true
+# Each override applies only to the vulnerable range of one package and lifts it
+# to the first patched release, so it stops matching as soon as the parent moves
+# on and can then be deleted. proxy-addr and qs are on the request path through
+# express; the rest are build and test tooling. Written by `pnpm audit --fix`.
+overrides:
+  brace-expansion@>=2.0.0 <2.1.7: ^2.1.7
+  esbuild@<=0.24.2: ^0.25.0
+  fast-uri@>=3.0.0 <3.1.8: ^3.1.8
+  js-yaml@>=3.0.0 <3.15.2: ^3.15.2
+  js-yaml@>=4.0.0 <4.3.2: ^4.3.2
+  proxy-addr@>=1.1.0 <2.0.8: ^2.0.8
+  qs@>=2.2.5 <6.16.0: ^6.16.0

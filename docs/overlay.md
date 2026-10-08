@@ -61,15 +61,15 @@ place it costs the most.
 
 anchor enforces all of this per frame, in
 [`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go).
-Five permissions, and they are deliberately different from each other:
+Three permissions, and two powers an order needs on top:
 
 | | Rule |
 |---|---|
 | **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
-| **Relay** — carry a circuit | same realm, or I am anywhere above it |
-| **Collect** — ask for telemetry | same realm, or I am anywhere above it — **and** the anchor asked holds the operator's telemetry secret |
-| **Stop** — make an anchor a realm-wide target | same realm and nothing else — **and** a credential carrying `CapAdmin`, which guardian never issues |
+| **Relay** — carry a circuit | same realm, or I am anywhere above it, and never across a lapsed delegation |
 | **Data** — an end-to-end session | **same realm and nothing else** |
+| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential carrying `CAPABILITY_TELEMETRY`, which guardian never issues. The fleet reports over OTLP instead ([observability.md](observability.md)) |
+| **Block** — make a member an outsider to every other | same realm, as an order — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian never issues |
 
 Three consequences run through the whole design:
 
@@ -118,21 +118,40 @@ to this guardian's delegation from above. The argument is at the clamp site, in
 
 ## The credential this guardian is given
 
-One base64 artifact, once, at deploy time. The deployer puts it at
-`secrets/guardian_credential` and setup.sh validates it there, refusing to go on
-without one; the API reads it at boot, seals the root seed into Postgres, and
-never returns it.
+One base64 artifact: **anchor's realm manifest**, plus what traveller adds when it
+issues one. The deployer puts it at `secrets/guardian_credential` and setup.sh
+validates it there, refusing to go on without one; the API reads it at boot, seals
+the root seed into Postgres, and never returns it.
 
 | field | what it is |
 |---|---|
 | `formatVersion` | `1`. Compared for **equality**, refused on mismatch — a field change is a coordinated release, not a shape to sniff at |
 | `kind` | `realm`. Also equality. An `anchor` manifest starts one machine; a `realm` manifest mints them, and both are base64 of JSON holding a private key |
-| `realmId`, `pub`, `key` | this realm, and both halves of its root. `key` is sealed the moment it is read |
+| `pub`, `key` | both halves of this realm's root. `key` is sealed the moment it is read |
 | `genesis` | the root every anchor in the tree pins, and what every chain is verified against |
 | `chain`, `notAfter` | the delegation, and when it lapses |
 | `severedAt` | when the link **above** this realm lapses, if sooner. **Renewing does not move it** and nothing here acts on it |
-| `renewalUrl`, `renewalToken` | the one outbound call |
-| `tier` | display only — see below |
+| `bootstrap` | the issuer's bootstrap addresses, listed in every manifest **after** this guardian's own genesis nodes and refreshed by every renewal |
+| `renewalUrl`, `renewalToken` | the one outbound call. **Both or neither**: a credential handed over for a deployment with no egress carries neither, and renewal is then offline. https only |
+| `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
+| `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
+
+**Online, offline, expired.** With a renewal pair, guardian renews its delegation in
+the background as it nears `notAfter`; a failure is recorded and stops nothing.
+Without one it never calls out, and the status route says renewal is **offline**,
+which is a state rather than an error. Past `notAfter`, or once `severedAt` passes,
+the realm is **cut** from the genesis tree: it keeps commissioning, issuing,
+renewing and revoking everything beneath it, and two anchors in one sub-realm keep
+exchanging data. An expired credential is still ingested, with a warning.
+
+**A fresh credential for the same realm** — renewed, or re-issued for an offline
+deployment — replaces the file and is adopted at the API's next start
+(`docker compose restart api`): its chain, renewal pair, bootstrap and release
+replace the old ones, and every sub-realm delegation is re-signed from the fresh
+chain. The root seed, the telemetry secret, every sub-realm and every node stay as
+they are, so nothing is re-commissioned. One is adopted only when it was issued
+later than the one held, and a credential for **another realm** is refused, leaving
+the realm already held running.
 
 ### `pathLen` is signed, and `tier` is not
 
@@ -159,7 +178,8 @@ So guardian mints one throwaway anchor credential under the realm and inspects
 *that* against the pinned genesis. It ends in an anchor credential, so the daemon
 runs the same `CheckChain` an inbound handshake runs: every signature, every
 issuer-to-subject link, every path-length budget, from the genesis down. One
-signature, at ingestion and at every sub-realm mint.
+signature per chain, at ingestion and re-adoption, at every renewal of this
+guardian's delegation, and at every sub-realm delegation signed here.
 
 ---
 
@@ -206,7 +226,7 @@ Full field list and the refusals on both sides:
 ### Renewal, and revocation
 
 A node comes back to `POST /nodes/<id>/credential` with
-`Authorization: Bearer <nodeId>.<secret>` and `{"anchorId": "anchor…"}`. No session,
+`Authorization: Bearer <nodeId>.<secret>` and `{"anchorId": "anchor…", "taints": […]}`. No session,
 no person, and **it works after the credential has expired** — a machine off a shelf
 after a month renews on its next start and keeps its AnchorID and its overlay
 address. There is no window to miss, and that is required rather than convenient:
@@ -215,14 +235,16 @@ peer orphaned with nothing said.
 
 **Revocation is this guardian refusing to renew.** Nothing is pushed and there is no
 list to distribute, so the credential window is the revocation latency and the only
-dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 30 by default, capped at 90 by anchor.
+dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 90 by default and at most 90, a bound
+that is guardian's own: anchor signs any lifetime.
 
-anchor does have something faster. `anchorctl kill` makes an anchor a realm-wide
-target every member enforces, within minutes rather than within a window. Guardian
-does not use it and does not issue the capability it needs, because an order
-**cannot be taken back**: no member may cancel another's, the lifetime is signed in,
-and a mistyped AnchorID is unwelcome for the full term with no remedy. An operator
-who needs one can issue it with the realm root they hold.
+anchor does have something faster. `anchorctl block` makes a member an outsider to
+every other member of its realm, within minutes rather than within a window. Guardian
+does not use it and issues no credential — node or sub-realm delegation — carrying
+`CAPABILITY_BLOCK` or any other power: revocation is by expiry and lifetimes are not
+bounded, so one stolen credential carrying a power could act on every machine in its
+realm for as long as it was signed. A sub-realm delegation that grants nothing
+withholds every power from the whole subtree beneath it.
 
 ---
 
