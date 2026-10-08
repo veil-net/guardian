@@ -20,7 +20,7 @@
 // SHA-256 in memory, before anything in bin/ is replaced; a failure is fatal and
 // leaves bin/ as it was.
 import { createHash } from "node:crypto"
-import { mkdir, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -67,6 +67,20 @@ async function get(path, accept = "application/vnd.github+json") {
 const asset = (id) => get(`/repos/${REPO}/releases/assets/${id}`, "application/octet-stream")
 
 const release = await (await get(`/repos/${REPO}/releases/tags/${TAG}`)).json()
+
+// The shelf moves with anchor's main branch and this repository's proto lock
+// moves when it is synced, so the two can differ for a while. Said, not fatal:
+// the pinned pair is what a deployment runs, and the maintenance pass is what
+// brings the lock forward.
+const lock = JSON.parse(
+  await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "api", "proto", "anchor.lock.json"), "utf8"),
+)
+if (release.target_commitish !== lock.commit) {
+  console.log(
+    `::warning::the shelf is at anchor ${release.target_commitish} and api/proto/anchor.lock.json at ` +
+      `${lock.commit}; the pinned pair is newer or older than the contract this API was generated from`,
+  )
+}
 const attached = new Map(release.assets.map((a) => [a.name, a]))
 
 const manifestAsset = attached.get("manifest.json")

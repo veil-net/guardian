@@ -1,27 +1,34 @@
-# Every check, on the organisation's self-hosted runner, each in a container.
+# What CI verifies is that the code builds and runs: the API's build and unit
+# suite, the console's typecheck and browser suite, the deployment's
+# configuration resolving, and every image building. Utility checks -- ESLint,
+# Prettier, ShellCheck, `caddy fmt`, actionlint, dependency and licence scans,
+# the proto check -- run locally, in the maintenance pass
+# (.claude/skills/guardian-maintenance), not here.
 #
-# The runner needs Docker and nothing else: every job runs its work in a pinned
-# image, as the runner's own user, through ci/run.sh -- so a result does not
-# depend on what happens to be installed on the machine, and nothing left in the
+# Every job runs on the organisation's self-hosted runner, each check in a
+# container: the runner needs Docker and nothing else, a result does not depend
+# on what happens to be installed on the machine, and nothing left in the
 # checkout is owned by root (which would break the next checkout on a machine
 # that outlives the job).
 #
-# The anchord pair is never committed. The jobs that need it fetch anchor's
-# pinned build from the `shelf` release of veil-net/anchor, verified against its
-# manifest, with a one-hour token minted from the organisation's GitHub App
-# (secrets ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY) -- as conflux does. See
-# .github/actions/anchor-bins. A failed fetch is a red run, not a skip.
+# The anchor pairs are never committed, and are got once per run by the
+# `anchor` job (.github/actions/anchor-bins) and handed to the jobs that need
+# them as artifacts: the pinned pair the API image bakes in, from anchor's
+# `shelf` release, verified against its manifest; and the unpinned test pair the
+# unit suite runs, built by anchor's `make dist` at the commit the proto lock
+# names -- a pinned anchord refuses the throwaway genesis every test mints. The
+# only credential is the anchor GitHub App's one-hour read token (secrets
+# ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY). A failed fetch is a red run.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
 # from forks, and this refusal is the belt beside that, since running a
 # stranger's code here is worth refusing on its own.
 #
-# Two suites stay manual:
-#   - the API's e2e suite (api: pnpm test:e2e) runs setup.sh, which writes the
+# Two suites stay manual, and run in the maintenance pass:
+#   - the API's e2e suite (api: pnpm test:e2e) needs setup.sh's secrets and the
 #     stack's named TLS volumes -- on a shared runner, a deployment's own;
-#   - the app's live suite (app: pnpm test:e2e:live) needs a deployed stack
-#     holding a realm credential.
+#   - the app's live suite (app: pnpm test:e2e:live) needs a deployed stack.
 
 name: CI
 
@@ -43,38 +50,58 @@ env:
   NODE_IMAGE: node:24-bookworm-slim
 
 jobs:
-  api:
-    name: API · lint, format, build, unit
+  anchor:
+    name: Anchor · pinned and test pairs
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      # The unit suite drives a real anchord (src/anchor/anchor.client.spec.ts).
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/anchor-bins
         with:
           client-id: ${{ vars.ANCHOR_APP_CLIENT_ID }}
           app-id: ${{ secrets.ANCHOR_APP_ID }}
           private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}
-      # The package's own lint script fixes; CI only reports.
-      - name: ESLint
-        run: ci/run.sh "$NODE_IMAGE" api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"
-      - name: Prettier
-        run: ci/run.sh "$NODE_IMAGE" api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: anchor-pinned
+          path: bin/
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: anchor-test
+          path: api/bin/
+          retention-days: 1
+          if-no-files-found: error
+
+  api:
+    name: API · build, unit
+    needs: anchor
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The unit suite drives a real anchord (src/anchor/anchor.client.spec.ts).
+      - uses: actions/download-artifact@v8
+        with:
+          name: anchor-test
+          path: api/bin
+      # An artifact keeps no file modes.
+      - run: chmod 0755 api/bin/*
       - name: Build
         run: ci/run.sh "$NODE_IMAGE" api pnpm run build
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm exec jest
 
   app:
-    name: App · lint, typecheck
+    name: App · typecheck
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - name: ESLint
-        run: ci/run.sh "$NODE_IMAGE" app pnpm lint
+      - uses: actions/checkout@v7
       # Route types (PageProps, LayoutProps, typed links) are generated, not committed.
       - name: Typecheck
         run: ci/run.sh "$NODE_IMAGE" app sh -c 'pnpm exec next typegen && pnpm exec tsc --noEmit'
@@ -85,7 +112,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # In Playwright's own image, where the screenshot baselines are recorded,
       # so they match whatever machine the runner is. Builds the app, then runs
       # every project: desktop, mobile and dark -- behaviour, axe WCAG 2.2 AA,
@@ -103,16 +130,12 @@ jobs:
           retention-days: 14
 
   deploy:
-    name: Deployment · scripts, compose, Caddyfile
+    name: Deployment · setup, compose, Caddyfile
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - name: ShellCheck
-        run: |
-          git ls-files -z '*.sh' | xargs -0 \
-            docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning
+      - uses: actions/checkout@v7
       - name: setup.sh parses and answers --help
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash ./setup.sh --help >/dev/null
       # Against what setup.sh would write into secrets/.env: the template with an
@@ -137,10 +160,8 @@ jobs:
             echo "::error::docker-compose.yml reads a variable neither .env.example nor setup.sh provides"
             exit 1
           fi
-      - name: Caddyfile is formatted, and adapts in each certificate mode
+      - name: Caddyfile adapts in each certificate mode
         run: |
-          docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.11.4-alpine caddy fmt /etc/caddy/Caddyfile >/dev/null
           for tls in internal own acme; do
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
@@ -148,6 +169,32 @@ jobs:
               caddy:2.11.4-alpine caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done
+
+  # The API image apart from the rest, because it alone waits for the anchor
+  # pair: the others start at once.
+  image-api:
+    name: Image · api
+    needs: anchor
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 30
+    env:
+      # Tagged apart from the images a deployment on the same host runs, and
+      # removed afterwards; the layer cache stays, so rebuilds are quick.
+      TAG: guardian-ci/api:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: anchor-pinned
+          path: bin
+      - run: chmod 0755 bin/*
+      # bin/, as the named context docker-compose.yml gives it.
+      - name: Build
+        run: docker build --build-context anchorbin=bin --tag "$TAG" api
+      - name: Remove
+        if: always()
+        run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
 
   images:
     name: Image · ${{ matrix.service }}
@@ -158,30 +205,13 @@ jobs:
       fail-fast: false
       matrix:
         # Each service's build context is the directory of the same name.
-        service: [api, app, caddy, keycloak, collector, prometheus, postgres]
+        service: [app, caddy, keycloak, collector, prometheus, postgres]
     env:
-      # Tagged apart from the images a deployment on the same host runs, and
-      # removed afterwards; the layer cache stays, so rebuilds are quick.
       TAG: guardian-ci/${{ matrix.service }}:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v5
-      # The API image bakes the anchord pair in.
-      - if: matrix.service == 'api'
-        uses: ./.github/actions/anchor-bins
-        with:
-          client-id: ${{ vars.ANCHOR_APP_CLIENT_ID }}
-          app-id: ${{ secrets.ANCHOR_APP_ID }}
-          private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v7
       - name: Build
-        env:
-          SERVICE: ${{ matrix.service }}
-        run: |
-          if [ "$SERVICE" = api ]; then
-            # bin/, as the named context docker-compose.yml gives it.
-            docker build --build-context anchorbin=bin --tag "$TAG" api
-          else
-            docker build --tag "$TAG" "$SERVICE"
-          fi
+        run: docker build --tag "$TAG" "${{ matrix.service }}"
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
