@@ -10,7 +10,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 ```
 [ host: FIPS mode, encrypted volumes, PKI, time sync, log sink ]
 │                                          (deployer's responsibility)
-├── keycloak     26.7.1, upstream + BC-FIPS jars, --fips-mode=strict
+├── keycloak     26.8.0, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 11 — OIDC resource server; overlay realms and nodes

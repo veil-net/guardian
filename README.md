@@ -12,7 +12,7 @@ key that never leaves this host — so a deployment goes on running its own flee
 whatever happens to the one edge that reaches upward.
 
 ```
-keycloak 26.7.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.0   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 — OIDC resource server; overlay realms and nodes
   └── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
@@ -71,8 +71,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
-# NODE_BASE=guardian/node-fips:24.19.0
+./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
+# NODE_BASE=guardian/node-fips:24.21.0
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the

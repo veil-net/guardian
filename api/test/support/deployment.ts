@@ -1120,6 +1120,9 @@ export async function deploy(): Promise<Deployment> {
             (m, value) => m.split(value).join('***'),
             error instanceof Error ? error.message : String(error),
           );
+          // No `cause`, deliberately: the original's message is the command
+          // line, passwords included, which is what this rewrites.
+          // eslint-disable-next-line preserve-caught-error
           throw new Error(message);
         }
       },
@@ -1143,6 +1146,6 @@ export async function deploy(): Promise<Deployment> {
       })
       .join('');
     await stop();
-    throw new Error(`${(error as Error).message}${logs}`);
+    throw new Error(`${(error as Error).message}${logs}`, { cause: error });
   }
 }

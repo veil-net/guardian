@@ -12,9 +12,11 @@
 # AGPLv3 and disqualified by the same argument that rejected Zitadel, and Perses
 # is a fourth container with a second UI to authenticate and accredit for
 # something guardian's own app has to do anyway.
-ARG PROMETHEUS_VERSION=3.8.1
+#
+# Pinned by digest, as every base image here is: a tag can be moved.
+ARG PROMETHEUS_IMAGE=prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
 
-FROM prom/prometheus:v${PROMETHEUS_VERSION}
+FROM ${PROMETHEUS_IMAGE}
 
 COPY prometheus.yml /etc/prometheus/prometheus.yml
 

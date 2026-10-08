@@ -10,7 +10,7 @@
 # NODE_BASE mirrors api/Dockerfile: stock Node by default, FIPS opt-in.
 
 ARG NODE_BASE=node:24-bookworm-slim
-ARG PNPM_VERSION=11.21.0
+ARG PNPM_VERSION=12.10.1
 
 # ---------------------------------------------------------------------------
 # Stage 1: dependencies

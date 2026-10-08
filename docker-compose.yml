@@ -101,7 +101,7 @@ services:
   keycloak:
     build:
       context: ./keycloak
-    image: guardian/keycloak:26.7.1
+    image: guardian/keycloak:26.8.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -326,9 +326,7 @@ services:
   collector:
     build:
       context: ./collector
-      args:
-        COLLECTOR_VERSION: "${COLLECTOR_VERSION:-0.144.0}"
-    image: guardian/collector:0.144.0
+    image: guardian/collector:0.162.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -368,9 +366,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-      args:
-        PROMETHEUS_VERSION: "${PROMETHEUS_VERSION:-3.8.1}"
-    image: guardian/prometheus:3.8.1
+    image: guardian/prometheus:3.15.0
     <<: *hardening
     logging: *logging
     networks:

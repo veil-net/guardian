@@ -12,7 +12,8 @@
     // the output. Left at its default the cache sits beside package.json,
     // survives the delete, and tsc then reports every file as already emitted
     // -- producing a successful build with no dist/ at all.
-    "tsBuildInfoFile": "./dist/tsconfig.build.tsbuildinfo"
+    "tsBuildInfoFile": "./dist/tsconfig.build.tsbuildinfo",
+    "types": ["node"]
   },
   "exclude": [
     "node_modules",

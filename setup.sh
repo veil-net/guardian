@@ -940,7 +940,7 @@ stage_volume guardian_edgetls "${TLS}/edge" 10080 10080
 # --------------------------------------------------------------------------
 step "Keycloak image"
 
-KC_IMAGE="guardian/keycloak:26.7.1"
+KC_IMAGE="guardian/keycloak:26.8.0"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   docker image inspect "$KC_IMAGE" >/dev/null 2>&1 \
     || die "--skip-build given but ${KC_IMAGE} is not present locally"

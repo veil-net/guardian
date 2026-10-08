@@ -166,7 +166,7 @@ jobs:
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
               -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              caddy:2.11.4-alpine caddy adapt --config /etc/caddy/Caddyfile >/dev/null
+              caddy:2.11.7-alpine caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done
 

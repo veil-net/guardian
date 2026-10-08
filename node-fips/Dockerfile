@@ -7,7 +7,7 @@
 #
 # Two OpenSSL versions are involved, deliberately:
 #
-#   3.5.7  -- the libcrypto/libssl Node links against. Current, patched.
+#   3.5.9  -- the libcrypto/libssl Node links against. Current, patched.
 #   3.1.2  -- the *validated* FIPS provider module (CMVP cert #4985, valid to
 #             2030-03-10). Only fips.so is taken from this build.
 #
@@ -22,15 +22,15 @@
 # push it to your registry, and reference it by digest from api/ and app/.
 # See docs/fips.md.
 
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+ARG DEBIAN_BASE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
 # ---------------------------------------------------------------------------
-# Stage 1: build OpenSSL 3.5.7 (the runtime library)
+# Stage 1: build OpenSSL 3.5.9 (the runtime library)
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN_BASE} AS openssl-lib
 
-ARG OPENSSL_LIB_VERSION=3.5.7
-ARG OPENSSL_LIB_SHA256=a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8
+ARG OPENSSL_LIB_VERSION=3.5.9
+ARG OPENSSL_LIB_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -87,8 +87,8 @@ RUN ./Configure \
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN_BASE} AS node-build
 
-ARG NODE_VERSION=24.19.0
-ARG NODE_SHA256=f6d95e10a0431ee1067fc6aabe9f762908b4716dd35324e1ddb4b1466b76659f
+ARG NODE_VERSION=24.21.0
+ARG NODE_SHA256=a6f54defb6fd7c84f41dba13d61e78e9b4e0961712cf61f29715c05f5ced94fc
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

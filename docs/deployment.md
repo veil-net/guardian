@@ -260,7 +260,7 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.19.0 --push
+./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
@@ -348,13 +348,13 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.7.1 \
+  guardian/keycloak:26.8.0 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
-  guardian/collector:0.144.0 \
-  guardian/prometheus:3.8.1 \
-  guardian/node-fips:24.19.0 \
+  guardian/collector:0.162.0 \
+  guardian/prometheus:3.15.0 \
+  guardian/node-fips:24.21.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
