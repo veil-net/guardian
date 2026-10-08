@@ -22,7 +22,12 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     return NextResponse.json({ message: "Not an operator route." }, { status: 404 })
   }
   const live = dataMode() === "live"
-  const origin = live ? new URL(liveConfig().appUrl).origin : request.nextUrl.origin
+  // Live, the published address. With fixtures, the address the browser used,
+  // from its Host header: the standalone server's own URL names the interface
+  // it bound, 0.0.0.0, which no browser sends as an Origin.
+  const origin = live
+    ? new URL(liveConfig().appUrl).origin
+    : `${request.nextUrl.protocol}//${request.headers.get("host")}`
   if (request.method !== "GET" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }

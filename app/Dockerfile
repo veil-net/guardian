@@ -42,8 +42,9 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
+# Next's standalone output: server.js and the dependencies it traces, with the
+# static assets copied beside it by the build script. Nothing else is shipped.
 RUN pnpm run build
-RUN pnpm prune --prod
 
 # ---------------------------------------------------------------------------
 # Stage 3: runtime
@@ -52,11 +53,7 @@ FROM ${NODE_BASE} AS runtime
 
 WORKDIR /srv/app
 
-COPY --from=build --chown=node:node /srv/app/node_modules ./node_modules
-COPY --from=build --chown=node:node /srv/app/.next        ./.next
-COPY --from=build --chown=node:node /srv/app/public       ./public
-COPY --from=build --chown=node:node /srv/app/package.json ./package.json
-COPY --from=build --chown=node:node /srv/app/next.config.ts ./next.config.ts
+COPY --from=build --chown=node:node /srv/app/.next/standalone ./
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -69,4 +66,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=4 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
-CMD ["node_modules/.bin/next", "start"]
+CMD ["node", "server.js"]

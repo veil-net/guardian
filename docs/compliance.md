@@ -86,6 +86,7 @@ identity store *are* forensically interesting. Enable per-database with
 
 | Control | Implementation | Where |
 |---|---|---|
+| SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | OpenSSL FIPS Provider 3.1.2 (cert #4985) + BC-FIPS; PBKDF2 for credentials | [fips.md](fips.md) |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |

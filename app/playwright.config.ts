@@ -54,7 +54,10 @@ export default defineConfig({
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
-        command: `pnpm build && pnpm start --port ${PORT}`,
+        // The standalone server the image runs. It binds to HOSTNAME, which
+        // docker sets to the container's own name, so it is set here as the
+        // image sets it.
+        command: `pnpm build && HOSTNAME=0.0.0.0 PORT=${PORT} pnpm start`,
         url: `${baseURL}/login`,
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,

@@ -91,6 +91,9 @@ services:
     # not set. Privileges are dropped instead and the container runs non-root.
     tmpfs:
       - /run/postgresql:uid=999,gid=999,mode=0700
+    # Every service has a memory limit: SC-6 in docs/compliance.md. Each is set
+    # well above the service's working set, to contain a fault rather than to
+    # ration normal load.
     deploy:
       resources:
         limits:

@@ -188,7 +188,10 @@ own machines, and this stack opens no port for them. See
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
 
-Roughly 2.7 GB reserved, 10 GB ceiling, plus host overhead. Keycloak in strict
+The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
+budget: they are set well above each service's working set, so they contain a
+fault in one container rather than slow any of them. Roughly 2.7 GB reserved,
+10 GB ceiling, plus host overhead. Keycloak in strict
 FIPS is noticeably heavier at startup than in default mode, and the API now
 carries a Go daemon beside Node.
 
