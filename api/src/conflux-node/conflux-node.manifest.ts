@@ -154,7 +154,9 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     identity: inputs.identitySeed.toString('hex'),
     chain: inputs.node.chain,
     notAfter: inputs.node.notAfter.toISOString(),
-    issuedAt: inputs.node.issuedAt.toISOString(),
+    // When the chain in this document was signed, which is what conflux
+    // schedules its next renewal from: the last renewal, or commissioning.
+    issuedAt: (inputs.node.lastRenewedAt ?? inputs.node.issuedAt).toISOString(),
     bootstrap: inputs.bootstrap,
     taints: inputs.taints,
     telemetrySecret: inputs.telemetrySecret,

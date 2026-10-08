@@ -160,8 +160,23 @@ if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
   die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
 fi
 
+# And anchorctl must be the *locked* build. Asked, not read off its help, as
+# anchor's own scripts/client-is-locked.sh asks: the lockdown build answers
+# `root` as an unknown command with exit status 2, and anything else -- the
+# unrestricted build failing to dial a socket that is not there, a placeholder,
+# a help text laid out differently -- is refused. Only on the platform the pair
+# is for; elsewhere the image build asks the same question.
+if [ "$(uname -m)" = x86_64 ]; then
+  lockdown_status=0
+  lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
+    -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
+  if [ "$lockdown_status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$lockdown_answer"; then
+    die "bin/anchorctl-linux-amd64 is not the lockdown anchorctl: asked for 'root', it answered (exit ${lockdown_status}) ${lockdown_answer}. The unrestricted build is anchoradmin under the wrong name, and would ship a realm-root minting tool into this deployment."
+  fi
+fi
+
 info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
-info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1)"
+info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1) (lockdown)"
 
 # --------------------------------------------------------------------------
 # settings

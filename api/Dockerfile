@@ -54,9 +54,13 @@ RUN set -eu; \
     /out/anchord -h 2>&1 | grep -q -- '-socket'; \
     # And anchorctl must be the *locked* build. An unrestricted anchoradmin
     # renamed to anchorctl would ship a realm-root minting tool into every
-    # deployment -- the one mistake with no way back.
-    if /out/anchorctl -h 2>&1 | grep -qE '^ *root '; then \
-      echo "bin/anchorctl-linux-amd64 has a 'root' command: that is anchoradmin, not the lockdown build" >&2; \
+    # deployment -- the one mistake with no way back. Asked rather than read
+    # off its help, as anchor's scripts/client-is-locked.sh asks: the lockdown
+    # build answers `root` as an unknown command, with exit status 2.
+    if out=$(/out/anchorctl -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1); \
+      then status=0; else status=$?; fi; \
+    if [ "$status" -ne 2 ] || ! printf '%s' "$out" | grep -q 'unknown command "root"'; then \
+      echo "bin/anchorctl-linux-amd64 is not the lockdown build: asked for 'root', it answered (exit $status) $out" >&2; \
       exit 1; \
     fi
 

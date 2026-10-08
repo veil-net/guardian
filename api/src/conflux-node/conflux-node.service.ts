@@ -349,7 +349,7 @@ export class ConfluxNodeService {
    * honest way to treat that is as an event worth a record.
    */
   async manifest(realmId: string, id: string): Promise<string> {
-    const node = await this.findOne(realmId, id);
+    let node = await this.findOne(realmId, id);
 
     if (node.status !== 'active') {
       throw new ConflictException(
@@ -360,6 +360,33 @@ export class ConfluxNodeService {
     }
 
     const realm = await this.realms.findActive(node.realmId);
+
+    // A lapsed chain is re-signed first: conflux refuses to import a manifest
+    // whose credential has expired, so a rebuilt machine would otherwise be
+    // stuck with a document it cannot install. The same identity, the same
+    // realm, a fresh window -- a renewal the operator asked for.
+    if (node.notAfter <= new Date()) {
+      const credential = await issueNodeCredential({
+        client: this.anchor,
+        realm,
+        rootSeed: this.realms.rootSeed(realm),
+        anchorId: node.anchorId,
+        taints: this.taintsOf(node),
+        days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+          'guardian.nodeCredentialDays',
+        ),
+      });
+      [node] = await this.db
+        .update(nodes)
+        .set({
+          chain: credential.chain,
+          notAfter: new Date(credential.notAfter),
+          lastRenewedAt: new Date(credential.issuedAt),
+        })
+        .where(eq(nodes.id, node.id))
+        .returning();
+      await this.record(node.id, 'renewed', 'manifest re-issued', null, null);
+    }
 
     this.logger.warn(
       `Re-issued the manifest for ${node.anchorId} (${node.name}); it carries ` +
