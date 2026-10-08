@@ -29,6 +29,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { useConsole } from "@/hooks/use-console"
+import { tierLabel } from "@/lib/guardian/format"
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const g = useConsole()
@@ -74,7 +75,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <div className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium">{g.deployment.name}</span>
                 <span className="truncate text-xs">
-                  {g.deployment.tier} · {g.deployment.profile}
+                  {tierLabel(g.deployment.tier)} · {g.deployment.profile}
                 </span>
               </div>
             </SidebarMenuButton>

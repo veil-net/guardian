@@ -95,13 +95,13 @@ export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
     peers: t.peersKnown ?? 0,
     neigh: t.neighbours ?? 0,
     reach: REACH[t.reachability ?? 1] ?? "unknown",
-    mtu: t.overlayMtuBytes ?? 0,
+    mtu: t.overlayMtuBytes,
     routes: t.routesServed ?? 0,
     relay: t.relayCircuits ?? 0,
   }
 }
 
-const TIERS: Tier[] = ["tier1", "tier2", "tier3"]
+const TIERS: Tier[] = ["tier0", "tier1", "tier2", "tier3"]
 
 export function deploymentFrom(
   g: ApiGuardian,
@@ -113,7 +113,7 @@ export function deploymentFrom(
     ...settings,
     name: g.guardianName ?? "Guardian",
     guardianId: g.guardianId ?? "—",
-    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : "tier1",
+    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : null,
     credential: g.adopted ? "adopted" : "not ingested",
     signer: health.checks.anchord?.status === "up" ? "up" : "degraded",
     upstream: g.renewal === "offline" ? "offline" : g.renewal === "failed" ? "failing" : "online",

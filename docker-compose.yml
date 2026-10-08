@@ -259,7 +259,7 @@ services:
       # every manifest issued.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
 
-      GUARDIAN_COLLECTOR_HTPASSWD: /srv/app/collector/nodes.htpasswd
+      GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
 
       # Where per-node state is read from. Internal-only, and the only thing
       # that talks to it -- Prometheus has no authentication of its own and

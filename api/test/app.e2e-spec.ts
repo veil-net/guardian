@@ -796,11 +796,12 @@ describe('Guardian (e2e)', () => {
         .toString('utf8')
         .split(':');
 
-      // The username is the node id, which is what the htpasswd line is keyed
-      // on, and the secret is the sealed per-node one -- not the renewal
-      // bearer. Two secrets, deliberately: the collector is the edge-facing
-      // service every machine talks to, and one secret for both would mean its
-      // compromise yields chain-minting authority.
+      // The username is the node id, which makes each node's line in the
+      // collector's token file its own, and the secret is the sealed per-node
+      // one -- not the renewal bearer. Two secrets, deliberately: the
+      // collector is the edge-facing service every machine talks to, and one
+      // secret for both would mean its compromise yields chain-minting
+      // authority.
       expect(nodeId).toMatch(/^[0-9a-f-]{36}$/);
       expect(secret).not.toBe(manifest.renewalSecret);
       expect(secret.length).toBeGreaterThan(20);

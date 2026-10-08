@@ -35,7 +35,25 @@ export function ConsoleBanners() {
         </Alert>
       )}
 
-      {g.adopted && g.upstreamFailing && onTree && (
+      {g.adopted && g.upstreamFailing && onTree && g.deployment.tier === "tier0" && (
+        <Alert>
+          <TriangleAlertIcon className="text-destructive" />
+          <AlertTitle className="font-semibold">
+            This guardian is on tier0: nothing is paying for it, so Traveller will not renew it.
+          </AlertTitle>
+          <AlertDescription>
+            <p>
+              Traveller signs a tier0 delegation already expired and renews only a subscribed guardian. Subscribe it in
+              the VeilNet console, on the guardian&apos;s page; the next renewal, within six hours, picks the paid
+              delegation up with nothing re-commissioned. Until then every sub-realm and node here keeps being issued
+              and renewed with the root key this host holds.
+            </p>
+            <p className="font-mono text-xs wrap-anywhere">{g.credential.error}</p>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {g.adopted && g.upstreamFailing && onTree && g.deployment.tier !== "tier0" && (
         <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
           <CircleAlertIcon />
           <AlertTitle className="font-semibold">

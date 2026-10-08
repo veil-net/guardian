@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { RequireCredential } from "@/components/console/first-run"
 import { Eyebrow, Meter, Note, Page, PageHeader, StatGrid, StatTile } from "@/components/console/primitives"
-import { fdate } from "@/lib/guardian/format"
+import { fdate, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
 
@@ -46,7 +46,7 @@ function Realms() {
       </PageHeader>
 
       <StatGrid className="sm:grid-cols-3 lg:grid-cols-3">
-        <StatTile label="Tier" value={g.deployment.tier} note="display only — not enforced" />
+        <StatTile label="Tier" value={tierLabel(g.deployment.tier)} note="display only — not enforced" />
         <StatTile label="pathLen" value={g.pathLen} note="signed into the chain; read back after verifying it" />
         <StatTile
           label="Levels left"
@@ -65,7 +65,7 @@ function Realms() {
         <Note className="flex gap-3 text-sm/relaxed text-foreground">
           <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <p>
-            <b className="font-semibold">Sub-realms are not available on tier1.</b> The chain this guardian was given
+            <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b> The chain this guardian was given
             has a pathLen of 0, so every node lives in the guardian realm and can exchange data with every other.
             Separating machines is what a level of delegation buys.
           </p>

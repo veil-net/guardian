@@ -119,7 +119,7 @@ function NodeSheetBody({ n }: { n: NodeView }) {
                 ["Peers known", t.peers],
                 ["Neighbours", t.neigh],
                 ["Reachability", t.reach],
-                ["Overlay MTU", t.mtu],
+                ["Overlay MTU", t.mtu ?? "—"],
                 ["Routes served", t.routes],
                 ["Relay circuits", t.relay],
               ].map(([k, v]) => (

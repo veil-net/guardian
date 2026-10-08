@@ -202,7 +202,7 @@ function TelemetryRow({
   const open = rowOpenProps(() => g.openNode(n.id))
   // A store outage reads as silence for every node, but is not the node's fault.
   const r = down || t.silent ? null : t
-  const gauge = (v: number | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
+  const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 
   return (
     <TableRow {...open} aria-label={`Open ${n.name}`} className={cn(open.className, "hover:bg-muted")}>

@@ -79,6 +79,9 @@ export function seeded(seed: string, lo: number, hi: number) {
   return lo + (x % (hi - lo + 1))
 }
 
+/** A tier as the console names it: a credential may name none. */
+export const tierLabel = (tier: string | null) => tier ?? "no tier"
+
 /** Clamp a ratio to a bar width in percent, never quite empty. */
 export const barPct = (value: number, of: number, floor = 0) =>
   Math.max(floor, Math.min(100, (value / of) * 100))

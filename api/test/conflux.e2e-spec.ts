@@ -59,6 +59,9 @@ describe('guardian and conflux', () => {
   let genesis: ConfluxNode;
   let commissioned: CommissionedNodeView;
   let peerCommissioned: CommissionedNodeView;
+  let genesisCommissioned: CommissionedNodeView;
+  let rootId: string;
+  let officeId: string;
 
   const CONTAINER = 'guardian-e2e-conflux';
   const PEER = 'guardian-e2e-conflux-peer';
@@ -156,6 +159,10 @@ describe('guardian and conflux', () => {
 
     // The genesis node first, so the members have an address to dial.
     enrolAndUp(genesis, GENESIS, genesisNode.manifest);
+
+    genesisCommissioned = genesisNode;
+    rootId = root.id;
+    officeId = office.id;
   });
 
   afterAll(async () => {
@@ -275,6 +282,78 @@ describe('guardian and conflux', () => {
       '2',
       peerCommissioned.node.address!,
     );
+  });
+
+  /**
+   * What the fleet reports, on the routes the telemetry page reads.
+   *
+   * **The only test that drives the whole path**: anchord's own export, through
+   * the collector under each node's credential, scraped by Prometheus and joined
+   * onto the nodes by the API. Everything else asserts one link of it — the
+   * export block in a manifest, an empty answer from a real Prometheus — so
+   * this is the one that notices a collector release that renames a series or
+   * refuses a credential guardian wrote after it started.
+   *
+   * anchord sends every sixty seconds, the collector batches for ten and
+   * Prometheus scrapes every thirty, so the first report can take two minutes.
+   */
+  it('shows every machine reporting on the telemetry routes', async () => {
+    interface Reported {
+      configured: boolean;
+      telemetry: {
+        reporting: boolean;
+        lastSeen: string | null;
+        connections: number | null;
+      };
+    }
+
+    const machines = [
+      [officeId, commissioned.node.id],
+      [officeId, peerCommissioned.node.id],
+      [rootId, genesisCommissioned.node.id],
+    ];
+    const ready = (view: Reported) =>
+      view.configured &&
+      view.telemetry.reporting &&
+      (view.telemetry.connections ?? 0) >= 1;
+
+    // At least once, then until every machine is ready: `[].every` is true, so
+    // a loop guarded by it from an empty start would never ask at all.
+    let views: Reported[] = [];
+    for (let i = 0; i === 0 || (i < 60 && !views.every(ready)); i += 1) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      views = await Promise.all(
+        machines.map(async ([realmId, id]) =>
+          body<Reported>(
+            await as('admin')
+              .get(`/realms/${realmId}/nodes/${id}/telemetry`)
+              .expect(200),
+          ),
+        ),
+      );
+    }
+
+    expect(views).toHaveLength(machines.length);
+    for (const view of views) {
+      expect(view.configured).toBe(true);
+      expect(view.telemetry.reporting).toBe(true);
+      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+      // From the sample's own timestamp, so a machine that stopped reporting
+      // would read as stale here rather than as seen just now.
+      expect(Date.now() - Date.parse(view.telemetry.lastSeen!)).toBeLessThan(
+        300_000,
+      );
+    }
+
+    // The fleet listing joins the same reports onto both members.
+    const fleet = body<{
+      nodes: { node: { id: string }; telemetry: { reporting: boolean } }[];
+    }>(await as('admin').get(`/realms/${officeId}/telemetry`).expect(200));
+    for (const id of [commissioned.node.id, peerCommissioned.node.id]) {
+      expect(
+        fleet.nodes.find((n) => n.node.id === id)?.telemetry.reporting,
+      ).toBe(true);
+    }
   });
 
   /**

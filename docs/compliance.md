@@ -200,21 +200,21 @@ build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
 
 ### 8. Collector credentials are stored unhashed — by design
 
-The collector authenticates each node against an htpasswd file guardian writes.
-The secrets in it are not hashed.
+The collector authenticates each node against a token file guardian writes, one
+line per node. The secrets in it are not hashed.
 
-`basicauthextension` understands bcrypt, md5crypt and SHA-1, and **all three are
-worse than no hash at all here**: none is an approved password-storage function,
-so each would add an exception to this register in exchange for defending a
-threshold nothing else in the design assumes. What is stored is not a password —
-it is 256 bits of CSPRNG output, so there is no dictionary to run and nothing to
-guess.
+The hashes htpasswd-style authenticators understand are bcrypt, md5crypt and SHA-1,
+and **all three are worse than no hash at all here**: none is an approved
+password-storage function, so each would add an exception to this register in
+exchange for defending a threshold nothing else in the design assumes. What is
+stored is not a password — it is 256 bits of CSPRNG output, so there is no
+dictionary to run and nothing to guess.
 
 **Contained by:** `0600` in a volume exactly two containers see; the same value
 exists in plaintext in the node's own manifest and in the `conflux.json` on its
 disk; an attacker who can read the volume already has the collector, which is
 what these credentials authenticate to. Revoking a node removes its line
-immediately.
+immediately, and the collector re-reads the file as it changes.
 **Recorded as a design position rather than a gap**, because it is one. See
 [observability.md](observability.md#per-node-credentials-and-why-they-are-not-hashed).
 

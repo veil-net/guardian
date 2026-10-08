@@ -16,7 +16,8 @@
 /** Keycloak realm roles, lowest first. Each includes everything below it. */
 export type Role = "user" | "auditor" | "manager" | "admin"
 
-export type Tier = "tier1" | "tier2" | "tier3"
+/** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
+export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
 export type Profile = "us-dod" | "au-ism" | "uk-mod"
 export type MetricsStore = "ok" | "down" | "none"
@@ -31,7 +32,8 @@ export interface Deployment {
   /** `GUARDIAN_API_URL`: where a node reaches the API — the renewalUrl in every manifest. */
   apiUrl: string
   guardianId: string
-  tier: Tier
+  /** Null for a credential that names none, as one handed over for an offline deployment may. */
+  tier: Tier | null
   identityMode: IdentityMode
   profile: Profile
   /** Whether the realm credential has been ingested. */
@@ -141,7 +143,8 @@ export type NodeTelemetry =
       peers: number
       neigh: number
       reach: Reachability
-      mtu: number
+      /** Null until anchor has exported it: it sends the gauge only when the MTU changes. */
+      mtu: number | null
       routes: number
       relay: number
     }

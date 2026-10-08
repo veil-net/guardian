@@ -102,8 +102,18 @@ the paragraph under it — that a permissive licence held by one company can cha
 turned out to apply to Grafana Labs as exactly as it applied to Zitadel.
 
 `contrib` rather than the core collector distribution, for one extension:
-`basicauth`. Core ships no server-side authenticator that can tell two callers
-apart.
+`bearertokenauth`, which takes a file of per-node tokens and re-reads it as
+guardian rewrites it. Core ships no server-side authenticator that can tell two
+callers apart.
+
+**The `anchor_*` names reach Prometheus unchanged**, and that is configured, not
+the default. The collector's Prometheus exporter appends a unit suffix unless
+told otherwise, and anchor declares unit `1` on every name without `_seconds` or
+`_bytes` — so by default `anchor_connections` is stored as
+`anchor_connections_ratio`, guardian's queries match nothing, and every node that
+is reporting reads as silent. `translation_strategy:
+UnderscoreEscapingWithoutSuffixes` in `collector/config.yaml` is what keeps the
+names anchor's documentation uses.
 
 ---
 
@@ -117,19 +127,28 @@ Per node rather than per realm, because per realm makes revoking one machine mea
 rotating every machine in its realm — and rotating means **restarting** each of
 them, since an anchor's export block is start-time configuration with no reload.
 
-Guardian writes one line per active node into an htpasswd file in a volume the
-collector reads, rewritten whole from the database whenever a node is commissioned
-or revoked. A revoked node's line disappears, and the collector refuses it on its
-next connection. That is the half of revocation that bites immediately; the other
-half — its anchor credential — lapses on its own schedule.
+Guardian writes one line per active node — `base64(nodeId:secret)` — into a token
+file in a volume the collector reads, rewritten whole from the database whenever a
+node is commissioned or revoked. The collector's `bearertokenauth` compares it
+under the scheme `Basic`, so what a node sends is the same
+`Authorization: Basic …` header its manifest has always carried, and it **watches
+the file**: a node commissioned a minute ago reports with no restart, and a revoked
+node's line disappears and the collector refuses it on its next export. That is
+the half of revocation that bites immediately; the other half — its anchor
+credential — lapses on its own schedule.
+
+`basicauth`, the obvious choice and the one used until 2026-10, reads its htpasswd
+once at start. Under it every node commissioned after the collector started was
+refused, and every node revoked after it went on reporting, until something
+restarted the collector — and nothing in this stack does.
 
 **The secrets are stored unhashed, and that is a decision rather than an omission.**
-`basicauthextension` understands bcrypt, md5crypt and SHA-1. In a deployment built
-to the FIPS bar all three are *worse than no hash at all*: none is an approved
-password-storage function, so each would be an exception to register in the
-compliance package in exchange for defending a threshold nothing else in this design
-assumes. And what is stored is not a password — it is 256 bits of CSPRNG output, so
-there is no dictionary to run and nothing to guess. The file is `0600` in a volume
+The hashes htpasswd-style collectors understand are bcrypt, md5crypt and SHA-1. In
+a deployment built to the FIPS bar all three are *worse than no hash at all*: none
+is an approved password-storage function, so each would be an exception to register
+in the compliance package in exchange for defending a threshold nothing else in this
+design assumes. And what is stored is not a password — it is 256 bits of CSPRNG
+output, so there is no dictionary to run and nothing to guess. The file is `0600` in a volume
 exactly two containers see, and the same value exists in plaintext in the node's own
 manifest and in the `conflux.json` on its disk. An attacker who can read that volume
 already has the collector, which is the thing these credentials authenticate to.

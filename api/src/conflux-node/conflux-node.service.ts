@@ -797,12 +797,13 @@ export class ConfluxNodeService {
   /**
    * How a node identifies itself to the collector.
    *
-   * HTTP Basic, because that is what the collector's `basicauthextension`
-   * checks against an htpasswd file this guardian writes — one line per active
-   * node, so revoking a node removes its line and the collector refuses it on
-   * the next connection. Per node rather than per realm, because per realm makes
-   * revoking one machine mean rotating every machine in its realm, and rotating
-   * means restarting each of them: the export block is start-time configuration.
+   * `Authorization: Basic base64(nodeId:secret)`, which the collector's
+   * `bearertokenauth` compares against one line per active node in a file this
+   * guardian writes (see `collectorTokens`), so revoking a node removes its line
+   * and the collector refuses it on the next connection. Per node rather than
+   * per realm, because per realm makes revoking one machine mean rotating every
+   * machine in its realm, and rotating means restarting each of them: the export
+   * block is start-time configuration.
    *
    * Anything in here is a credential. It reaches the manifest and nothing else.
    */
@@ -810,22 +811,27 @@ export class ConfluxNodeService {
     nodeId: string,
     secret: string,
   ): Record<string, string> {
-    const basic = Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-
-    return { authorization: `Basic ${basic}` };
+    return { authorization: `Basic ${collectorToken(nodeId, secret)}` };
   }
 
-  /** Every active node's collector credential, for the htpasswd file. */
-  async collectorCredentials(): Promise<{ nodeId: string; secret: string }[]> {
+  /**
+   * Every active node's collector token, for the collector's credential file.
+   *
+   * Built by the same function as the header in its manifest, so the line the
+   * collector compares and the value the node sends cannot drift apart.
+   */
+  async collectorTokens(): Promise<string[]> {
     const rows = await this.db
       .select({ id: nodes.id, collectorSecret: nodes.collectorSecret })
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
-    return rows.map((row) => ({
-      nodeId: row.id,
-      secret: this.sealer.open(row.collectorSecret).toString('utf8'),
-    }));
+    return rows.map((row) =>
+      collectorToken(
+        row.id,
+        this.sealer.open(row.collectorSecret).toString('utf8'),
+      ),
+    );
   }
 
   // --- helpers -------------------------------------------------------------
@@ -856,6 +862,15 @@ export class ConfluxNodeService {
 }
 
 const UNIQUE_VIOLATION = '23505';
+
+/**
+ * A node's collector token: the credential half of its `Basic` header, and one
+ * line of the collector's file. Exported for the spec; the service is the only
+ * caller.
+ */
+export function collectorToken(nodeId: string, secret: string): string {
+  return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
+}
 
 function pgErrorCode(error: unknown): string | undefined {
   const e = error as { code?: string; cause?: { code?: string } };
