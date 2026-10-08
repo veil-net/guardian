@@ -1,10 +1,10 @@
 import { parseGuardianCredential } from './guardian.credential';
 
-/** A complete artifact, field for field as the issuing API emits one. */
+/** A complete artifact, field for field as traveller emits one. */
 const credential = {
   formatVersion: 1,
   kind: 'realm',
-  guardianId: 'g-01HZY',
+  guardianId: 'G01HZYABCDEFGHJKMNPQ',
   guardianName: 'Example Agency',
   tier: 'tier2',
   realmId: 'realmmsrkb4ul4dpucj2235u3d5tx6g4qxdbpg3vzkaxrkwc5zip2fn7a',
@@ -16,8 +16,9 @@ const credential = {
   notAfter: '2026-12-13T04:12:00.000Z',
   severedAt: null,
   bootstrap: ['bootstrap.example.com:4700'],
-  renewalUrl: 'https://api.example.com/guardians/g-01HZY/delegation',
-  renewalToken: 'g-01HZY.c2VjcmV0',
+  renewalUrl:
+    'https://api.example.com/guardians/G01HZYABCDEFGHJKMNPQ/delegation',
+  renewalToken: 'G01HZYABCDEFGHJKMNPQ.c2VjcmV0',
   release: {
     manifestUrl: 'https://api.example.com/anchor/release',
     pin: null,
@@ -35,6 +36,10 @@ describe('parseGuardianCredential', () => {
 
     expect(parsed.realmId).toBe(credential.realmId);
     expect(parsed.tier).toBe('tier2');
+    expect(parsed.renewal).toEqual({
+      url: credential.renewalUrl,
+      token: credential.renewalToken,
+    });
   });
 
   it('accepts the JSON directly', () => {
@@ -42,7 +47,74 @@ describe('parseGuardianCredential', () => {
     // thing to do, and refusing it teaches nothing.
     expect(
       parseGuardianCredential(JSON.stringify(credential), 'test').guardianId,
-    ).toBe('g-01HZY');
+    ).toBe('G01HZYABCDEFGHJKMNPQ');
+  });
+
+  it('accepts a credential with no renewal pair, for a deployment with no egress', () => {
+    const { renewalUrl, renewalToken, ...offline } = credential;
+    void renewalUrl;
+    void renewalToken;
+
+    expect(
+      parseGuardianCredential(encoded(offline), 'test').renewal,
+    ).toBeNull();
+  });
+
+  it("accepts anchor's own realm manifest, with none of traveller's fields", () => {
+    // What `anchorctl` writes for a realm: no guardianId, guardianName, tier,
+    // realmId or renewal pair. The realm id then comes from the verified chain.
+    const {
+      guardianId,
+      guardianName,
+      tier,
+      realmId,
+      renewalUrl,
+      renewalToken,
+      ...anchorOnly
+    } = credential;
+    void [guardianId, guardianName, tier, realmId, renewalUrl, renewalToken];
+
+    const parsed = parseGuardianCredential(encoded(anchorOnly), 'test');
+
+    expect(parsed.guardianId).toBeNull();
+    expect(parsed.tier).toBeNull();
+    expect(parsed.realmId).toBeNull();
+    expect(parsed.renewal).toBeNull();
+  });
+
+  it('refuses half a renewal pair rather than guessing which half was meant', () => {
+    const { renewalToken, ...half } = credential;
+    void renewalToken;
+
+    expect(() => parseGuardianCredential(encoded(half), 'test')).toThrow(
+      /both or neither/,
+    );
+  });
+
+  it('refuses a renewal URL that would send the bearer in the clear', () => {
+    expect(() =>
+      parseGuardianCredential(
+        encoded({ ...credential, renewalUrl: 'http://api.example.com/x' }),
+        'test',
+      ),
+    ).toThrow(/must be https/);
+  });
+
+  it('parses an expired credential, which is adopted with a warning', () => {
+    // Expiry cuts this realm from the tree above and stops nothing beneath it,
+    // so it is never refused for that alone.
+    const parsed = parseGuardianCredential(
+      encoded({ ...credential, notAfter: '2020-01-01T00:00:00.000Z' }),
+      'test',
+    );
+
+    expect(parsed.notAfter).toBe('2020-01-01T00:00:00.000Z');
+  });
+
+  it('refuses a tier traveller does not issue, by name', () => {
+    expect(() =>
+      parseGuardianCredential(encoded({ ...credential, tier: 'gold' }), 'test'),
+    ).toThrow(/tier is gold/);
   });
 
   it('refuses another format version by equality, not by range', () => {
@@ -72,27 +144,27 @@ describe('parseGuardianCredential', () => {
   });
 
   it('names every missing field at once', () => {
-    const { pub, key, renewalToken, ...rest } = credential;
+    const { pub, key, issuedAt, ...rest } = credential;
     void pub;
     void key;
-    void renewalToken;
+    void issuedAt;
 
     // One per run turns provisioning into a guessing game, and in practice the
     // fields are all present or all absent: what is being read is either the
     // right document or the wrong one.
     expect(() => parseGuardianCredential(encoded(rest), 'test')).toThrow(
-      /pub, key, renewalToken/,
+      /pub, key, issuedAt/,
     );
   });
 
   it('refuses a credential carrying no delegation', () => {
-    // The unpaid tier is issued with a window that has already closed rather
-    // than with no chain, precisely so a stack can be deployed and see it
-    // verify its own tree. A null here is a document that cannot be used for
-    // anything.
+    // A tier with no paid delegation is issued with a window that has already
+    // closed rather than with no chain, precisely so a stack can be deployed
+    // and see it verify its own tree. A null here is a document that cannot be
+    // used for anything.
     expect(() =>
       parseGuardianCredential(encoded({ ...credential, chain: null }), 'test'),
-    ).toThrow(/no delegation chain/);
+    ).toThrow(/missing: chain/);
   });
 
   it('refuses something that is neither base64 nor JSON', () => {

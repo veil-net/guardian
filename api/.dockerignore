@@ -9,3 +9,6 @@ Dockerfile
 *.log
 .env
 .env.*
+.bin
+bin
+scripts

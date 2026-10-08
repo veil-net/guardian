@@ -17,14 +17,15 @@ import { CredentialLink_Kind } from './gen/anchor/v1/credentials';
  * read back from a signed structure. A mock would be this file asserting what
  * it had just been told to return.
  *
- * It needs `bin/anchord-linux-amd64`, which `setup.sh` checks for and the API
- * image bakes in. Missing, this fails rather than skips: a suite that silently
- * covers nothing on the machine where the binary is absent is a suite that
- * covers nothing on CI the day somebody forgets it.
+ * It needs the unpinned test pair in `api/bin/` (`pnpm anchor:build`), not the
+ * pinned release pair in `bin/`: every case mints a throwaway genesis, which a
+ * pinned `anchord` refuses to issue under. Missing, this fails rather than
+ * skips: a suite that silently covers nothing on the machine where the binary
+ * is absent is a suite that covers nothing on CI the day somebody forgets it.
  */
 jest.setTimeout(60_000);
 
-const BINARY = join(__dirname, '..', '..', '..', 'bin', 'anchord-linux-amd64');
+const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
 
 describe('AnchorClient against a real anchord', () => {
   let runtimeDir: string;
@@ -70,22 +71,6 @@ describe('AnchorClient against a real anchord', () => {
     expect(identity.savedTo).toBe('');
   });
 
-  it('derives the same AnchorID from the same seed, twice', async () => {
-    const identity = await client.generateIdentity();
-
-    const derived = await client.deriveAnchorId({
-      identity: { source: { $case: 'inline', inline: identity.identity } },
-      identityPassphrase: undefined,
-      realmRoot: undefined,
-      staticIpv4: '',
-    });
-
-    // The address survives a reboot because it is derived rather than
-    // assigned. This is that property, asserted once rather than assumed
-    // everywhere.
-    expect(derived.id).toBe(identity.id);
-  });
-
   it('signs a chain that verifies against its root and not against another', async () => {
     const root = await client.generateRealmRoot();
     const other = await client.generateRealmRoot();
@@ -98,7 +83,8 @@ describe('AnchorClient against a real anchord', () => {
       member: member.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(30),
-      admin: false,
+      caps: [],
+      taints: [],
     });
 
     const good = await client.inspectCredential(Buffer.from(chain), {
@@ -144,6 +130,7 @@ describe('AnchorClient against a real anchord', () => {
       pathLen: 1,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(30),
+      caps: [],
     });
 
     const parsedOnly = await client.inspectCredential(
@@ -169,7 +156,8 @@ describe('AnchorClient against a real anchord', () => {
       member: probe.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(30),
-      admin: false,
+      caps: [],
+      taints: [],
     });
 
     const verified = await client.inspectCredential(Buffer.from(probed.chain), {
@@ -209,6 +197,7 @@ describe('AnchorClient against a real anchord', () => {
       pathLen: 0,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(10),
+      caps: [],
     });
 
     const member = await client.generateIdentity();
@@ -222,7 +211,8 @@ describe('AnchorClient against a real anchord', () => {
       // should be. What it does not do is *reach* longer.
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(60),
-      admin: false,
+      caps: [],
+      taints: [],
     });
 
     const read = await client.inspectCredential(Buffer.from(chain), {
@@ -239,12 +229,11 @@ describe('AnchorClient against a real anchord', () => {
   /**
    * No ceiling, asserted rather than taken from prose.
    *
-   * anchor used to refuse any credential past ninety days (`MaxCredLifetime`),
-   * and Guardian leaned on that. anchor #31 removed it: a lifetime is the
-   * issuer's to choose. So the ninety-day bound on GUARDIAN_NODE_CREDENTIAL_DAYS
-   * is Guardian's own policy now -- nothing below it would stop a longer window
-   * -- and this pins that, so the day anchor changes its mind again is a red
-   * test rather than a surprise at issuance.
+   * anchor has no lifetime ceiling: a lifetime is the issuer's to choose. So
+   * the ninety-day bound on GUARDIAN_NODE_CREDENTIAL_DAYS is guardian's own
+   * policy -- nothing below it would stop a longer window -- and this pins
+   * that, so the day anchor changes its mind is a red test rather than a
+   * surprise at issuance.
    */
   it("signs a credential past ninety days: the lifetime is the issuer's", async () => {
     const root = await client.generateRealmRoot();
@@ -258,13 +247,93 @@ describe('AnchorClient against a real anchord', () => {
       member: member.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: notAfter,
-      admin: false,
+      caps: [],
+      taints: [],
     });
 
     // Signed in whole seconds, so compared to the second.
     expect(cred.notAfterUnixNanos / 1_000_000_000n).toBe(
       notAfter / 1_000_000_000n,
     );
+  });
+
+  /**
+   * A node credential commits to its taints and grants no power, which is what
+   * `issueNodeCredential` asks for: the link carries a taint digest that is all
+   * zero for the default compartment and not otherwise, and caps of 0.
+   */
+  it('commits a credential to its taints, with no capability', async () => {
+    const root = await client.generateRealmRoot();
+    const issue = async (taints: string[]) => {
+      const member = await client.generateIdentity();
+      const { chain } = await client.issueAnchorCred({
+        root: { source: { $case: 'inline', inline: root.seed } },
+        rootPassphrase: undefined,
+        parentChain: Buffer.alloc(0),
+        member: member.id,
+        notBeforeUnixNanos: now(),
+        notAfterUnixNanos: inDays(30),
+        caps: [],
+        taints,
+      });
+      const read = await client.inspectCredential(Buffer.from(chain), {
+        source: { $case: 'inline', inline: root.publicKey },
+      });
+      expect(read.verified).toBe(true);
+      return read.links.at(-1)!;
+    };
+
+    const plain = await issue([]);
+    const tainted = await issue(['lab']);
+
+    expect(plain.caps).toBe(0n);
+    expect(tainted.caps).toBe(0n);
+    expect(Buffer.from(plain.taintDigest).every((b) => b === 0)).toBe(true);
+    expect(Buffer.from(tainted.taintDigest).some((b) => b !== 0)).toBe(true);
+  });
+
+  /**
+   * Expiry cuts, it never stops — anchor's half of it.
+   *
+   * A delegation that has lapsed still signs: issuing beneath it succeeds, and
+   * the result verifies against the genesis as a chain cut above the lapsed
+   * link. This is what lets a guardian whose own delegation expired go on
+   * issuing every sub-realm and node credential beneath it.
+   */
+  it('issues beneath a lapsed delegation, and the chain verifies as cut', async () => {
+    const genesis = await client.generateRealmRoot();
+    const realm = await client.generateRealmRoot();
+
+    const lapsed = await client.issueRealmCred({
+      root: { source: { $case: 'inline', inline: genesis.seed } },
+      rootPassphrase: undefined,
+      parentChain: Buffer.alloc(0),
+      subjectPublicKey: realm.publicKey,
+      pathLen: 1,
+      notBeforeUnixNanos: inDays(-30),
+      notAfterUnixNanos: inDays(-1),
+      caps: [],
+    });
+
+    const member = await client.generateIdentity();
+    const { chain } = await client.issueAnchorCred({
+      root: { source: { $case: 'inline', inline: realm.seed } },
+      rootPassphrase: undefined,
+      parentChain: Buffer.from(lapsed.chain),
+      member: member.id,
+      notBeforeUnixNanos: now(),
+      notAfterUnixNanos: inDays(90),
+      caps: [],
+      taints: [],
+    });
+
+    const read = await client.inspectCredential(Buffer.from(chain), {
+      source: { $case: 'inline', inline: genesis.publicKey },
+    });
+
+    expect(read.verified).toBe(true);
+    expect(read.cutDepth).toBeGreaterThan(0);
+    expect(read.realmPath.at(-1)).toBe(realm.realmId);
   });
 
   /** What anchor kept when it dropped the ceiling: an expiry after the start. */
@@ -280,7 +349,8 @@ describe('AnchorClient against a real anchord', () => {
         member: member.id,
         notBeforeUnixNanos: now(),
         notAfterUnixNanos: inDays(-1),
-        admin: false,
+        caps: [],
+        taints: [],
       }),
     ).rejects.toThrow(/must be after not_before/);
   });

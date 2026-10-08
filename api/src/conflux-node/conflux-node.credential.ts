@@ -15,10 +15,11 @@ const DAY_MS = 86_400_000;
  * The window every node credential in this guardian's tree is issued for.
  *
  * ```
- * min(the configured window, the node's own realm's delegation)
+ * member node:   min(the configured window, its sub-realm's delegation)
+ * genesis node:  the configured window
  * ```
  *
- * Two clamps, and **the one that is deliberately absent is the point of the
+ * One clamp, and **the one that is deliberately absent is the point of the
  * product.**
  *
  * ## `days` — the revocation latency, and the only dial on it
@@ -26,11 +27,11 @@ const DAY_MS = 86_400_000;
  * Revocation here is expiry plus this guardian refusing to renew. Nothing is
  * pushed, there is no list to distribute, and no node consults anything before
  * using a credential it already holds — so the window *is* the policy. This
- * guardian caps it at ninety days; anchor signs whatever lifetime it is given
- * (anchor #31 removed its `MaxCredLifetime`). What this expresses is the window
- * an operator chose to be wrong for.
+ * guardian defaults to and caps it at ninety days; anchor signs whatever
+ * lifetime it is given. What this expresses is the window an operator chose to
+ * be wrong for.
  *
- * ## The node's own realm's delegation — clamped, and correctly
+ * ## A member node's sub-realm delegation — clamped, and correctly
  *
  * A chain is only as valid as its shortest link, so issuing past the delegation
  * above would record a `notAfter` the holder does not have.
@@ -57,7 +58,10 @@ const DAY_MS = 86_400_000;
  *
  * The guardian realm holds a delegation from the realm above it, and that
  * delegation can lapse. Clamping node credentials to it would be the obvious
- * consistency — every link in the chain respected — and it would be wrong.
+ * consistency — every link in the chain respected — and it would be wrong. That
+ * includes the genesis nodes, which sit in the guardian realm itself: the realm
+ * row's `notAfter` is that delegation, so it is the one date this never reads
+ * for them.
  *
  * It would hand whoever issued that delegation a switch that stops an operator's
  * self-hosted fleet. A billing lapse, a suspended account, an API that is down
@@ -106,21 +110,25 @@ const DAY_MS = 86_400_000;
  */
 export function credentialWindow(options: {
   /** The realm this node is being admitted to. */
-  realmNotAfter: Date;
+  realm: Pick<RealmRow, 'parentRealmId' | 'notAfter'>;
   days: number;
 }): { notBefore: bigint; notAfter: bigint; notAfterIso: string } {
   const now = Date.now();
+  const { realm } = options;
 
+  // The guardian realm has no parent here, and its `notAfter` is the delegation
+  // from above: never a clamp.
+  const subRealm = realm.parentRealmId !== null;
   const until = Math.min(
     now + options.days * DAY_MS,
-    options.realmNotAfter.getTime(),
+    subRealm ? realm.notAfter.getTime() : Infinity,
   );
 
   if (until <= now) {
     throw new Error(
-      "the window for this credential has already closed — the realm's own " +
+      "the window for this credential has already closed — the sub-realm's " +
         'delegation expired at ' +
-        options.realmNotAfter.toISOString() +
+        realm.notAfter.toISOString() +
         '. Renew the sub-realm before commissioning into it.',
     );
   }
@@ -144,12 +152,11 @@ export async function issueNodeCredential(options: {
   realm: RealmRow;
   rootSeed: Buffer;
   anchorId: string;
+  /** The compartments the node runs in. The credential commits to them. */
+  taints: string[];
   days: number;
 }): Promise<IssuedCredential> {
-  const window = credentialWindow({
-    realmNotAfter: options.realm.notAfter,
-    days: options.days,
-  });
+  const window = credentialWindow({ realm: options.realm, days: options.days });
 
   const { chain } = await options.client.issueAnchorCred({
     root: inline(options.rootSeed),
@@ -160,19 +167,30 @@ export async function issueNodeCredential(options: {
     notAfterUnixNanos: window.notAfter,
 
     /**
-     * Never admin, and this one is not a decision deferred.
+     * No capabilities, and this one is not a decision deferred.
      *
-     * `CapAdmin` lets its holder make any anchor in the same realm a realm-wide
-     * target — published, held by every member, and **impossible to take back**:
-     * there is no `unkill`, no member may cancel another's order, and the
-     * lifetime is signed in -- and since anchor #31 no longer bounded. So one
-     * stolen credential in a sub-realm could stop every machine in it for as
-     * long as its holder cared to sign, with no remedy.
+     * Every power anchor defines acts on the other members of the holder's
+     * realm: `CAPABILITY_BLOCK` makes one an outsider to all of them,
+     * `CAPABILITY_TAINT` and `CAPABILITY_SUBNETS` rewrite what they run, and
+     * `CAPABILITY_ALL` is every power including those a later build adds.
+     * Revocation is by expiry and lifetimes are not bounded, so one stolen
+     * credential carrying any of them could act on every machine in its realm
+     * for as long as it was signed. This is guardian's "never `CapAdmin`, never
+     * a stop order", in anchor's current vocabulary.
      *
-     * Nothing on this side needs the bit either. Removing a node is refusing to
+     * Nothing on this side needs a power either. Removing a node is refusing to
      * renew it, which is what the window above is for.
      */
-    admin: false,
+    caps: [],
+
+    /**
+     * Committed to, so the node must start under exactly these names and may
+     * present no others. Empty is the realm's default compartment. A renewal
+     * that moved them would be refused by the node as a restart, not a renewal
+     * (`REASON_CRED_TAINTS`), so this is always the set it was commissioned
+     * with.
+     */
+    taints: options.taints,
   });
 
   return {

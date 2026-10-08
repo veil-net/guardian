@@ -1,0 +1,239 @@
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import type { ConfigService } from '@nestjs/config';
+
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import type { RealmService } from '../realm/realm.service';
+import { GuardianService } from './guardian.service';
+
+/**
+ * The one outbound call, against a stub built from traveller's contract.
+ *
+ * `POST /guardians/:id/delegation`, `Authorization: Bearer <id>.<secret>`, no
+ * body, answered with `GuardianDelegationResponseSchema`. The stub is a local
+ * HTTP server so every answer traveller can give — and a few it should not —
+ * is exercised for real through `fetch`, and the database and realm service
+ * are reduced to what records the outcome. The e2e suite runs the same exchange
+ * over HTTPS against the deployed stack.
+ */
+describe('GuardianService.renewDelegation', () => {
+  const ID = 'G01HZYABCDEFGHJKMNPQ';
+  const TOKEN = `${ID}.c2VjcmV0`;
+
+  let server: Server;
+  let base: string;
+  let answer: (res: ServerResponse) => void;
+  let seen: { method?: string; url?: string; auth?: string; body: string }[];
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => (body += c.toString()));
+      req.on('end', () => {
+        seen.push({
+          method: req.method,
+          url: req.url,
+          auth: req.headers.authorization,
+          body,
+        });
+        answer(res);
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  const json =
+    (status: number, body: unknown, headers = {}) =>
+    (res: ServerResponse) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    };
+
+  const contract = {
+    chain: Buffer.from('a renewed chain').toString('base64'),
+    link: Buffer.from('a link').toString('base64'),
+    notAfter: '2027-01-01T00:00:00.000Z',
+    severedAt: null,
+    bootstrap: ['alpha.example.com:4700'],
+  };
+
+  /** The service, with a row holding `renewal` and a recorder for updates. */
+  const service = (
+    renewal: { url: string; token: string } | null,
+    adopt: (chain: string, notAfter: Date) => Promise<boolean> = () =>
+      Promise.resolve(true),
+  ) => {
+    const updates: Record<string, unknown>[] = [];
+    const row = {
+      id: 'row',
+      renewalUrl: renewal?.url ?? null,
+      renewalToken: renewal ? renewal.token : null,
+    };
+    const db = {
+      select: () => ({ from: () => ({ limit: () => Promise.resolve([row]) }) }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => {
+            updates.push(values);
+            return Promise.resolve();
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const realms = { adoptRenewedChain: jest.fn(adopt) };
+    const sealer = {
+      open: (value: string) => Buffer.from(value, 'utf8'),
+    } as unknown as SealService;
+
+    return {
+      guardian: new GuardianService(
+        db,
+        realms as unknown as RealmService,
+        sealer,
+        {} as ConfigService,
+      ),
+      updates,
+      realms,
+    };
+  };
+
+  const online = () => ({
+    url: `${base}/guardians/${ID}/delegation`,
+    token: TOKEN,
+  });
+
+  beforeEach(() => {
+    seen = [];
+  });
+
+  it('asks as the contract says, and adopts and records what it is given', async () => {
+    answer = json(200, contract);
+    const { guardian, updates, realms } = service(online());
+
+    await expect(guardian.renewDelegation()).resolves.toEqual({
+      renewed: true,
+    });
+
+    expect(seen).toEqual([
+      {
+        method: 'POST',
+        url: `/guardians/${ID}/delegation`,
+        auth: `Bearer ${TOKEN}`,
+        body: '',
+      },
+    ]);
+    expect(realms.adoptRenewedChain).toHaveBeenCalledWith(
+      contract.chain,
+      new Date(contract.notAfter),
+    );
+    expect(updates.at(-1)).toMatchObject({
+      severedAt: null,
+      bootstrap: contract.bootstrap,
+      lastRenewalError: null,
+    });
+  });
+
+  it('records a refusal as not worth retrying soon', async () => {
+    answer = json(403, { statusCode: 403, message: 'Not renewable' });
+    const { guardian, updates, realms } = service(online());
+
+    const outcome = await guardian.renewDelegation();
+
+    expect(outcome).toMatchObject({ renewed: false, retryable: false });
+    expect(updates.at(-1)?.lastRenewalError).toMatch(
+      /^403 from .*Not renewable/,
+    );
+    expect(realms.adoptRenewedChain).not.toHaveBeenCalled();
+  });
+
+  it('retries a rate limit when traveller says to', async () => {
+    answer = json(429, { message: 'slow down' }, { 'retry-after': '30' });
+    const { guardian } = service(online());
+
+    await expect(guardian.renewDelegation()).resolves.toMatchObject({
+      renewed: false,
+      retryable: true,
+      retryAfterMs: 30_000,
+    });
+  });
+
+  it('gives up on a slow traveller at its deadline, as a failure worth retrying', async () => {
+    // Unref'd, so the answer that never arrives in time holds nothing open.
+    answer = (res) => setTimeout(() => json(200, contract)(res), 2_000).unref();
+    const { guardian, realms } = service(online());
+
+    const outcome = await guardian.renewDelegation(200);
+
+    expect(outcome).toMatchObject({ renewed: false, retryable: true });
+    expect(realms.adoptRenewedChain).not.toHaveBeenCalled();
+  });
+
+  it('follows no redirect, so the bearer goes nowhere else', async () => {
+    answer = (res) => {
+      res.writeHead(307, { location: 'https://elsewhere.example.com/x' });
+      res.end();
+    };
+    const { guardian } = service(online());
+
+    await expect(guardian.renewDelegation()).resolves.toMatchObject({
+      renewed: false,
+    });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses an answer larger than a renewal can be', async () => {
+    answer = json(200, {
+      ...contract,
+      bootstrap: ['x'.repeat(2 * 1024 * 1024)],
+    });
+    const { guardian, realms } = service(online());
+
+    const outcome = await guardian.renewDelegation();
+
+    expect(outcome.reason).toMatch(/larger than/);
+    expect(realms.adoptRenewedChain).not.toHaveBeenCalled();
+  });
+
+  it('refuses an answer the contract does not describe', async () => {
+    answer = json(200, { ...contract, chain: 'not base64!' });
+    const { guardian } = service(online());
+
+    const outcome = await guardian.renewDelegation();
+    expect(outcome).toMatchObject({ renewed: false, retryable: false });
+    expect(outcome.reason).toMatch(/no base64 chain/);
+  });
+
+  it('records a chain that does not verify as a failed renewal, not half of one', async () => {
+    answer = json(200, contract);
+    const { guardian, updates } = service(online(), () =>
+      Promise.reject(new Error('admits another realm')),
+    );
+
+    const outcome = await guardian.renewDelegation();
+
+    expect(outcome.renewed).toBe(false);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].lastRenewalError).toMatch(/admits another realm/);
+  });
+
+  it('asks nobody when the credential carries no renewal pair', async () => {
+    const { guardian, updates } = service(null);
+
+    await expect(guardian.renewDelegation()).resolves.toEqual({
+      renewed: false,
+      reason: 'offline',
+    });
+    expect(seen).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+});

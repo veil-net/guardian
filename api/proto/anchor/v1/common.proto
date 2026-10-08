@@ -107,67 +107,35 @@ enum Reason {
   // PERMISSION_DENIED.
   REASON_TAINT_SEPARATED = 7;
 
-  // The peer will not report telemetry to us. A rule, not a fault: an anchor reports
-  // upward only, and only to an asker holding its operator's telemetry secret.
-  // PERMISSION_DENIED.
-  REASON_TELEMETRY_REFUSED = 8;
+  // An order was refused by a rule, at this end before anything was signed or at the
+  // target: the capability its kind needs, the target in another realm, the target being
+  // this anchor itself, its lifetime, or an order that does not verify. The message says
+  // which. A rule, not a fault. PERMISSION_DENIED.
+  REASON_ORDER_REFUSED = 8;
 
   // The message is past the limit, or the protocol name is. Refused before anything
   // was dialled, and only the calling program can fix either. INVALID_ARGUMENT.
   REASON_MESSAGE_TOO_LARGE = 9;
   REASON_PROTOCOL_NAME_TOO_LONG = 10;
 
-  // Something answered at that address and proved a different identity than the one
-  // asked for. The address is stale or somebody else has it, and retrying reaches the
-  // same wrong end. FAILED_PRECONDITION.
-  REASON_WRONG_ANCHOR = 11;
-
-  // Nothing of this realm answered at that address. Realm membership is the ALPN, so
-  // another realm's anchor refuses before either side sends a certificate — the same
-  // answer as nothing being there. FAILED_PRECONDITION.
-  REASON_WRONG_REALM = 12;
-
   // A valid credential for a different position in the realm tree. Re-delegating an
   // anchor is a restart, not a renewal. FAILED_PRECONDITION.
   REASON_CRED_MOVED = 14;
 
-  // The credential did not verify, or none was supplied. Checked exactly as a peer
-  // would check it. INVALID_ARGUMENT.
+  // The credential did not verify, or none was supplied: at Start, Restart and
+  // SetRealmCred, checked exactly as a peer would check it. INVALID_ARGUMENT. Also an
+  // OfferRealmLinks delegation refused, INVALID_ARGUMENT for one that does not verify and
+  // FAILED_PRECONDITION for one that would narrow the depth the realms below rely on.
   REASON_CRED_REFUSED = 15;
-
-  // This build has no telemetry bridge compiled in, so it cannot export whatever it is
-  // configured with. Distinct from the service being turned off by policy, which is a
-  // bare UNIMPLEMENTED with no reason. UNIMPLEMENTED.
-  REASON_EXPORT_UNSUPPORTED = 16;
 
   // The endpoint is missing or is not host:port of an OTLP/gRPC collector.
   // INVALID_ARGUMENT.
   REASON_EXPORT_ENDPOINT_INVALID = 17;
 
-  // The exporter could not be built: TLS material that does not load, a header with no
-  // name. Note that a collector which is merely unreachable is *not* this — export
-  // starts, and the failure is reported on the state. FAILED_PRECONDITION.
+  // The exporter could not be built: TLS material that does not load, or a certificate
+  // without its key. Note that a collector which is merely unreachable is *not* this —
+  // export starts, and the failure is reported on the state. FAILED_PRECONDITION.
   REASON_EXPORT_UNAVAILABLE = 18;
-
-  // This RPC is in the contract and this build does not implement it.
-  //
-  // The deliberate answer, and the reason is what makes it one. There are three ways a
-  // caller can be told UNIMPLEMENTED and they mean different things:
-  //
-  //   - a **bare** UNIMPLEMENTED with no reason — the service is not registered, which is
-  //     policy: `anchord -allow-credentials=false`, or observability left off;
-  //   - UNIMPLEMENTED with REASON_EXPORT_UNSUPPORTED — the service is registered and this
-  //     build has no telemetry bridge behind it;
-  //   - UNIMPLEMENTED with **this** reason — the method exists, it was written, and what it
-  //     was written to say is that this build does not do it.
-  //
-  // A fourth used to exist and no longer can: a method nobody wrote at all. The generated
-  // `UnimplementedXServer` embed answered for those, so a forgotten method and a deliberate
-  // refusal were indistinguishable on the wire. `require_unimplemented_servers=false` makes
-  // the forgotten one a compile error, which leaves this reason meaning only what it says.
-  //
-  // UNIMPLEMENTED.
-  REASON_NOT_IMPLEMENTED = 19;
 
   // ReverseProxyNeedsUserspace: a reverse proxy was asked for on an anchor running with a
   // TUN, where gVisor does not hold the overlay address and cannot listen on it.
@@ -180,18 +148,104 @@ enum Reason {
   // FAILED_PRECONDITION.
   REASON_REVERSE_PROXY_NEEDS_USERSPACE = 20;
 
-  // 21 was REASON_KILLED, for a daemon refusing to start an anchor whose directory
-  // recorded that it had been stopped. There is no such record any more: a stop order is
-  // held by the realm rather than by its target, so a targeted anchor starts, is met, and
-  // is stopped again by whoever meets it. A local record only ever helped an honest node,
-  // since whoever controls a compromised host controls its disk. Left unused.
-
-  // The peer refused an order to stop. PERMISSION_DENIED.
+  // This anchor will not block or unblock that anchor. PERMISSION_DENIED.
   //
-  // Three rules produce it and the peer's own reason travels with the message saying
-  // which: the order named another anchor, this anchor is neither in the peer's realm
-  // nor above it, or this anchor's credential carries no admin capability.
-  REASON_KILL_REFUSED = 22;
+  // Refused before anything is signed, so no peer is asked. The message says which rule held:
+  // this anchor's credential does not grant block, the target is this anchor itself, the
+  // target is not proved to be in this anchor's own realm, or, to unblock, it is not blocked.
+  REASON_BLOCK_REFUSED = 22;
+
+  // A reverse proxy could not take its overlay port: almost always a listener on the
+  // anchor's own stack already holds it, one the application opened rather than a proxy,
+  // which ALREADY_EXISTS names. Close that listener, or choose another port; the message
+  // carries what the stack said. FAILED_PRECONDITION.
+  REASON_OVERLAY_PORT_UNAVAILABLE = 23;
+
+  // PunchTo on an anchor started without hole punching. Not a punch that was tried and did
+  // not work, which answers with upgraded false and says why: only a restart with
+  // hole_punch left on changes this one. FAILED_PRECONDITION.
+  REASON_HOLE_PUNCH_DISABLED = 24;
+
+  // Export was enabled with none of metrics, traces and logs chosen: nothing to export.
+  // Refused rather than taken as "off", so an enabled export always sends something and a
+  // configuration that names nothing says so. INVALID_ARGUMENT.
+  REASON_EXPORT_NO_SIGNAL = 25;
+
+  // Start asked for a TUN device and this host would not give the daemon one: none on the
+  // platform, no Wintun installed on Windows, not the privilege to create one —
+  // CAP_NET_ADMIN on Linux, root on macOS and the BSDs, Administrator on Windows — or no
+  // IPv6 on the host, a kernel booted without it, so the interface cannot hold the overlay's
+  // IPv6 address. Where the daemon runs decides it, not the request; userspace mode needs no
+  // device and no IPv6 on the host. FAILED_PRECONDITION.
+  REASON_TUN_UNAVAILABLE = 26;
+
+  // Start or Restart asked for a listen port something on this host already holds — often
+  // another anchord. Where the daemon runs decides it, not the request's shape: the same
+  // config binds on a host where the port is free, and listen_port 0 lets the anchor pick one.
+  // FAILED_PRECONDITION.
+  REASON_LISTEN_PORT_IN_USE = 27;
+
+  // The host refused something a Start or Restart asked of it, after the config had parsed
+  // and the library had accepted it: an uplink device that will not open, a directory or
+  // qlog_dir this daemon's user cannot create, a file it cannot write, a router's host that
+  // would not be set up to forward — no CAP_NET_ADMIN for nft or iptables, neither installed,
+  // a /proc/sys it cannot write. The message names which. Not the request's shape, which is INVALID_ARGUMENT, and not a fault in the
+  // daemon; the same config fails the same way on this host until the host changes.
+  // FAILED_PRECONDITION.
+  REASON_HOST_REFUSED = 28;
+
+  // An export configuration wrong on its face: a trace sample ratio outside 0 to 1, a
+  // negative interval or timeout, a header with no name. The message names the field.
+  // INVALID_ARGUMENT.
+  REASON_EXPORT_CONFIG_INVALID = 29;
+
+  // This build is pinned to one genesis and the request names another tree: a Start or
+  // Restart whose realm root is not that genesis, or an issuing call whose root or parent
+  // chain does not descend from it. Nothing about the request's shape fixes it; it needs a
+  // root and a chain from the tree this build serves. INVALID_ARGUMENT.
+  REASON_REALM_ROOT_PINNED = 30;
+
+  // That anchor is known, its addresses failed moments ago, and this anchor is holding off
+  // before dialling them again; no relay reached it either. Unlike REASON_NO_ROUTE this one
+  // clears on its own as the hold-off lapses, and Node.Connect dials past it. UNAVAILABLE.
+  REASON_DIAL_DEFERRED = 31;
+
+  // A serve_subnets entry names an interface or a network this host is not attached to, or
+  // an interface with no private network on it. Where the daemon runs decides it, as it does
+  // for a TUN: the same entry starts on a host that is on that network. FAILED_PRECONDITION.
+  REASON_NOT_ATTACHED = 32;
+
+  // An order's target was reached and answered with an error of its own rather than doing
+  // what was asked or refusing it. The path to it works, so neither a dial nor a relay is the
+  // remedy; the message carries the target's reason. UNAVAILABLE.
+  REASON_ORDER_FAILED = 33;
+
+  // The protocol name is one the anchor answers itself — anchor/l2/1, anchor/punch/1,
+  // anchor/stream/1, anchor/order/1 or anchor/knowledge/1 — so a Subscribe would replace the
+  // anchor's own handler, and a Send would be taken for the anchor's own message. Refused before anything is registered or sent; any
+  // other name is the caller's to use. INVALID_ARGUMENT.
+  REASON_PROTOCOL_RESERVED = 34;
+
+  // The credential grants other taints than the configuration names: an anchor's taints are
+  // what its credential commits to, and it may start under no others. At Start and Restart
+  // INVALID_ARGUMENT; at SetRealmCred FAILED_PRECONDITION, since a renewal that moved the
+  // anchor's compartments would change them under every open session — that is a restart.
+  REASON_CRED_TAINTS = 35;
+
+  // An order had no path to its target: no connection, and no route through relays.
+  // Nothing was sent. An order goes by the path there is and dials nothing, so the remedy
+  // is a path — Connect, or the target coming back. UNAVAILABLE.
+  REASON_ORDER_UNREACHABLE = 36;
+
+  // An order's lifetime — the call's deadline — ended with no answer. Whether the target
+  // heard it is not known; it will not carry the order out after its lifetime either.
+  // DEADLINE_EXCEEDED.
+  REASON_ORDER_TIMEOUT = 37;
+
+  // The anchor is blocked in this realm: the realm's knowledge says it is an outsider, and
+  // nothing is sent, dialled, routed or opened to it. PERMISSION_DENIED. A rule holding, which
+  // ends when the block does or a member unblocks it.
+  REASON_PEER_BLOCKED = 38;
 }
 
 // Peer is what this anchor knows about another member of its realm.
@@ -208,10 +262,11 @@ message Peer {
   string overlay_ip = 3;
   string hardware_addr = 4;
 
-  // OverlayIpv4 is the peer's operator-assigned IPv4, as a prefix, and empty when it
-  // has none. The one address here that cannot be derived: it is a claim the peer
-  // published rather than something computed from its identity, so it is only known
-  // once its record has arrived — and being a claim, it must never carry an
+  // OverlayIpv4 is the IPv4 address the peer answers at, as its signed route
+  // advertisement says, and empty when it answers at none. The one address here that
+  // cannot be derived, so it is only known once that advertisement has arrived. Not
+  // unique: several peers may answer at one address, and a packet for it reaches one of
+  // them — so it names an address, not an anchor, and must never carry an
   // authorization decision.
   string overlay_ipv4 = 12;
 
@@ -230,13 +285,13 @@ message Peer {
 
   // Realm is the realm this peer belongs to, and RealmPath every realm from the
   // pinned root down to it. Both are empty for a peer that has not been
-  // authenticated, and in a realm that does not use credentials.
+  // authenticated.
   string realm = 10;
   repeated string realm_path = 11;
 
   // CanExchangeData reports whether this anchor may send data to the peer and open
-  // what it sends back: same realm, and a compartment in common. False for a peer
-  // nothing has established that about yet.
+  // what it sends back: same realm, and the compartments of one containing the other's.
+  // False for a peer nothing has established that about yet.
   //
   // Worth reading when a peer is connected and nothing crosses: a peer refused here
   // has no overlay address at this anchor, so traffic to it fails as though the peer
@@ -257,6 +312,27 @@ message Peer {
   // cut changes it with nothing having been cleared. False is why a peer is listed and
   // unused rather than absent: it is remembered precisely so the answer can change back.
   bool can_engage = 15;
+
+  // Outbound and Inbound are the connections this anchor holds to the peer: the one it
+  // dialled and the one the peer dialled, each absent when there is none. A pair may hold
+  // both — each dialler has its own, and a redial replaces only its dialler's — and either
+  // carries traffic; `sending` says which one this anchor sends on.
+  Connection outbound = 16;
+  Connection inbound = 17;
+}
+
+// Connection is one of the connections an anchor holds to a peer.
+message Connection {
+  // Local and Remote are the two ends as this anchor sees them, host:port.
+  string local = 1;
+  string remote = 2;
+
+  // SinceUnixNanos is when this anchor took the connection up.
+  int64 since_unix_nanos = 3;
+
+  // Sending says this is the connection this anchor sends to the peer on: the one it dialled
+  // once that is introduced and not suspect, and otherwise the peer's.
+  bool sending = 4;
 }
 
 // Route is how this anchor would reach another.
@@ -268,6 +344,25 @@ message Route {
   repeated string path = 2;
 
   string dst = 3;
+}
+
+// Subnets is what an anchor offers to forward for its realm, and where the list came from.
+message Subnets {
+  // Entries is the list as it was named: interface names, networks, or "all".
+  repeated string entries = 1;
+
+  // By is the member whose Subnets order wrote the list, and AtUnixNanos when it signed the
+  // order; empty and zero for the list the anchor was configured with. A list an order wrote
+  // is served in place of the configured one, from then on and across restarts.
+  string by = 2;
+  int64 at_unix_nanos = 3;
+
+  // Withheld is the entries that match nothing on the host now, which are not offered until
+  // they do.
+  repeated string withheld = 4;
+
+  // Offered is the networks offered now.
+  repeated string offered = 5;
 }
 
 // ReverseProxy is one overlay port carrying connections to a service on this host.

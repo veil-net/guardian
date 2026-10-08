@@ -66,8 +66,10 @@ const inet = customType<{ data: string; driverData: string }>({
  * cheapest way to make that a rule the database holds rather than a convention
  * three services remember.
  *
- * Everything here comes out of one base64 artifact fed in at deploy time. See
- * `guardian/guardian.credential.ts` for the shape and the refusals.
+ * Everything here comes out of one base64 artifact fed in at deploy time, and is
+ * replaced when a fresh credential for the same realm is mounted — except the
+ * telemetry secret, which never is. See `guardian/guardian.credential.ts` for
+ * the shape and the refusals.
  *
  * **A guardian with no row still runs.** The API boots, Keycloak authenticates,
  * the UI serves, and every route that would mint or renew something refuses with
@@ -79,8 +81,11 @@ export const guardian = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
 
-    /** Our identifier for this guardian, and the `:id` its renewal URL names. */
-    guardianId: text('guardian_id').notNull(),
+    /**
+     * Traveller's identifier for this guardian, and the `:id` its renewal URL
+     * names. Null for a credential that is anchor's realm manifest alone.
+     */
+    guardianId: text('guardian_id'),
     guardianName: text('guardian_name').notNull(),
 
     /**
@@ -91,9 +96,10 @@ export const guardian = pgTable(
      * document this deployment was handed is not the number anchor checks; the
      * signed one is on `realms.pathLen`, read back from a verified chain. A
      * disagreement between the two is logged loudly, because it means the
-     * artifact and the signature say different things.
+     * artifact and the signature say different things. Null when the issuer
+     * named none.
      */
-    tier: text('tier').notNull(),
+    tier: text('tier'),
 
     /**
      * The genesis realm every anchor in the tree pins, hex.
@@ -120,8 +126,12 @@ export const guardian = pgTable(
      */
     severedAt: timestamp('severed_at', { withTimezone: true }),
 
-    /** Where this stack comes back for a fresh delegation. The one outbound call. */
-    renewalUrl: text('renewal_url').notNull(),
+    /**
+     * Where this stack comes back for a fresh delegation. The one outbound call.
+     * Null, with `renewalToken`, for a credential issued for a deployment with
+     * no egress: renewal is then offline, which is a state and not a fault.
+     */
+    renewalUrl: text('renewal_url'),
 
     /**
      * The `<guardianId>.<secret>` bearer presented to that URL, sealed.
@@ -130,18 +140,24 @@ export const guardian = pgTable(
      * merely recognised — the opposite of a node's renewal secret one table
      * down, which this deployment only ever compares against.
      */
-    renewalToken: jsonb('renewal_token').$type<Sealed>().notNull(),
+    renewalToken: jsonb('renewal_token').$type<Sealed>(),
 
     /**
-     * The secret every anchor in this tree answers in-band telemetry under, hex,
-     * sealed.
+     * The issuer's bootstrap addresses, refreshed by every renewal. Listed in
+     * manifests after this guardian's own genesis nodes, so a fleet that has
+     * been cut from the tree above still bootstraps from its own.
+     */
+    bootstrap: jsonb('bootstrap').$type<string[]>().notNull().default([]),
+
+    /**
+     * The tree's telemetry secret, hex, sealed, written into every manifest as
+     * `telemetrySecret`.
      *
      * **Generated once and never again**, which the single-row rule above
-     * already enforces and which is worth saying out loud anyway. It is
-     * start-time configuration in anchor with no `renew` for it, so a second
-     * value is not a rotation: it leaves every node commissioned before it
-     * answering under a secret nothing proves, until each of them is restarted.
-     * The only symptom is a fleet that reports nothing.
+     * already enforces: re-adopting a fresh credential leaves it alone. Current
+     * anchor and conflux read no such field — in-band telemetry is gated by
+     * `CAPABILITY_TELEMETRY` now, which guardian grants nobody — so it is kept
+     * as the design names it and changes nothing on a node.
      */
     telemetrySecret: jsonb('telemetry_secret').$type<Sealed>().notNull(),
 
@@ -176,6 +192,11 @@ export const guardian = pgTable(
     check(
       'guardian_tier_valid',
       sql`${table.tier} IN ('tier0','tier1','tier2','tier3')`,
+    ),
+    // Both or neither: one half of the pair is a document cut short.
+    check(
+      'guardian_renewal_pair',
+      sql`(${table.renewalUrl} IS NULL) = (${table.renewalToken} IS NULL)`,
     ),
   ],
 );

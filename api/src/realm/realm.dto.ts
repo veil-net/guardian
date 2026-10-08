@@ -4,7 +4,12 @@ import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
 import type { RealmRow } from '../database/schema';
 
 const NAME = /^[A-Za-z0-9 _-]+$/;
-const CIDR_SHAPE = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)\/\d{1,3}$/;
+/**
+ * IPv4 only: an anchor derives its IPv6 address from its identity, and the
+ * address allocated here travels in the manifest's `ipv4`, which conflux
+ * refuses for anything else.
+ */
+const CIDR_SHAPE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
 
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -43,9 +48,14 @@ export class MintRealmDto {
    * address is only ever resolved among anchors that may exchange data, and that
    * set is one realm — so the same 10.20.0.5 in two sub-realms is two addresses
    * that never meet.
+   *
+   * IPv4, a /30 or larger, and clear of 198.18.0.0/15, where anchor answers the
+   * IPv4 peers it translates for: conflux refuses an address there at import.
    */
   @IsString()
-  @Matches(CIDR_SHAPE, { message: 'cidr must be a network, e.g. 10.20.0.0/24' })
+  @Matches(CIDR_SHAPE, {
+    message: 'cidr must be an IPv4 network, e.g. 10.20.0.0/24',
+  })
   @trim()
   cidr!: string;
 }

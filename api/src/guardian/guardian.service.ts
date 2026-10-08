@@ -1,5 +1,4 @@
 import {
-  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -20,12 +19,22 @@ import {
   type GuardianCredential,
 } from './guardian.credential';
 
+/**
+ * How this guardian's one relationship upward stands.
+ *
+ *  - `online`: it holds a renewal pair, and the last attempt (if any) worked.
+ *  - `offline`: its credential carries no renewal pair. A deployment with no
+ *    egress is a supported mode, so this is a state, never an error.
+ *  - `failed`: the last attempt did not work. Nothing on this side stops.
+ */
+export type RenewalState = 'online' | 'offline' | 'failed';
+
 /** What the operator-facing status route returns. Sealed values are absent. */
 export interface GuardianStatus {
   adopted: boolean;
-  guardianId?: string;
+  guardianId?: string | null;
   guardianName?: string;
-  tier?: string;
+  tier?: string | null;
   realmId?: string;
   genesis?: string;
   parent?: string;
@@ -33,9 +42,30 @@ export interface GuardianStatus {
   pathLen?: number;
   notAfter?: string;
   severedAt?: string | null;
+  renewal?: RenewalState;
+  /**
+   * Whether this realm is cut from the genesis tree: its delegation has passed
+   * `notAfter`, or the link above it was severed. Everything here keeps working;
+   * what it has lost is its place in the tree above, until a fresh credential.
+   */
+  cut?: boolean;
   lastRenewalAt?: string | null;
   lastRenewalError?: string | null;
   issuedAt?: string;
+}
+
+/** What one renewal attempt came to, for the scheduler to pace the next. */
+export interface RenewalOutcome {
+  renewed: boolean;
+  reason?: string;
+  /**
+   * Whether trying again soon could help: a network failure, a timeout, a 409,
+   * a 429 or a 5xx. A 4xx otherwise is a refusal or a misconfiguration that the
+   * next attempt meets again.
+   */
+  retryable?: boolean;
+  /** From a 429's `Retry-After`, in milliseconds. */
+  retryAfterMs?: number;
 }
 
 /**
@@ -43,21 +73,25 @@ export interface GuardianStatus {
  *
  * Two jobs, and the boundary between them is the product:
  *
- *  - **Ingestion.** One base64 artifact, fed in once, from which this guardian
- *    gets a realm root it holds the private half of. After that it mints its own
- *    sub-realms and its own node credentials with its own key, and nothing about
- *    that path touches the network.
- *  - **Delegation renewal.** The one outbound call this deployment makes. It
- *    keeps the link to the tree above alive, and **a failure here must not stop
- *    anything else.** What a lapse costs is the issuer's bootstrap, the issuer's
- *    relays and the issuer's anchors as peers — not the operator's ability to run
- *    and renew their own tree. A control plane that refused to sign because it
- *    could not reach an API on the internet would be exactly the outage the realm
- *    tree is designed not to have, and it would arrive at the worst moment.
+ *  - **Ingestion.** One base64 artifact, mounted at boot, from which this
+ *    guardian gets a realm root it holds the private half of. After that it
+ *    mints its own sub-realms and its own node credentials with its own key, and
+ *    nothing about that path touches the network. A fresh credential for the
+ *    same realm — renewed or re-issued — is adopted the same way at the next
+ *    boot, leaving sub-realms, nodes and the telemetry secret alone.
+ *  - **Delegation renewal.** The one outbound call this deployment makes, and
+ *    only when the credential carries a renewal pair. It keeps the link to the
+ *    tree above alive, and **a failure here must not stop anything else.** What
+ *    a lapse costs is the issuer's bootstrap, the issuer's relays and the
+ *    issuer's anchors as peers — not the operator's ability to run and renew
+ *    their own tree.
  */
 @Injectable()
 export class GuardianService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GuardianService.name);
+
+  /** Memoised: see `ready`. */
+  private booted?: Promise<void>;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -66,17 +100,32 @@ export class GuardianService implements OnApplicationBootstrap {
     private readonly config: ConfigService,
   ) {}
 
+  onApplicationBootstrap(): Promise<void> {
+    return this.ready();
+  }
+
   /**
-   * Ingests the mounted credential, if there is one and nothing has been
-   * ingested yet.
+   * Settles once the mounted credential has been ingested, adopted or refused.
+   *
+   * Idempotent, and what the scheduler waits on before its first tick: Nest
+   * runs one module's bootstrap hooks side by side, so a tick that did not wait
+   * would find no realm on a first boot and sleep six hours before renewing.
+   */
+  ready(): Promise<void> {
+    return (this.booted ??= this.adoptMounted());
+  }
+
+  /**
+   * Ingests the mounted credential, or adopts it over the one held when it is a
+   * fresher credential for the same realm.
    *
    * At bootstrap rather than on a route, because the artifact arrives as a
    * mounted file rather than as a request — the deployer puts it in
-   * `./secrets/`, setup.sh validates it, and compose mounts it. There is no operator-facing upload
-   * and deliberately not: the root seed would then cross a session, a log and a
-   * request body on its way in.
+   * `./secrets/`, setup.sh validates it, and compose mounts it. There is no
+   * operator-facing upload, deliberately: the root seed would then cross a
+   * session, a log and a request body on its way in.
    */
-  async onApplicationBootstrap(): Promise<void> {
+  private async adoptMounted(): Promise<void> {
     const raw = this.config.get<GuardianConfig['credential']>(
       'guardian.credential',
     );
@@ -92,21 +141,22 @@ export class GuardianService implements OnApplicationBootstrap {
       return;
     }
 
-    if (await this.realms.adopted()) {
-      this.logger.log('A realm credential has already been ingested');
-
-      return;
-    }
-
     try {
-      await this.ingest(
-        parseGuardianCredential(raw, 'The mounted realm credential'),
+      const credential = parseGuardianCredential(
+        raw,
+        'The mounted realm credential',
       );
+
+      if (await this.realms.adopted()) {
+        await this.readopt(credential);
+      } else {
+        await this.ingest(credential);
+      }
     } catch (error) {
       // Logged rather than thrown. A bad credential is a deployment that an
       // operator has to look at, and a process that exits on boot gives them a
       // container restarting every five seconds instead of a UI that says what
-      // is wrong.
+      // is wrong. A refused re-adoption leaves the realm already held running.
       this.logger.error(
         `The mounted realm credential was refused: ${(error as Error).message}`,
       );
@@ -117,76 +167,136 @@ export class GuardianService implements OnApplicationBootstrap {
    * Writes the credential, the realm it delegated, and the one secret that can
    * only ever be generated once.
    *
-   * All in one transaction. The telemetry secret and the realm row have to
-   * arrive together or not at all: a realm with no secret is a tree whose nodes
-   * report to nobody, and a secret with no realm is a value nothing can use and
-   * that a second ingestion would then refuse to replace.
+   * Verified first, then written in one transaction. The telemetry secret and
+   * the realm row arrive together or not at all, and nothing is written for a
+   * credential whose chain does not verify — a guardian row with no realm would
+   * refuse every later ingestion on the single-row rule.
    */
   async ingest(credential: GuardianCredential): Promise<GuardianRow> {
-    if (await this.realms.adopted()) {
-      throw new ConflictException(
-        'This guardian has already ingested a realm credential. A second one ' +
-          'would be a second tree behind the same database, and every question ' +
-          'about "the" realm root would have two answers.',
-      );
-    }
+    const verified = await this.realms.verifyCredential(credential);
 
-    /**
-     * Generated here, once, and never again.
-     *
-     * It is anchor's gate on in-band telemetry and it is **start-time
-     * configuration with no `renew`**. A second value is not a rotation: it
-     * leaves every node commissioned before it answering under a secret nothing
-     * proves, until each of them is restarted — and the only symptom is a fleet
-     * that silently reports nothing. The single-row rule on this table is what
-     * makes "once" a fact the database holds rather than a comment.
-     */
+    // Generated here, once, and never again: the single-row rule on this table
+    // is what makes "once" a fact the database holds rather than a comment.
     const telemetrySecret = randomBytes(32).toString('hex');
+    const name =
+      credential.guardianName ?? `Realm ${verified.realmId.slice(5, 13)}`;
 
-    const row = await this.db.transaction(async (tx) => {
+    const { row, realm } = await this.db.transaction(async (tx) => {
       const [inserted] = await tx
         .insert(guardian)
         .values({
-          guardianId: credential.guardianId,
-          guardianName: credential.guardianName,
-          tier: credential.tier,
-          genesis: credential.genesis,
-          parent: credential.parent,
-          severedAt: credential.severedAt
-            ? new Date(credential.severedAt)
-            : null,
-          renewalUrl: credential.renewalUrl,
-          renewalToken: this.sealer.seal(
-            Buffer.from(credential.renewalToken, 'utf8'),
-          ),
+          ...this.fromCredential(credential),
+          guardianName: name,
           telemetrySecret: this.sealer.seal(
             Buffer.from(telemetrySecret, 'utf8'),
           ),
-          release: credential.release,
-          issuedAt: new Date(credential.issuedAt),
         })
         .returning();
 
-      return inserted;
-    });
+      const root = await this.realms.insertRoot(tx, credential, verified, {
+        name,
+        // Every node this guardian commissions in its own realm gets an address
+        // out of this. It is the genesis tier, which is small by nature — a /24
+        // is 254 machines that are all publicly reachable.
+        cidr: '10.0.0.0/24',
+        createdBy: 'setup.sh',
+      });
 
-    const realm = await this.realms.adopt(credential, {
-      name: credential.guardianName,
-      // Every node this guardian commissions in its own realm gets an address
-      // out of this. It is the genesis tier, which is small by nature — a /24 is
-      // 254 machines that are all publicly reachable, and a deployment needing
-      // more of those has a different problem.
-      cidr: '10.0.0.0/24',
-      createdBy: 'setup.sh',
+      return { row: inserted, realm: root };
     });
 
     this.logger.log(
-      `Ingested the realm credential for ${credential.guardianName}: realm ` +
-        `${realm.realmId} at tier ${credential.tier}, pathLen ${realm.pathLen}, ` +
-        `delegation until ${realm.notAfter.toISOString()}`,
+      `Ingested the realm credential for ${name}: realm ${realm.realmId}, ` +
+        `pathLen ${realm.pathLen}, delegation until ${realm.notAfter.toISOString()}, ` +
+        `renewal ${credential.renewal ? 'online' : 'offline'}`,
     );
+    this.warnIfCut(credential);
 
     return row;
+  }
+
+  /**
+   * Adopts a fresh credential for the realm already held.
+   *
+   * **Fresh means issued later than the one held.** The mounted file is read at
+   * every boot, and after an online renewal it is older than what the database
+   * holds: adopting it again would put an older chain back. A renewed or
+   * re-issued credential carries a later `issuedAt`, and is adopted whole —
+   * chain, renewal pair, bootstrap and release — while the root seed, the
+   * telemetry secret, every sub-realm and every node stay as they are. One for
+   * another realm is refused, and the realm already held goes on running.
+   */
+  async readopt(credential: GuardianCredential): Promise<boolean> {
+    const held = await this.row();
+
+    if (new Date(credential.issuedAt) <= held.issuedAt) {
+      this.logger.log(
+        'The mounted realm credential is the one already adopted, or older',
+      );
+
+      return false;
+    }
+
+    const verified = await this.realms.verifyCredential(credential);
+    await this.realms.readopt(credential, verified);
+
+    await this.db
+      .update(guardian)
+      .set({
+        ...this.fromCredential(credential),
+        guardianName: credential.guardianName ?? held.guardianName,
+        lastRenewalError: null,
+      })
+      .where(eq(guardian.id, held.id));
+
+    this.logger.log(
+      `Adopted a fresh realm credential for ${verified.realmId}: delegation ` +
+        `until ${credential.notAfter}, renewal ${credential.renewal ? 'online' : 'offline'}. ` +
+        'Sub-realms, nodes and the telemetry secret are unchanged.',
+    );
+    this.warnIfCut(credential);
+
+    return true;
+  }
+
+  /** The columns a credential decides, for both ingestion and re-adoption. */
+  private fromCredential(credential: GuardianCredential) {
+    return {
+      guardianId: credential.guardianId,
+      tier: credential.tier,
+      genesis: credential.genesis,
+      parent: credential.parent,
+      severedAt: credential.severedAt ? new Date(credential.severedAt) : null,
+      renewalUrl: credential.renewal?.url ?? null,
+      renewalToken: credential.renewal
+        ? this.sealer.seal(Buffer.from(credential.renewal.token, 'utf8'))
+        : null,
+      bootstrap: credential.bootstrap,
+      release: credential.release,
+      issuedAt: new Date(credential.issuedAt),
+    };
+  }
+
+  /**
+   * Adopted with a warning, never refused for expiry alone: a cut realm keeps
+   * issuing and renewing everything beneath it.
+   */
+  private warnIfCut(credential: GuardianCredential): void {
+    const now = Date.now();
+    const lapsed = Date.parse(credential.notAfter) <= now;
+    const severed =
+      credential.severedAt !== null && Date.parse(credential.severedAt) <= now;
+
+    if (lapsed || severed) {
+      this.logger.warn(
+        `This realm's delegation ${lapsed ? `expired at ${credential.notAfter}` : `was severed at ${credential.severedAt}`}, ` +
+          'so it is cut from the genesis tree: it keeps commissioning, issuing, ' +
+          'renewing and revoking everything beneath it, and has lost the link ' +
+          "above, the issuer's bootstrap and relays, and peers outside its own " +
+          'subtree. A fresh credential rejoins it without re-commissioning ' +
+          'anything.',
+      );
+    }
   }
 
   // --- reading -------------------------------------------------------------
@@ -209,15 +319,14 @@ export class GuardianService implements OnApplicationBootstrap {
    *
    * Every field is named. Nothing is spread out of a row, so a column added
    * later — another sealed secret, say — is absent from this by default rather
-   * than leaked by default. That is the one property worth having here, and
-   * `{ ...row }` with deletions does not have it: a deletion is something
-   * somebody has to remember, and the failure is silent.
+   * than leaked by default.
    */
   async status(): Promise<GuardianStatus> {
     const [found] = await this.db.select().from(guardian).limit(1);
     if (!found) return { adopted: false };
 
     const realm = await this.realms.root();
+    const now = new Date();
 
     return {
       adopted: true,
@@ -230,6 +339,14 @@ export class GuardianService implements OnApplicationBootstrap {
       pathLen: realm.pathLen,
       notAfter: realm.notAfter.toISOString(),
       severedAt: found.severedAt?.toISOString() ?? null,
+      renewal: !found.renewalUrl
+        ? 'offline'
+        : found.lastRenewalError
+          ? 'failed'
+          : 'online',
+      cut:
+        realm.notAfter <= now ||
+        (found.severedAt !== null && found.severedAt <= now),
       lastRenewalAt: found.lastRenewalAt?.toISOString() ?? null,
       lastRenewalError: found.lastRenewalError,
       issuedAt: found.issuedAt.toISOString(),
@@ -241,86 +358,115 @@ export class GuardianService implements OnApplicationBootstrap {
   /**
    * Asks for a fresh delegation, and records what happened either way.
    *
-   * `POST <renewalUrl>` with `Authorization: Bearer <renewalToken>`, answered
-   * with a chain, a `notAfter` and a `severedAt`. The response also carries a
-   * `link` — the renewed edge on its own, for installing on one running anchor
-   * so it spreads by gossip — and **this guardian deliberately ignores it.**
+   * `POST <renewalUrl>` with `Authorization: Bearer <renewalToken>` and no body,
+   * answered with `{chain, link, notAfter, severedAt, bootstrap}` (traveller's
+   * `GuardianDelegationResponseSchema`). The `chain` is verified exactly as an
+   * ingested one is before it replaces the one held, and `bootstrap` replaces
+   * the issuer's list. `link` — the renewed edge on its own, for installing on
+   * one running anchor so it spreads by gossip — is **deliberately ignored**:
+   * the daemon this API supervises hosts no anchor, and a sub-realm's stored
+   * chain is re-signed from the fresh one, so each node leaves its next
+   * renewal with the fresher link inside its new chain.
    *
-   * There is nothing here to install it on: the daemon this API supervises hosts
-   * no anchor. It does not need one. A sub-realm's stored chain is re-signed from
-   * the fresh guardian chain, and every node credential is clamped to its
-   * sub-realm's delegation — so each node comes back before that date and leaves
-   * with the fresher link inside its new chain. The renewal reaches the fleet
-   * through the renewals that were going to happen anyway.
+   * Bounded every way the threat model asks: thirty seconds, a 1 MiB answer,
+   * TLS verified by Node, and no redirect followed — the bearer goes to the
+   * host the credential named and nowhere else.
    *
    * **Never throws to a caller that matters.** The scheduler logs and records;
-   * issuance and node renewal do not consult this at all.
+   * issuance and node renewal do not consult this at all. With no renewal pair
+   * it calls nothing and reports offline.
    */
-  async renewDelegation(): Promise<{ renewed: boolean; reason?: string }> {
+  async renewDelegation(
+    timeoutMs = RENEWAL_TIMEOUT_MS,
+  ): Promise<RenewalOutcome> {
     const row = await this.row();
 
+    if (!row.renewalUrl || !row.renewalToken) {
+      return { renewed: false, reason: 'offline' };
+    }
+
+    let response: Response;
     try {
-      const response = await fetch(row.renewalUrl, {
+      response = await fetch(row.renewalUrl, {
         method: 'POST',
         headers: {
           accept: 'application/json',
           authorization: `Bearer ${this.sealer.open(row.renewalToken).toString('utf8')}`,
         },
-        signal: AbortSignal.timeout(30_000),
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
       });
-
-      if (!response.ok) {
-        // The body is read and kept short. A 403 here is every refusal the
-        // issuer makes — suspended, downgraded, deleted, wrong token — answered
-        // identically on purpose, so the text is all there is.
-        const body = (await response.text()).slice(0, 512);
-
-        return this.recordFailure(
-          row.id,
-          `${response.status} from ${row.renewalUrl}: ${body}`,
-        );
-      }
-
-      const payload = (await response.json()) as {
-        chain?: string;
-        notAfter?: string;
-        severedAt?: string | null;
-      };
-
-      if (!payload.chain || !payload.notAfter) {
-        return this.recordFailure(
-          row.id,
-          'the renewal returned no chain, so there is nothing to install',
-        );
-      }
-
-      const notAfter = new Date(payload.notAfter);
-
-      await this.db
-        .update(guardian)
-        .set({
-          severedAt: payload.severedAt ? new Date(payload.severedAt) : null,
-          lastRenewalAt: new Date(),
-          lastRenewalError: null,
-        })
-        .where(eq(guardian.id, row.id));
-
-      await this.realms.adoptRenewedChain(payload.chain, notAfter);
-
-      this.logger.log(
-        `Renewed this guardian's delegation until ${notAfter.toISOString()}`,
-      );
-
-      return { renewed: true };
     } catch (error) {
-      return this.recordFailure(row.id, (error as Error).message);
+      return this.recordFailure(row.id, describe(error), true);
     }
+
+    let text: string;
+    try {
+      text = await readCapped(response, MAX_RESPONSE_BYTES);
+    } catch (error) {
+      return this.recordFailure(row.id, describe(error), true);
+    }
+
+    if (!response.ok) {
+      // A 403 is every refusal the issuer makes — suspended, downgraded,
+      // deleted, wrong token — answered identically on purpose, so the text is
+      // all there is.
+      const retryable =
+        response.status === 409 ||
+        response.status === 429 ||
+        response.status >= 500;
+      const retryAfter = Number(response.headers.get('retry-after'));
+
+      return this.recordFailure(
+        row.id,
+        `${response.status} from ${row.renewalUrl}: ${text.slice(0, 512)}`,
+        retryable,
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? retryAfter * 1000
+          : undefined,
+      );
+    }
+
+    const renewal = parseRenewal(text);
+    if (typeof renewal === 'string') {
+      return this.recordFailure(row.id, renewal, false);
+    }
+
+    try {
+      // Adopted before anything is recorded as a success, so a chain that does
+      // not verify is a failed renewal rather than half of one.
+      await this.realms.adoptRenewedChain(renewal.chain, renewal.notAfter);
+    } catch (error) {
+      return this.recordFailure(
+        row.id,
+        `the renewed delegation was refused: ${describe(error)}`,
+        false,
+      );
+    }
+
+    await this.db
+      .update(guardian)
+      .set({
+        severedAt: renewal.severedAt,
+        bootstrap: renewal.bootstrap,
+        lastRenewalAt: new Date(),
+        lastRenewalError: null,
+      })
+      .where(eq(guardian.id, row.id));
+
+    this.logger.log(
+      `Renewed this guardian's delegation until ${renewal.notAfter.toISOString()}`,
+    );
+
+    return { renewed: true };
   }
 
   private async recordFailure(
     id: string,
     reason: string,
-  ): Promise<{ renewed: false; reason: string }> {
+    retryable: boolean,
+    retryAfterMs?: number,
+  ): Promise<RenewalOutcome> {
     await this.db
       .update(guardian)
       .set({ lastRenewalAt: new Date(), lastRenewalError: reason })
@@ -330,10 +476,86 @@ export class GuardianService implements OnApplicationBootstrap {
       `Could not renew this guardian's delegation: ${reason}. This does not ` +
         'stop anything on this side: sub-realms and nodes go on being issued ' +
         'and renewed with the realm root held here. What lapses is reachability ' +
-        'to the tree above — their bootstrap, their relays and their anchors as ' +
-        'peers.',
+        "to the tree above — the issuer's bootstrap, relays and anchors as peers.",
     );
 
-    return { renewed: false, reason };
+    return { renewed: false, reason, retryable, retryAfterMs };
   }
+}
+
+/** How long the issuer has to answer, body included. */
+const RENEWAL_TIMEOUT_MS = 30_000;
+
+/** A chain is a few kilobytes and a bootstrap list a few hundred addresses. */
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Validates a renewal answer, or says what is wrong with it. */
+function parseRenewal(text: string):
+  | {
+      chain: string;
+      notAfter: Date;
+      severedAt: Date | null;
+      bootstrap: string[];
+    }
+  | string {
+  let doc: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null) throw new Error();
+    doc = parsed as Record<string, unknown>;
+  } catch {
+    return 'the renewal answer is not a JSON object';
+  }
+
+  const { chain, notAfter, severedAt, bootstrap } = doc;
+  if (typeof chain !== 'string' || !BASE64.test(chain)) {
+    return 'the renewal answer carries no base64 chain';
+  }
+  if (typeof notAfter !== 'string' || Number.isNaN(Date.parse(notAfter))) {
+    return 'the renewal answer carries no notAfter timestamp';
+  }
+  if (
+    severedAt !== null &&
+    severedAt !== undefined &&
+    (typeof severedAt !== 'string' || Number.isNaN(Date.parse(severedAt)))
+  ) {
+    return 'the renewal answer carries a severedAt that is not a timestamp';
+  }
+
+  return {
+    chain,
+    notAfter: new Date(notAfter),
+    severedAt: typeof severedAt === 'string' ? new Date(severedAt) : null,
+    bootstrap: Array.isArray(bootstrap)
+      ? bootstrap.filter((v): v is string => typeof v === 'string')
+      : [],
+  };
+}
+
+/** Reads a body, refusing one past `limit` bytes rather than buffering it. */
+async function readCapped(response: Response, limit: number): Promise<string> {
+  if (!response.body) return '';
+
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) {
+      await response.body.cancel().catch(() => undefined);
+      throw new Error(`the renewal answer is larger than ${limit} bytes`);
+    }
+    chunks.push(chunk);
+  }
+
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** An error's message, with the cause fetch hides it behind. */
+function describe(error: unknown): string {
+  const e = error as Error & { cause?: { message?: string; code?: string } };
+  const cause = e.cause?.code ?? e.cause?.message;
+
+  return cause ? `${e.message} (${cause})` : e.message;
 }
