@@ -1,0 +1,119 @@
+# Audit: areas, goals, invariants, tests
+
+Used by workflow steps 6, 7 and 10 in `SKILL.md`. Runs maintain this file: when
+a path moves, a test is added, or an area appears or goes, update it here in the
+same change.
+
+## Goals
+
+1. **Issues:**
+   - bugs, race conditions, and resource leaks: the `anchord` child process, gRPC
+     channels, the socket, DB pools, timers and schedulers, outbound HTTP to
+     traveller, and Keycloak/JWKS caches
+   - incorrect assumptions, especially stale assumptions about anchor or the
+     traveller API
+   - anything that makes local operation depend on the network, on traveller,
+     or on an unexpired delegation
+   - guard or role gaps
+2. **Optimization:** fewer DB round-trips and `anchord` calls per route, faster
+   boot and stack start, smaller images and faster image builds, and a smaller
+   console bundle.
+3. **Consolidation:** remove unnecessary mechanisms, gates, and guards (never a
+   security or compliance control), single-use helpers not tied to a public API,
+   duplicated logic, and handling for cases that can't occur given this design.
+4. **Docs/comments:** accurate to the implementation and to the current anchor
+   and traveller. `docs/compliance.md` stays truthful, including its known-gaps
+   register. `docs/deployment.md` and `docs/overlay.md` state the online,
+   offline, and expired behaviour plainly.
+
+## Areas, in order
+
+For each area: fix issues, apply optimizations and consolidation, and update the
+docs, comments, and tests it touches in the same change. That includes the
+`docs/compliance.md` control mapping and known-gaps register when a control is
+affected. Then run only the affected tests (see "Which tests" below).
+
+| Area | Where |
+|---|---|
+| Setup, secrets, PKI | `setup.sh`, `.env.example`, `.gitignore`, `docs/deployment.md` (First run, What setup.sh does, Backup) |
+| Air-gapped install | `docs/deployment.md#air-gapped-install` (`docker save` list, `bin/`, SBOM), `setup.sh` (no pulls when images are present) |
+| Profiles | `profiles/{us-dod,au-ism,uk-mod}.env`, realm rendering in `setup.sh`, `docs/compliance.md` (One system, three profiles) |
+| Caddy | `caddy/Caddyfile`, `caddy/Dockerfile`; `GUARDIAN_TLS` = `internal`/`own`/`acme`. Only `acme` may reach the internet. |
+| Keycloak | `keycloak/Dockerfile` (BC-FIPS jars), `keycloak/entrypoint.sh` (fail-closed FIPS check), `keycloak/realms/{standalone,brokered}.json` (templates; rendered copies in `secrets/realms/` are generated), `keycloak/scripts/configure-x509.sh`, break-glass and bootstrap admin in `docs/identity.md` |
+| Postgres | `postgres/Dockerfile`, `postgres/conf/{postgresql.conf,pg_hba.conf}`, `postgres/init/01-init-databases.sh` |
+| API auth and roles | `api/src/auth/` (`jwt-auth.guard.ts`, `roles.guard.ts`, `roles.ts`, `decorators.ts`, `jwt.strategy.ts`, `machine.token.ts`) |
+| Config | `api/src/config/` (`configuration.ts`, `guardian.config.ts`), compose `environment:` blocks, `.env.example` |
+| Crypto and seal | `api/src/crypto/` (AES-256-GCM seal, key versioning), `SEAL_KEY_FILE`, `SEAL_KEY_VERSION` |
+| Schema and migrations | `api/src/database/schema.ts`, `api/drizzle/` (applied migrations are frozen), `api/drizzle.config.ts`, migrator in `database.module.ts` |
+| Anchor supervisor and client | `api/src/anchor/` (`anchor.daemon.ts`, `anchor.client.ts`, `anchor.config.ts`, `anchor.errors.ts`, `gen/`) |
+| Credential ingestion and re-adoption | `api/src/guardian/guardian.credential.ts`, `guardian.service.ts`, the credential check in `setup.sh` (same realm adopted, other realm refused, expired adopted with a warning, absent renewal pair accepted) |
+| Delegation renewal and traveller exchanges | `guardian.service.ts` (`renewDelegation`), `guardian.scheduler.ts`; online, offline, and lapsed |
+| Realms and sub-realms | `api/src/realm/` (`realm.service.ts`, `realm.chain.ts`, DTOs, controller) |
+| conflux-node commissioning, manifests, renewal, revocation | `api/src/conflux-node/` (`conflux-node.service.ts`, `.manifest.ts`, `.credential.ts`, `.dto.ts`, `.controller.ts`), `docs/contracts/guardian-node.md` |
+| Machine controller | `conflux-node.machine.controller.ts` (`POST /nodes/:id/credential`, throttled), `auth/machine.token.ts`, the `@renewal` matcher in `caddy/Caddyfile` |
+| Observability | `collector/` (`Dockerfile`, `config.yaml`), `prometheus/` (`Dockerfile`, `prometheus.yml`), `api/src/observability/`, `conflux-node.collector.ts`, `docs/observability.md` |
+| Health and status | `api/src/health/`, `guardian.controller.ts` (`GET /guardian`: renewal online, offline, failed, cut) |
+| Console | `app/app/` (pages, `api/auth/*` OIDC callback, `api/guardian/[...path]` BFF), `app/lib/server/` (session, OIDC, config, fixture backend), `app/hooks/`, `app/stores/`, `app/components/console/` (including how online, offline, and expired states show), `app/CLAUDE.md`, `app/AGENTS.md` |
+| FIPS Node base (optional) | `node-fips/Dockerfile`, `build-node-fips.sh`, `NODE_BASE` in `.env.example`, compose, the Dockerfiles, `setup.sh`, `docs/fips.md` |
+| Test suites | everything under "Tests" below |
+| CI/CD | `.github/workflows/ci.yml`, `.github/actions/anchor-bins/action.yml`, `.github/actionlint.yaml`, `ci/run.sh`, `ci/anchor-bins.mjs` |
+| Docs and compliance | `README.md`, `api/README.md`, `app/README.md`, `docs/*.md`, `docs/contracts/guardian-node.md` |
+
+## Invariants: verify every run
+
+"Verified by" names where each invariant must be proven. If that test doesn't
+exist, add it.
+
+| Invariant | Verified by |
+|---|---|
+| `api/proto/anchor/v1` matches anchor's `proto/` at the locked commit, and the generated client is current | the proto check (`SKILL.md` step 2) |
+| Every `anchord` flag, gRPC call, and manifest field guardian uses exists in current anchor with the same meaning | `api/src/anchor/anchor.client.spec.ts` (real `anchord`) and `pnpm test:e2e`, not source reading alone |
+| The outbound client matches traveller's current guardian-facing routes exactly | a unit test against the traveller-contract stub, plus the online e2e scenario |
+| `bin/` holds exactly the pinned `anchord` and lockdown `anchorctl` from the synced anchor. No `anchoradmin`. Nothing binary is tracked. | step 3 checks, the `root` check in `api/Dockerfile`, and `git ls-files bin` returning nothing |
+| Right `formatVersion`/`kind` ingested, sealed, never returned. Wrong one refused by name. | `guardian.credential.spec.ts`, `setup.sh` credential check, e2e "returns no key material" |
+| Same realm, fresh credential: adopted with sub-realms, nodes, and telemetry secret untouched. Different realm: refused. Expired: adopted with a warning. | unit tests on ingestion, plus an e2e restart with a re-issued credential |
+| **Online:** against a traveller-contract stub, guardian renews and records it. Sub-realm chains and node credentials pick up the fresher link on their normal renewals. A failing or slow traveller changes nothing but the recorded status. | unit tests (success, failure, slow) and an e2e scenario with the stub on the private network |
+| **Offline:** egress blocked, no renewal pair. The stack sets up, boots, commissions, issues, renews, revokes, and collects telemetry. Nothing reaches for the internet. Status says renewal is offline. | e2e on an `--internal` network, and the clean-slate stack with egress blocked |
+| **Expired:** delegation past `notAfter`, or severed. Everything in Offline still works, two nodes in one sub-realm still exchange data, and status says cut from the genesis tree. A fresh credential rejoins with no re-commissioning. | e2e minting with a past `notAfter`, plus `conflux.e2e-spec.ts` with two nodes |
+| Node credentials clamped to the sub-realm's delegation, never guardian's own. Node window is 90 days. No `CapAdmin`. Revocation is refusal to renew. | `conflux-node.credential.spec.ts`, e2e "clamps a node credential…", "stops renewing a revoked node…" |
+| Telemetry secret generated once and never again. Each node's collector credential is distinct from its renewal bearer. | e2e telemetry cases, plus a re-adoption case that asserts the secret is unchanged |
+| Node manifests match `docs/contracts/guardian-node.md`, and conflux built from the sibling installs and renews them | `api/test/conflux.e2e-spec.ts` |
+| Guardian plus one commissioned node works end to end. Nothing depends on a third peer. | `conflux.e2e-spec.ts` |
+| Keycloak in strict FIPS, Postgres rejects plaintext, pgaudit on, Caddy 443 the only published port | e2e (strict-FIPS Keycloak), `docs/deployment.md#verifying-a-deployment` commands on the clean-slate stack, `docker compose config` showing `ports:` only under `caddy` |
+| Builds and runs on stock Node. The FIPS base path still builds when opted in. | image builds in step 7. FIPS base only if already available. |
+| Every migration preserves data, and `setup.sh` is idempotent without `--force` | migration review, plus running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
+| Every command, path, script, and file name this skill references exists and works | step 8 |
+
+## Tests
+
+| Suite | Path | Run |
+|---|---|---|
+| API unit, including against a real `anchord` | `api/src/**/*.spec.ts` | `ci/run.sh node:24-bookworm-slim api pnpm exec jest [path]` |
+| API e2e: whole guardian on a private network, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-- -t name]` on the host (needs `secrets/` and the TLS volumes from `setup.sh`) |
+| Console UI, with axe and screenshot baselines | `app/e2e/*.spec.ts`, `app/e2e/__screenshots__/linux/{desktop,mobile,dark}/` | `app/e2e/docker.sh [--project=desktop] [file]`, re-recording with `--update-snapshots=all` only for intended visual changes |
+| Console live journey | `app/e2e-live/` and `app/playwright.live.config.ts` | `cd app && pnpm test:e2e:live` against a deployed stack |
+| Deployment checks | `.github/workflows/ci.yml` job `deploy` | the commands in `reference.md` |
+
+Tests are code under maintenance. Update assertions and fixtures that encode
+outdated behaviour, including outdated anchor or traveller behaviour, in the
+same change. Add coverage for every invariant above that has none, especially:
+
+- online renewal against a traveller-contract stub (success, failure, slow)
+- no egress
+- an absent renewal pair
+- an expired or severed delegation, including ingesting an already-expired
+  credential
+- rejoining after a fresh credential
+
+Confirm the e2e support really deploys the private-network stack, blocks egress
+where the scenario requires it, and sweeps `guardian-e2e-*` leftovers. A skipped
+test, or one that didn't reach a real `anchord`, Keycloak, or conflux, counts as
+a failure. The suite must mint its own throwaway tree. It must never ingest
+`secrets/guardian_credential` or reach any real `renewalUrl` (Rule 14). If it
+can, fix that before running it.
+
+**Which tests per area:** `jest <dir>` for the API module touched. Use `test:e2e
+-t <describe>` for routes, ingestion, renewal, or the supervisor. Use
+`conflux.e2e-spec.ts` for manifests and machine renewal. Use `app/e2e/docker.sh
+<spec>` for console pages. Use the `deploy`-job commands for `setup.sh`,
+compose, Caddy, or profiles, and the matching image build for a Dockerfile.
