@@ -23,7 +23,7 @@ import type {
 const UPSTREAM_FAILING = false
 
 /** When this guardian's own realm credential runs out, by upstream state. */
-export const CREDENTIAL_NOT_AFTER = { healthy: "2026-10-19T00:00:00Z", failing: "2026-10-08T00:00:00Z" } as const
+export const CREDENTIAL_NOT_AFTER = { online: "2026-10-19T00:00:00Z", failing: "2026-10-08T00:00:00Z" } as const
 export const CREDENTIAL_LAST_RENEWAL = "2026-09-22T23:10:00Z"
 export const CREDENTIAL_ERROR = "renewal with Traveller failed: dial tcp: i/o timeout"
 export const PARENT_REALM_ID = `realm1${h32("parent", 12)}…`
@@ -39,12 +39,13 @@ export const DEPLOYMENT: Deployment = {
   profile: "us-dod",
   credential: "adopted",
   signer: "up",
-  upstream: UPSTREAM_FAILING ? "failing" : "healthy",
+  upstream: UPSTREAM_FAILING ? "failing" : "online",
+  cut: false,
   metricsStore: "ok",
-  nodeCredentialDays: 30,
+  nodeCredentialDays: 90,
   pathLen: 1,
   parent: PARENT_REALM_ID,
-  credentialNotAfter: CREDENTIAL_NOT_AFTER[UPSTREAM_FAILING ? "failing" : "healthy"],
+  credentialNotAfter: CREDENTIAL_NOT_AFTER[UPSTREAM_FAILING ? "failing" : "online"],
   severedAt: null,
   lastRenewalAt: UPSTREAM_FAILING ? "2026-09-12T23:10:00Z" : CREDENTIAL_LAST_RENEWAL,
   lastRenewalError: UPSTREAM_FAILING ? CREDENTIAL_ERROR : null,

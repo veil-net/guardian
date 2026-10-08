@@ -171,12 +171,14 @@ function CredentialCard() {
             { k: "Guardian ID", v: g.deployment.guardianId },
             { k: "Parent", v: g.deployment.parent },
             { k: "pathLen", v: `${g.pathLen} — read from the verified chain` },
-            g.upstreamFailing
-              ? { k: "Last renewal", v: `${g.deployment.lastRenewalAt ? ftime(g.deployment.lastRenewalAt) : "never"} · failing since`, tone: "bad" }
-              : g.deployment.lastRenewalAt
-                ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · ok`, tone: "ok" }
-                : { k: "Last renewal", v: "not yet due — renews in its last 14 days" },
-            { k: "Renews with", v: "Traveller · renewalUrl from the credential" },
+            g.upstreamOffline
+              ? { k: "Last renewal", v: "offline — the credential carries no renewal pair" }
+              : g.upstreamFailing
+                ? { k: "Last renewal", v: `${g.deployment.lastRenewalAt ? ftime(g.deployment.lastRenewalAt) : "never"} · failing since`, tone: "bad" }
+                : g.deployment.lastRenewalAt
+                  ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · ok`, tone: "ok" }
+                  : { k: "Last renewal", v: "not yet due — renews in its last 14 days" },
+            { k: "Renews with", v: g.upstreamOffline ? "nothing — a fresh credential is handed over" : "Traveller · renewalUrl from the credential" },
             { k: "Severed at", v: g.deployment.severedAt ? ftime(g.deployment.severedAt) : "—" },
           ]}
         />

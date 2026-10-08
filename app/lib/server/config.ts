@@ -71,7 +71,7 @@ export function liveConfig(): LiveConfig {
     keycloakPublicUrl: trimSlash(process.env.KEYCLOAK_PUBLIC_URL?.trim() || issuer.replace(/\/realms\/.*$/, "")),
     profile: process.env.GUARDIAN_PROFILE?.trim() || "us-dod",
     identityMode: mode,
-    nodeCredentialDays: Number(process.env.GUARDIAN_NODE_CREDENTIAL_DAYS ?? 30),
+    nodeCredentialDays: Number(process.env.GUARDIAN_NODE_CREDENTIAL_DAYS ?? 90),
     otlpEndpoint: process.env.GUARDIAN_OTLP_ENDPOINT?.trim() ?? "",
     bindAddr: process.env.GUARDIAN_BIND_ADDR?.trim() || "0.0.0.0",
     tls: tls === "own" || tls === "acme" ? tls : "internal",

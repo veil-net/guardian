@@ -61,7 +61,7 @@ export function SettingsView() {
     { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. This guardian allows 90 days at most; anchor no longer caps it.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
     { k: "Clamp", d: "Each node credential is clamped to its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
     { k: "Export block", d: "Seeded into every manifest when an OTLP endpoint is set, with a collector credential of its own.", v: otlp ? `seeded · ${otlp}` : "not seeded — telemetry off", src: "GUARDIAN_TELEMETRY · secrets/.env" },
-    { k: "Taints", d: "Chosen per node at commissioning. None means conflux mints its own at first start.", v: "per node", src: "POST /realms/:id/nodes" },
+    { k: "Taints", d: "Chosen per node at commissioning, and committed to by its credential. None is the realm’s default compartment.", v: "per node", src: "POST /realms/:id/nodes" },
     { k: "Renewal route", d: "The one machine route. Works after expiry; refusals all look the same to the caller.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
 
@@ -70,10 +70,12 @@ export function SettingsView() {
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
     { k: "Tier", d: "Display only. The budget is read from the verified chain.", v: `${deployment.tier} · pathLen ${g.pathLen}`, src: "credential · chain" },
     { k: "Not after", d: "Moves forward at each renewal with Traveller. A lapse cuts this tree from the one above and stops nothing inside it.", v: `${credential.notAfterLabel} · ${credential.days} days`, src: "chain" },
-    g.upstreamFailing
-      ? { k: "Last renewal", d: "Renewal is failing. It is allowed to — nothing inside this tree stops.", v: `failing · ${credential.error}`, src: "guardian.last_renewal_at", tone: "bad" }
-      : { k: "Last renewal", d: "Automatic and unattended.", v: g.deployment.lastRenewalAt ? `${ftime(g.deployment.lastRenewalAt)} · ok` : "not yet due", src: "guardian.last_renewal_at", tone: "ok" },
-    { k: "Renews with", d: "The one outbound call this guardian makes. Air-gapped deployments never make it.", v: "Traveller", src: "credential · renewalUrl" },
+    g.upstreamOffline
+      ? { k: "Last renewal", d: "This credential carries no renewal pair, so this guardian never calls out. A fresh one is handed over instead.", v: "offline", src: "credential" }
+      : g.upstreamFailing
+        ? { k: "Last renewal", d: "Renewal is failing. It is allowed to — nothing inside this tree stops.", v: `failing · ${credential.error}`, src: "guardian.last_renewal_at", tone: "bad" }
+        : { k: "Last renewal", d: "Automatic and unattended.", v: g.deployment.lastRenewalAt ? `${ftime(g.deployment.lastRenewalAt)} · ok` : "not yet due", src: "guardian.last_renewal_at", tone: "ok" },
+    { k: "Renews with", d: "The one outbound call this guardian makes. Air-gapped deployments never make it.", v: g.upstreamOffline ? "nothing — offline" : "Traveller", src: "credential · renewalUrl" },
     { k: "Root key", d: "The private half of this realm’s root. Never returned by any route.", v: "sealed · AES-256-GCM", src: "guardian_seal_key" },
   ]
 
