@@ -247,8 +247,8 @@ function HealthCard() {
       name: "anchord",
       ver: signerDown ? "down" : "up",
       note: signerDown
-        ? "guardian genesis node — stopped after repeated restarts"
-        : "guardian genesis node with administrative capability",
+        ? "the signer — failing, and being restarted"
+        : "the signer — issues every credential here, hosts no anchor",
       tone: signerDown ? "bad" : "ok",
     },
     {
