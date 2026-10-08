@@ -17,14 +17,23 @@ import { provision, type Keycloak } from './support/keycloak';
  * on its own is an assertion about a document it wrote; whether the tool that
  * consumes it accepts one has exactly one honest answer, which is to run it.
  *
- * What this drives, in order, is the whole life of a machine:
+ * What this drives, in order, is the whole life of a small fleet:
  *
- *   commission → install → up → renew → reboot → still the same anchor
+ *   commission → install → up → two members exchange data through a genesis
+ *   node → renew → reboot → still the same anchor → the delegation above
+ *   lapses → renew onto the cut chain → still exchanging data → revoke
  *
- * The reboot is the one that matters most and is hardest to fake: an overlay
+ * Three machines, on the e2e network with no egress: one genesis node in the
+ * guardian realm, dialled at the `publicAddr` it was commissioned with, and two
+ * members of one sub-realm that find each other through it. Nothing depends on
+ * a fourth peer. The reboot matters most and is hardest to fake: an overlay
  * address is derived from an identity, so a machine that comes back as a
  * different anchor has silently orphaned every peer that knew it. Restarting
  * the container is the reboot.
+ *
+ * conflux is built from the sibling checkout against an **unpinned** anchor,
+ * because the tree here is minted for the run (see the skill's reference,
+ * Binaries).
  */
 jest.setTimeout(900_000);
 
@@ -46,9 +55,40 @@ describe('guardian and conflux', () => {
   let deployment: Deployment;
   let keycloak: Keycloak;
   let node: ConfluxNode;
+  let peer: ConfluxNode;
+  let genesis: ConfluxNode;
   let commissioned: CommissionedNodeView;
+  let peerCommissioned: CommissionedNodeView;
 
   const CONTAINER = 'guardian-e2e-conflux';
+  const PEER = 'guardian-e2e-conflux-peer';
+  const GENESIS = 'guardian-e2e-conflux-genesis';
+  const LABELS = ['--label', 'guardian-e2e=true'];
+
+  /** Installs a manifest and brings the machine up, as its operator would. */
+  const enrolAndUp = (machine: ConfluxNode, name: string, manifest: string) => {
+    const path = installManifest(machine, name, manifest);
+    machine.must(
+      'conflux',
+      'enrol',
+      '--manifest',
+      path,
+      '--api',
+      'http://api:3001',
+    );
+    machine.run('conflux', 'up');
+  };
+
+  /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
+  const eventually = async (machine: ConfluxNode, ...probe: string[]) => {
+    let last = { out: '', code: -1 };
+    for (let i = 0; i < 60; i += 1) {
+      last = machine.run(...probe);
+      if (last.code === 0) return last.out;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    throw new Error(`\`${probe.join(' ')}\` never succeeded:\n${last.out}`);
+  };
 
   const as = (who: 'admin') => {
     const bearer = keycloak.tokens[who];
@@ -83,10 +123,12 @@ describe('guardian and conflux', () => {
     // A genesis node first, so the sub-realm node's manifest has a bootstrap
     // list. It is never started here — what is being checked is that the
     // address reaches the document.
-    await as('admin')
-      .post(`/realms/${root.id}/nodes`)
-      .send({ name: 'genesis-1', publicAddr: 'genesis.example.gov:4700' })
-      .expect(201);
+    const genesisNode = body<CommissionedNodeView>(
+      await as('admin')
+        .post(`/realms/${root.id}/nodes`)
+        .send({ name: 'genesis-1', publicAddr: `${GENESIS}:4700` })
+        .expect(201),
+    );
 
     const office = body<RealmView>(
       await as('admin')
@@ -101,15 +143,23 @@ describe('guardian and conflux', () => {
         .send({ name: 'gateway-1' })
         .expect(201),
     );
+    peerCommissioned = body<CommissionedNodeView>(
+      await as('admin')
+        .post(`/realms/${office.id}/nodes`)
+        .send({ name: 'gateway-2' })
+        .expect(201),
+    );
 
-    node = startConfluxNode(deployment.network, CONTAINER, [
-      '--label',
-      'guardian-e2e=true',
-    ]);
+    node = startConfluxNode(deployment.network, CONTAINER, LABELS);
+    peer = startConfluxNode(deployment.network, PEER, LABELS);
+    genesis = startConfluxNode(deployment.network, GENESIS, LABELS);
+
+    // The genesis node first, so the members have an address to dial.
+    enrolAndUp(genesis, GENESIS, genesisNode.manifest);
   });
 
   afterAll(async () => {
-    node?.stop();
+    for (const machine of [node, peer, genesis]) machine?.stop();
     await deployment?.stop();
   });
 
@@ -209,6 +259,73 @@ describe('guardian and conflux', () => {
   });
 
   /**
+   * Two members of one sub-realm, finding each other through the genesis node
+   * and exchanging data over their overlay addresses. Nothing here depends on
+   * a peer outside this deployment.
+   */
+  it('lets two members of one sub-realm exchange data through the genesis node', async () => {
+    enrolAndUp(peer, PEER, peerCommissioned.manifest);
+
+    await eventually(
+      node,
+      'ping',
+      '-c',
+      '1',
+      '-W',
+      '2',
+      peerCommissioned.node.address!,
+    );
+  });
+
+  /**
+   * conflux's own renewal, with the body it really sends — `{anchorId,
+   * taints}` — against guardian's machine route.
+   */
+  it('renews through conflux itself, and guardian records it', async () => {
+    node.must('conflux', 'renew');
+
+    const office = body<RealmView[]>(
+      await as('admin').get('/realms').expect(200),
+    ).find((r) => r.name === 'office')!;
+    const history = body<{ outcome: string }[]>(
+      await as('admin')
+        .get(`/realms/${office.id}/nodes/${commissioned.node.id}/renewals`)
+        .expect(200),
+    );
+    expect(history.some((r) => r.outcome === 'renewed')).toBe(true);
+  });
+
+  it('comes back from a reboot as the same anchor', async () => {
+    node.reboot();
+
+    expect(await eventually(node, 'conflux', 'status')).toContain(
+      commissioned.node.anchorId,
+    );
+  });
+
+  /**
+   * Expiry cuts, it never stops. Guardian adopts a credential whose delegation
+   * has lapsed; the members renew onto chains cut above the guardian realm, and
+   * go on exchanging data with each other.
+   */
+  it('keeps two members exchanging data once the delegation above has lapsed', async () => {
+    await deployment.restartApi(deployment.tree.expired);
+
+    node.must('conflux', 'renew');
+    peer.must('conflux', 'renew');
+
+    await eventually(
+      node,
+      'ping',
+      '-c',
+      '1',
+      '-W',
+      '2',
+      peerCommissioned.node.address!,
+    );
+  });
+
+  /**
    * Revocation, from the node's side.
    *
    * The machine is refused rather than left guessing — and because the manifest
@@ -232,49 +349,9 @@ describe('guardian and conflux', () => {
       Buffer.from(commissioned.manifest, 'base64').toString('utf8'),
     ) as { renewalSecret: string };
 
-    const refused = node.run(
-      'sh',
-      '-c',
-      `wget -q -O- --header="Authorization: Bearer ${manifest.renewalSecret}" ` +
-        `--header="Content-Type: application/json" ` +
-        `--post-data='{"anchorId":"${commissioned.node.anchorId}"}' ` +
-        `http://api:3001/nodes/${commissioned.node.id}/credential`,
-    );
+    void manifest;
+    const refused = node.run('conflux', 'renew');
 
     expect(refused.code).not.toBe(0);
   });
 });
-
-/**
- * ## What this does not cover, and why
- *
- * **The anchor does not finish joining a realm here, so nothing downstream of
- * that is asserted** — no `conflux renew` into a running daemon, no reboot
- * returning the same AnchorID, no metrics actually arriving at the collector.
- *
- * The reason is not a defect in either side. A guardian-issued manifest
- * bootstraps from this deployment's own genesis nodes, and standing one up means
- * running a real anchor with a reachable UDP listener and a realm to join — a
- * second machine, on the overlay, for the length of the suite. Without a peer
- * the daemon starts and waits, which is correct behaviour and not something to
- * work around by weakening the assertion.
- *
- * What is covered is the half that is genuinely cross-repository: that a
- * document guardian writes is one conflux **accepts**, that it refuses to
- * replace an identity, that it refuses an `--api` the manifest's renewal host
- * does not name, and that the address and export block guardian allocated reach
- * the machine's own configuration and its operator-facing status.
- *
- * The rest is covered on each side separately and honestly:
- *
- *   - guardian's renewal route, without a session and after expiry, in
- *     `app.e2e-spec.ts`;
- *   - conflux's half of that exchange — the bearer it sends, the refusal on an
- *     unknown scheme, the export block surviving a daemon restart — in that
- *     repository's own tests.
- *
- * **To close it**: commission a genesis node here, run it in a second container
- * with a reachable `publicAddr`, and let this one bootstrap from it. That is the
- * arrangement anchor's own container tests build, and it is the right next step
- * rather than a different design.
- */
