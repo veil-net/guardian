@@ -93,9 +93,10 @@ Options:
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
                        unreadable.
-  --skip-build         Do not build the Keycloak image. Requires that
-                       guardian/keycloak already exists locally, because the
-                       BCFKS keystores are generated using its BC-FIPS jars.
+  --skip-build         Build nothing, and pull nothing: use the guardian/*
+                       images already loaded, as an air-gapped install does
+                       (docker load). Every image the stack runs must be
+                       present; setup names any that is not.
   --seed-test-users    Seed one local account per operator tier -- test-admin,
                        test-manager, test-auditor, test-user -- so each tier can
                        actually be signed in as. Standalone mode only, and NOT
@@ -560,6 +561,13 @@ fi
 # is a setup script nobody can time.
 step "Node base image"
 
+# With --skip-build nothing is built on it, so it is neither needed nor pulled;
+# the uid below is read off the loaded API image instead.
+UID_IMAGE="$NODE_BASE_IMAGE"
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  UID_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/api:' || true)"
+  skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
+else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*)
     if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
@@ -585,6 +593,7 @@ case "$NODE_BASE_IMAGE" in
     info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
     ;;
 esac
+fi
 
 # Read off the configured base and written into secrets/.env, because compose
 # reads it in two places and both fail in ways nobody notices.
@@ -599,12 +608,13 @@ esac
 # exits before the operator next runs `docker compose up` -- so an exported value
 # would reach nothing and the default of 1000 would apply, silently wrong on a
 # FIPS deployment.
-if NODE_UID="$(docker run --rm --entrypoint id "$NODE_BASE_IMAGE" -u node 2>/dev/null)" \
+if [ -n "$UID_IMAGE" ] \
+   && NODE_UID="$(docker run --rm --pull never --entrypoint id "$UID_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
-  info "node runs as uid ${NODE_UID} in ${NODE_BASE_IMAGE}"
+  info "node runs as uid ${NODE_UID} in ${UID_IMAGE}"
 else
   NODE_UID=""
-  warn "could not read the 'node' uid from ${NODE_BASE_IMAGE}; compose will assume 1000"
+  warn "could not read the 'node' uid from ${UID_IMAGE:-the API image}; compose will assume 1000"
 fi
 
 # --------------------------------------------------------------------------
@@ -957,9 +967,16 @@ step "Keycloak image"
 
 KC_IMAGE="guardian/keycloak:26.8.0"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  docker image inspect "$KC_IMAGE" >/dev/null 2>&1 \
-    || die "--skip-build given but ${KC_IMAGE} is not present locally"
-  skip "build (--skip-build)"
+  # Every image, not only Keycloak's: the stack is started with --no-build, and
+  # an image missing on a host with no egress is one compose could neither
+  # build nor pull.
+  missing=()
+  while IFS= read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
+  done < <(cd "$ROOT" && docker compose config --images 2>/dev/null)
+  [ "${#missing[@]}" -eq 0 ] \
+    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
+  skip "build (--skip-build: every image is loaded)"
 else
   info "building ${KC_IMAGE} (fetches and verifies BC-FIPS jars)"
   docker compose build keycloak
@@ -1358,8 +1375,14 @@ fi
 
 if [ "$START" -eq 1 ]; then
   step "Starting the stack"
-  info "building the images and starting every service -- the first run takes several minutes"
-  (cd "$ROOT" && docker compose up -d --build --remove-orphans --wait --wait-timeout 900) \
+  if [ "$SKIP_BUILD" -eq 1 ]; then
+    up=(--no-build --pull never)
+    info "starting every service from the loaded images"
+  else
+    up=(--build)
+    info "building the images and starting every service -- the first run takes several minutes"
+  fi
+  (cd "$ROOT" && docker compose up -d "${up[@]}" --remove-orphans --wait --wait-timeout 900) \
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
 

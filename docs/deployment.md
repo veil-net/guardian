@@ -355,6 +355,7 @@ docker save \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
+  guardian/caddy:0.1.0 \
   guardian/collector:0.162.0 \
   guardian/prometheus:3.15.0 \
   guardian/node-fips:24.21.0 \
@@ -370,7 +371,9 @@ is why the credential's `release` block (a manifest URL and a digest per binary)
 is carried for an operator to read rather than acted on.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
-`./setup.sh` and `docker compose up -d` with `--build` omitted.
+`./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
+names of any image that is not loaded, and starts the stack from the loaded
+images. Every compose image must be in the list above.
 
 **The realm credential transfers separately, and by hand**, into
 `secrets/guardian_credential`. It carries this deployment's realm root — the private half — so it belongs with the secrets
