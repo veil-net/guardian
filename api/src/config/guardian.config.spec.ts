@@ -67,6 +67,23 @@ describe('loadGuardianConfig', () => {
     ).toThrow(/host:port/);
   });
 
+  it('signs node credentials for ninety days and sub-realms for longer, by default', () => {
+    // Ninety is guardian's own choice of node window. A sub-realm delegation
+    // shorter than it would clamp every member credential beneath it.
+    const config = loadGuardianConfig(base());
+
+    expect(config.nodeCredentialDays).toBe(90);
+    expect(config.delegationDays).toBeGreaterThan(config.nodeCredentialDays);
+  });
+
+  it('refuses an API URL with a path, which conflux and caddy would both drop', () => {
+    expect(() =>
+      loadGuardianConfig({
+        GUARDIAN_API_URL: 'https://guardian.example.gov/api',
+      }),
+    ).toThrow(/origin/);
+  });
+
   it('refuses a node window longer than this guardian allows', () => {
     // Ninety days is Guardian's ceiling on revocation latency. anchor no longer
     // has one, so this is the only thing that stops a longer window.
