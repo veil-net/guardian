@@ -19,20 +19,23 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
 │                credential per node
-└── prometheus   3.8 — the anchor_* metrics, under anchor's own names
+├── prometheus   the anchor_* metrics, under anchor's own names
+└── caddy        TLS on 443, the one published port, routing by path
 ```
 
-Six services. Two networks: `guardian-internal` (`internal: true`, carrying
+Seven services. Two networks: `guardian-internal` (`internal: true`, carrying
 Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
-**Three things are published, and one of them did not used to be.** Keycloak and
-the BFF, as before — and now the API, because every machine this deployment
-commissions renews over it, and a node whose credential has already expired has
-no other route in: it cannot come over the overlay, because every peer it can
-still reach is equally stale. The collector joins it for the same reason. What
-that costs is set out in [compliance.md](compliance.md); what contains it is that
-the API's unauthenticated surface is two health probes and exactly one machine
-route, which authenticates in its service against a sealed per-node secret.
+**One port is published: caddy's 443**, and everything reachable from the network
+is behind it, by path — the console, Keycloak at `/auth`, the machine renewal
+route, and the collector's OTLP endpoint. The renewal route has to be reachable,
+because every machine this deployment commissions renews over it, and a node
+whose credential has already expired has no other route in: it cannot come over
+the overlay, because every peer it can still reach is equally stale. The
+collector is reachable for the same reason. What that costs is set out in
+[compliance.md](compliance.md); what contains it is that the API's
+unauthenticated surface is two health probes and exactly one machine route, which
+authenticates in its service against a sealed per-node secret.
 
 Peer connectivity is not this stack's job. anchor does its own NAT traversal and
 relaying, and the relaying is done by the operator's **own** genesis nodes rather

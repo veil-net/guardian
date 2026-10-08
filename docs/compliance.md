@@ -221,7 +221,7 @@ immediately.
 
 Removing a machine is this guardian refusing to renew it. Nothing is pushed and
 there is no list to distribute, so the machine keeps working until its credential
-lapses — 30 days by default, capped at 90 by anchor.
+lapses — 90 days by default, and at most 90, a bound that is guardian's own.
 
 The collector half is immediate: the node's line is removed and it stops being
 able to report. The overlay half is not.
@@ -229,22 +229,19 @@ able to report. The overlay half is not.
 **Contained by:** the window is the only dial and it is configuration
 (`GUARDIAN_NODE_CREDENTIAL_DAYS`); a deployment that needs faster sets it
 shorter, at the cost of more renewal traffic.
-**Not closed by** anchor's stop orders, deliberately. `anchorctl kill` makes an
-anchor a realm-wide target every member enforces within minutes — and it
-**cannot be taken back**: no member may cancel another's, the lifetime is signed
-in, and a mistyped AnchorID is unwelcome for the full term with no remedy.
-Guardian issues no credential carrying the capability it needs. An operator who
-accepts that trade can issue one with the realm root they hold.
+**Not closed by** anchor's block orders, deliberately. `anchorctl block` makes a
+member an outsider to every other member of its realm within minutes, and needs a
+credential carrying `CAPABILITY_BLOCK`. Guardian issues no credential — node or
+sub-realm delegation — with any capability: revocation is by expiry and lifetimes
+are not bounded, so one stolen credential carrying a power could act on every
+machine in its realm for as long as it was signed.
 
-### 10. Upgrading the schema drops the database
+### 10. Schema upgrades — closed
 
-Guardian ships one bootstrap migration and rewrites it in place rather than
-accumulating history. drizzle records a hash per migration file, so a rewritten
-`0000` has a new hash, is applied over tables that already exist, and fails.
-
-**This is a destructive reset, and it is stated in
-[deployment.md](deployment.md#upgrades) rather than left to be discovered.**
-Guardian is pre-release; the position changes at 1.0.
+This entry used to record that an upgrade dropped the database. Migrations now
+accumulate (`api/drizzle/0000_*`, `0001_*` onward), an applied one is never edited,
+and each new one keeps existing rows, so an upgrade preserves every realm, node and
+sealed value. See [deployment.md](deployment.md#upgrades).
 
 ### 11. Renewal history grows without a retention policy
 

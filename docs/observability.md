@@ -18,29 +18,23 @@ tabulated before anything is configured.
 | What | one anchor asks a **peer** for its own report | `anchord` ships metrics to a collector |
 | Carries | uptime, peers known, connections, reachability, MTU, routes, taints. **Never** the peer list, never events, nothing about traffic carried for others | the `anchor_*` metrics, and optionally control-plane spans and daemon logs |
 | Path | over the **overlay** | over the **IP network**, straight out of the daemon |
-| Gate | `MayCollectTelemetryFrom` — same realm or above — **and** the anchor asked must hold the operator's telemetry secret | none from the realm policy. The operator configures it |
+| Gate | an **order**, same realm only, from a credential carrying `CAPABILITY_TELEMETRY` — which guardian grants nobody | none from the realm policy. The operator configures it |
 | Used here | **no** | **yes** |
 
 ### Why not the in-band one
 
 Two reasons, and the first is structural.
 
-**A sub-realm node cannot reach a guardian-realm collector over the overlay.** Data
-is same-realm-and-nothing-else, so a collector in the guardian realm and a node in
-`office` can connect, and the node can be *asked*, but the collector is not a
-destination it can send to. In-band telemetry works the other way round — the asker
-pulls — and the asker would have to be an anchor. Guardian's `anchord` hosts none:
-it is a signer, with no UDP listener and no membership, for the reasons in
+**A telemetry order reaches only the asker's own realm.** So a collector in the
+guardian realm could ask nothing of a node in `office`; only a member of `office`
+could, and only with a credential carrying `CAPABILITY_TELEMETRY`. Guardian issues no
+capability to any credential (see [overlay.md](overlay.md#renewal-and-revocation)),
+and the asker would have to be an anchor besides. Guardian's `anchord` hosts none: it
+is a signer, with no UDP listener and no membership, for the reasons in
 `api/src/anchor/anchor.config.ts`.
 
-**And the reach is narrower than it looks.** `CollectTelemetry` needs a *direct*
-connection to each anchor asked, and `ListChildren` is one link deep — two levels
-down it returns nothing. Walking a tree with it means holding a connection to every
-machine in it.
-
-None of that is permanent. Starting the daemon's anchor would make in-band telemetry
-available against this guardian's own sub-realms, and nothing built here prevents it.
-What it would cost is a data-plane listener on the control plane.
+None of that is permanent, but using it would mean a power on some credential in
+every sub-realm and a data-plane listener on the control plane.
 
 ### So: OTLP, over the IP network, beside the API
 
@@ -76,7 +70,8 @@ it this realm's operational detail".
 The true, narrower claim:
 
 > A genesis node carries a sub-realm's traffic without being able to read it or send
-> any, and in-band telemetry additionally requires the operator's own secret. What
+> any, and in-band telemetry is same-realm only and needs a power no credential here
+> carries. What
 > the operator learns about a sub-realm through OTLP is whatever that sub-realm's
 > nodes are configured to export — which the operator configured, because the
 > operator commissioned them.
