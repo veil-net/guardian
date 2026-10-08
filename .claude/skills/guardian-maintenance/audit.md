@@ -1,6 +1,6 @@
 # Audit: areas, goals, invariants, tests
 
-Used by workflow steps 6, 7 and 10 in `SKILL.md`. Runs maintain this file: when
+Used by workflow steps 6, 7 and 8 in `SKILL.md`. Runs maintain this file: when
 a path moves, a test is added, or an area appears or goes, update it here in the
 same change.
 
@@ -45,9 +45,9 @@ affected. Then run only the affected tests (see "Which tests" below).
 | Config | `api/src/config/` (`configuration.ts`, `guardian.config.ts`), compose `environment:` blocks, `.env.example` |
 | Crypto and seal | `api/src/crypto/` (AES-256-GCM seal, key versioning), `SEAL_KEY_FILE`, `SEAL_KEY_VERSION` |
 | Schema and migrations | `api/src/database/schema.ts`, `api/drizzle/` (applied migrations are frozen), `api/drizzle.config.ts`, migrator in `database.module.ts` |
-| Anchor supervisor and client | `api/src/anchor/` (`anchor.daemon.ts`, `anchor.client.ts`, `anchor.config.ts`, `anchor.errors.ts`, `gen/`) |
-| Credential ingestion and re-adoption | `api/src/guardian/guardian.credential.ts`, `guardian.service.ts`, the credential check in `setup.sh` (same realm adopted, other realm refused, expired adopted with a warning, absent renewal pair accepted) |
-| Delegation renewal and traveller exchanges | `guardian.service.ts` (`renewDelegation`), `guardian.scheduler.ts`; online, offline, and lapsed |
+| Anchor supervisor and client | `api/src/anchor/` (`anchor.daemon.ts`, `anchor.client.ts`, `anchor.config.ts`, `anchor.errors.ts`, `gen/`), `api/proto/`, `api/scripts/` (proto tooling, `anchor-build.mjs`) |
+| Credential ingestion and re-adoption | `api/src/guardian/guardian.credential.ts`, `guardian.service.ts` (`ingest`, `readopt`: fresh means a later `issuedAt`), `realm.service.ts` (`verifyCredential`, `insertRoot`, `readopt`), the credential check in `setup.sh` (same realm adopted, other realm refused, expired adopted with a warning, absent renewal pair accepted) |
+| Delegation renewal and traveller exchanges | `guardian.service.ts` (`renewDelegation`), `guardian.scheduler.ts` (paced by outcome, waits for ingestion), `realm.service.ts` (`adoptRenewedChain` verifies); online, offline, and lapsed |
 | Realms and sub-realms | `api/src/realm/` (`realm.service.ts`, `realm.chain.ts`, DTOs, controller) |
 | conflux-node commissioning, manifests, renewal, revocation | `api/src/conflux-node/` (`conflux-node.service.ts`, `.manifest.ts`, `.credential.ts`, `.dto.ts`, `.controller.ts`), `docs/contracts/guardian-node.md` |
 | Machine controller | `conflux-node.machine.controller.ts` (`POST /nodes/:id/credential`, throttled), `auth/machine.token.ts`, the `@renewal` matcher in `caddy/Caddyfile` |
@@ -66,19 +66,19 @@ exist, add it.
 
 | Invariant | Verified by |
 |---|---|
-| `api/proto/anchor/v1` matches anchor's `proto/` at the locked commit, and the generated client is current | the proto check (`SKILL.md` step 2) |
-| Every `anchord` flag, gRPC call, and manifest field guardian uses exists in current anchor with the same meaning | `api/src/anchor/anchor.client.spec.ts` (real `anchord`) and `pnpm test:e2e`, not source reading alone |
-| The outbound client matches traveller's current guardian-facing routes exactly | a unit test against the traveller-contract stub, plus the online e2e scenario |
-| `bin/` holds exactly the pinned `anchord` and lockdown `anchorctl` from the synced anchor. No `anchoradmin`. Nothing binary is tracked. | step 3 checks, the `root` check in `api/Dockerfile`, and `git ls-files bin` returning nothing |
+| `api/proto/anchor/v1` matches anchor's `proto/` at the locked commit, and the generated client is current | `pnpm proto:check` |
+| Every `anchord` flag, gRPC call, and manifest field guardian uses exists in current anchor with the same meaning | `api/src/anchor/anchor.client.spec.ts` (real `anchord`: caps, taints, issuing beneath a lapsed delegation), `anchor.errors.spec.ts`, and `pnpm test:e2e`, not source reading alone |
+| The outbound client matches traveller's current guardian-facing routes exactly | `guardian.service.spec.ts` (contract stub: success, 403, 429, slow, redirect, oversize, malformed, unverifiable, offline), plus e2e "the delegation above" (`traveller-stub.mjs`) |
+| `bin/` holds exactly the pinned `anchord` and lockdown `anchorctl` from the synced anchor. No `anchoradmin`. Nothing binary is tracked. | step 3 checks, the `root` probe in `setup.sh` and `api/Dockerfile`, and `git ls-files bin` returning nothing |
 | Right `formatVersion`/`kind` ingested, sealed, never returned. Wrong one refused by name. | `guardian.credential.spec.ts`, `setup.sh` credential check, e2e "returns no key material" |
-| Same realm, fresh credential: adopted with sub-realms, nodes, and telemetry secret untouched. Different realm: refused. Expired: adopted with a warning. | unit tests on ingestion, plus an e2e restart with a re-issued credential |
-| **Online:** against a traveller-contract stub, guardian renews and records it. Sub-realm chains and node credentials pick up the fresher link on their normal renewals. A failing or slow traveller changes nothing but the recorded status. | unit tests (success, failure, slow) and an e2e scenario with the stub on the private network |
-| **Offline:** egress blocked, no renewal pair. The stack sets up, boots, commissions, issues, renews, revokes, and collects telemetry. Nothing reaches for the internet. Status says renewal is offline. | e2e on an `--internal` network, and the clean-slate stack with egress blocked |
-| **Expired:** delegation past `notAfter`, or severed. Everything in Offline still works, two nodes in one sub-realm still exchange data, and status says cut from the genesis tree. A fresh credential rejoins with no re-commissioning. | e2e minting with a past `notAfter`, plus `conflux.e2e-spec.ts` with two nodes |
-| Node credentials clamped to the sub-realm's delegation, never guardian's own. Node window is 90 days. No `CapAdmin`. Revocation is refusal to renew. | `conflux-node.credential.spec.ts`, e2e "clamps a node credential…", "stops renewing a revoked node…" |
+| Same realm, fresh credential: adopted with sub-realms, nodes, and telemetry secret untouched. Different realm: refused. Expired: adopted with a warning. | e2e "the delegation above" (expired, fresh offline, other realm), `guardian.credential.spec.ts` |
+| **Online:** against a traveller-contract stub, guardian renews and records it. Sub-realm chains and node credentials pick up the fresher link on their normal renewals. A failing or slow traveller changes nothing but the recorded status. | `guardian.service.spec.ts`, e2e "records a failed delegation renewal…", "renews against the traveller contract…", "holds nothing up while traveller is slow" |
+| **Offline:** egress blocked, no renewal pair. The stack sets up, boots, commissions, issues, renews, revokes, and collects telemetry. Nothing reaches for the internet. Status says renewal is offline. | the whole e2e suite runs on an `--internal` network; e2e "rejoins from a fresh offline credential…"; the clean-slate stack with egress blocked where the host allows it |
+| **Expired:** delegation past `notAfter`, or severed. Everything in Offline still works, two nodes in one sub-realm still exchange data, and status says cut from the genesis tree. A fresh credential rejoins with no re-commissioning. | e2e "adopts an expired credential…", "rejoins…", and `conflux.e2e-spec.ts` "keeps two members exchanging data once the delegation above has lapsed" |
+| Node credentials clamped to the sub-realm's delegation, never guardian's own (genesis nodes included). Node window is 90 days. No capability on any credential. Revocation is refusal to renew. | `conflux-node.credential.spec.ts`, `guardian.config.spec.ts`, `anchor.client.spec.ts` (caps 0), e2e "clamps a node credential…", "stops renewing a revoked node…" |
 | Telemetry secret generated once and never again. Each node's collector credential is distinct from its renewal bearer. | e2e telemetry cases, plus a re-adoption case that asserts the secret is unchanged |
-| Node manifests match `docs/contracts/guardian-node.md`, and conflux built from the sibling installs and renews them | `api/test/conflux.e2e-spec.ts` |
-| Guardian plus one commissioned node works end to end. Nothing depends on a third peer. | `conflux.e2e-spec.ts` |
+| Node manifests match `docs/contracts/guardian-node.md`, and conflux built from the sibling installs and renews them | `api/test/conflux.e2e-spec.ts` (`conflux renew` sends conflux's real body), e2e "accepts conflux's own body" |
+| Guardian plus its commissioned nodes work end to end. Nothing depends on a peer outside the deployment. | `conflux.e2e-spec.ts`: a genesis node and two members, data through it, reboot as the same anchor |
 | Keycloak in strict FIPS, Postgres rejects plaintext, pgaudit on, Caddy 443 the only published port | e2e (strict-FIPS Keycloak), `docs/deployment.md#verifying-a-deployment` commands on the clean-slate stack, `docker compose config` showing `ports:` only under `caddy` |
 | Builds and runs on stock Node. The FIPS base path still builds when opted in. | image builds in step 7. FIPS base only if already available. |
 | Every migration preserves data, and `setup.sh` is idempotent without `--force` | migration review, plus running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
@@ -89,24 +89,19 @@ exist, add it.
 | Suite | Path | Run |
 |---|---|---|
 | API unit, including against a real `anchord` | `api/src/**/*.spec.ts` | `ci/run.sh node:24-bookworm-slim api pnpm exec jest [path]` |
-| API e2e: whole guardian on a private network, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-- -t name]` on the host (needs `secrets/` and the TLS volumes from `setup.sh`) |
+| API e2e: whole guardian on a private network with no egress, a traveller stub, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `traveller-stub.mjs`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-- -t name]` on the host (needs `secrets/`, the TLS volumes from `setup.sh`, `pnpm anchor:build`, and conflux built against an unpinned anchor) |
 | Console UI, with axe and screenshot baselines | `app/e2e/*.spec.ts`, `app/e2e/__screenshots__/linux/{desktop,mobile,dark}/` | `app/e2e/docker.sh [--project=desktop] [file]`, re-recording with `--update-snapshots=all` only for intended visual changes |
 | Console live journey | `app/e2e-live/` and `app/playwright.live.config.ts` | `cd app && pnpm test:e2e:live` against a deployed stack |
 | Deployment checks | `.github/workflows/ci.yml` job `deploy` | the commands in `reference.md` |
 
 Tests are code under maintenance. Update assertions and fixtures that encode
 outdated behaviour, including outdated anchor or traveller behaviour, in the
-same change. Add coverage for every invariant above that has none, especially:
+same change. Add coverage for every invariant above that has none. Still uncovered: an
+e2e first ingestion of an already-expired credential (re-adoption of one is
+covered), and a severed (`severedAt` past) one.
 
-- online renewal against a traveller-contract stub (success, failure, slow)
-- no egress
-- an absent renewal pair
-- an expired or severed delegation, including ingesting an already-expired
-  credential
-- rejoining after a fresh credential
-
-Confirm the e2e support really deploys the private-network stack, blocks egress
-where the scenario requires it, and sweeps `guardian-e2e-*` leftovers. A skipped
+Confirm the e2e support really deploys the private-network stack with no
+egress, mints its own tree, and sweeps `guardian-e2e-*` leftovers. A skipped
 test, or one that didn't reach a real `anchord`, Keycloak, or conflux, counts as
 a failure. The suite must mint its own throwaway tree. It must never ingest
 `secrets/guardian_credential` or reach any real `renewalUrl` (Rule 14). If it
