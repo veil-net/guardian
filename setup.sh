@@ -4,8 +4,11 @@
 #
 # Two inputs, both the deployer's:
 #
-#   secrets/guardian_credential   the realm credential Traveller issued this
-#                                 guardian, put there by hand
+#   secrets/guardian_credential   the realm credential issued for this
+#                                 guardian -- by traveller, or handed over
+#                                 directly for an offline deployment -- put
+#                                 there by hand. A fresh one for the same realm
+#                                 is adopted at the API's next start.
 #   .env.example                  this deployment's settings, filled in
 #
 # Setup checks every value and stops, naming each one, before it changes
@@ -64,7 +67,7 @@ usage() {
 Usage: ./setup.sh [options]
 
 Before the first run:
-  1. Put the realm credential Traveller issued this guardian at
+  1. Put the realm credential issued for this guardian at
      secrets/guardian_credential.
   2. Fill in .env.example -- GUARDIAN_HOST at least. Every setting is
      explained there.
@@ -377,7 +380,7 @@ fi
 # the one true thing.
 SUMMARY=""
 if [ ! -s "$CREDENTIAL" ]; then
-  problem "no realm credential at secrets/guardian_credential. Put the one Traveller issued this guardian there -- it is the one file in ./secrets/ that is yours to provide."
+  problem "no realm credential at secrets/guardian_credential. Put the one issued for this guardian there -- it is the one file in ./secrets/ that is yours to provide."
 elif ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
 import base64, json, sys
 
@@ -410,22 +413,56 @@ if doc.get('kind') != 'realm':
         'manifest is what mints them. Both are base64 of JSON holding a private '
         'key, so check which file was downloaded.')
 
-required = ['guardianId', 'guardianName', 'tier', 'realmId', 'genesis', 'parent',
-            'pub', 'key', 'renewalUrl', 'renewalToken', 'issuedAt']
+# anchor's realm manifest is required as anchor writes it. What traveller adds
+# -- guardianId, guardianName, tier, realmId, the renewal pair -- is optional,
+# because a credential handed over for an offline deployment is anchor's alone.
+# The API applies the same rules (api/src/guardian/guardian.credential.ts).
+required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
 missing = [f for f in required if not doc.get(f)]
 if missing:
     sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
              'truncated download or the wrong file entirely.')
 
-if not doc.get('chain') or not doc.get('notAfter'):
-    sys.exit(f'{path} carries no delegation chain. Without one this guardian '
-             'cannot verify where its realm sits and cannot issue anything.')
+from datetime import datetime, timezone
+def when(field):
+    value = doc.get(field)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
 
-tier = doc['tier']
+tier = doc.get('tier') or ''
+if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
+    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
+
+url, token = doc.get('renewalUrl'), doc.get('renewalToken')
+if bool(url) != bool(token):
+    sys.exit(f'{path} carries half a renewal pair; it is both renewalUrl and '
+             'renewalToken, or neither for a deployment with no egress.')
+if url and not url.startswith('https://'):
+    sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
+
+now = datetime.now(timezone.utc)
+not_after, severed = when('notAfter'), when('severedAt')
+when('issuedAt')
+cut = ''
+if not_after <= now:
+    cut = f'its delegation expired at {doc["notAfter"]}'
+elif severed and severed <= now:
+    cut = f'the link above it was severed at {doc["severedAt"]}'
+
 print('|'.join([
-    doc['guardianName'], tier, doc['realmId'],
-    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '?')),
+    doc.get('guardianName') or 'a realm credential',
+    tier or 'no tier named',
+    doc.get('realmId') or 'named by its chain',
+    'online' if url else 'offline',
     doc['notAfter'],
+    cut,
+    # A hint only: the signed pathLen is what binds, and the API reads it from
+    # the verified chain at ingestion.
+    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
 ]))
 PYEOF
 )"; then
@@ -444,8 +481,10 @@ fi
 GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
 GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
 GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
-GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
+GUARDIAN_RENEWAL="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
 GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
+GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
+GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -473,7 +512,10 @@ if [ "$SOURCE" = "$CONFIG" ]; then
   fi
 fi
 
-info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}"
+info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+# Adopted, never refused for expiry alone: a cut realm keeps running everything
+# beneath it, and a fresh credential rejoins it without re-commissioning.
+[ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"

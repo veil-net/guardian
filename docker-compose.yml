@@ -264,8 +264,8 @@ services:
       # routes then say a store is not configured, which is a different answer
       # from a fleet that is silent.
       GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL:-http://prometheus:9090}"
-      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
-      GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-90}"
+      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
+      GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
 
       # Seals what this deployment holds at rest: a realm root seed, and every
@@ -423,7 +423,7 @@ services:
       KEYCLOAK_PUBLIC_URL: "${KEYCLOAK_PUBLIC_URL}"
       GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
       GUARDIAN_MODE: "${GUARDIAN_MODE}"
-      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-30}"
+      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       # Shown on the settings pages; the app acts on neither.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
