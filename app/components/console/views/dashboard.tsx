@@ -259,7 +259,7 @@ function HealthCard() {
     {
       name: "metrics",
       ver: store === "ok" ? "up" : store === "down" ? "503" : "—",
-      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — collecting telemetry from every node",
+      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — every node's OTLP history",
       tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
     },
   ]

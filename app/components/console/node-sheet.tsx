@@ -44,19 +44,18 @@ function NodeSheetBody({ n }: { n: NodeView }) {
         : "Renews itself on a timer against this guardian. Clamped to its sub-realm’s delegation, never to this guardian’s."
 
   const t = g.telemetryOf(n)
-  const hasTele = !t.silent && g.store === "ok"
-  const teleNote =
-    g.store === "none"
-      ? "No metrics store is configured on this deployment."
-      : g.store === "down"
-        ? "Prometheus cannot be reached right now."
-        : t.silent && t.why === "export off"
-          ? "This node was commissioned without an export block. Its conflux.json can add one."
-          : t.silent && t.why === "revoked"
-            ? "Revoked nodes are not joined to telemetry."
-            : t.silent && t.why === "never reported"
-              ? "Nothing received yet. It reports once conflux up is running."
-              : "Silent — last heard from before its credential window. Check the machine: an override set with anchorctl export dies on restart."
+  // Either path is enough: the observer reads a node whatever the metrics store
+  // is doing, and whatever its export block says.
+  const asked = t.silent && t.detail ? ` The observer's last order: ${t.detail}.` : ""
+  const teleNote = !t.silent
+    ? ""
+    : t.why === "revoked"
+      ? "Revoked nodes are not joined to telemetry."
+      : t.why === "export off"
+        ? "This node exports no OTLP and nothing has asked it in-band yet."
+        : t.why === "never reported"
+          ? `Nothing received yet. It reports once conflux up is running.${asked}`
+          : `Silent — not heard from lately, by either path.${asked} Check the machine.`
 
   const renewals = g.renewals.filter((r) => r.nodeId === n.id).slice(0, 6)
 
@@ -111,9 +110,11 @@ function NodeSheetBody({ n }: { n: NodeView }) {
 
         <section className="flex flex-col gap-2">
           <Eyebrow>Telemetry · now</Eyebrow>
-          {hasTele && !t.silent ? (
+          {!t.silent ? (
             <dl className="grid grid-cols-2 gap-px bg-border ring-1 ring-border">
               {[
+                ["Source", t.source === "in-band" ? "in-band · observer" : "OTLP · Prometheus"],
+                ["Uptime", t.uptime ?? "—"],
                 ["Last report", t.last],
                 ["Connections", t.conn],
                 ["Peers known", t.peers],

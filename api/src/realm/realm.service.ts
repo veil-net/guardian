@@ -16,7 +16,7 @@ import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { nodes, realms, type RealmRow } from '../database/schema';
 import type { GuardianCredential } from '../guardian/guardian.credential';
-import type { Capability } from '../anchor/gen/anchor/v1/credentials';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import { RealmChainVerifier, inline, toNanos } from './realm.chain';
 
 /**
@@ -345,6 +345,59 @@ export class RealmService {
    * lapses — a cut subtree with nothing in a log connecting it to the renewal
    * that caused it.
    */
+  /**
+   * What the guardian realm's own chain says about telemetry: whether the
+   * delegation from above grants `CAPABILITY_TELEMETRY`, without which no
+   * credential this guardian issues can carry it — its observers' included.
+   * Traveller delegates every power; a credential handed over for an offline
+   * deployment carries whatever its minter chose.
+   */
+  async grantsTelemetry(): Promise<boolean> {
+    const root = await this.root();
+    const guardianRow = await this.guardianRow();
+    const verified = await this.verifier.verify({
+      chain: Buffer.from(root.chain, 'base64'),
+      rootSeed: this.rootSeed(root),
+      genesis: guardianRow.genesis,
+    });
+
+    return verified.grantsTelemetry;
+  }
+
+  /**
+   * Re-signs every sub-realm delegation that does not grant telemetry yet.
+   *
+   * Sub-realms were delegated with no power at all until observers needed one,
+   * and a delegation stored before that withholds telemetry from its whole
+   * subtree until it is replaced. Same roots, same pathLen, a fresh window: the
+   * realm and everything in it are untouched, and its nodes pick the new chain
+   * up at their next renewal like any other. Returns how many were re-signed.
+   */
+  async grantTelemetryToSubRealms(): Promise<number> {
+    const guardianRow = await this.guardianRow();
+    const children = (await this.findAll('active')).filter(
+      (realm) => realm.parentRealmId !== null,
+    );
+
+    for (const child of children) {
+      const verified = await this.verifier.verify({
+        chain: Buffer.from(child.chain, 'base64'),
+        rootSeed: this.rootSeed(child),
+        genesis: guardianRow.genesis,
+      });
+      if (verified.grantsTelemetry) continue;
+
+      this.logger.log(
+        `Sub-realm ${child.name} was delegated without telemetry; re-signing ` +
+          'every sub-realm delegation with it.',
+      );
+
+      return this.renewDelegations({ all: true });
+    }
+
+    return 0;
+  }
+
   async renewDelegations(options: { all?: boolean } = {}): Promise<number> {
     const parent = await this.root();
     const guardianRow = await this.guardianRow();
@@ -711,14 +764,21 @@ const TIER_PATH_LEN: Record<string, number> = {
 };
 
 /**
- * The powers a sub-realm may grant its members: none.
+ * The powers a sub-realm may grant its members: telemetry, and nothing else.
  *
- * What a delegation leaves out is withheld from the whole subtree, and every
- * node beneath is issued here with no capability (see `issueNodeCredential`),
- * so there is nothing for a sub-realm to grant. It also means a sub-realm's own
- * root, which guardian holds, cannot be used to hand one out.
+ * What a delegation leaves out is withheld from the whole subtree, so this is
+ * the ceiling on every credential beneath. Telemetry is in it for one holder:
+ * the observer guardian runs in each realm (see `ObserverService`), which
+ * orders a report from every member — and an order is same-realm only, so the
+ * guardian realm's observer cannot ask a sub-realm's nodes. Nodes themselves
+ * are still issued with no power at all (see `issueNodeCredential`).
+ *
+ * Nothing else, and deliberately: `CAPABILITY_BLOCK`, `CAPABILITY_TAINT` and
+ * `CAPABILITY_SUBNETS` act on other members, and a sub-realm root that could
+ * grant them is one stolen sealed seed away from a credential that could.
+ * Telemetry reads; it changes nothing on the member asked.
  */
-const SUB_REALM_CAPS: Capability[] = [];
+const SUB_REALM_CAPS: Capability[] = [Capability.CAPABILITY_TELEMETRY];
 
 const UNIQUE_VIOLATION = '23505';
 const INVALID_TEXT_REPRESENTATION = '22P02';

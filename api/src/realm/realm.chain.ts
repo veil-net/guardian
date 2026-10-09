@@ -17,6 +17,14 @@ export interface VerifiedChain {
 
   /** How many further levels the last delegation permits. */
   pathLen: number;
+
+  /**
+   * Whether every delegation in the chain grants `CAPABILITY_TELEMETRY`, which
+   * is what an anchor this realm admits needs to order telemetry from the
+   * others: a power is intersected down the chain, so one link withholding it
+   * withholds it from everything beneath.
+   */
+  grantsTelemetry: boolean;
 }
 
 /**
@@ -112,6 +120,21 @@ export class RealmChainVerifier {
       );
     }
 
-    return { realmPath: read.realmPath, pathLen: last.pathLen };
+    return {
+      realmPath: read.realmPath,
+      pathLen: last.pathLen,
+      grantsTelemetry: delegations.every((link) =>
+        grants(link.caps, TELEMETRY),
+      ),
+    };
   }
+}
+
+/** anchor's capability bits, as `CredentialLink.caps` carries them. */
+const TELEMETRY = 1n << 16n;
+const ALL = 1n << 63n;
+
+/** Whether a link's caps include `bit`: named, or every power. */
+function grants(caps: bigint, bit: bigint): boolean {
+  return (caps & ALL) !== 0n || (caps & bit) !== 0n;
 }

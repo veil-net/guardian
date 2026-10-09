@@ -15,11 +15,13 @@ whatever happens to the one edge that reaches upward.
 keycloak 26.8.0   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 — OIDC resource server; overlay realms and nodes
-  └── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
-                  no anchor: no listener, no membership, no peers
+  ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
+  │               no anchor: no listener, no membership, no peers
+  └── observers   one anchord per realm, Credentials off: an anchor with the
+                  telemetry power that asks each member how it is, in-band
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
 collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
-prometheus 3.8    the anchor_* metrics, under anchor's own names
+prometheus 3.15   the anchor_* metrics, under anchor's own names
 ```
 
 ## Documentation

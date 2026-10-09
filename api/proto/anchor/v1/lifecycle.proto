@@ -1,0 +1,428 @@
+// Starting and stopping the anchor a daemon hosts.
+syntax = "proto3";
+
+package anchor.v1;
+
+import "anchor/v1/common.proto";
+
+option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
+
+// Lifecycle starts and stops the one anchor a daemon hosts.
+//
+// A daemon hosts at most one anchor at a time and outlives it. Start builds one, Stop
+// closes it, and Start may be called again afterwards — each call constructs a fresh
+// anchor, because an anchor that has been closed cannot be reopened.
+service Lifecycle {
+  // Start builds an anchor from the config and starts it.
+  //
+  // FAILED_PRECONDITION if one is already running: stop it first, or use Restart, which
+  // is the two in one operation. The config is not retained across a stop, so a second
+  // Start needs its own — GetConfig reports the running one, minus its secrets, for a
+  // supervisor that wants to keep it.
+  rpc Start(StartRequest) returns (StartResponse);
+
+  // Stop closes the running anchor, leaving the daemon ready for another.
+  //
+  // It says goodbye to the realm before closing, so peers learn of the departure
+  // rather than waiting for a record to expire. Stopping when nothing runs succeeds:
+  // the caller wanted no anchor running, and there is none.
+  rpc Stop(StopRequest) returns (StopResponse);
+
+  // Status reports whether an anchor is running, and what it is.
+  rpc Status(StatusRequest) returns (StatusResponse);
+
+  // GetConfig reports the config the running anchor was started from.
+  //
+  // Never the key material. The identity, its passphrase, the realm root, the
+  // credential are all cleared, and secrets_required names the
+  // ones that were set. That is enough for a supervisor to keep this config, hold the
+  // key material wherever it already holds it, and put the two back together at Start —
+  // and it keeps a property of this socket: material goes in, and never comes back out.
+  // Anything else would make a bearer token enough to read key material that somebody
+  // else supplied.
+  //
+  // What comes back is what was *asked for*, not what was resolved. A zero
+  // listen_port bound an arbitrary port, and starting from this config binds a
+  // different one; Status reports the addresses actually in use.
+  //
+  // FAILED_PRECONDITION when no anchor is running: there is no config to report, which
+  // is a different answer from an empty one.
+  rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
+
+  // Restart stops whatever is running and starts a fresh anchor from the config, as one
+  // operation.
+  //
+  // Stop followed by Start, minus the round trip and minus the window between them: the
+  // daemon holds one anchor, and two clients racing on a stopped daemon can otherwise
+  // both find the slot free. Restarting when nothing was running is not an error — the
+  // caller wanted this anchor running, and afterwards it is.
+  //
+  // The config is required and complete, exactly as Start's is. This daemon remembers no
+  // config across a stop, deliberately: the material to build an anchor includes its
+  // identity and the passphrase that opens it, and a daemon that kept them on the chance it
+  // would be asked again would be storing key material nobody asked it to store.
+  rpc Restart(RestartRequest) returns (RestartResponse);
+
+}
+
+// Config is what an anchor needs to exist.
+//
+// A serialisable subset of the Go Config, which has seven fields this does not. Six are
+// functions, interfaces or live objects that cannot cross a wire, and each has an answer
+// rather than being silently absent: the admission Gate is not offered at all; the Logger
+// is the daemon's own, so the anchor logs to wherever anchord was told to; Metrics needs
+// nobody to supply it, because an anchor keeps its own copy of everything it reports and
+// GetMetrics reads that; UplinkDevice and HostDevice are what the uplink and enable_tun
+// fields have the daemon open for itself; and HostInterfaces is the host's own. One could
+// cross and takes its default: TranslatePool, DefaultTranslatePool.
+message Config {
+  // Identity is this anchor's long-lived keypair. Required.
+  //
+  // Any of the three forms the Credentials service hands one out in, inline or at a path:
+  // the key file a save_path receives, the 32-byte seed returned without one, or that seed
+  // as hex, around which whitespace is ignored. identity_passphrase applies to the key file
+  // alone, and is refused beside a seed.
+  Secret identity = 1;
+
+  // IdentityPassphrase decrypts the identity, if it is encrypted.
+  Secret identity_passphrase = 2;
+
+  // RealmRoot is the realm's root public key — the genesis every anchor in the tree
+  // pins. Required: a realm is its root key, and an anchor admits nobody without a
+  // credential chaining to it, itself included.
+  Secret realm_root = 4;
+
+  // RealmCred is this anchor's credential, chaining to realm_root. Required.
+  Secret realm_cred = 5;
+
+  // ListenPort is the UDP port to bind, on every interface. Zero picks one.
+  //
+  // A port and not an address, because the host part is not a useful thing to
+  // configure and would be an actively harmful one. An anchor is reached at whatever
+  // addresses its host has, which change under it; pinning one means the anchor stops
+  // answering when that address goes away, and it cannot be recovered from — the
+  // recovery socket would have to bind the address that just disappeared. Binding every
+  // interface is also what lets a connection follow the host onto a new network on its
+  // own, because quic-go pins a source address only on a socket bound to one.
+  //
+  // uint32 because proto has no uint16; anything above 65535 is refused rather than
+  // truncated.
+  uint32 listen_port = 6;
+
+  // Bootstrap is where to start looking for the realm: "host:port", or
+  // "anchorxxx@host:port" to name the anchor expected to answer.
+  repeated string bootstrap = 7;
+
+  // Dir is where the anchor keeps its files: the bootstrap cache, and the realm links it
+  // has adopted, which a long-running anchor in a delegated realm needs across a restart.
+  // Empty disables both.
+  string dir = 8;
+
+  // EnableTun gives the host kernel an interface on the overlay. It needs
+  // CAP_NET_ADMIN; without it the anchor runs entirely in userspace.
+  bool enable_tun = 9;
+  string tun_name = 10;
+
+  // StaticIpv4 is this anchor's IPv4, as an address or a prefix whose length is the
+  // range routed into the tunnel. Optional, and it may be anything, another anchor's
+  // included: it never reaches the overlay, crossing it translated as the derived IPv6
+  // address. Peers reach the anchor at it when it is private. Empty sends from the
+  // shared default and answers at nothing. See docs/ipv4.md.
+  string static_ipv4 = 11;
+
+  // Relay decides whether this anchor carries traffic for others. Unspecified means
+  // automatically: it relays when it is reachable enough to be useful as one.
+  Tristate relay = 12;
+
+  // PortMapping asks the local gateway to forward a port. Best-effort: a mapping makes an
+  // address worth probing, never a conclusion. Unspecified leaves it on, and off beside an
+  // uplink, as the library's own default does.
+  Tristate port_mapping = 13;
+
+  // HolePunch turns relayed connections into direct ones where it can. Unspecified leaves it
+  // on, and off beside an uplink, as the library's own default does.
+  Tristate hole_punch = 14;
+
+  // LearnRoutes picks paths by measured quality rather than hop count. Unspecified
+  // leaves it on; turning it off makes routing deterministic, which is worth having
+  // when a path needs reproducing.
+  Tristate learn_routes = 15;
+
+  // GossipIntervalNanos is how often the anchor issues a new generation of its own
+  // record when nothing in it has changed, which is how the realm knows it is still
+  // there. Zero uses thirty seconds. Nothing converges faster for turning it down: a
+  // change goes out when it is learned and every connection compares. What it decides
+  // is how soon a crashed anchor is forgotten.
+  int64 gossip_interval_nanos = 16;
+
+  // QlogDir turns on QUIC tracing, one file per connection. Verbose, and not redacted
+  // of addresses or connection identifiers, so it belongs in an investigation rather
+  // than a running deployment.
+  string qlog_dir = 18;
+
+  RelayLimits relay_limits = 19;
+  SwitchLimits switch_limits = 20;
+  PeerLimits peer_limits = 21;
+
+  // EventBuffer is how many events may queue in the daemon before the oldest are
+  // dropped. Zero uses the default, 64. Past 1048576, or negative, is INVALID_ARGUMENT: the
+  // buffer is allocated whole when the anchor starts, and the bound is a guard against a
+  // typo rather than a limit anybody should meet.
+  int32 event_buffer = 22;
+
+  // Taints are compartment labels. Two anchors in one realm exchange data only if one
+  // of them carries every taint the other does; nothing else is gated, so a peer that
+  // may not be talked to is still connected to, bootstrapped from, gossiped with and
+  // relayed through.
+  //
+  // Containment rather than overlap, so that one anchor can serve many that cannot
+  // reach each other: give a gateway {common} and its clients {common, a} and
+  // {common, b}, and each client may talk to the gateway and to neither sibling.
+  //
+  // Empty is the default compartment, not "any": an untainted anchor is comparable with
+  // no tainted one. So starting to taint a realm means tainting all of it.
+  //
+  // The names have to be the ones the realm credential was issued with: an anchor's
+  // compartments are its issuer's to give, and a start under any others is refused with
+  // REASON_CRED_TAINTS. They do not leave the daemon: what crosses the network is a tag
+  // derived from each name under the realm. Like the key material itself, they travel *here*
+  // only because the control socket is a Unix socket.
+  repeated string taints = 23;
+
+  // ServeSubnets is what this anchor offers to forward for its realm: interface names,
+  // prefixes, or both, and "*" for every private network on every interface — container
+  // bridges and a cluster's pod networks included, followed as they come and go. Each must
+  // match a private network the host is actually attached to, or the anchor refuses to
+  // start — an anchor advertising a network it is not on sends every client's traffic into
+  // a hole, and the typo is invisible until somebody says a LAN is unreachable.
+  repeated string serve_subnets = 24;
+
+  // ServeExit offers this anchor as a way out to the public internet. Nothing infers
+  // it: being able to reach the internet is not volunteering to carry other people's
+  // traffic through your uplink. Refused beside use_exit: an exit's own internet is the
+  // uplink it forwards the realm's traffic out of.
+  bool serve_exit = 25;
+
+  // UseExit sends this anchor's own internet traffic over the overlay, balanced across
+  // every exit anchor offered to it. The only client-side knob there is — which subnet
+  // routes and which exits to use are discovered, not configured. Refused beside
+  // serve_exit.
+  bool use_exit = 26;
+
+  // LowLatency carries layer-2 frames on QUIC datagrams instead of the per-peer stream.
+  //
+  // A per-peer stream is ordered, so one lost packet holds up every flow to that peer
+  // behind it. Datagrams remove that head-of-line block and give up retransmission for
+  // it: no ordering, and a lost frame stays lost. Off by default, because the "wire"
+  // here is a QUIC connection that already knows how to retransmit, and declining to
+  // use that makes a lost frame cost a full endpoint timeout instead of one round trip.
+  //
+  // Turn it on for an overlay whose guests recover on their own, or one carrying traffic
+  // that would rather be dropped than delayed.
+  //
+  // It also decides what the MTU means. The path MTU is discovered by provoking a
+  // DatagramTooLargeError, which only the datagram path can raise — so this is the
+  // setting under which that measurement describes the path frames actually take.
+  bool low_latency = 28;
+
+  // ServeProxies publishes services running on the daemon's host at addresses on the
+  // overlay. Each entry is OVERLAYPORT[/NETWORK]=BACKEND — "8080=127.0.0.1:3000", or
+  // "53/udp=127.0.0.1:53" — meaning a peer connecting to this anchor's overlay address on
+  // 8080 reaches 127.0.0.1:3000 there. NETWORK is tcp or udp, and tcp when omitted.
+  //
+  // The backend keeps its own host:port to the right of the '=', so an IPv6 backend needs
+  // no special form and nothing counts colons.
+  //
+  // The opposite direction from serve_subnets, and the only serve_* field that requires
+  // *no* TUN: a subnet router forwards realm traffic out onto a LAN, while this terminates
+  // a connection at the anchor and opens a fresh one to a local service. With a host
+  // interface the kernel owns the overlay address and an ordinary listener does the same
+  // job, so the two are refused together rather than combined.
+  repeated string serve_proxies = 29;
+
+  // Uplink replaces the host IP network with a link the daemon opens.
+  //
+  // "fd:3" adopts a descriptor the daemon was handed by whatever started it; "/dev/ttyUSB0"
+  // opens a device, and "/dev/ttyUSB0:115200" opens it and sets the line speed. With one of
+  // these no UDP socket is bound, no host interface is enumerated, and the anchor advertises
+  // no address, because there is nowhere a cable can be reached at.
+  //
+  // Everything above layer 1 is indifferent to it: the same realm gate, the same ML-DSA
+  // identities, the same wire format. What it cannot do is anything needing an address of
+  // its own, so port_mapping and hole_punch set to yes are refused beside it rather than left
+  // to do nothing; left unspecified, both are off.
+  //
+  // A descriptor is the only form in which an already-open device crosses this contract. The
+  // library also takes one as a Go value, which cannot cross a wire — the same answer gate,
+  // logger, metrics and the host device already get.
+  string uplink = 30;
+
+  // LANDiscovery finds peers on the networks this host is attached to: a link-scoped
+  // UDP probe that is a knock — this anchor's credential chain and a signature, sealed to
+  // the tree — answered by any anchor on the same link that would admit a dial from it,
+  // with its port and AnchorID. What it produces is bootstrap entries, tried together with
+  // the configured and remembered ones rather than as a fallback for when they are empty.
+  //
+  // Unspecified leaves it on. It is off automatically on an uplink, where there is no
+  // host network to probe; asking for it there is refused.
+  //
+  // Turning it off is a privacy decision, not a performance one: while it is on, every
+  // host on the link learns that an anchor of some tree is here, and a member of this tree
+  // on the link can read which anchor, since the probe carries its identity sealed to the
+  // tree. A probe is a broadcast rather than an answer, so it reaches hosts that would never
+  // have dialled.
+  Tristate lan_discovery = 31;
+}
+
+// RelayLimits bound what carrying traffic for others costs.
+//
+// Every field mirrors relay.Limits one for one, and zero means "use the default" there
+// as it does here.
+message RelayLimits {
+  int32 max_circuits_global = 2;
+
+  // CircuitDurationNanos is how long one circuit may live.
+  int64 circuit_duration_nanos = 4;
+}
+
+// SwitchLimits bound flooding, mirroring l2switch.Limits.
+message SwitchLimits {
+  double broadcast_rate = 2;
+}
+
+// PeerLimits bound what the membership view may hold, mirroring peerstore.Limits.
+message PeerLimits {
+  int32 max_addrs = 1;
+  int32 max_peers = 3;
+  int64 ttl_nanos = 4;
+}
+
+message StartRequest {
+  Config config = 1;
+}
+
+message StartResponse {
+  // Id is the AnchorID of the anchor that started.
+  string id = 1;
+
+  // ListenAddrs are the underlay addresses it actually bound, which is how a caller
+  // that asked for an arbitrary port learns which one it got.
+  repeated string listen_addrs = 2;
+
+  // OverlayIps are the addresses derived for it on the overlay.
+  repeated string overlay_ips = 3;
+
+  string hardware_addr = 4;
+}
+
+message StopRequest {}
+
+message StopResponse {
+  // WasRunning is false when there was nothing to stop.
+  bool was_running = 1;
+}
+
+message GetConfigRequest {}
+
+message GetConfigResponse {
+  // Config is what the running anchor was built from, with every Secret field cleared.
+  Config config = 1;
+
+  // SecretsRequired names the Secret fields that were set and have been stripped, by
+  // their proto field name: "identity", "identity_passphrase",
+  // "realm_root", "realm_cred".
+  //
+  // A list rather than a set of booleans, so that a field added later appears here
+  // without changing the shape a caller already parses. Absent from the list means the
+  // anchor was started without it, which is a different thing from "it was removed" —
+  // and the difference decides whether putting the config back together needs that file.
+  repeated string secrets_required = 2;
+
+  // StartedUnixNanos is when the anchor this config built was started.
+  int64 started_unix_nanos = 3;
+
+  // Served is what the running anchor offers to forward now, and where the list came from: a
+  // list a Subnets order wrote is served in place of config.serve_subnets.
+  Subnets served = 4;
+}
+
+message RestartRequest {
+  Config config = 1;
+}
+
+message RestartResponse {
+  // WasRunning is false when there was nothing to stop, which makes this a plain start.
+  bool was_running = 1;
+
+  // The rest describe the anchor that is now running, as StartResponse does.
+  string id = 2;
+  repeated string listen_addrs = 3;
+  repeated string overlay_ips = 4;
+  string hardware_addr = 5;
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  bool running = 1;
+
+  // StartedUnixNanos is when the running anchor started, or zero when none is.
+  int64 started_unix_nanos = 2;
+
+  // Id and the rest describe the running anchor, and are empty when none is.
+  string id = 3;
+  repeated string listen_addrs = 4;
+  repeated string overlay_ips = 5;
+  string hardware_addr = 6;
+
+  // Reachability is what this anchor advertises, which is what peers act on.
+  Reachability reachability = 7;
+
+  // ObservedReachability is what the reports alone say, before proven punch failures are
+  // taken into account. The two differ once punching has been shown not to work here, and
+  // the difference decides whether this anchor is any use as a relay — relaying follows the
+  // connections it already holds, so being unpunchable does not stop it carrying for peers
+  // it dialled itself.
+  Reachability observed_reachability = 17;
+
+  // Ipv4 is the IPv4 address the anchor's own side sends from — StaticIpv4's, or the shared
+  // default — and Ipv4Answered whether peers reach it there, which they do at a private
+  // StaticIpv4 it advertises and never at the default. Not an overlay address: IPv4 crosses
+  // the overlay translated. See docs/ipv4.md.
+  string ipv4 = 15;
+  bool ipv4_answered = 16;
+
+  // Mtu is the overlay MTU currently in effect.
+  int32 mtu = 8;
+
+  // PeersKnown is how many other anchors are in the view.
+  int32 peers_known = 9;
+
+  // RealmPath is every realm from the pinned root down to this anchor's own, and
+  // RealmCutDepth is where that tree is cut above it: the index at which its still-live
+  // subtree begins, zero when the whole tree is intact.
+  //
+  // Reported here because a cut is the one thing that changes what an anchor may do without
+  // anything happening to it. From outside it looks like a healthy node whose peers have all
+  // gone away, which reads as a network fault rather than as an expiry somebody was meant to
+  // renew — so it has to be visible in the first thing an operator runs.
+  repeated string realm_path = 10;
+  int32 realm_cut_depth = 11;
+
+  // NextCutUnixNanos is when the tree above is next cut, and AnchorCredNotAfterUnixNanos
+  // when this anchor's own credential expires — the date to renew by, and the hard stop.
+  // Zero for either when there is nothing left to lapse.
+  int64 next_cut_unix_nanos = 12;
+  int64 anchor_cred_not_after_unix_nanos = 13;
+
+  // ReverseProxies is every service this anchor is publishing on the overlay.
+  //
+  // Here rather than behind a call of its own because status is what an operator runs to
+  // see what the daemon is hosting, and a proxy is exactly that. It also carries the
+  // counters, which is the half that could not be reached from outside the library at all:
+  // a backend that is refusing connections looks identical to one nobody has asked for
+  // until Failed and LastError are visible.
+  repeated ReverseProxy reverse_proxies = 14;
+}
+
+

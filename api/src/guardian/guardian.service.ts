@@ -364,7 +364,8 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on
    * one running anchor so it spreads by gossip — is **deliberately ignored**:
-   * the daemon this API supervises hosts no anchor, and a sub-realm's stored
+   * the signing daemon hosts no anchor, the observers' credentials are re-issued
+   * from the realm's chain daily (see `ObserverService`), and a sub-realm's stored
    * chain is re-signed from the fresh one, so each node leaves its next
    * renewal with the fresher link inside its new chain.
    *

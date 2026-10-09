@@ -78,7 +78,8 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
   applied at boot by `database.module.ts` from `drizzle/`. Never edit an applied
   `.sql` file or snapshot; drizzle-kit appends to `meta/_journal.json`.
 - **Proto:** `(cd api && PROTOC=$(command -v protoc) pnpm proto:sync && pnpm proto && pnpm proto:check)`.
-  The lock covers `credentials.proto`'s import closure. ts-proto options are
+  The lock covers the import closure of `credentials.proto`, `lifecycle.proto` and
+  `node.proto` (`ROOTS` in `api/scripts/proto-lock.mjs`). ts-proto options are
   `outputServices=grpc-js,esModuleInterop=true,env=node,forceLong=bigint,oneof=unions,useOptionals=messages`.
 
 ## Console (`app/`)

@@ -84,10 +84,23 @@ export interface ApiTelemetry {
   overlayMtuBytes: number | null
   routesServed: number | null
   relayCircuits: number | null
+  /** Which path the figures came from: the realm's observer, the node's OTLP export, or neither. */
+  source: "in-band" | "otlp" | null
+  /** In-band only. */
+  uptimeSeconds: number | null
+  /** The observer's last attempt, and why it failed if it did. */
+  inBand: { askedAt: string | null; failure: string | null }
+  /** When the node's own OTLP export was last sampled, whichever source the figures came from. */
+  otlpLastSeen: string | null
 }
 
+/** Where the realm's observer stands: see the API's `InBandState`. */
+export type ApiInBandState = "running" | "starting" | "withheld" | "failed" | "off"
+
 export interface ApiRealmTelemetry {
-  configured: boolean
+  /** The OTLP path's store: ok, down when it did not answer, none when not configured. */
+  prometheus: "ok" | "down" | "none"
+  inBand: { state: ApiInBandState; reason: string | null }
   nodes: { node: ApiNode; telemetry: ApiTelemetry }[]
 }
 

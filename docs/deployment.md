@@ -105,7 +105,9 @@ terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
 Nothing else is published. The API's operator routes are reached only through
 the app; Postgres and Prometheus are not even on caddy's network. Genesis-node
 UDP is not this host's — those listeners are on the operators' own machines (see
-[overlay.md](overlay.md#ports)).
+[overlay.md](overlay.md#ports)). The observers inside the api container send UDP
+**out** to those genesis nodes and are dialled by nobody, so they need no published
+port either.
 
 `GUARDIAN_BIND_ADDR` — `0.0.0.0` by default — is the host address 443 is
 published on. A control plane its own fleet cannot reach is not one; whether that
@@ -144,10 +146,12 @@ manifest.
 **Smartcard sign-in does not pass through caddy yet** — see
 [compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
-**Outbound**: exactly one call, to the credential's `renewalUrl`, to renew the
-delegation, over HTTPS with no redirect followed. It is allowed to fail, and a
-credential with no renewal pair never makes it. Nothing else in the stack needs
-the internet: with `GUARDIAN_TLS` at `internal` or `own`, a standalone or
+**Outbound**: one call to the credential's `renewalUrl`, to renew the delegation,
+over HTTPS with no redirect followed. It is allowed to fail, and a credential with
+no renewal pair never makes it. And the observers' overlay traffic, UDP from the api
+container to **this guardian's own** genesis nodes and nowhere else — wherever those
+are, which is a route the operator already provides for the fleet. Nothing in the
+stack needs the internet: with `GUARDIAN_TLS` at `internal` or `own`, a standalone or
 in-infrastructure brokered identity provider, and the anchor pair in `./bin`, a
 deployment with no egress at all sets up, boots, commissions, issues, renews,
 revokes and collects telemetry.
@@ -174,8 +178,8 @@ nodes and the telemetry secret stay as they are. One for another realm is refuse
 and the realm already held goes on running.
 
 **Genesis-node UDP listeners are not this host's.** They are on the operator's
-own machines, and this stack opens no port for them. See
-[overlay.md](overlay.md#ports).
+own machines, and this stack opens no port for them. The observers dial them
+outbound. See [overlay.md](overlay.md#ports).
 
 ### Resource minimums
 
@@ -183,7 +187,7 @@ own machines, and this stack opens no port for them. See
 |---|---|---|
 | postgres | 512M | 2G |
 | keycloak | 768M | 2G |
-| api *(plus `anchord`)* | 512M | 2G |
+| api *(plus `anchord` and one observer `anchord` per realm)* | 512M | 2G |
 | app | 256M | 1G |
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
@@ -193,7 +197,9 @@ budget: they are set well above each service's working set, so they contain a
 fault in one container rather than slow any of them. Roughly 2.7 GB reserved,
 10 GB ceiling, plus host overhead. Keycloak in strict
 FIPS is noticeably heavier at startup than in default mode, and the API now
-carries a Go daemon beside Node.
+carries a Go daemon beside Node — and one more per overlay realm for the
+observers, around 50 MB each, which the 2G limit covers for any realm count a
+guardian is likely to hold.
 
 **Prometheus wants disk rather than memory.** It is configured for 90 days on a
 compose-managed volume; size that against the fleet and put it on the encrypted

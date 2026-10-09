@@ -52,6 +52,17 @@ export function ago(iso: string | null) {
   return `${Math.round(h / 24)}d ago`
 }
 
+/** How long something has been up, in its two largest units: `3d 4h`, `4h 12m`, `12m`, `45s`. */
+export function uptime(seconds: number) {
+  const d = Math.floor(seconds / 86_400)
+  const h = Math.floor((seconds % 86_400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  if (d) return `${d}d ${h}h`
+  if (h) return `${h}h ${m}m`
+  if (m) return `${m}m`
+  return `${Math.max(0, Math.floor(seconds))}s`
+}
+
 /** `anchor1qpzry9x…k4zw2` */
 export const short = (id: string) => `${id.slice(0, 11)}…${id.slice(-5)}`
 

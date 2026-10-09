@@ -186,7 +186,7 @@ export function useConsole() {
     }
   }
 
-  /** What a node reports now, as Prometheus last said. */
+  /** What a node reports now: in-band from its realm's observer, or as Prometheus last said. */
   const telemetryOf = (n: ConfluxNode): NodeTelemetry =>
     telemetryQ.data[n.id] ??
     (n.status === "revoked"
@@ -214,6 +214,8 @@ export function useConsole() {
     upstreamOffline: deployment.upstream === "offline",
     cut: deployment.cut,
     store: deployment.metricsStore,
+    /** Where a realm's observer stands, once its telemetry has been asked for. */
+    inBandOf: (realmId: string) => telemetryQ.inBand[realmId] ?? { state: "off" as const, reason: null },
     realms,
     archived,
     allRealms,

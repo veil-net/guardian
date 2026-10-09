@@ -304,8 +304,9 @@ than with a code path that remembers, and re-adopting a fresh realm credential l
 alone.
 
 **Current anchor and conflux read no such field.** In-band telemetry is gated by
-`CAPABILITY_TELEMETRY` now, which guardian grants no node, and the fleet reports over
-the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
+`CAPABILITY_TELEMETRY` now, which guardian grants no node: its own observer in each
+realm orders every member's report, and nothing on the node is configured for it.
+The fleet also reports over the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
 nothing on a node; it stays because guardian's design names one secret per tree.
 
 ---

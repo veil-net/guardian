@@ -23,6 +23,7 @@ const PORTS = [
   { svc: "caddy", port: "443", who: "the only published port: the console, sign-in at /auth, node renewal, OTLP", net: "host" },
   { svc: "Console, API, Keycloak, collector", port: "—", who: "reached through caddy only", net: "guardian-edge" },
   { svc: "Postgres, Prom.", port: "—", who: "nothing outside the stack", net: "guardian-internal" },
+  { svc: "observers (in api)", port: "UDP out", who: "dial this guardian's own genesis nodes; nothing dials in", net: "guardian-edge" },
 ]
 
 const linkClass =

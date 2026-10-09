@@ -73,6 +73,7 @@ interface CommissionedNodeView {
 
 interface NodeTelemetryView {
   reporting: boolean;
+  source: 'in-band' | 'otlp' | null;
   lastSeen: string | null;
   connections: number | null;
   peersKnown: number | null;
@@ -959,19 +960,23 @@ describe('Guardian (e2e)', () => {
      */
     it('lists every node in a realm, including the ones saying nothing', async () => {
       const fleet = body<{
-        configured: boolean;
+        prometheus: string;
+        inBand: { state: string };
         nodes: { node: NodeView; telemetry: NodeTelemetryView }[];
       }>(await as('admin').get(`/realms/${realmId}/telemetry`).expect(200));
 
-      // A real Prometheus answered, so this is "nothing is reporting" rather
-      // than "there is nowhere to ask" -- which is the distinction the route
-      // exists to keep.
-      expect(fleet.configured).toBe(true);
+      // A real Prometheus answered and the realm has an observer asking, so
+      // this is "nothing is reporting" rather than "there is nowhere to ask"
+      // -- which is the distinction the route exists to keep. No machine runs
+      // in this suite, so the observer's orders find nobody.
+      expect(fleet.prometheus).toBe('ok');
+      expect(['running', 'starting']).toContain(fleet.inBand.state);
       expect(fleet.nodes.length).toBeGreaterThan(0);
 
       for (const entry of fleet.nodes) {
         expect(entry.node.anchorId).toMatch(/^anchor/);
         expect(entry.telemetry.reporting).toBe(false);
+        expect(entry.telemetry.source).toBeNull();
 
         // Null rather than zero. A node that has never reported has no value,
         // and a zero would say "connected to nobody" where the truth is "we
@@ -988,7 +993,7 @@ describe('Guardian (e2e)', () => {
         await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
       );
 
-      const one = body<{ configured: boolean; node: NodeView }>(
+      const one = body<{ prometheus: string; node: NodeView }>(
         await as('auditor')
           .get(`/realms/${realmId}/nodes/${nodes[0].id}/telemetry`)
           .expect(200),
@@ -996,7 +1001,7 @@ describe('Guardian (e2e)', () => {
 
       // Counters and a reachability class, never peers or traffic -- so there
       // is nothing here an auditor should not see.
-      expect(one.configured).toBe(true);
+      expect(one.prometheus).toBe('ok');
       expect(one.node.id).toBe(nodes[0].id);
     });
   });

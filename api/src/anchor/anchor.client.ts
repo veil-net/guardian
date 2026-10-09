@@ -6,19 +6,21 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import {
-  Channel,
   ChannelCredentials,
-  InterceptingCall,
   Metadata,
-  connectivityState,
   type CallOptions,
-  type ChannelOptions,
+  type Channel,
   type ClientUnaryCall,
-  type Interceptor,
   type ServiceError,
 } from '@grpc/grpc-js';
 
-import { ANCHOR_CONFIG, grpcTarget, type AnchorConfig } from './anchor.config';
+import {
+  openChannel,
+  stubOptions,
+  unary,
+  waitForReady,
+} from './anchor.channel';
+import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
 import { mapGrpcError } from './anchor.errors';
 import {
@@ -34,17 +36,19 @@ import {
 } from './gen/anchor/v1/credentials';
 
 /**
- * The gRPC connection to the daemon: one channel, one stub, and a deadline on
+ * The gRPC connection to the signer: one channel, one stub, and a deadline on
  * everything.
  *
- * **One service, five of its calls, and that is the whole surface guardian
+ * **One service, five of its calls, and that is the whole surface the signer
  * has.** Lifecycle, Node, Messaging and Observability are deliberately absent
- * rather than merely unused: guardian's `anchord` is started with
+ * here rather than merely unused: the signer is started with
  * `-allow-observability=false` and is never asked to host an anchor, so a stub
  * for any of them would be a stub for something that would answer
  * `FAILED_PRECONDITION` or `UNIMPLEMENTED`, and a method that exists is a method
- * somebody eventually calls. `RenewRealmLink` and `DeriveAnchorId` are left out
- * for the same reason: a sub-realm's delegation is renewed by re-issuing it
+ * somebody eventually calls. The observers, which do host anchors, have a client
+ * of their own (`observability/observer.client.ts`) with Lifecycle and Node and
+ * no Credentials. `RenewRealmLink` and `DeriveAnchorId` are left out for the
+ * same reason: a sub-realm's delegation is renewed by re-issuing it
  * whole (see `RealmService.renewDelegations`), and nothing here derives an
  * address. See `anchor.config.ts` for why the daemon is a signer.
  *
@@ -100,83 +104,23 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
   }
 
   private openChannel(): void {
-    const channelOptions: ChannelOptions = {
-      // There is no host here to name. Without this the authority is derived
-      // from the target, which for a Unix socket is a path.
-      'grpc.default_authority': 'anchord',
-
-      /**
-       * At or above the server's own minimum.
-       *
-       * anchord builds its server with no `KeepaliveEnforcementPolicy`, so
-       * gRPC's defaults apply: a client pinging more often than every five
-       * minutes, or pinging with no active stream, earns a `GOAWAY` of
-       * `too_many_pings` and the channel is torn down. That looks exactly like
-       * a daemon crash, and it only fires on a connection idle for minutes —
-       * which is the hardest kind of bug to catch in a test.
-       */
-      'grpc.keepalive_time_ms': 330_000,
-      'grpc.keepalive_timeout_ms': 10_000,
-      'grpc.keepalive_permit_without_calls': 0,
-
-      // A credential chain is a few kilobytes. This is generous and bounded.
-      'grpc.max_receive_message_length': 4 * 1024 * 1024,
-    };
-
-    this.channel = new Channel(
-      grpcTarget(this.config.socketPath),
-      ChannelCredentials.createInsecure(),
-      channelOptions,
-    );
-
-    /**
-     * `interceptors` belongs on the *client*, not the channel: `Channel` never
-     * looks at them, so putting them beside the keepalive settings compiles,
-     * runs, and authenticates nothing.
-     *
-     * A fresh options object per stub, even though there is one stub today.
-     * `Client`'s constructor reads `options.interceptors` and then **deletes
-     * the key from the object it was handed**, so a shared literal would
-     * authenticate the first stub built and silently leave any later one
-     * without a token.
-     */
+    this.channel = openChannel(this.config.socketPath);
     this.credentials = new CredentialsClient(
       '',
       ChannelCredentials.createInsecure(),
-      {
-        channelOverride: this.channel,
-        interceptors: [bearer(() => this.daemon.token())],
-      },
+      stubOptions(this.channel, () => this.daemon.token()),
     );
   }
 
-  private async waitForReady(): Promise<void> {
-    const deadline = Date.now() + this.config.startTimeoutMs;
-
-    while (Date.now() < deadline) {
-      const state = this.channel!.getConnectivityState(true);
-      if (state === connectivityState.READY) return;
-
-      await new Promise<void>((resolve) =>
-        this.channel!.watchConnectivityState(state, Date.now() + 500, () =>
-          resolve(),
-        ),
-      ).catch(() => undefined);
-    }
-
-    throw new Error(
-      `The gRPC channel to ${this.config.socketPath} never became ready`,
+  private waitForReady(): Promise<void> {
+    return waitForReady(
+      this.channel!,
+      this.config.startTimeoutMs,
+      this.config.socketPath,
     );
   }
 
-  /**
-   * Promisifies one unary call and puts a deadline on it.
-   *
-   * The deadline is not optional. A daemon that is alive but wedged answers
-   * nothing and closes nothing, and there is no other timeout anywhere between
-   * an HTTP request and this socket — without one, a stuck call holds a request
-   * open until the client gives up, which is a failure mode with no log line.
-   */
+  /** One call with the deadline, its failure mapped to an HTTP error. */
   private unary<Res>(
     invoke: (
       metadata: Metadata,
@@ -184,15 +128,8 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
       callback: (error: ServiceError | null, response: Res) => void,
     ) => ClientUnaryCall,
   ): Promise<Res> {
-    return new Promise((resolve, reject) => {
-      invoke(
-        new Metadata(),
-        { deadline: Date.now() + this.config.callTimeoutMs },
-        (error, response) => {
-          if (error) reject(mapGrpcError(error));
-          else resolve(response);
-        },
-      );
+    return unary(this.config.callTimeoutMs, invoke).catch((error: unknown) => {
+      throw mapGrpcError(error as ServiceError);
     });
   }
 
@@ -266,19 +203,3 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
     );
   }
 }
-
-/**
- * Puts the bearer token on every call.
- *
- * A function rather than the string, because a restart mints a fresh token and
- * anything holding the old one would go on authenticating against the corpse.
- */
-const bearer =
-  (token: () => string): Interceptor =>
-  (options, nextCall) =>
-    new InterceptingCall(nextCall(options), {
-      start(metadata, listener, next) {
-        metadata.set('authorization', `Bearer ${token()}`);
-        next(metadata, listener);
-      },
-    });

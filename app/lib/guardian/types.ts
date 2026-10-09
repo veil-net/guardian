@@ -130,15 +130,24 @@ export interface RenewalRecord {
 
 export type Reachability = "direct" | "cone NAT" | "symmetric NAT" | "unknown"
 
+/** Where a realm's observer stands. */
+export type InBandState = "running" | "starting" | "withheld" | "failed" | "off"
+
 /** The seven gauges a node reports, or why it reports nothing. */
 export type NodeTelemetry =
   | {
       silent: true
       why: "revoked" | "export off" | "never reported" | "not heard from"
+      /** Why the observer's last order went unanswered, when it was asked. */
+      detail?: string
     }
   | {
       silent: false
+      /** The realm's observer asked it in-band, or its OTLP export said so. */
+      source: "in-band" | "otlp"
       last: string
+      /** In-band only: OTLP carries no uptime. */
+      uptime: string | null
       conn: number
       peers: number
       neigh: number

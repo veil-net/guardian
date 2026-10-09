@@ -23,6 +23,7 @@ import {
   type AnchorConfig,
 } from '../../src/anchor/anchor.config';
 import { AnchorDaemon } from '../../src/anchor/anchor.daemon';
+import { Capability } from '../../src/anchor/gen/anchor/v1/credentials';
 import type { GuardianCredential } from '../../src/guardian/guardian.credential';
 
 /**
@@ -344,7 +345,9 @@ export async function mintTree(
         pathLen,
         notBeforeUnixNanos: nanos(from),
         notAfterUnixNanos: nanos(until),
-        caps: [],
+        // Every power, as traveller delegates a guardian: what this guardian
+        // may grant beneath it, its observers' telemetry included.
+        caps: [Capability.CAPABILITY_ALL],
       });
 
       return {

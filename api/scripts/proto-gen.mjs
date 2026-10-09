@@ -1,5 +1,6 @@
 /**
- * Generates the TypeScript client for `anchord`'s Credentials service.
+ * Generates the TypeScript client for `anchord`'s Credentials, Lifecycle and
+ * Node services.
  *
  * The .proto files under ./proto are a verbatim copy of anchor's own. They are
  * not ours to edit: `pnpm proto:check` re-hashes them against

@@ -284,46 +284,45 @@ describe('guardian and conflux', () => {
     );
   });
 
+  /** One node's telemetry, as the routes answer it. */
+  interface Reported {
+    prometheus: 'ok' | 'down' | 'none';
+    inBand: { state: string; reason: string | null };
+    telemetry: {
+      reporting: boolean;
+      source: 'in-band' | 'otlp' | null;
+      lastSeen: string | null;
+      otlpLastSeen: string | null;
+      connections: number | null;
+      uptimeSeconds: number | null;
+      overlayMtuBytes: number | null;
+      inBand: { askedAt: string | null; failure: string | null };
+    };
+  }
+
+  /** `[realmId, nodeId]` for each machine running in this suite. */
+  const machines = () => [
+    [officeId, commissioned.node.id],
+    [officeId, peerCommissioned.node.id],
+    [rootId, genesisCommissioned.node.id],
+  ];
+
   /**
-   * What the fleet reports, on the routes the telemetry page reads.
+   * Asks the per-node route for each machine until `ready` holds for every one
+   * of them, or five minutes pass, and returns the last answers.
    *
-   * **The only test that drives the whole path**: anchord's own export, through
-   * the collector under each node's credential, scraped by Prometheus and joined
-   * onto the nodes by the API. Everything else asserts one link of it — the
-   * export block in a manifest, an empty answer from a real Prometheus — so
-   * this is the one that notices a collector release that renames a series or
-   * refuses a credential guardian wrote after it started.
-   *
-   * anchord sends every sixty seconds, the collector batches for ten and
-   * Prometheus scrapes every thirty, so the first report can take two minutes.
+   * At least once, then until every machine is ready: `[].every` is true, so a
+   * loop guarded by it from an empty start would never ask at all.
    */
-  it('shows every machine reporting on the telemetry routes', async () => {
-    interface Reported {
-      configured: boolean;
-      telemetry: {
-        reporting: boolean;
-        lastSeen: string | null;
-        connections: number | null;
-      };
-    }
-
-    const machines = [
-      [officeId, commissioned.node.id],
-      [officeId, peerCommissioned.node.id],
-      [rootId, genesisCommissioned.node.id],
-    ];
-    const ready = (view: Reported) =>
-      view.configured &&
-      view.telemetry.reporting &&
-      (view.telemetry.connections ?? 0) >= 1;
-
-    // At least once, then until every machine is ready: `[].every` is true, so
-    // a loop guarded by it from an empty start would never ask at all.
+  const pollTelemetry = async (
+    which: string[][],
+    ready: (view: Reported) => boolean,
+  ): Promise<Reported[]> => {
     let views: Reported[] = [];
     for (let i = 0; i === 0 || (i < 60 && !views.every(ready)); i += 1) {
       if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5_000));
       views = await Promise.all(
-        machines.map(async ([realmId, id]) =>
+        which.map(async ([realmId, id]) =>
           body<Reported>(
             await as('admin')
               .get(`/realms/${realmId}/nodes/${id}/telemetry`)
@@ -332,27 +331,78 @@ describe('guardian and conflux', () => {
         ),
       );
     }
+    expect(views).toHaveLength(which.length);
 
-    expect(views).toHaveLength(machines.length);
+    return views;
+  };
+
+  /**
+   * The OTLP path, on the routes the telemetry page reads.
+   *
+   * **The only test that drives the whole of it**: anchord's own export,
+   * through the collector under each node's credential, scraped by Prometheus
+   * and joined onto the nodes by the API. Everything else asserts one link of
+   * it — the export block in a manifest, an empty answer from a real Prometheus
+   * — so this is the one that notices a collector release that renames a series
+   * or refuses a credential guardian wrote after it started.
+   *
+   * On `otlpLastSeen`, not on `reporting`: an in-band answer reports a node as
+   * well, and would hide this path going quiet.
+   *
+   * anchord sends every sixty seconds, the collector batches for ten and
+   * Prometheus scrapes every thirty, so the first report can take two minutes.
+   */
+  it('shows every machine exporting over OTLP on the telemetry routes', async () => {
+    const views = await pollTelemetry(
+      machines(),
+      (view) =>
+        view.prometheus === 'ok' && view.telemetry.otlpLastSeen !== null,
+    );
+
     for (const view of views) {
-      expect(view.configured).toBe(true);
-      expect(view.telemetry.reporting).toBe(true);
-      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+      expect(view.prometheus).toBe('ok');
       // From the sample's own timestamp, so a machine that stopped reporting
       // would read as stale here rather than as seen just now.
-      expect(Date.now() - Date.parse(view.telemetry.lastSeen!)).toBeLessThan(
-        300_000,
-      );
+      expect(
+        Date.now() - Date.parse(view.telemetry.otlpLastSeen!),
+      ).toBeLessThan(300_000);
     }
 
-    // The fleet listing joins the same reports onto both members.
+    // The fleet listing joins the same exports onto both members.
     const fleet = body<{
-      nodes: { node: { id: string }; telemetry: { reporting: boolean } }[];
+      nodes: { node: { id: string }; telemetry: Reported['telemetry'] }[];
     }>(await as('admin').get(`/realms/${officeId}/telemetry`).expect(200));
     for (const id of [commissioned.node.id, peerCommissioned.node.id]) {
       expect(
-        fleet.nodes.find((n) => n.node.id === id)?.telemetry.reporting,
-      ).toBe(true);
+        fleet.nodes.find((n) => n.node.id === id)?.telemetry.otlpLastSeen,
+      ).not.toBeNull();
+    }
+  });
+
+  /**
+   * In-band: guardian's own observer in each realm orders a report from every
+   * member, with `CAPABILITY_TELEMETRY` on a credential this guardian issued it.
+   *
+   * Two observers here — the guardian realm's, which reaches the genesis node,
+   * and `office`'s, which reaches the two members through it — because an
+   * order is same-realm only. Uptime and MTU are what only this path supplies:
+   * anchor exports neither over OTLP until they change.
+   */
+  it("reads every machine in-band through guardian's observers", async () => {
+    const views = await pollTelemetry(
+      machines(),
+      (view) =>
+        view.telemetry.source === 'in-band' &&
+        (view.telemetry.uptimeSeconds ?? 0) > 0,
+    );
+
+    for (const view of views) {
+      expect(view.inBand.state).toBe('running');
+      expect(view.telemetry.source).toBe('in-band');
+      expect(view.telemetry.uptimeSeconds).toBeGreaterThan(0);
+      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+      expect(view.telemetry.overlayMtuBytes).toBeGreaterThan(0);
+      expect(view.telemetry.inBand.failure).toBeNull();
     }
   });
 
@@ -402,6 +452,27 @@ describe('guardian and conflux', () => {
       '2',
       peerCommissioned.node.address!,
     );
+  });
+
+  /**
+   * The observers go on reading the members once the tree is cut above the
+   * guardian realm: anchor keeps ordering within a realm below a cut, as if
+   * the guardian were the root. The API restarted onto the lapsed delegation,
+   * so these answers are from observers brought up again after it.
+   */
+  it('goes on reading the members in-band once the tree is cut', async () => {
+    const since = Date.now();
+    const views = await pollTelemetry(
+      machines().slice(0, 2),
+      (view) =>
+        view.telemetry.source === 'in-band' &&
+        Date.parse(view.telemetry.lastSeen ?? '0') > since,
+    );
+
+    for (const view of views) {
+      expect(view.telemetry.source).toBe('in-band');
+      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+    }
   });
 
   /**

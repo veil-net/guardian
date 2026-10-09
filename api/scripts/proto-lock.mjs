@@ -15,10 +15,11 @@
  *   the codegen is stale    src/anchor/gen no longer matches ./proto
  *
  * Mirrors traveller's `api/scripts/proto-lock.mjs`, with one difference:
- * guardian copies only what it speaks. It uses the Credentials service and
- * nothing else (see `anchor.client.ts`), so the copy is `credentials.proto` and
- * whatever it imports, worked out from the files rather than listed by hand, so
- * a new import upstream is picked up by the next sync.
+ * guardian copies only what it speaks. The signer uses the Credentials service
+ * (`anchor.client.ts`) and the observers Lifecycle and Node
+ * (`observability/observer.client.ts`), so the copy is those three files and
+ * whatever they import, worked out from the files rather than listed by hand,
+ * so a new import upstream is picked up by the next sync.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -36,7 +37,11 @@ export const LOCK_FILE = join(PROTO_DIR, 'anchor.lock.json');
 export const ANCHOR_REPO = process.env.ANCHOR_REPO ?? resolve(API_DIR, '../../anchor');
 
 /** The services guardian calls, by file. Everything else follows from imports. */
-export const ROOTS = ['anchor/v1/credentials.proto'];
+export const ROOTS = [
+  'anchor/v1/credentials.proto',
+  'anchor/v1/lifecycle.proto',
+  'anchor/v1/node.proto',
+];
 
 /**
  * `ROOTS` and everything they import, transitively, as read from `dir`. Sorted,

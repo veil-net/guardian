@@ -14,8 +14,11 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 11 — OIDC resource server; overlay realms and nodes
-│   └── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
-│                hosts no anchor: no UDP listener, no membership, no peers
+│   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
+│   │            hosts no anchor: no UDP listener, no membership, no peers
+│   └── observer one more anchord per realm, Credentials off, hosting an anchor
+│                with CAPABILITY_TELEMETRY that orders each member's report;
+│                outbound UDP to this guardian's genesis nodes only
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
 │                credential per node
@@ -39,8 +42,10 @@ authenticates in its service against a sealed per-node secret.
 
 Peer connectivity is not this stack's job. anchor does its own NAT traversal and
 relaying, and the relaying is done by the operator's **own** genesis nodes rather
-than by anything here — which is the point of the tier. See
-[overlay.md](overlay.md).
+than by anything here — which is the point of the tier. The stack's one presence on
+the overlay is its **observers**, one per realm, which dial out to those genesis
+nodes, carry no data and relay for nobody: they exist to ask each member how it is.
+See [overlay.md](overlay.md) and [observability.md](observability.md).
 
 ## Component choices, and what they were chosen against
 
@@ -176,12 +181,17 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
 
                                                  api ──unix 0600──> anchord
                                                        (signs; hosts no anchor)
+                                                 api ──unix 0600──> observer anchord ×realms
+                                                       (Lifecycle + Node only)
+
+observer ──UDP, overlay (QUIC)──> genesis nodes ──> members
+        outbound only; a telemetry order per member, same realm only
 
 node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
 node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus
 
 api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
-        the ONE outbound call, and it is allowed to fail
+        the one outbound call off the overlay, and it is allowed to fail
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network
@@ -203,7 +213,7 @@ api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
   on every spawn, and the binaries it runs are root-owned and not writable by the
   uid that supervises them — a supervisor that could rewrite its own daemon hands
   an RCE a persistent foothold for free.
-- **The one outbound call is allowed to fail.** A delegation that lapses cuts
+- **The one outbound call off the overlay is allowed to fail.** A delegation that lapses cuts
   this tree from the one above and stops nothing inside it: sub-realms and nodes
   go on being issued and renewed with a root key held here.
 

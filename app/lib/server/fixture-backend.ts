@@ -12,7 +12,7 @@ import type {
   ApiTelemetry,
   CommissionBody,
 } from "@/lib/guardian/api-types"
-import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor } from "@/lib/guardian/fixtures"
+import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
@@ -68,6 +68,10 @@ const silent = (): ApiTelemetry => ({
   overlayMtuBytes: null,
   routesServed: null,
   relayCircuits: null,
+  source: null,
+  uptimeSeconds: null,
+  inBand: { askedAt: null, failure: null },
+  otlpLastSeen: null,
 })
 
 /** The shape of a node the fixture telemetry is computed from. */
@@ -83,14 +87,24 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
 })
 
 function toApiTelemetry(n: ApiNode): ApiTelemetry {
-  const t = telemetryFor(asConflux(n))
+  const node = asConflux(n)
+  const t = telemetryFor(node)
+  const asked = { askedAt: new Date(getNow() - 12_000).toISOString(), failure: null }
   if (t.silent) {
     // "Not heard from" is a node that reported once; the rest never have.
-    return t.why === "not heard from" ? { ...silent(), lastSeen: n.lastRenewedAt } : silent()
+    const inBand = { ...asked, failure: t.detail ?? null }
+    return t.why === "not heard from"
+      ? { ...silent(), lastSeen: n.lastRenewedAt, inBand }
+      : { ...silent(), inBand: t.why === "revoked" ? silent().inBand : inBand }
   }
+  const lastSeen = new Date(getNow() - Number.parseInt(t.last, 10) * 1000).toISOString()
   return {
     reporting: true,
-    lastSeen: new Date(getNow() - Number.parseInt(t.last, 10) * 1000).toISOString(),
+    lastSeen,
+    source: t.source,
+    uptimeSeconds: uptimeFor(node),
+    inBand: asked,
+    otlpLastSeen: n.exports ? lastSeen : null,
     connections: t.conn,
     peersKnown: t.peers,
     neighbours: t.neigh,
@@ -208,13 +222,16 @@ function createFixtureBackend(): FixtureBackend {
 
     // /realms/:id/telemetry
     if (id && b === "telemetry" && method === "GET") {
-      if (DEPLOYMENT.metricsStore === "down") {
-        throw new Refusal(503, "The metrics store is unreachable, so node state cannot be read.")
-      }
+      // In-band figures stand on their own: the store being down or absent
+      // changes what the OTLP side says, not whether the route answers.
       const here = nodes.filter((n) => n.realmId === id && n.status === "active")
       const out: ApiRealmTelemetry = {
-        configured: DEPLOYMENT.metricsStore === "ok",
-        nodes: here.map((node) => ({ node, telemetry: DEPLOYMENT.metricsStore === "ok" ? toApiTelemetry(node) : silent() })),
+        prometheus: DEPLOYMENT.metricsStore,
+        inBand: { state: "running", reason: null },
+        nodes: here.map((node) => {
+          const t = toApiTelemetry(node)
+          return { node, telemetry: DEPLOYMENT.metricsStore === "ok" ? t : { ...t, otlpLastSeen: null } }
+        }),
       }
       return out
     }

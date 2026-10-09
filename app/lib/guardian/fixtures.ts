@@ -10,7 +10,7 @@
  * a guardian with no realm credential, a stopped signer, a failing upstream,
  * no metrics store, a tier1 chain, a brokered sign-in, a lower role.
  */
-import { DAY, FIXTURE_NOW, h32, ms, p2, seeded, daysLeft } from "./format"
+import { DAY, FIXTURE_NOW, h32, ms, p2, seeded, daysLeft, uptime } from "./format"
 import type {
   ConfluxNode,
   Deployment,
@@ -168,18 +168,27 @@ export function seedRenewals(nodes: ConfluxNode[]): RenewalRecord[] {
 export const RENEWED_BY_HOUR = [9, 7, 6, 5, 6, 8, 12, 16, 19, 21, 18, 17, 15, 16, 18, 20, 17, 14, 12, 11, 10, 9, 8, 7]
 export const REFUSED_BY_HOUR = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1]
 
-/** What a node reports now, joined from Prometheus — or why it is silent. */
+/** How long a fixture node's anchor has been up, seeded by name. */
+export const uptimeFor = (n: Pick<ConfluxNode, "name">) =>
+  seeded(`${n.name}u`, 1, 20) * 86_400 + seeded(`${n.name}h`, 0, 23) * 3600
+
+/**
+ * What a node reports now — in-band from its realm's observer, which reads a
+ * node whatever its export block says — or why it is silent.
+ */
 export function telemetryFor(n: ConfluxNode): NodeTelemetry {
   if (n.status !== "active") return { silent: true, why: "revoked" }
-  if (!n.exports) return { silent: true, why: "export off" }
-  if (!n.lastRenewed) return { silent: true, why: "never reported" }
-  if (daysLeft(n.notAfter) < 0 || n.name === "ws-ops-03") return { silent: true, why: "not heard from" }
+  if (!n.lastRenewed) return { silent: true, why: "never reported", detail: "no path to it from the observer" }
+  if (daysLeft(n.notAfter) < 0 || n.name === "ws-ops-03")
+    return { silent: true, why: "not heard from", detail: "no path to it from the observer" }
   const genesis = n.realm === GUARDIAN_REALM_ID
   const gateway = /^(gateway|uplink)/.test(n.name)
   const k = n.name
   return {
     silent: false,
-    last: `${seeded(`${k}t`, 4, 58)}s ago`,
+    source: "in-band",
+    last: `${seeded(`${k}t`, 4, 28)}s ago`,
+    uptime: uptime(uptimeFor(n)),
     conn: genesis ? seeded(`${k}c`, 18, 42) : gateway ? seeded(`${k}c`, 6, 12) : seeded(`${k}c`, 2, 6),
     peers: genesis ? seeded(`${k}p`, 28, 60) : seeded(`${k}p`, 8, 20),
     neigh: genesis ? seeded(`${k}n`, 8, 14) : gateway ? seeded(`${k}n`, 3, 6) : seeded(`${k}n`, 1, 3),

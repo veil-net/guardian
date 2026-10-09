@@ -109,18 +109,28 @@ export class ConfluxNodeService {
    * while the link above holds the fleet can also reach the tree through them.
    */
   async bootstrap(): Promise<string[]> {
-    const [rows, [upstream]] = await Promise.all([
-      this.db
-        .select({ publicAddr: nodes.publicAddr })
-        .from(nodes)
-        .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
-        .orderBy(nodes.issuedAt),
+    const [own, [upstream]] = await Promise.all([
+      this.genesisAddresses(),
       this.db.select({ bootstrap: guardian.bootstrap }).from(guardian).limit(1),
     ]);
 
-    const own = rows.map((r) => r.publicAddr!).filter(Boolean);
-
     return [...new Set([...own, ...(upstream?.bootstrap ?? [])])];
+  }
+
+  /**
+   * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
+   * else's: what an observer bootstraps from. It is there to reach this
+   * guardian's members, which its own genesis tier reaches, so it opens no
+   * dependency on the issuer's network.
+   */
+  async genesisAddresses(): Promise<string[]> {
+    const rows = await this.db
+      .select({ publicAddr: nodes.publicAddr })
+      .from(nodes)
+      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
+      .orderBy(nodes.issuedAt);
+
+    return rows.map((r) => r.publicAddr!).filter(Boolean);
   }
 
   // --- commissioning -------------------------------------------------------

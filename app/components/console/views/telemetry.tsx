@@ -69,13 +69,19 @@ function Telemetry() {
 
   const ok = g.store === "ok"
   const down = g.store === "down"
+  const inBand = g.inBandOf(realmId)
+  const inBandUp = inBand.state === "running"
+  // Either path is enough to read the fleet: the observer asks every node
+  // whatever the metrics store is doing.
+  const anySource = ok || inBandUp || live.length > 0
+  const dark = down && !inBandUp
   const silent = nodes.length - live.length
 
   return (
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
-        description="OTLP from each node, stored in Prometheus under anchor's own metric names. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
+        description="In-band from this guardian's own observer in each realm — every node's own report of now — and OTLP into Prometheus, under anchor's own metric names, for history. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
       >
         <Segmented
           label="View"
@@ -98,18 +104,28 @@ function Telemetry() {
         </label>
       </PageHeader>
 
-      {ok && tab === "overview" && (
+      {anySource && tab === "overview" && (
         <>
           <StatGrid>
             <StatTile label="Reporting" value={`${live.length} / ${nodes.length}`} note="active nodes in this realm" />
             <StatTile
               label="Silent"
               value={silent}
-              note="export off, never reported, or gone quiet"
+              note="never reached, or gone quiet"
               tone={silent ? "warn" : "default"}
             />
-            <StatTile label="Prometheus" value="up" note="answering the API · asked every 15 s" tone="ok" />
-            <StatTile label="Retention" value="90 d" note="as shipped · storage.tsdb.retention.time" />
+            <StatTile
+              label="In-band"
+              value={inBand.state}
+              note={inBandUp ? "this realm's observer · asks every 30 s" : (inBand.reason ?? "no observer in this realm")}
+              tone={inBandUp ? "ok" : "warn"}
+            />
+            <StatTile
+              label="Prometheus"
+              value={ok ? "up" : down ? "down" : "none"}
+              note={ok ? "OTLP history · 90 d retention" : down ? "history unavailable" : "no store configured"}
+              tone={ok ? "ok" : down ? "warn" : "default"}
+            />
           </StatGrid>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -129,13 +145,30 @@ function Telemetry() {
           <CircleAlertIcon />
           <AlertTitle className="font-semibold">Prometheus cannot be reached — 503</AlertTitle>
           <AlertDescription>
-            Your fleet is not dark; the metrics store is. Nodes keep renewing either way. Check the prometheus
-            container on guardian-internal.
+            Your fleet is not dark; the metrics store is. Nodes keep renewing either way
+            {inBandUp ? ", and the figures here come in-band from the observer" : ""}. Check the prometheus container
+            on guardian-internal.
           </AlertDescription>
         </Alert>
       )}
 
-      {g.store === "none" && (
+      {(inBand.state === "withheld" || inBand.state === "failed") && (
+        <Alert>
+          <CircleAlertIcon className="text-destructive" />
+          <AlertTitle className="font-semibold">
+            {inBand.state === "withheld"
+              ? "In-band telemetry is withheld from this guardian"
+              : "This realm's observer did not start"}
+          </AlertTitle>
+          <AlertDescription>
+            {inBand.state === "withheld"
+              ? "The delegation this guardian holds does not grant CAPABILITY_TELEMETRY, so no observer can be admitted. The fleet is read over OTLP only; a credential whose delegation grants telemetry enables it."
+              : `${inBand.reason ?? "No reason was given"}. It is tried again every 30 seconds.`}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {g.store === "none" && !inBandUp && live.length === 0 && (
         <Empty className="bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
             <EmptyTitle className="font-semibold">No metrics store is configured</EmptyTitle>
@@ -148,16 +181,20 @@ function Telemetry() {
         </Empty>
       )}
 
-      {g.store !== "none" && (tab === "nodes" || down) && (
+      {(anySource || g.store !== "none") && (tab === "nodes" || dark) && (
         <>
           <Card className="min-h-70 flex-1 gap-0 py-0">
-            <PanelHeader title="What each node reports now" meta="seven gauges · silent reads as —, never as 0" />
+            <PanelHeader
+              title="What each node reports now"
+              meta="in-band first, OTLP otherwise · silent reads as —, never as 0"
+            />
             <div className="flex-1">
               <Table className="min-w-240 text-xs">
                 <TableHeader>
                   <TableRow className={headRow}>
                     <TableHead className={head}>Node</TableHead>
-                    <TableHead className={cn(head, "w-31")}>Last report</TableHead>
+                    <TableHead className={cn(head, "w-36")}>Last report</TableHead>
+                    <TableHead className={cn(head, "w-18 text-right")}>Uptime</TableHead>
                     <TableHead className={cn(head, "w-16 text-right")}>Conns</TableHead>
                     <TableHead className={cn(head, "w-14 text-right")}>Peers</TableHead>
                     <TableHead className={cn(head, "w-20 text-right")}>Neighbours</TableHead>
@@ -169,7 +206,7 @@ function Telemetry() {
                 </TableHeader>
                 <TableBody>
                   {pageRows.map(({ n, t }) => (
-                    <TelemetryRow key={n.id} n={n} t={t} down={down} realmName={g.realmById(n.realm)?.name ?? n.realm} />
+                    <TelemetryRow key={n.id} n={n} t={t} dark={dark} realmName={g.realmById(n.realm)?.name ?? n.realm} />
                   ))}
                 </TableBody>
               </Table>
@@ -177,9 +214,10 @@ function Telemetry() {
             <DataPager pager={pager} />
           </Card>
           <p className="text-xs/relaxed text-muted-foreground">
-            Counters — how often something happened — live in Prometheus and are queried there with PromQL. Guardian
-            does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span> and{" "}
-            <span className="font-mono">guardian_realm_name</span> labels.
+            In-band answers are each node&apos;s own status and counters, never its peers or traffic, asked by an
+            observer this guardian runs in the realm. Counters over time live in Prometheus and are queried there with
+            PromQL; guardian does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span>{" "}
+            and <span className="font-mono">guardian_realm_name</span> labels.
           </p>
         </>
       )}
@@ -190,25 +228,25 @@ function Telemetry() {
 function TelemetryRow({
   n,
   t,
-  down,
+  dark,
   realmName,
 }: {
   n: ConfluxNode
   t: NodeTelemetry
-  down: boolean
+  /** The store is down and nothing asks in-band: silence here is not the node's. */
+  dark: boolean
   realmName: string
 }) {
   const g = useConsole()
   const open = rowOpenProps(() => g.openNode(n.id))
-  // A store outage reads as silence for every node, but is not the node's fault.
-  const r = down || t.silent ? null : t
+  const r = t.silent ? null : t
   const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 
   return (
     <TableRow {...open} aria-label={`Open ${n.name}`} className={cn(open.className, "hover:bg-muted")}>
       <TableCell className={cell}>
         <div className="flex min-w-0 items-center gap-2.5">
-          <StatusDot tone={down ? "muted" : t.silent ? "warn" : "ok"} />
+          <StatusDot tone={t.silent ? (dark ? "muted" : "warn") : "ok"} />
           <div className="min-w-0">
             <div className="truncate text-sm font-medium">{n.name}</div>
             <div className="text-xs text-muted-foreground">
@@ -221,12 +259,17 @@ function TelemetryRow({
         <span
           className={cn(
             "inline-flex h-5 items-center px-2 text-xs font-medium whitespace-nowrap",
-            down ? "bg-muted text-foreground/60" : t.silent ? "bg-destructive/10 text-foreground" : "text-muted-foreground"
+            t.silent
+              ? dark
+                ? "bg-muted text-foreground/60"
+                : "bg-destructive/10 text-foreground"
+              : "text-muted-foreground"
           )}
         >
-          {down ? "store unavailable" : t.silent ? t.why : t.last}
+          {t.silent ? (dark ? "store unavailable" : t.why) : `${t.last} · ${t.source === "in-band" ? "in-band" : "OTLP"}`}
         </span>
       </TableCell>
+      <TableCell className={cn(cell, "text-right font-mono")}>{r?.uptime ?? "—"}</TableCell>
       {gauge(r?.conn)}
       {gauge(r?.peers)}
       {gauge(r?.neigh)}
