@@ -58,6 +58,11 @@ if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
     exit 1
   fi
   mkdir -p /opt/keycloak/data/import
+  # Replaced, never written over. setup.sh renders the realm 0444 and cp keeps
+  # that mode on the copy, so the one staged at the first start is read-only to
+  # this uid -- and every later start, a host reboot included, would stop here
+  # on "Permission denied". The directory is this uid's, so removing is allowed.
+  rm -f /opt/keycloak/data/import/realm.json
   cp "$src" /opt/keycloak/data/import/realm.json
   echo "entrypoint: staged ${KC_IMPORT_REALM_FILE} for import"
 fi
