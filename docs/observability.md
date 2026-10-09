@@ -256,7 +256,8 @@ counted both ways. anchor exports one OTLP **log record** per active flow per mi
   Nothing else in a log record is kept, and no daemon log line is accepted.
 - **Read by auditors and above**, in the node's panel: the flows seen in a window, each
   with its total since the collector first saw it — a short flow is a series that appears
-  at its final value, which `increase()` would read as zero — largest first, at most 100.
+  at its final value, which `increase()` would read as zero — largest first, at most 500,
+  which the panel filters by peer, protocol and text and sorts by bytes either way.
 - **Both ends count a flow**, each from its own side; "sent" is what this node sent the
   peer.
 
@@ -283,8 +284,10 @@ GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|
 GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
 ```
 
-The node panel draws the last three: every sample of the in-band answer as a snapshot,
-every metric anchor exports as a chart over time, and the flows in a table of their own.
+The node panel draws the last three under the node's facts, which stay in view. Its
+**Metrics** tab shows every sample of the in-band answer as a gauge tile, then every
+metric anchor exports as a line chart over time; its **Flows** tab, for auditors, is the
+flows in a table of their own.
 **Every query is one the API wrote** — a fixed catalogue (`node-metrics.catalogue.ts`)
 filled with nothing but the node's id, escaped — so the panel draws a node's whole
 history without guardian proxying an expression language.

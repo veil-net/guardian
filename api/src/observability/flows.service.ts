@@ -35,8 +35,11 @@ export interface CircuitRow {
 export const WINDOWS = { '15m': '15m', '1h': '1h', '24h': '24h' } as const;
 export type FlowWindow = keyof typeof WINDOWS;
 
-/** The most flows the table carries; the rest are counted, not listed. */
-export const MAX_FLOWS = 100;
+/**
+ * The most flows a response carries, largest first; the rest are counted, not
+ * listed. The panel filters, sorts and pages these in the browser.
+ */
+export const MAX_FLOWS = 500;
 
 /**
  * A node's flows, from the counters the collector makes of its flow records.

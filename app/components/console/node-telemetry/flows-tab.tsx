@@ -1,15 +1,21 @@
 "use client"
 
 import * as React from "react"
+import { ArrowDownIcon, ArrowUpIcon, SearchIcon, XIcon } from "lucide-react"
 
 import { Eyebrow, Segmented } from "@/components/console/primitives"
-import { Note } from "@/components/console/node-telemetry/in-band-tab"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { Note } from "@/components/console/node-telemetry/note"
+import { Button } from "@/components/ui/button"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeFlows, type FlowWindow } from "@/hooks/use-node-metrics"
 import type { ApiFlow } from "@/lib/guardian/api-types"
 import { short } from "@/lib/guardian/format"
 import { bytes, compact } from "@/lib/guardian/metric-format"
+import { cn } from "cn"
 
 const WINDOWS: { value: FlowWindow; label: string }[] = [
   { value: "15m", label: "15m" },
@@ -47,8 +53,39 @@ const service = (f: ApiFlow): string | null => {
   return ICMPV6[type] ?? `type ${type} code ${code}`
 }
 
+const peerOf = (f: ApiFlow) => f.peerName ?? short(f.peer)
+
+/** Everything a search can match in a flow, lower-cased. */
+const haystack = (f: ApiFlow) =>
+  [f.peerName, f.peer, f.transport, f.source, f.destination, f.sourceIpv4, f.destinationIpv4, f.port, service(f)]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+
+type SortKey = "total" | "peer" | "sent" | "received"
+interface Sort {
+  by: SortKey
+  desc: boolean
+}
+
+const ALL = "all"
+
+const compare: Record<SortKey, (a: ApiFlow, b: ApiFlow) => number> = {
+  total: (a, b) => a.outBytes + a.inBytes - (b.outBytes + b.inBytes),
+  peer: (a, b) => peerOf(a).localeCompare(peerOf(b)),
+  sent: (a, b) => a.outBytes - b.outBytes,
+  received: (a, b) => a.inBytes - b.inBytes,
+}
+
+/** Distinct values of `key` among `flows`, with how many flows have each, most first. */
+function countsOf(flows: ApiFlow[], key: (f: ApiFlow) => string) {
+  const counts = new Map<string, number>()
+  for (const f of flows) counts.set(key(f), (counts.get(key(f)) ?? 0) + 1)
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+}
+
 /**
- * Who this node talks to, on what port, and how much: its flow records, as the
+ * Who this node talks to, on what, and how much: its flow records, as the
  * collector summed them into Prometheus. Auditor and above — the API refuses
  * anyone else, and the sheet does not offer the tab to them.
  */
@@ -57,7 +94,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
   const [window, setWindow] = React.useState<FlowWindow>("1h")
   const q = useNodeFlows(n.realm, n.id, window, { enabled: g.can.audit, poll: g.live })
 
-  const controls = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />
+  const windowControl = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />
 
   const body = (() => {
     if (q.isPending) return <Note>Reading Prometheus…</Note>
@@ -92,7 +129,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
           </Note>
         )}
         {flows.length ? (
-          <FlowTable flows={flows} total={f.total ?? flows.length} />
+          <FlowTable flows={flows} total={f.total ?? flows.length} window={window} />
         ) : (
           <Note>No flow records in the last {window}. A flow is reported every 60 seconds while it is active.</Note>
         )}
@@ -126,60 +163,186 @@ export function FlowsTab({ n }: { n: NodeView }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-foreground/60">Flows seen in the window, with their totals so far</span>
-        {controls}
+        {windowControl}
       </div>
       {body}
     </div>
   )
 }
 
-function FlowTable({ flows, total }: { flows: ApiFlow[]; total: number }) {
+function FlowTable({ flows, total, window }: { flows: ApiFlow[]; total: number; window: FlowWindow }) {
+  const [search, setSearch] = React.useState("")
+  const [transport, setTransport] = React.useState(ALL)
+  const [peer, setPeer] = React.useState(ALL)
+  const [sort, setSort] = React.useState<Sort>({ by: "total", desc: true })
+
+  const needle = search.trim().toLowerCase()
+  const bySearch = (f: ApiFlow) => !needle || haystack(f).includes(needle)
+  const byTransport = (f: ApiFlow) => transport === ALL || f.transport === transport
+  const byPeer = (f: ApiFlow) => peer === ALL || f.peer === peer
+
+  // Each filter's counts are what choosing it would leave, given the others.
+  const transports = countsOf(flows.filter((f) => bySearch(f) && byPeer(f)), (f) => f.transport)
+  const peerFlows = flows.filter((f) => bySearch(f) && byTransport(f))
+  const peers = countsOf(peerFlows, (f) => f.peer)
+  const peerName = new Map(flows.map((f) => [f.peer, peerOf(f)]))
+  // A choice that the other filters leave nothing of stays listed, at zero, so the select never loses its value.
+  if (peer !== ALL && !peers.some(([p]) => p === peer)) peers.push([peer, 0])
+
+  const rows = flows
+    .filter((f) => bySearch(f) && byTransport(f) && byPeer(f))
+    .sort((a, b) => (sort.desc ? compare[sort.by](b, a) : compare[sort.by](a, b)))
+
+  const filtered = needle !== "" || transport !== ALL || peer !== ALL
+  const { pageRows, pager } = usePager(rows, 20, `${window}|${needle}|${transport}|${peer}|${sort.by}|${sort.desc}`)
+
+  const clear = () => {
+    setSearch("")
+    setTransport(ALL)
+    setPeer(ALL)
+  }
+  const sortBy = (by: SortKey) =>
+    setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: by !== "peer" }))
+
   return (
-    <section className="flex flex-col gap-2">
-      <div className="min-w-0 overflow-x-auto">
-        <Table className="text-xs">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Peer</TableHead>
-              <TableHead>Protocol</TableHead>
-              <TableHead>Source → destination</TableHead>
-              <TableHead className="text-right">Sent</TableHead>
-              <TableHead className="text-right">Received</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {flows.map((f) => (
-              <TableRow key={`${f.peer}${f.transport}${f.source}${f.destination}${f.port}`}>
-                <TableCell className="font-mono" title={f.peer}>
-                  {f.peerName ?? short(f.peer)}
-                </TableCell>
-                <TableCell>
-                  {f.transport}
-                  {service(f) && <span className="block text-foreground/60">{service(f)}</span>}
-                </TableCell>
-                <TableCell className="font-mono" title={`${f.source} → ${f.destination}`}>
-                  {addr(f.sourceIpv4 ?? f.source)}
-                  <span className="block">→ {addr(f.destinationIpv4 ?? f.destination)}</span>
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {bytes(f.outBytes)}
-                  <span className="block text-foreground/60">{compact(f.outPackets)} pkt</span>
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {bytes(f.inBytes)}
-                  <span className="block text-foreground/60">{compact(f.inPackets)} pkt</span>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+    <section className="flex flex-col gap-3" aria-label="Flows">
+      <div className="flex flex-wrap items-center gap-2">
+        <InputGroup className="min-w-48 flex-1">
+          <InputGroupAddon>
+            <SearchIcon className="size-3.5" />
+          </InputGroupAddon>
+          <InputGroupInput
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Peer, address, port or protocol"
+            aria-label="Search flows"
+          />
+        </InputGroup>
+        <NativeSelect
+          className="w-48 font-normal"
+          aria-label="Filter flows by peer"
+          value={peer}
+          onChange={(e) => setPeer(e.target.value)}
+        >
+          <NativeSelectOption value={ALL}>All peers ({peerFlows.length})</NativeSelectOption>
+          {peers.map(([p, count]) => (
+            <NativeSelectOption key={p} value={p}>
+              {peerName.get(p) ?? short(p)} ({count})
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
       </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented
+          className="max-w-full overflow-x-auto"
+          label="Filter flows by protocol"
+          value={transport}
+          onValueChange={setTransport}
+          items={[
+            { value: ALL, label: "All", count: transports.reduce((n, [, c]) => n + c, 0) },
+            ...transports.map(([t, count]) => ({ value: t, label: t, count })),
+            ...(transport !== ALL && !transports.some(([t]) => t === transport) ? [{ value: transport, label: transport, count: 0 }] : []),
+          ]}
+        />
+        {filtered && (
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={clear}>
+            <XIcon />
+            Clear filters
+          </Button>
+        )}
+      </div>
+
+      {rows.length ? (
+        <div className="flex flex-col">
+          <div className="min-w-0 overflow-x-auto">
+            <Table className="text-xs">
+              <TableHeader>
+                <TableRow>
+                  <SortHead label="Peer" by="peer" sort={sort} onSort={sortBy} />
+                  <TableHead>Protocol</TableHead>
+                  <TableHead>Source → destination</TableHead>
+                  <SortHead label="Sent" by="sent" sort={sort} onSort={sortBy} end />
+                  <SortHead label="Received" by="received" sort={sort} onSort={sortBy} end />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pageRows.map((f) => (
+                  <TableRow key={`${f.peer}${f.transport}${f.source}${f.destination}${f.port}`}>
+                    <TableCell className="font-mono" title={f.peer}>
+                      {peerOf(f)}
+                    </TableCell>
+                    <TableCell>
+                      {f.transport}
+                      {service(f) && <span className="block text-foreground/60">{service(f)}</span>}
+                    </TableCell>
+                    <TableCell className="font-mono" title={`${f.source} → ${f.destination}`}>
+                      {addr(f.sourceIpv4 ?? f.source)}
+                      <span className="block">→ {addr(f.destinationIpv4 ?? f.destination)}</span>
+                    </TableCell>
+                    <TableCell className="text-right font-mono">
+                      {bytes(f.outBytes)}
+                      <span className="block text-foreground/60">{compact(f.outPackets)} pkt</span>
+                    </TableCell>
+                    <TableCell className="text-right font-mono">
+                      {bytes(f.inBytes)}
+                      <span className="block text-foreground/60">{compact(f.inPackets)} pkt</span>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <DataPager pager={pager} className="px-0" />
+        </div>
+      ) : (
+        <Note>
+          No flow matches these filters.{" "}
+          <button type="button" className="font-medium text-primary underline-offset-4 hover:underline dark:text-sidebar-primary" onClick={clear}>
+            Clear filters
+          </button>
+        </Note>
+      )}
+
       <p className="text-xs text-foreground/60">
-        {total > flows.length ? `The ${flows.length} largest of ${total} flows. ` : ""}Sent is what this node sent the
-        peer. Both ends of a pair count the same flow, from their own side.
+        {total > flows.length ? `The ${flows.length} largest of ${total} flows are listed, and filtered. ` : ""}Sent is
+        what this node sent the peer. Both ends of a pair count the same flow, from their own side.
       </p>
     </section>
+  )
+}
+
+/** A column header that sorts the table; pressing it again turns the order round. */
+function SortHead({
+  label,
+  by,
+  sort,
+  onSort,
+  end = false,
+}: {
+  label: string
+  by: SortKey
+  sort: Sort
+  onSort: (by: SortKey) => void
+  end?: boolean
+}) {
+  const active = sort.by === by
+  const Arrow = sort.desc ? ArrowDownIcon : ArrowUpIcon
+  return (
+    <TableHead aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"} className={cn(end && "text-right")}>
+      <button
+        type="button"
+        onClick={() => onSort(by)}
+        className={cn(
+          "inline-flex items-center gap-1 font-medium outline-none hover:text-foreground focus-visible:underline",
+          end && "flex-row-reverse"
+        )}
+      >
+        {label}
+        <Arrow className={cn("size-3", !active && "invisible")} aria-hidden />
+      </button>
+    </TableHead>
   )
 }

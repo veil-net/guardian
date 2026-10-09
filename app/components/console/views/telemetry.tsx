@@ -225,7 +225,7 @@ function TelemetryRow({
   realmName: string
 }) {
   const g = useConsole()
-  const open = rowOpenProps(() => g.openNode(n.id, "in-band"))
+  const open = rowOpenProps(() => g.openNode(n.id))
   const r = t.silent ? null : t
   const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 

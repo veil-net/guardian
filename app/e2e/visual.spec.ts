@@ -40,7 +40,7 @@ test.describe("screens @visual", () => {
     await expect(sheet).toHaveScreenshot("node-sheet.png")
   })
 
-  for (const tab of ["In-band", "OTLP", "Flows"] as const) {
+  for (const tab of ["Metrics", "Flows"] as const) {
     test(`node telemetry · ${tab}`, async ({ page }) => {
       await page.goto("/telemetry")
       await page.getByRole("tab", { name: "Nodes" }).click()

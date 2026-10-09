@@ -1,11 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { Bar, BarChart, CartesianGrid, LabelList, Line, LineChart, Rectangle, XAxis, YAxis, type RectangleProps } from "recharts"
+import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
 import type { ApiMetricChart, MetricUnit } from "@/lib/guardian/api-types"
-import { formatMetric, REACH_LABEL, timeLabel } from "@/lib/guardian/metric-format"
+import { formatMetric, timeLabel } from "@/lib/guardian/metric-format"
 
 /**
  * The node panel's charts.
@@ -150,71 +150,3 @@ function TimeTooltip({
     </div>
   )
 }
-
-/** A label cut to fit the axis, with the whole of it on hover. */
-function CategoryTick({ x, y, payload }: { x?: number | string; y?: number | string; payload?: { value: string } }) {
-  const full = payload?.value ?? ""
-  const shown = full.length > 30 ? `${full.slice(0, 29)}…` : full
-  return (
-    <text x={x} y={y} dy="0.32em" textAnchor="end" className="fill-foreground text-xs">
-      <title>{full}</title>
-      {shown}
-    </text>
-  )
-}
-
-/**
- * A snapshot: one bar per value, in one hue, the metric named on the axis and
- * its value at the bar's end. Values of one unit only — a chart never mixes
- * bytes with counts.
- */
-export function SnapshotBars({ rows, unit }: { rows: { label: string; value: number }[]; unit: MetricUnit }) {
-  const config = { value: { label: "value", color: SOLID } } satisfies ChartConfig
-  return (
-    <ChartContainer config={config} className="aspect-auto w-full min-w-0" style={{ height: rows.length * 24 + 8 }}>
-      <BarChart data={rows} layout="vertical" margin={{ left: 0, right: 64, top: 4, bottom: 4 }} barCategoryGap={4}>
-        <XAxis type="number" hide domain={[0, "auto"]} />
-        <YAxis
-          type="category"
-          dataKey="label"
-          width={196}
-          tickLine={false}
-          axisLine={false}
-          tickSize={0}
-          tickMargin={8}
-          tick={CategoryTick}
-          interval={0}
-        />
-        <ChartTooltip
-          cursor={{ fill: "var(--muted)" }}
-          content={({ active, payload }) =>
-            active && payload?.length ? (
-              <div className="border bg-background px-2.5 py-1.5 text-xs shadow-xl">
-                <div className="text-muted-foreground">{(payload[0].payload as { label: string }).label}</div>
-                <div className="font-mono tabular-nums">{formatMetric(unit, Number(payload[0].value))}</div>
-              </div>
-            ) : null
-          }
-        />
-        {/* A shape of its own keeps a zero on the chart: recharts drops a zero-width bar, and its label with it. */}
-        <Bar
-          dataKey="value"
-          fill={SOLID}
-          radius={[0, 4, 4, 0]}
-          barSize={12}
-          isAnimationActive={false}
-          shape={(p: RectangleProps) => <Rectangle {...p} />}
-        >
-          <LabelList
-            dataKey="value"
-            position="right"
-            className="fill-foreground font-mono text-xs"
-            formatter={(v: unknown) => formatMetric(unit, Number(v))}
-          />
-        </Bar>
-      </BarChart>
-    </ChartContainer>
-  )
-}
-
-export { REACH_LABEL }

@@ -4,7 +4,7 @@ import * as React from "react"
 
 import { Eyebrow, Segmented } from "@/components/console/primitives"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
-import { Note } from "@/components/console/node-telemetry/in-band-tab"
+import { Note } from "@/components/console/node-telemetry/note"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
 import type { ApiMetricChart } from "@/lib/guardian/api-types"
@@ -26,7 +26,7 @@ const lastOf = (points: [number, number][]) => points.at(-1)?.[1]
  * named, not drawn — most counters stay empty until the event they count
  * happens.
  */
-export function HistoryTab({ n }: { n: NodeView }) {
+export function History({ n }: { n: NodeView }) {
   const g = useConsole()
   const [range, setRange] = React.useState<HistoryRange>("1h")
   const q = useNodeHistory(n.realm, n.id, range, { enabled: true, poll: g.live })
@@ -89,8 +89,8 @@ export function HistoryTab({ n }: { n: NodeView }) {
 function Body({ controls, children }: { controls: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-foreground/60">From Prometheus, as the node exported it</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-foreground/60">Over OTLP, from Prometheus</span>
         {controls}
       </div>
       {children}

@@ -74,6 +74,8 @@ export function fixtureInBand(n: ConfluxNode): ApiNodeInBand {
     counter("anchor_handshakes_total", seeded(`${k}hs`, 20, 120)),
     counter("anchor_handshake_failures_total", seeded(`${k}hf`, 0, 6)),
     counter("anchor_knocks_admitted_total", seeded(`${k}ka`, 20, 120)),
+    counter("anchor_punch_attempts_total", seeded(`${k}pa`, 10, 40)),
+    counter("anchor_punch_successes_total", seeded(`${k}ps`, 4, 10)),
     counter("anchor_orders_carried_out_total", Math.round(up / 30), { kind: "telemetry" }),
     {
       name: "anchor_rtt_seconds",
