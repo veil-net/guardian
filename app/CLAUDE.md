@@ -25,7 +25,8 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 ## Hooks — one file per resource, requests inline
 
 `hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
-`use-renewals.ts`, `use-telemetry.ts`. Each file owns its resource end to end:
+`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-accounts.ts`,
+`use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
@@ -64,6 +65,9 @@ nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
 nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId, id)    ["realms", realmId, "nodes", nodeId, "renewals"]
 telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
+accountKeys.accounts                 ["accounts"]
+accountKeys.events                   ["accounts", "events"]
+meKeys.me                            ["auth", "me"]
 ```
 
 - A child factory imports its parent's (`nodeKeys` builds on `realmKeys`); a
@@ -153,6 +157,14 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   [`connection()`](https://nextjs.org/docs/app/api-reference/functions/connection)
   before it asks `dataMode()` or `liveConfig()` — otherwise `next build`, which
   runs with no `API_INTERNAL_URL`, prerenders the fixture answer for good.
+- **Roles follow the token, not the sign-in.** Every refresh re-reads the
+  operator through the API's `/auth/me`, one refresh per session at a time —
+  the refresh token is single-use, and a page fires a dozen queries at once.
+  When the API refuses a token (401) because an admin changed the account, the
+  BFF refreshes once and asks again as whoever the account is now; a refresh
+  Keycloak refuses ends the session. In the browser `useMe()` polls the same,
+  and a 403 on any write re-asks it (`lib/query-client.ts`), so an open page
+  follows a role change within seconds.
 - **In the stack it sits behind caddy**, on one address with Keycloak at `/auth`.
   `GUARDIAN_APP_URL` is where the browser reaches it and what Keycloak's redirect
   URIs name; the back channel — token exchange, refresh, the API — runs on the

@@ -8,6 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Spinner } from "@/components/ui/spinner"
 import { ApiError } from "@/lib/query"
 import { useConsole, useRetryConsole } from "@/hooks/use-console"
+import { NoRole } from "@/components/console/no-role"
 
 /**
  * Holds the console back until the first read of the fleet is in, so no page
@@ -46,6 +47,9 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
       </Empty>
     )
   }
+
+  // An admin took this account's role away while it was signed in.
+  if (g.noRole) return <NoRole username={g.session.username} />
 
   if (pending) {
     return (

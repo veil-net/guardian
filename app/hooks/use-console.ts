@@ -16,15 +16,17 @@ import { useShallow } from "zustand/react/shallow"
 import { toast } from "@/components/ui/toast"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
+import { useMe } from "@/hooks/use-me"
 import { useRealmNodes } from "@/hooks/use-nodes"
 import { useRealms } from "@/hooks/use-realms"
 import { useNodeRenewals } from "@/hooks/use-renewals"
 import { useRealmTelemetry } from "@/hooks/use-telemetry"
 import { REFUSED_BY_HOUR, RENEWED_BY_HOUR } from "@/lib/guardian/fixtures"
 import { ago, barPct, daysLeft, fdate, getNow, h32, p2, short } from "@/lib/guardian/format"
-import { deploymentFrom } from "@/lib/guardian/map"
+import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry, OverlayRealm, RenewalRecord, Role } from "@/lib/guardian/types"
+import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
 
@@ -108,7 +110,11 @@ export function useConsole() {
   )
 
   const live = mode === "live"
-  const rank = ROLES.indexOf(session.role)
+  // The role the API reads off the current token, once it has been asked: an
+  // admin may have changed it since sign-in. Until then, the one sign-in saw.
+  const me = useMe(live)
+  const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
+  const rank = role ? ROLES.indexOf(role) : -1
 
   const guardian = useGuardian()
   const health = useHealth(live)
@@ -209,7 +215,9 @@ export function useConsole() {
     pathLen,
     rank,
     can,
-    roleId: `guardian-${session.role}`,
+    roleId: role ? `guardian-${role}` : "no role",
+    /** Signed in, and holding no guardian role any more: an admin took it away. */
+    noRole: role === null,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
     upstreamFailing: deployment.upstream === "failing",
@@ -250,7 +258,16 @@ export function useConsole() {
     /** Whether the first read of the fleet is still coming in, or failed. */
     status: {
       pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
-      error: guardian.error ?? health.error ?? realmsQ.error ?? nodesQ.error ?? renewalsQ.error ?? telemetryQ.error,
+      error:
+        guardian.error ??
+        health.error ??
+        realmsQ.error ??
+        nodesQ.error ??
+        renewalsQ.error ??
+        telemetryQ.error ??
+        // Only a 401: the session ended. Any other failure to ask is no reason
+        // to take a working console away.
+        (me.error instanceof ApiError && me.error.status === 401 ? me.error : null),
     },
     state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
     setDrawerTab: ui.setDrawerTab,

@@ -24,6 +24,65 @@ export interface ApiGuardian {
   issuedAt?: string
 }
 
+/** `GET /auth/me`: who the API reads the current token as. */
+export interface ApiMe {
+  subject: string
+  username: string
+  email?: string | null
+  roles: string[]
+  expiresAt?: string
+}
+
+/** One account, as `GET /accounts` lists it. People live in Keycloak; this is the API's reading. */
+export interface ApiAccount {
+  id: string
+  username: string
+  firstName: string
+  lastName: string
+  email: string | null
+  enabled: boolean
+  /** The highest guardian role held, or none. */
+  role: "guardian-admin" | "guardian-manager" | "guardian-auditor" | "guardian-user" | null
+  createdAt: string | null
+  /** What Keycloak still asks at sign-in: CONFIGURE_TOTP, UPDATE_PASSWORD. */
+  pending: string[]
+  federated: boolean
+  /** Why guardian will not change this account, when it will not. */
+  protected: string | null
+  self: boolean
+}
+
+export interface ApiAccounts {
+  mode: "standalone" | "brokered"
+  accounts: ApiAccount[]
+}
+
+export interface ApiCreatedAccount {
+  account: ApiAccount
+  /** Shown once, to be handed over. */
+  temporaryPassword: string
+}
+
+export type ApiAccountAction = "created" | "role-changed" | "disabled" | "enabled" | "password-reset" | "deleted" | "signed-out"
+
+export interface ApiAccountEvent {
+  id: string
+  at: string
+  actor: string
+  action: ApiAccountAction
+  target: string
+  details: { role?: string | null; from?: string | null; to?: string | null }
+  sourceAddr: string | null
+}
+
+export interface CreateAccountBody {
+  username: string
+  firstName: string
+  lastName: string
+  email?: string
+  role: ApiAccount["role"]
+}
+
 export interface ApiHealth {
   status: string
   checks: Record<string, { status: string; latencyMs?: number }>

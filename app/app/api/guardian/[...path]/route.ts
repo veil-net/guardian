@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server"
 import { apiFetch, currentSession } from "@/lib/server/api"
 import { dataMode, liveConfig } from "@/lib/server/config"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
-import { randomToken } from "@/lib/server/session"
+import { randomToken, type Session } from "@/lib/server/session"
 
 /**
  * The browser's only way to the API. Live, the signed-in operator's bearer is
@@ -13,7 +13,7 @@ import { randomToken } from "@/lib/server/session"
  * Limited to the operator routes, and a change must come from this console's
  * own origin.
  */
-const ALLOWED = new Set(["guardian", "realms", "auth", "health"])
+const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health"])
 const FIXTURE_COOKIE = "guardian_fixture"
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
@@ -48,18 +48,29 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     return res
   }
 
-  const current = await currentSession()
-  if (!current) return NextResponse.json({ message: "Your session has ended. Sign in again." }, { status: 401 })
+  const ended = () => NextResponse.json({ message: "Your session has ended. Sign in again." }, { status: 401 })
+  let current = await currentSession()
+  if (!current) return ended()
   // The operator's address as caddy saw it, so the API logs who acted rather than this container.
   const forwardedFor = request.headers.get("x-forwarded-for")
-  const res = await apiFetch(current.session, `/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
-    method: request.method,
-    headers: {
-      ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
-    },
-    body,
-  })
+  const call = (session: Session) =>
+    apiFetch(session, `/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
+      method: request.method,
+      headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+      },
+      body,
+    })
+  let res = await call(current.session)
+  // Refused for predating a change to the account: refresh once, and ask again
+  // as whoever the account is now. The API refused before any handler ran, so
+  // sending a write twice is safe.
+  if (res.status === 401) {
+    current = await currentSession({ refuse: current.session.tokens.accessToken })
+    if (!current) return ended()
+    res = await call(current.session)
+  }
   return new NextResponse(res.status === 204 ? null : await res.text(), {
     status: res.status,
     headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },

@@ -12,6 +12,7 @@ import type {
   OverlayRealm,
   Reachability,
   RenewalRecord,
+  Role,
   Tier,
 } from "./types"
 
@@ -28,6 +29,13 @@ export interface DeploymentSettings {
   bindAddr: string
   tls: Deployment["tls"]
   nodeBase: string
+}
+
+const ROLE_ORDER: Role[] = ["admin", "manager", "auditor", "user"]
+
+/** The highest Keycloak realm role a token carries; the roles are cumulative. */
+export function highestRole(roles: string[]): Role | undefined {
+  return ROLE_ORDER.find((r) => roles.includes(`guardian-${r}`))
 }
 
 export function realmFromApi(r: ApiRealm): OverlayRealm {

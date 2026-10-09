@@ -2,7 +2,15 @@ import { cookies } from "next/headers"
 
 import { liveConfig } from "./config"
 import { refreshTokens } from "./oidc"
-import { readSession, SESSION_COOKIE, updateSession, type Session, type SessionUser } from "./session"
+import {
+  destroySession,
+  readSession,
+  refreshOnce,
+  SESSION_COOKIE,
+  updateSession,
+  type Session,
+  type SessionUser,
+} from "./session"
 
 /** A refused API call, carrying the API's own words for the operator. */
 export class ApiError extends Error {
@@ -16,20 +24,46 @@ export class ApiError extends Error {
 
 /**
  * The signed-in session for this request, with its access token refreshed if it
- * is about to lapse. Undefined when there is none or it can no longer be renewed.
+ * is about to lapse — or, with `refuse`, because the API just refused that very
+ * token. Undefined when there is none or it can no longer be renewed.
+ *
+ * **Every refresh re-reads who this is.** The roles come from the API's reading
+ * of the new token, not from the one captured at sign-in: an admin who changes
+ * somebody's role makes the API refuse their older tokens (401), the BFF lands
+ * here, and what comes back carries the new role — so it applies at their next
+ * request, with nobody signed out. A refresh Keycloak refuses — the account was
+ * disabled, deleted or reset — ends the session.
  */
-export async function currentSession(): Promise<{ id: string; session: Session } | undefined> {
+export async function currentSession(
+  options: { refuse?: string } = {}
+): Promise<{ id: string; session: Session } | undefined> {
   const id = (await cookies()).get(SESSION_COOKIE)?.value
   const session = readSession(id)
   if (!id || !session) return undefined
-  if (session.tokens.accessExpiresAt - Date.now() > 30_000) return { id, session }
-  try {
-    const refreshed = { ...session, tokens: await refreshTokens(session.tokens) }
-    updateSession(id, refreshed)
-    return { id, session: refreshed }
-  } catch {
-    return undefined
-  }
+  const refused = options.refuse !== undefined && options.refuse === session.tokens.accessToken
+  if (!refused && session.tokens.accessExpiresAt - Date.now() > 30_000) return { id, session }
+
+  const refreshed = await refreshOnce(id, async () => {
+    // Somebody else's refresh may have landed since this request read the session.
+    const now = readSession(id)
+    if (!now) return undefined
+    if (now.tokens.accessToken !== session.tokens.accessToken) return now
+
+    let tokens: Session["tokens"]
+    try {
+      tokens = await refreshTokens(now.tokens)
+    } catch {
+      destroySession(id)
+      return undefined
+    }
+    // The API's own reading of the new token. If the API cannot say, the roles
+    // read at the last refresh stand until the next one.
+    const user = await whoAmI(tokens.accessToken).catch(() => now.user)
+    const next = { tokens, user }
+    if (readSession(id)) updateSession(id, next)
+    return next
+  })
+  return refreshed ? { id, session: refreshed } : undefined
 }
 
 /** Calls the API as the signed-in operator. */
