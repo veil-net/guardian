@@ -236,10 +236,11 @@ services:
 
       # Account management. The console's Accounts page is the API speaking to
       # Keycloak's admin API, as the guardian-accounts client: a service
-      # account in the guardian realm holding view-users, query-users and
-      # manage-users and nothing else. It maps only the four guardian-* roles,
-      # and in brokered mode creates, re-roles and deletes nobody -- the agency
-      # IdP holds those. See docs/identity.md#accounts-in-the-console.
+      # account in the guardian realm holding view-users, query-users,
+      # manage-users and view-clients, and nothing else. It maps only the four
+      # guardian-* roles, and in brokered mode creates, re-roles and deletes
+      # nobody -- the agency IdP holds those. See
+      # docs/identity.md#accounts-in-the-console.
       GUARDIAN_MODE: "${GUARDIAN_MODE:-standalone}"
       KEYCLOAK_INTERNAL_URL: "https://keycloak:8443/auth"
       KEYCLOAK_ACCOUNTS_CLIENT_ID: guardian-accounts

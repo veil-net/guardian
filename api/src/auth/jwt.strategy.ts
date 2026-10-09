@@ -8,6 +8,7 @@ import {
 import { passportJwtSecret } from 'jwks-rsa';
 import { ConfigService } from '@nestjs/config';
 import { GuardianRole, type GuardianPrincipal } from './roles';
+import { TokenRevocations } from './token-revocations';
 
 /**
  * Claims Keycloak issues for a Guardian token. Only the fields this service
@@ -32,7 +33,10 @@ const KNOWN_ROLES = new Set<string>(Object.values(GuardianRole));
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   private readonly logger = new Logger(JwtStrategy.name);
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    private readonly revocations: TokenRevocations,
+  ) {
     const issuer = config.getOrThrow<string>('oidc.issuer');
     const audience = config.getOrThrow<string>('oidc.audience');
     const jwksUri = config.getOrThrow<string>('oidc.jwksUri');
@@ -70,6 +74,15 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     if (!claims.sub) {
       // Without a subject there is nothing to attribute an audit record to.
       throw new UnauthorizedException('Token has no subject claim');
+    }
+
+    // Issued before an admin changed this account: its roles, whether it may
+    // sign in at all, or its password. The BFF refreshes on a 401, and what
+    // comes back -- or doesn't -- reflects the change. See TokenRevocations.
+    if (this.revocations.refuses(claims.sub, claims.iat)) {
+      throw new UnauthorizedException(
+        'This token predates a change to its account; refresh it',
+      );
     }
 
     const raw = claims.guardian_roles ?? claims.realm_access?.roles ?? [];

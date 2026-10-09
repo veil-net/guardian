@@ -1,0 +1,454 @@
+import { randomUUID } from 'node:crypto';
+
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import { GuardianRole } from '../auth/roles';
+import { TokenRevocations } from '../auth/token-revocations';
+import type { Database } from '../database/database.module';
+import { AccountsService, type Actor } from './accounts.service';
+import type {
+  KeycloakAdmin,
+  KeycloakRole,
+  KeycloakUser,
+  NewKeycloakUser,
+} from './keycloak-admin.client';
+
+/**
+ * Keycloak as the admin API presents it to guardian-accounts: users, their
+ * direct realm and client roles, the composites that expand the ladder, groups,
+ * and links to an identity provider. Enough to hold the service to its rules
+ * without a Keycloak.
+ */
+class FakeKeycloak {
+  readonly users = new Map<
+    string,
+    {
+      user: KeycloakUser;
+      realm: Set<string>;
+      client: Record<string, string[]>;
+      groups: string[];
+      federated: boolean;
+      password?: string;
+    }
+  >();
+  readonly loggedOut: string[] = [];
+  failPassword = false;
+
+  add(
+    username: string,
+    opts: {
+      realm?: string[];
+      client?: Record<string, string[]>;
+      groups?: string[];
+      federated?: boolean;
+      enabled?: boolean;
+    } = {},
+  ): string {
+    const id = randomUUID();
+    this.users.set(id, {
+      user: { id, username, enabled: opts.enabled ?? true },
+      realm: new Set(opts.realm ?? []),
+      client: opts.client ?? {},
+      groups: opts.groups ?? [],
+      federated: opts.federated ?? false,
+    });
+    return id;
+  }
+
+  private entry(id: string) {
+    const entry = this.users.get(id);
+    if (!entry) throw new NotFoundException('There is no such account');
+    return entry;
+  }
+
+  listUsers = (): Promise<KeycloakUser[]> =>
+    Promise.resolve([...this.users.values()].map((e) => ({ ...e.user })));
+  getUser = (id: string): Promise<KeycloakUser> =>
+    Promise.resolve({ ...this.entry(id).user });
+  roleMappings = (id: string) => {
+    const e = this.entry(id);
+    const clientMappings = Object.fromEntries(
+      Object.entries(e.client).map(([client, roles]) => [
+        client,
+        { mappings: roles.map(role) },
+      ]),
+    );
+    return Promise.resolve({
+      realmMappings: ['default-roles-guardian', ...e.realm].map(role),
+      ...(Object.keys(clientMappings).length ? { clientMappings } : {}),
+    });
+  };
+  effectiveRealmRoles = (id: string): Promise<KeycloakRole[]> => {
+    const names = new Set<string>(['default-roles-guardian', 'offline_access']);
+    for (const name of this.entry(id).realm) {
+      for (const expanded of COMPOSITES[name] ?? [name]) names.add(expanded);
+    }
+    return Promise.resolve([...names].map(role));
+  };
+  availableRealmRoles = (id: string): Promise<KeycloakRole[]> => {
+    const held = this.entry(id).realm;
+    return Promise.resolve(
+      [...Object.values(GuardianRole), 'offline_access']
+        .filter((name) => !held.has(name))
+        .map(role),
+    );
+  };
+  groups = (id: string) =>
+    Promise.resolve(this.entry(id).groups.map((name) => ({ name })));
+  federatedIdentities = (id: string) =>
+    Promise.resolve(
+      this.entry(id).federated ? [{ identityProvider: 'agency-idp' }] : [],
+    );
+  createUser = (user: NewKeycloakUser): Promise<string> => {
+    if (
+      [...this.users.values()].some((e) => e.user.username === user.username)
+    ) {
+      throw new ConflictException('User exists with same username');
+    }
+    const id = this.add(user.username);
+    Object.assign(this.entry(id).user, {
+      firstName: user.firstName,
+      lastName: user.lastName,
+      email: user.email,
+      requiredActions: user.requiredActions,
+    });
+    return Promise.resolve(id);
+  };
+  setTemporaryPassword = (id: string, value: string): Promise<void> => {
+    if (this.failPassword) throw new Error('policy refused it');
+    this.entry(id).password = value;
+    return Promise.resolve();
+  };
+  addRealmRoles = (id: string, roles: KeycloakRole[]): Promise<void> => {
+    for (const r of roles) this.entry(id).realm.add(r.name);
+    return Promise.resolve();
+  };
+  removeRealmRoles = (id: string, roles: KeycloakRole[]): Promise<void> => {
+    for (const r of roles) this.entry(id).realm.delete(r.name);
+    return Promise.resolve();
+  };
+  setEnabled = (id: string, enabled: boolean): Promise<void> => {
+    this.entry(id).user.enabled = enabled;
+    return Promise.resolve();
+  };
+  logout = (id: string): Promise<void> => {
+    this.loggedOut.push(id);
+    return Promise.resolve();
+  };
+  deleteUser = (id: string): Promise<void> => {
+    this.entry(id);
+    this.users.delete(id);
+    return Promise.resolve();
+  };
+}
+
+const role = (name: string): KeycloakRole => ({ id: `role-${name}`, name });
+
+const COMPOSITES: Record<string, string[]> = {
+  [GuardianRole.Admin]: Object.values(GuardianRole),
+  [GuardianRole.Manager]: [
+    GuardianRole.Manager,
+    GuardianRole.Auditor,
+    GuardianRole.User,
+  ],
+  [GuardianRole.Auditor]: [GuardianRole.Auditor, GuardianRole.User],
+  [GuardianRole.User]: [GuardianRole.User],
+};
+
+function setup(mode: 'standalone' | 'brokered' = 'standalone') {
+  const keycloak = new FakeKeycloak();
+  const recorded: Record<string, unknown>[] = [];
+  const db = {
+    insert: () => ({
+      values: (row: Record<string, unknown>) => {
+        recorded.push(row);
+        return Promise.resolve();
+      },
+    }),
+  } as unknown as Database;
+  const revocations = new TokenRevocations(db);
+  const service = new AccountsService(
+    keycloak as unknown as KeycloakAdmin,
+    revocations,
+    db,
+    new ConfigService({ accounts: { mode } }),
+  );
+
+  const adminId = keycloak.add('first-admin', { realm: [GuardianRole.Admin] });
+  const actor: Actor = {
+    subject: adminId,
+    username: 'first-admin',
+    sourceAddr: '192.0.2.10',
+  };
+
+  return { keycloak, recorded, revocations, service, adminId, actor };
+}
+
+const POLICY = /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[!@#$%^&*\-_=+]).{15,}$/;
+
+describe('AccountsService', () => {
+  describe('creating', () => {
+    it('makes an account that must set up a code and a password, with one role', async () => {
+      const { keycloak, recorded, service, actor } = setup();
+
+      const created = await service.create(
+        {
+          username: 'mgr',
+          firstName: 'Mo',
+          lastName: 'Ger',
+          role: GuardianRole.Manager,
+        },
+        actor,
+      );
+
+      expect(created.temporaryPassword).toMatch(POLICY);
+      expect(created.account).toMatchObject({
+        username: 'mgr',
+        role: GuardianRole.Manager,
+        pending: ['CONFIGURE_TOTP', 'UPDATE_PASSWORD'],
+        protected: null,
+        self: false,
+      });
+      const entry = keycloak.users.get(created.account.id)!;
+      expect([...entry.realm]).toEqual([GuardianRole.Manager]);
+      expect(entry.password).toBe(created.temporaryPassword);
+      // Recorded with the person who asked, and never the password.
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          action: 'created',
+          actorUsername: 'first-admin',
+          targetUsername: 'mgr',
+          details: { role: GuardianRole.Manager },
+          sourceAddr: '192.0.2.10',
+        }),
+      ]);
+      expect(JSON.stringify(recorded)).not.toContain(created.temporaryPassword);
+    });
+
+    it('says which name is taken', async () => {
+      const { service, actor } = setup();
+
+      await expect(
+        service.create(
+          {
+            username: 'first-admin',
+            firstName: 'A',
+            lastName: 'B',
+            role: null,
+          },
+          actor,
+        ),
+      ).rejects.toThrow('An account named first-admin already exists');
+    });
+
+    it('takes back half an account rather than leave one without a password', async () => {
+      const { keycloak, service, actor } = setup();
+      keycloak.failPassword = true;
+
+      await expect(
+        service.create(
+          {
+            username: 'half',
+            firstName: 'A',
+            lastName: 'B',
+            role: GuardianRole.User,
+          },
+          actor,
+        ),
+      ).rejects.toThrow('policy refused it');
+      expect([...keycloak.users.values()].map((e) => e.user.username)).toEqual([
+        'first-admin',
+      ]);
+    });
+
+    it('creates nobody in brokered mode, where the agency IdP holds the accounts', async () => {
+      const { service, actor } = setup('brokered');
+
+      await expect(
+        service.create(
+          { username: 'x1', firstName: 'A', lastName: 'B', role: null },
+          actor,
+        ),
+      ).rejects.toThrow(/agency identity provider/);
+    });
+  });
+
+  describe('listing', () => {
+    it('shows the highest role, marks the caller, and protects what guardian did not grant', async () => {
+      const { keycloak, service, adminId } = setup();
+      keycloak.add('kc-admin', {
+        client: { 'realm-management': ['realm-admin'] },
+      });
+      keycloak.add('odd-role', { realm: ['some-other-role'] });
+      keycloak.add('grouped', { groups: ['ops'] });
+      keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+
+      const { mode, accounts } = await service.list(adminId);
+      const byName = Object.fromEntries(accounts.map((a) => [a.username, a]));
+
+      expect(mode).toBe('standalone');
+      expect(byName['first-admin']).toMatchObject({
+        role: GuardianRole.Admin,
+        self: true,
+        protected: null,
+      });
+      expect(byName.aud.role).toBe(GuardianRole.Auditor);
+      expect(byName['kc-admin'].protected).toBe(
+        'holds realm-management realm-admin in Keycloak',
+      );
+      expect(byName['odd-role'].protected).toMatch(/some-other-role/);
+      expect(byName.grouped.protected).toMatch(/group ops/);
+    });
+  });
+
+  describe('changing a role', () => {
+    it('replaces the one guardian role, refuses the old tokens at once, and records both', async () => {
+      const { keycloak, recorded, revocations, service, actor } = setup();
+      const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      const before = Math.floor(Date.now() / 1000) - 5;
+
+      const view = await service.update(
+        id,
+        { role: GuardianRole.Auditor },
+        actor,
+      );
+
+      expect(view.role).toBe(GuardianRole.Auditor);
+      expect([...keycloak.users.get(id)!.realm]).toEqual([
+        GuardianRole.Auditor,
+      ]);
+      expect(revocations.refuses(id, before)).toBe(true);
+      // Still signed in: the refreshed token carries the new role.
+      expect(keycloak.loggedOut).toEqual([]);
+      expect(recorded.at(-1)).toMatchObject({
+        action: 'role-changed',
+        details: { from: GuardianRole.Manager, to: GuardianRole.Auditor },
+      });
+    });
+
+    it('can leave an account with no role', async () => {
+      const { keycloak, service, actor } = setup();
+      const id = keycloak.add('usr', { realm: [GuardianRole.User] });
+
+      expect((await service.update(id, { role: null }, actor)).role).toBeNull();
+      expect(keycloak.users.get(id)!.realm.size).toBe(0);
+    });
+
+    it('never lets an admin change their own account', async () => {
+      const { service, adminId, actor } = setup();
+
+      for (const change of [
+        () => service.update(adminId, { role: GuardianRole.User }, actor),
+        () => service.update(adminId, { enabled: false }, actor),
+        () => service.resetPassword(adminId, actor),
+        () => service.remove(adminId, actor),
+      ]) {
+        await expect(change()).rejects.toThrow(/your own account/);
+      }
+    });
+
+    it('leaves a protected account alone', async () => {
+      const { keycloak, service, actor } = setup();
+      const id = keycloak.add('kc-admin', {
+        client: { 'realm-management': ['realm-admin'] },
+      });
+
+      await expect(service.resetPassword(id, actor)).rejects.toThrow(
+        /realm-admin in Keycloak, so guardian leaves it alone/,
+      );
+      expect(keycloak.users.get(id)!.password).toBeUndefined();
+    });
+
+    it('keeps one enabled admin, even when two admins demote each other at once', async () => {
+      const { keycloak, service, adminId, actor } = setup();
+      const other = keycloak.add('second-admin', {
+        realm: [GuardianRole.Admin],
+      });
+      const otherActor: Actor = {
+        subject: other,
+        username: 'second-admin',
+        sourceAddr: null,
+      };
+
+      const results = await Promise.allSettled([
+        service.update(other, { role: GuardianRole.User }, actor),
+        service.update(adminId, { role: GuardianRole.User }, otherActor),
+      ]);
+
+      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+      expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+      expect([...keycloak.users.get(adminId)!.realm]).toEqual([
+        GuardianRole.Admin,
+      ]);
+    });
+  });
+
+  describe('disabling, resetting and deleting', () => {
+    it('disabling signs the person out and refuses their tokens', async () => {
+      const { keycloak, revocations, service, actor } = setup();
+      const id = keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+
+      const view = await service.update(id, { enabled: false }, actor);
+
+      expect(view.enabled).toBe(false);
+      expect(keycloak.loggedOut).toEqual([id]);
+      expect(revocations.refuses(id, Math.floor(Date.now() / 1000) - 1)).toBe(
+        true,
+      );
+    });
+
+    it('a reset answers a fresh temporary password and signs the person out', async () => {
+      const { keycloak, recorded, service, actor } = setup();
+      const id = keycloak.add('usr', { realm: [GuardianRole.User] });
+
+      const { temporaryPassword } = await service.resetPassword(id, actor);
+
+      expect(temporaryPassword).toMatch(POLICY);
+      expect(keycloak.users.get(id)!.password).toBe(temporaryPassword);
+      expect(keycloak.loggedOut).toEqual([id]);
+      expect(recorded.at(-1)).toMatchObject({
+        action: 'password-reset',
+        details: {},
+      });
+    });
+
+    it('deletes an account, another admin included while the one asking remains', async () => {
+      const { keycloak, service, actor, adminId } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+
+      await service.remove(usr, actor);
+      expect(keycloak.users.has(usr)).toBe(false);
+
+      const other = keycloak.add('second-admin', {
+        realm: [GuardianRole.Admin],
+      });
+      await service.remove(other, actor);
+      expect(keycloak.users.has(other)).toBe(false);
+      expect(keycloak.users.has(adminId)).toBe(true);
+    });
+
+    it('in brokered mode, locks a federated account and nothing else', async () => {
+      const { keycloak, service, actor } = setup('brokered');
+      const agency = keycloak.add('agency-person', {
+        realm: [GuardianRole.User],
+        federated: true,
+      });
+      const breakGlass = keycloak.add('break-glass', {
+        realm: [GuardianRole.User],
+      });
+
+      expect(
+        (await service.update(agency, { enabled: false }, actor)).enabled,
+      ).toBe(false);
+      await expect(
+        service.update(breakGlass, { enabled: false }, actor),
+      ).rejects.toThrow(/local account in a brokered deployment/);
+      await expect(
+        service.update(agency, { role: GuardianRole.Admin }, actor),
+      ).rejects.toThrow(/agency identity provider/);
+    });
+  });
+});

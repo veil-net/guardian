@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import accountsConfig from './accounts/accounts.config';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -23,7 +25,7 @@ import { RealmModule } from './realm/realm.module';
       // Configuration is resolved once at startup and throws on anything
       // required-but-missing, so the process fails immediately rather than
       // serving traffic in a half-configured state.
-      load: [loadConfiguration, guardianConfig],
+      load: [loadConfiguration, guardianConfig, accountsConfig],
       cache: true,
     }),
     /**
@@ -71,6 +73,11 @@ import { RealmModule } from './realm/realm.module';
     // nothing depends on it. A node that could not be commissioned because a
     // metrics store was down would be a fleet held hostage by a dashboard.
     ObservabilityModule,
+
+    // People rather than machines: Keycloak's accounts, changed by admins.
+    // Apart from the overlay entirely -- a Keycloak that is down costs the
+    // Accounts page and nothing else.
+    AccountsModule,
   ],
   providers: [
     // Order is significant. JwtAuthGuard populates request.user; RolesGuard

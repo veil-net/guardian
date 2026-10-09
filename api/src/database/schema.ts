@@ -758,8 +758,74 @@ export const observers = pgTable(
   (table) => [uniqueIndex('observers_realm_id').on(table.realmId)],
 );
 
+/** What an admin did to an account, as `account_events` records it. */
+export type AccountAction =
+  | 'created'
+  | 'role-changed'
+  | 'disabled'
+  | 'enabled'
+  | 'password-reset'
+  | 'deleted'
+  | 'signed-out';
+
+/**
+ * Every change an admin made to somebody's account through this API: who, to
+ * whom, what, when and from where. The AC-2 record for accounts made and
+ * changed in the console.
+ *
+ * **Keycloak records the same changes, and names the wrong actor.** Its admin
+ * events say the guardian-accounts service account did each of them, which is
+ * true and useless; this says which person asked. Both are kept, and between
+ * them a change made here and one made in Keycloak's own console can be told
+ * apart.
+ *
+ * Accounts are Keycloak's, so the people here are by subject and by the
+ * username they had at the time, and nothing references a table of users --
+ * there is none. Never a password: `details` holds the role before and after,
+ * and nothing else is written to it.
+ *
+ * Grows forever, like `node_renewals`, and for the same reason: shipping and
+ * expiring audit records are the deployer's (docs/compliance.md).
+ */
+export const accountEvents = pgTable(
+  'account_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+
+    /** The admin: Keycloak `sub`, and the username their token carried. */
+    actorSubject: text('actor_subject').notNull(),
+    actorUsername: text('actor_username'),
+
+    action: text('action').$type<AccountAction>().notNull(),
+
+    /** Whose account. The username as it was, since the account may be gone. */
+    targetSubject: text('target_subject').notNull(),
+    targetUsername: text('target_username').notNull(),
+
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+  },
+  (table) => [
+    check(
+      'account_events_action_valid',
+      sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out')`,
+    ),
+    index('account_events_at').on(table.at.desc()),
+    // Which changes revoke whose tokens, read back at boot (TokenRevocations),
+    // and one account's history.
+    index('account_events_target_at').on(table.targetSubject, table.at.desc()),
+  ],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
 export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
 export type ObserverRow = typeof observers.$inferSelect;
+export type AccountEventRow = typeof accountEvents.$inferSelect;

@@ -167,7 +167,7 @@
       ]
     },
     {
-      "_comment": "The API's account management: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-users, query-users and manage-users (below), which is what listing, creating, re-roling, disabling and deleting people takes. It cannot list the realm's roles or clients, and Keycloak refuses to let it grant any admin role it does not hold itself; the API maps only the four guardian-* roles. manage-users can still reset any user in this realm -- which is why Keycloak's own administrators belong in the master realm, and why the API refuses accounts holding anything but a guardian role.",
+      "_comment": "The API's account management: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-users, query-users and manage-users (below), which is what listing, creating, re-roling, disabling and deleting people takes, and view-clients, without which Keycloak hides every client-role mapping from it: a user holding realm-admin would read as an ordinary one, and manage-users can reset that user's password. With it the API sees those roles and refuses to touch such an account. view-clients shows no client secret. It cannot list the realm's roles, and Keycloak refuses to let it grant any admin role it does not hold itself; the API maps only the four guardian-* roles.",
       "clientId": "guardian-accounts",
       "name": "Guardian API (account management)",
       "enabled": true,
@@ -184,14 +184,14 @@
     }
   ],
 
-  "_comment_users": "Only guardian-accounts' service account, holding exactly the three realm-management roles it needs; setup.sh puts it back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
+  "_comment_users": "Only guardian-accounts' service account, holding exactly the four realm-management roles it needs; setup.sh puts it back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
   "users": [
     {
       "username": "service-account-guardian-accounts",
       "enabled": true,
       "serviceAccountClientId": "guardian-accounts",
       "clientRoles": {
-        "realm-management": ["view-users", "query-users", "manage-users"]
+        "realm-management": ["view-users", "query-users", "manage-users", "view-clients"]
       }
     }
   ],

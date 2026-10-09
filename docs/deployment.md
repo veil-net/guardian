@@ -330,10 +330,10 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
    client exists, with the secret in `./secrets/`; its service account holds
-   exactly `view-users`, `query-users` and `manage-users`. Each is changed only
-   when it differs. With `--first-admin <name>` it then creates that guardian
-   admin, if there is no account by that name, with a temporary password in
-   `./secrets/first-admin.env` (0400) — never printed
+   exactly `view-users`, `query-users`, `manage-users` and `view-clients`. Each
+   is changed only when it differs. With `--first-admin <name>` it then creates
+   that guardian admin, if there is no account by that name, with a temporary
+   password in `./secrets/first-admin.env` (0400) — never printed
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which

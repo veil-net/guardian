@@ -1,0 +1,152 @@
+import { Transform } from 'class-transformer';
+import {
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
+
+import { GuardianRole } from '../auth/roles';
+import type { AccountEventRow } from '../database/schema';
+
+/**
+ * Usernames as guardian makes them: lowercase, because Keycloak lowercases
+ * every username it stores and an admin should see the name they typed; and
+ * never `service-account-…`, which is Keycloak's prefix for a client's own
+ * user. `setup.sh --first-admin` applies the same rule.
+ */
+const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
+
+const ROLES = Object.values(GuardianRole);
+
+const trimLower = () =>
+  Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  );
+const trim = () =>
+  Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  );
+
+export class CreateAccountDto {
+  @IsString()
+  @trimLower()
+  @Matches(USERNAME, {
+    message:
+      'username wants 2-63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
+  })
+  @Matches(/^(?!service-account-)/, {
+    message: 'service-account- is Keycloak’s prefix for a client’s own user',
+  })
+  username!: string;
+
+  @IsString()
+  @trim()
+  @Length(1, 64)
+  firstName!: string;
+
+  @IsString()
+  @trim()
+  @Length(1, 64)
+  lastName!: string;
+
+  @IsOptional()
+  @trim()
+  @IsEmail()
+  @Length(3, 254)
+  email?: string;
+
+  /** One of the four, or null for an account that may sign in and do nothing. */
+  @ValidateIf((_, value) => value !== null)
+  @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
+  role!: GuardianRole | null;
+}
+
+/** A change to an account: its role, or whether it may sign in. At least one. */
+export class UpdateAccountDto {
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
+  role?: GuardianRole | null;
+
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+}
+
+export class ListAccountEventsDto {
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? Number(value) : value,
+  )
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limit?: number;
+}
+
+/**
+ * One person, as the Accounts page shows them.
+ *
+ * `role` is the highest guardian role they hold, through composites and
+ * groups; `protected` is why guardian will not change this account, when it
+ * will not -- it holds something guardian did not grant and cannot see the
+ * whole of.
+ */
+export interface AccountView {
+  id: string;
+  username: string;
+  firstName: string;
+  lastName: string;
+  email: string | null;
+  enabled: boolean;
+  role: GuardianRole | null;
+  createdAt: string | null;
+  /** What Keycloak still asks of them at sign-in: `CONFIGURE_TOTP`, `UPDATE_PASSWORD`. */
+  pending: string[];
+  /** Signed in through the agency IdP: the account is its, not this stack's. */
+  federated: boolean;
+  protected: string | null;
+  /** The caller's own account, which no admin may change for themselves. */
+  self: boolean;
+}
+
+export interface AccountsView {
+  mode: 'standalone' | 'brokered';
+  accounts: AccountView[];
+}
+
+export interface CreatedAccountView {
+  account: AccountView;
+  /** Shown once, to be handed over. Never stored, never logged. */
+  temporaryPassword: string;
+}
+
+export interface AccountEventView {
+  id: string;
+  at: string;
+  actor: string;
+  action: AccountEventRow['action'];
+  target: string;
+  details: Record<string, unknown>;
+  sourceAddr: string | null;
+}
+
+export function toAccountEventView(row: AccountEventRow): AccountEventView {
+  return {
+    id: row.id,
+    at: row.at.toISOString(),
+    actor: row.actorUsername ?? row.actorSubject,
+    action: row.action,
+    target: row.targetUsername,
+    details: row.details,
+    sourceAddr: row.sourceAddr,
+  };
+}

@@ -1400,7 +1400,8 @@ info "delegation   until ${GUARDIAN_NOTAFTER}"
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
 #     sign-in failing with "invalid redirect_uri".
 #   - guardian-accounts exists, with the secret in ./secrets/, and its service
-#     account holds exactly view-users, query-users and manage-users. A realm
+#     account holds exactly view-users, query-users, manage-users and
+#     view-clients. A realm
 #     imported before account management has neither the client nor the role
 #     mappings; one somebody widened by hand is put back.
 #   - with --first-admin, that account exists.
@@ -1462,9 +1463,9 @@ else
   echo "accounts_client=unchanged"
 fi
 
-# Its service account: these three realm-management roles, and no others.
+# Its service account: these four realm-management roles, and no others.
 sa="service-account-guardian-accounts"
-want="view-users query-users manage-users"
+want="view-users query-users manage-users view-clients"
 have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
   --fields name --format csv --noquotes | tr '\n' ' ')"
 changed=0
@@ -1537,7 +1538,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *app=updated*) info "re-pointed Keycloak's guardian-app client at https://${HOST}" ;; esac
     case "$RECONCILED" in *accounts_client=created*) info "created Keycloak's guardian-accounts client, for the console's Accounts page" ;; esac
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
-    case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users and manage-users" ;; esac
+    case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in
       *first_admin=created*)
         rm -f "${SECRETS}/first-admin.env"
@@ -1549,7 +1550,7 @@ print("".join(chars))')"
   else
     [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
     [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
-    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not set up Keycloak's guardian-accounts client -- usually because the bootstrap admin has been disabled, as it should be. The console's Accounts page needs it. In Keycloak's admin console, realm guardian: create client guardian-accounts (client authentication on, service accounts on, every flow off), set its secret to the contents of ./secrets/keycloak_accounts_client_secret, and give its service account realm-management view-users, query-users and manage-users. See docs/identity.md#accounts-in-the-console."
+    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not set up Keycloak's guardian-accounts client -- usually because the bootstrap admin has been disabled, as it should be. The console's Accounts page needs it. In Keycloak's admin console, realm guardian: create client guardian-accounts (client authentication on, service accounts on, every flow off), set its secret to the contents of ./secrets/keycloak_accounts_client_secret, and give its service account realm-management view-users, query-users, manage-users and view-clients. See docs/identity.md#accounts-in-the-console."
   fi
 elif [ "$APP_URL_MOVED" -eq 1 ]; then
   warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."

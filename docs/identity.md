@@ -114,9 +114,9 @@ is configured separately (below) and is the preferred factor where cards exist.
 
 ### Seeded test operators
 
-A standalone deployment has exactly one human in it — the bootstrap admin, in
-the `master` Keycloak realm — and no way to see what a manager or a user
-actually gets. `--seed-test-users` adds one local account per tier:
+For a development stack, where enrolling four authenticators before the tiers
+can be compared is in the way, `--seed-test-users` adds one local account per
+tier with no required actions at all:
 
 ```bash
 ./setup.sh --seed-test-users        # with GUARDIAN_MODE=standalone
@@ -155,6 +155,65 @@ for u in test-admin test-manager test-auditor test-user; do
       -r guardian -q username=$u --fields id --format csv --noquotes)" -r guardian
 done
 ```
+
+## Accounts in the console
+
+Standalone, the people who may sign in are made and changed in the console's
+**Accounts** page, by admins. Auditors read it — who holds which role, who has
+not finished signing in for the first time, who is disabled, and every change
+and who made it — which is the access review. Users and managers do not see it.
+
+The first admin comes from setup, once: `./setup.sh --first-admin <name>`
+creates it with a temporary password in `./secrets/first-admin.env`. Everyone
+after it is made on the page.
+
+| | What happens |
+|---|---|
+| **Create** | A username, a name, an email if there is one, and one role or none. The admin is shown a **temporary password, once**, to hand over; the API keeps it nowhere. At the first sign-in Keycloak has the person set up a one-time code (`CONFIGURE_TOTP`) and choose their own password (`UPDATE_PASSWORD`) before anything else |
+| **Change role** | Replaces the account's one guardian role. It applies **at the person's next request**, without signing them out: the API refuses every token they hold that was issued before the change, the console refreshes, and the new token carries the new role |
+| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again |
+| **Reset password** | A new temporary password, shown once; every session ends, and the next sign-in asks for a new password |
+| **Delete** | Typed to confirm. Its record stays in the activity log under the username it had |
+
+**What guardian will not do:**
+
+- **Change your own account.** Another admin does it, so nobody can lock
+  themselves out or promote themselves.
+- **Leave no enabled admin.** Demoting, disabling or deleting the last one is
+  refused, and changes run one at a time so two admins demoting each other
+  cannot both succeed.
+- **Touch an account holding what it did not grant.** A Keycloak client role
+  (realm-management's `realm-admin`, say), a realm role guardian does not
+  define, or a group: the account is listed as protected and changed in Keycloak
+  itself. Keycloak would let guardian do it — `manage-users` can reset any user
+  in the Keycloak realm — which is why the API refuses, and why Keycloak's own
+  administrators belong in the `master` Keycloak realm, not in `guardian`.
+- **Create, re-role or delete in brokered mode.** The agency IdP holds the
+  accounts and grants the roles at every sign-in; a role set here would be
+  overwritten at the next one. Disabling a federated account is allowed, as a
+  lock the IdP cannot undo. The local break-glass account is changed in Keycloak.
+
+**How.** The API acts as `guardian-accounts`, a confidential client with a
+service account and no other flow (see [Clients](#clients)). Its user holds
+realm-management `view-users`, `query-users`, `manage-users` and `view-clients`
+— the last because without it Keycloak hides every client-role mapping from it,
+and a `realm-admin` would look like anybody else. It cannot list the Keycloak
+realm's roles, so a role is mapped from the user's own `available` list, and
+Keycloak refuses to let it grant any admin role it does not hold. `./setup.sh`
+creates the client on a stack whose Keycloak realm predates it and puts its roles
+back to exactly these four on every run, signing in as the bootstrap admin; with
+that account disabled, setup names what to set by hand.
+
+**The record.** Every change is a row in `account_events` — when, which admin,
+what, whose account, from where, and the role before and after — and a log
+line. Keycloak's own admin events record the same changes, attributed to the
+service account; between the two, a change made here and one made in
+Keycloak's console can be told apart.
+
+**Limits.** Token revocation lives in the API's memory, seeded from
+`account_events` at start, which assumes one API instance (as the throttle
+does). A token issued in the same second as a change is still accepted, so a
+refresh landing in that second cannot be refused into a loop.
 
 ## Roles
 
@@ -243,9 +302,12 @@ own controller for that reason. See
 |---|---|---|
 | `guardian-api` | bearer-only | none — validates tokens, never an OAuth client |
 | `guardian-app` | confidential | authorization code + PKCE (S256) only |
+| `guardian-accounts` | confidential, service account | client credentials only — the API's, for [account management](#accounts-in-the-console) |
 
-Implicit flow and direct access grants are disabled on both. `guardian-app` gets
-an audience mapper so tokens it obtains are valid for `guardian-api`.
+Implicit flow and direct access grants are disabled on all three. `guardian-app`
+gets an audience mapper so tokens it obtains are valid for `guardian-api`.
+`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
+mounted into the API alone.
 
 ## x509 / CAC / PIV / smartcard
 
