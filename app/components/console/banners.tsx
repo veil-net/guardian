@@ -91,8 +91,9 @@ export function ConsoleBanners() {
           <AlertTitle className="font-semibold">Has bootstrap-admin been disabled?</AlertTitle>
           <AlertDescription>
             <p>
-              The stack cannot see Keycloak&apos;s user store, so it asks. bootstrap-admin is a setup artefact with a
-              generated password — create the real break-glass admin, sign in as it, then disable this one.
+              It lives in Keycloak&apos;s master realm, which this stack does not read, so it asks. bootstrap-admin is a
+              setup artefact with a generated password — create the real break-glass admin there, sign in as it, then
+              disable this one. The people who use this console are made on the Accounts page.
             </p>
             <div className="flex gap-2">
               <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>

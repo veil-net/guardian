@@ -98,6 +98,7 @@ function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
 
         <div
           aria-label="Manifest preview"
+          data-sensitive
           className="max-h-20 overflow-hidden bg-muted px-3 py-2.5 font-mono text-xs/relaxed break-all text-foreground/60 mask-b-from-50%"
         >
           {blob ? blob.slice(0, 520) : fetched.isError ? fetched.error.message : "Fetching the manifest…"}

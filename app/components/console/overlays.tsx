@@ -1,5 +1,13 @@
 "use client"
 
+import {
+  ChangeRoleDialog,
+  DeleteAccountDialog,
+  EnableAccountDialog,
+  NewAccountDialog,
+  ResetPasswordDialog,
+  TemporaryPasswordDialog,
+} from "@/components/console/account-dialogs"
 import { CommissionDialog } from "@/components/console/commission-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
@@ -17,6 +25,12 @@ export function ConsoleOverlays() {
       <RenameRealmDialog />
       <ArchiveRealmDialog />
       <RevokeDialog />
+      <NewAccountDialog />
+      <TemporaryPasswordDialog />
+      <ChangeRoleDialog />
+      <EnableAccountDialog />
+      <ResetPasswordDialog />
+      <DeleteAccountDialog />
     </>
   )
 }

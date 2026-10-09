@@ -35,6 +35,22 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
   })
 
+  test("creating an account and its temporary password", async ({ page, expectAccessible }) => {
+    await page.goto("/accounts")
+    await page.getByRole("button", { name: "Create account" }).click()
+    const form = dialog(page, "Create account")
+    await form.getByRole("button", { name: "Create account" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+
+    await form.getByLabel("Username").fill("a.kim")
+    await form.getByLabel("First name").fill("Ari")
+    await form.getByLabel("Last name").fill("Kim")
+    await form.getByRole("button", { name: "Create account" }).click()
+    await expect(dialog(page, "Temporary password for a.kim")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
   test("minting, renaming and archiving", async ({ page, expectAccessible }) => {
     await page.goto("/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()

@@ -10,6 +10,7 @@
  * a guardian with no realm credential, a stopped signer, a failing upstream,
  * no metrics store, a tier1 chain, a brokered sign-in, a lower role.
  */
+import type { ApiAccount, ApiAccountEvent } from "./api-types"
 import { DAY, FIXTURE_NOW, h32, ms, p2, seeded, daysLeft, uptime } from "./format"
 import type {
   ConfluxNode,
@@ -202,6 +203,31 @@ export function telemetryFor(n: ConfluxNode): NodeTelemetry {
 }
 
 /** The four operator roles, highest first, and what each one is for. */
+/**
+ * The people who may sign in, as `GET /accounts` lists them: the signed-in
+ * admin first, one of each tier, one who has not finished signing in, one
+ * disabled, and a Keycloak administrator guardian will not touch.
+ */
+export const ACCOUNTS: ApiAccount[] = [
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001", username: "r.okafor", firstName: "Rhea", lastName: "Okafor", email: "r.okafor@agency.gov", enabled: true, role: "guardian-admin", createdAt: "2026-06-02T09:20:00Z", pending: [], federated: false, protected: null, self: true },
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002", username: "m.hale", firstName: "Morgan", lastName: "Hale", email: "m.hale@agency.gov", enabled: true, role: "guardian-manager", createdAt: "2026-06-03T11:05:00Z", pending: [], federated: false, protected: null, self: false },
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003", username: "s.ibarra", firstName: "Sol", lastName: "Ibarra", email: null, enabled: true, role: "guardian-auditor", createdAt: "2026-07-14T08:30:00Z", pending: [], federated: false, protected: null, self: false },
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0004", username: "t.nguyen", firstName: "Thi", lastName: "Nguyen", email: "t.nguyen@agency.gov", enabled: true, role: "guardian-user", createdAt: "2026-09-22T15:40:00Z", pending: ["CONFIGURE_TOTP", "UPDATE_PASSWORD"], federated: false, protected: null, self: false },
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0005", username: "j.wren", firstName: "Jo", lastName: "Wren", email: null, enabled: false, role: "guardian-manager", createdAt: "2026-06-20T10:00:00Z", pending: [], federated: false, protected: null, self: false },
+  { id: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0006", username: "kc-break-glass", firstName: "Break", lastName: "Glass", email: null, enabled: true, role: "guardian-admin", createdAt: "2026-06-02T09:15:00Z", pending: [], federated: false, protected: "holds realm-management realm-admin in Keycloak", self: false },
+]
+
+/** What admins changed through the console, newest first. */
+export const ACCOUNT_EVENTS: ApiAccountEvent[] = [
+  { id: "e1", at: "2026-09-22T15:40:00Z", actor: "r.okafor", action: "created", target: "t.nguyen", details: { role: "guardian-user" }, sourceAddr: "10.4.0.12" },
+  { id: "e2", at: "2026-09-18T07:02:00Z", actor: "r.okafor", action: "disabled", target: "j.wren", details: {}, sourceAddr: "10.4.0.12" },
+  { id: "e3", at: "2026-07-14T08:30:00Z", actor: "r.okafor", action: "created", target: "s.ibarra", details: { role: "guardian-auditor" }, sourceAddr: "10.4.0.12" },
+  { id: "e4", at: "2026-07-02T16:05:00Z", actor: "r.okafor", action: "role-changed", target: "m.hale", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.17" },
+]
+
+/** What the fixture backend answers as a new temporary password, so screenshots stay still. */
+export const FIXTURE_TEMPORARY_PASSWORD = "Hq7#vR2m-Kx9pW!c4ZtB"
+
 export const ROLE_LADDER = [
   { id: "guardian-admin", what: "shapes the overlay realm tree" },
   { id: "guardian-manager", what: "commissions and revokes nodes" },

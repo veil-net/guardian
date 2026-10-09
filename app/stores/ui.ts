@@ -10,6 +10,13 @@ type Overlay =
   | { kind: "rename-realm"; realmId: string }
   | { kind: "archive-realm"; realmId: string }
   | { kind: "revoke"; nodeId: string }
+  | { kind: "new-account" }
+  /**
+   * A temporary password, held only while this dialog is open: answered once
+   * by the API, shown once here, and gone when it closes.
+   */
+  | { kind: "account-password"; username: string; password: string; created: boolean }
+  | { kind: "account-role" | "account-enable" | "account-reset" | "account-delete"; accountId: string }
 
 /** The tabs under a node's facts in its sheet. */
 type NodeTab = "metrics" | "flows"
