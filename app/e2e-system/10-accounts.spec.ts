@@ -33,8 +33,9 @@ test("the first admin signs in for the first time, setting up a code and a passw
     s.people[username] ??= { username, password, role: "guardian-admin" }
   })
 
-  const page = await as("sysadmin")
+  const page = await as("sysadmin", { shots: "01-first-sign-in" })
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await evidence(page, "01-first-sign-in-d-dashboard")
   // The temporary password is spent: the account now has its own, and a code.
   const me = person("sysadmin")
   expect(me.totp).toBeTruthy()
@@ -46,7 +47,7 @@ test("the first admin signs in for the first time, setting up a code and a passw
 test("a wrong one-time code is refused, and the right one let through", async ({ browser }) => {
   const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
   const page = await context.newPage()
-  await signIn(page, person("sysadmin"), { wrongCodeFirst: true })
+  await signIn(page, person("sysadmin"), { wrongCodeFirst: true, shots: "02-sign-in" })
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
   await context.close()
 })
@@ -75,11 +76,13 @@ test("an admin makes everybody else in the console, each shown a password once",
     await dialog.getByLabel("First name").fill(p.first)
     await dialog.getByLabel("Last name").fill(p.last)
     await dialog.getByLabel("Role").selectOption(p.role ?? "none")
+    if (p.username === "mgr") await evidence(page, "03-create-account")
     await dialog.getByRole("button", { name: "Create account" }).click()
 
     const shown = page.getByRole("dialog", { name: `Temporary password for ${p.username}` })
     const output = shown.getByRole("status", { name: "Temporary password" })
     await expect(output).toHaveText(/^\S{20}$/)
+    if (p.username === "mgr") await evidence(page, "04-temporary-password")
     const temporary = (await output.textContent())!.trim()
     save((s) => {
       s.people[p.username] = { username: p.username, password: temporary, role: p.role }
@@ -93,7 +96,7 @@ test("an admin makes everybody else in the console, each shown a password once",
 
   // Recorded, by the admin who did it.
   for (const p of PEOPLE) await expect(page.getByText(`sysadmin created ${p.username}`)).toBeVisible()
-  await evidence(page, "01-accounts-created")
+  await evidence(page, "05-accounts-created")
   const ids = await call(page, "GET", "/accounts")
   save((s) => {
     for (const a of ids.body.accounts) if (s.people[a.username]) s.people[a.username].id = a.id
@@ -130,6 +133,7 @@ test("everybody signs in for the first time, into what their role shows", async 
     expect(person(p.username).totp, `${p.username} enrolled a code`).toBeTruthy()
     if (p.role === null) {
       await expect(page.getByRole("heading", { name: "norole has no role yet" })).toBeVisible()
+      await evidence(page, "06-no-role")
       continue
     }
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
@@ -148,6 +152,7 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(row(aud, "mgr")).toBeVisible()
   await expect(aud.getByRole("button", { name: "Create account" })).toHaveCount(0)
   await expect(aud.getByRole("button", { name: /^Change / })).toHaveCount(0)
+  await evidence(aud, "07-accounts-auditor-read-only")
   expect((await call(aud, "POST", "/accounts", { username: "x3", firstName: "A", lastName: "B", role: null })).status).toBe(403)
   expect((await call(aud, "GET", "/accounts/events")).status).toBe(200)
 
@@ -160,5 +165,6 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(usr.getByRole("link", { name: "Accounts", exact: true })).toHaveCount(0)
   await usr.goto("/accounts")
   await expect(usr.getByText("Accounts need guardian-auditor")).toBeVisible()
+  await evidence(usr, "08-accounts-user-locked")
   expect((await call(usr, "GET", "/accounts")).status).toBe(403)
 })

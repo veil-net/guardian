@@ -38,6 +38,14 @@ test("every node answers in-band through its realm's observer, then over OTLP", 
     }, 90_000)
     await eventually(`${name} exports over OTLP`, async () => (await call(aud, "GET", path)).body.telemetry.otlpLastSeen, 90_000)
   }
+
+  await aud.goto("/telemetry")
+  await aud.getByLabel("Realm").selectOption(load().realms.office)
+  await expect(aud.getByRole("tab", { name: "Overview" })).toBeVisible()
+  await evidence(aud, "17-telemetry-overview")
+  await aud.getByRole("tab", { name: "Nodes" }).click()
+  await expect(aud.getByRole("button", { name: "Open client" })).toBeVisible()
+  await evidence(aud, "18-telemetry-nodes")
 })
 
 test("a node's panel shows it now, as gauges, and over time, as charts", async ({ as }) => {
@@ -53,13 +61,13 @@ test("a node's panel shows it now, as gauges, and over time, as charts", async (
   await expect(panel.getByText(/^In-band · answered/)).toBeVisible()
   await expect(panel.getByRole("region", { name: "Connectivity" })).toBeVisible()
   await expect(panel.getByRole("region", { name: "Traffic" })).toBeVisible()
-  await evidence(aud, "03-client-gauges")
+  await evidence(aud, "19-node-gauges")
 
   await panel.getByRole("button", { name: "History" }).click()
   const history = panel.getByRole("region", { name: "History" })
   await expect(history.locator(".recharts-line").first()).toBeVisible()
   await expect(history.getByText("Connections", { exact: true })).toBeVisible()
-  await evidence(aud, "04-client-history")
+  await evidence(aud, "20-node-history")
 
   // And the realm's last hour, summed, on the telemetry page.
   const { body } = await call(aud, "GET", `/realms/${client.realmId}/telemetry/hour`)
@@ -83,7 +91,7 @@ test("its flows: who it talks to, on what, filtered on real traffic", async ({ a
   await panel.getByRole("tab", { name: "Flows" }).click()
   const rows = panel.getByRole("region", { name: "Flows" }).locator("tbody tr")
   await expect(rows.filter({ hasText: "web" }).filter({ hasText: "port 80" }).first()).toBeVisible()
-  await evidence(aud, "05-client-flows")
+  await evidence(aud, "21-node-flows")
 
   // By protocol, by peer, by text.
   await panel.getByRole("tab", { name: /^tcp/ }).click()
@@ -97,6 +105,7 @@ test("its flows: who it talks to, on what, filtered on real traffic", async ({ a
   await panel.getByRole("searchbox", { name: "Search flows" }).fill("5432")
   await expect(rows.first()).toContainText("db")
   await expect(rows.filter({ hasNotText: "5432" })).toHaveCount(0)
+  await evidence(aud, "22-node-flows-searched")
 })
 
 test("lab-1 sees lab-2's DNS questions; lab-2 itself exports no flow records", async ({ as }) => {
@@ -107,12 +116,18 @@ test("lab-1 sees lab-2's DNS questions; lab-2 itself exports no flow records", a
     return (body.flows ?? []).some((f: { peerName: string; transport: string; port: string | null }) => f.peerName === "lab-2" && f.transport === "udp" && f.port === "53")
   }, 150_000)
 
+  const lab1Panel = await openNode(aud, "lab", "lab-1")
+  await lab1Panel.getByRole("tab", { name: "Flows" }).click()
+  await expect(lab1Panel.getByRole("region", { name: "Flows" }).locator("tbody tr").filter({ hasText: "lab-2" }).first()).toBeVisible()
+  await evidence(aud, "23-lab-1-flows")
+
   const lab2 = node("lab-2")
   const { body } = await call(aud, "GET", `/realms/${lab2.realmId}/nodes/${lab2.id}/flows?window=15m`)
   expect(body.exportsFlows).toBe(false)
   const panel = await openNode(aud, "lab", "lab-2")
   await panel.getByRole("tab", { name: "Flows" }).click()
   await expect(panel.getByText(/This node does not export flow records/)).toBeVisible()
+  await evidence(aud, "24-lab-2-no-flow-records")
 })
 
 test("a user reads a node's metrics, and never its flows", async ({ as }) => {
@@ -121,6 +136,7 @@ test("a user reads a node's metrics, and never its flows", async ({ as }) => {
   const panel = await openNode(usr, "office", "client")
   await expect(panel.getByText(/^In-band · answered/)).toBeVisible()
   await expect(panel.getByRole("tab", { name: "Flows" })).toHaveCount(0)
+  await evidence(usr, "25-node-as-user")
   expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}/flows`)).status).toBe(403)
   expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}/in-band`)).status).toBe(200)
 })

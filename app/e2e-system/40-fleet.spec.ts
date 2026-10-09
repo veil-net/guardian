@@ -77,9 +77,15 @@ test("a manager commissions every machine in the console, and each one comes up"
     const flows = form.getByRole("checkbox", { name: "Export flow records" })
     await expect(flows).toBeChecked()
     if (m.flows === false) await flows.uncheck()
+    if (m.name === "genesis-1") await evidence(mgr, "13-commission-genesis")
+    if (m.name === "lab-2") await evidence(mgr, "14-commission-without-flows")
     await form.getByRole("button", { name: "Commission and sign" }).click()
 
     const shown = mgr.getByRole("dialog", { name: `${m.name} is commissioned` })
+    if (m.name === "web") {
+      await expect(shown.getByRole("button", { name: "Download web.b64" })).toBeEnabled()
+      await evidence(mgr, "15-manifest")
+    }
     const [download] = await Promise.all([
       mgr.waitForEvent("download"),
       shown.getByRole("button", { name: `Download ${m.name}.b64` }).click(),
@@ -122,7 +128,7 @@ test("a manager commissions every machine in the console, and each one comes up"
 
   await mgr.goto("/nodes")
   for (const m of FLEET) await expect(mgr.getByRole("button", { name: `Open ${m.name}` })).toBeVisible()
-  await evidence(mgr, "02-fleet")
+  await evidence(mgr, "16-fleet")
 })
 
 test("the machines serve, and the clients start talking", async () => {

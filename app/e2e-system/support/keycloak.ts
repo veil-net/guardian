@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test"
 
+import { evidence } from "./evidence"
 import { save, type Person } from "./state"
 import { freshCode } from "./totp"
 
@@ -10,12 +11,17 @@ import { freshCode } from "./totp"
  * sign-in (in that order, by the realm's priorities), a code every time after.
  * Whatever is chosen or enrolled is recorded against the person.
  */
-export async function signIn(page: Page, person: Person, opts: { wrongCodeFirst?: boolean } = {}): Promise<void> {
+export async function signIn(
+  page: Page,
+  person: Person,
+  opts: { wrongCodeFirst?: boolean; shots?: string } = {}
+): Promise<void> {
   await page.goto("/login")
   await page.getByRole("link", { name: "Sign in" }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await page.fill("#username", person.username)
   await page.fill("#password", person.password)
+  if (opts.shots) await evidence(page, `${opts.shots}-a-sign-in`)
   await page.click("#kc-login")
 
   for (let i = 0; i < 6; i++) {
@@ -25,6 +31,7 @@ export async function signIn(page: Page, person: Person, opts: { wrongCodeFirst?
     if (await page.locator("#mode-manual").count()) {
       // Mobile Authenticator Setup: the key as text rather than a QR code.
       await page.click("#mode-manual")
+      if (opts.shots) await evidence(page, `${opts.shots}-b-one-time-code`, [page.locator("#kc-totp-secret-key, img")])
       const secret = ((await page.locator("#kc-totp-secret-key").textContent()) ?? "").replace(/\s+/g, "")
       person.totp = secret
       const { code, step } = await freshCode(person)
@@ -37,6 +44,7 @@ export async function signIn(page: Page, person: Person, opts: { wrongCodeFirst?
       const chosen = choosePassword()
       await page.fill("#password-new", chosen)
       await page.fill("#password-confirm", chosen)
+      if (opts.shots) await evidence(page, `${opts.shots}-c-new-password`)
       await page.click("#kc-submit")
       person.password = chosen
       record(person)
@@ -46,6 +54,7 @@ export async function signIn(page: Page, person: Person, opts: { wrongCodeFirst?
         await page.fill("#otp", "000000")
         await page.click("#kc-login")
         await expect(page.getByText(/Invalid authenticator code/i)).toBeVisible()
+        if (opts.shots) await evidence(page, `${opts.shots}-wrong-code`)
         continue
       }
       const { code, step } = await freshCode(person)

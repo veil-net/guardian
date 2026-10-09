@@ -13,7 +13,11 @@ import { person, save } from "./state"
  * cannot be used twice, so signing the same person in again within thirty
  * seconds would wait out the step.
  */
-export async function signedIn(browser: Browser, username: string): Promise<{ context: BrowserContext; page: Page }> {
+export async function signedIn(
+  browser: Browser,
+  username: string,
+  opts: { shots?: string } = {}
+): Promise<{ context: BrowserContext; page: Page }> {
   const p = person(username)
   const storage = p.storage && existsSync(p.storage) ? p.storage : undefined
   let context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true, storageState: storage })
@@ -30,7 +34,7 @@ export async function signedIn(browser: Browser, username: string): Promise<{ co
     page = await context.newPage()
   }
 
-  await signIn(page, person(username))
+  await signIn(page, person(username), { shots: opts.shots })
   const file = join(dirname(STATE_FILE), `session-${username}.json`)
   await context.storageState({ path: file })
   save((s) => {

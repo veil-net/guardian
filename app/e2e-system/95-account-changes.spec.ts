@@ -32,6 +32,7 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   await act(admin, "mgr", "Change role…")
   const dialog = admin.getByRole("dialog", { name: "Change mgr’s role" })
   await dialog.getByLabel("Role").selectOption("guardian-auditor")
+  await evidence(admin, "33-change-role")
   await dialog.getByRole("button", { name: "Change role" }).click()
   await expect(row(admin, "mgr")).toContainText("guardian-auditor")
   save((s) => {
@@ -43,6 +44,7 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   expect((await call(mgr, "POST", `/realms/${office}/nodes`, {})).status).toBe(403)
   await expect(mgr.getByRole("button", { name: "Commission node" })).toHaveCount(0, { timeout: 45_000 })
   await expect(mgr.getByText("guardian-auditor").first()).toBeVisible()
+  await evidence(mgr, "34-demoted-manager-same-session")
   // Still signed in.
   expect((await call(mgr, "GET", "/auth/me")).status).toBe(200)
 })
@@ -53,14 +55,17 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
 
   const admin = await as("sysadmin")
   await act(admin, "aud", "Disable…")
+  await evidence(admin, "35-disable")
   await admin.getByRole("dialog", { name: "Disable aud?" }).getByRole("button", { name: "Disable account" }).click()
   await expect(row(admin, "aud")).toContainText("Disabled")
 
   expect((await call(aud, "GET", "/realms")).status).toBe(401)
   await expect(aud.getByText("Your session has ended")).toBeVisible({ timeout: 45_000 })
+  await evidence(aud, "36-disabled-session-ended")
 
   const fresh = await (await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })).newPage()
   expect(await refusedSignIn(fresh, "aud", person("aud").password)).toMatch(/disabled/i)
+  await evidence(fresh, "37-disabled-sign-in-refused")
 
   await act(admin, "aud", "Enable…")
   await admin.getByRole("dialog", { name: "Enable aud?" }).getByRole("button", { name: "Enable account" }).click()
@@ -79,6 +84,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
   await admin.getByRole("dialog", { name: "Reset usr’s password?" }).getByRole("button", { name: "Reset password" }).click()
   const shown = admin.getByRole("dialog", { name: "Temporary password for usr" })
   const temporary = (await shown.getByRole("status", { name: "Temporary password" }).textContent())!.trim()
+  await evidence(admin, "38-reset-password")
   await shown.getByRole("button", { name: "I have handed it over" }).click()
   expect(temporary).toMatch(/^\S{20}$/)
 
@@ -89,7 +95,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
     s.people.usr.password = temporary
   })
   const fresh = await (await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })).newPage()
-  await signIn(fresh, person("usr"))
+  await signIn(fresh, person("usr"), { shots: "39-after-reset" })
   await expect(fresh.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
   // The temporary one was spent on choosing another, as Keycloak required.
   expect(person("usr").password === temporary).toBe(false)
@@ -102,11 +108,13 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   await act(admin, "norole", "Delete…")
   const dialog = admin.getByRole("dialog", { name: "Delete norole?" })
   await dialog.getByLabel("Type norole to confirm").fill("norole")
+  await evidence(admin, "40-delete")
   await dialog.getByRole("button", { name: "Delete account" }).click()
   await expect(row(admin, "norole")).toHaveCount(0)
 
   const fresh = await (await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })).newPage()
   expect(await refusedSignIn(fresh, "norole", person("norole").password)).toMatch(/invalid username or password/i)
+  await evidence(fresh, "41-deleted-sign-in-refused")
   await fresh.context().close()
 
   await admin.goto("/accounts")
@@ -120,7 +128,7 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
     await expect(admin.getByText(change)).toBeVisible()
   }
   await expect(admin.getByText("guardian-manager → guardian-auditor")).toBeVisible()
-  await evidence(admin, "07-account-activity")
+  await evidence(admin, "42-account-activity")
   const events = (await call(admin, "GET", "/accounts/events")).body as { action: string; target: string; actor: string; sourceAddr: string | null }[]
   expect(events.every((e) => e.actor === "sysadmin" && e.sourceAddr)).toBe(true)
 })

@@ -37,7 +37,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   await aud.goto("/renewals")
   const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })
   await expect(record.first()).toContainText("renewed")
-  await evidence(aud, "06-renewals")
+  await evidence(aud, "26-renewals")
 
   const [download] = await Promise.all([aud.waitForEvent("download"), aud.getByRole("button", { name: "Export" }).click()])
   const csv = readFileSync((await download.path())!, "utf8")
@@ -51,5 +51,6 @@ test("a user sees the fleet but not the renewal record", async ({ as }) => {
   const usr = await as("usr")
   await usr.getByRole("link", { name: "Renewals", exact: true }).first().click()
   await expect(usr.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)).status).toBe(403)
 })

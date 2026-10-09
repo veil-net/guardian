@@ -1,5 +1,5 @@
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 import { save } from "./support/state"
 
 /**
@@ -34,11 +34,15 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
     await dialog.getByLabel("Name").fill(r.name)
     await dialog.getByLabel("Address range").fill(r.cidr)
     await dialog.getByLabel("Description").fill(r.description)
+    if (r.name === "office") await evidence(page, "11-new-sub-realm")
     await dialog.getByRole("button", { name: "Mint sub-realm" }).click()
     await expect(page).toHaveURL(/\/realms\/[0-9a-f-]{36}$/)
     await expect(page.getByRole("heading", { level: 1, name: r.name })).toBeVisible()
   }
 
+  await page.goto("/realms")
+  await expect(page.getByRole("main").getByRole("link", { name: /^lab/ })).toBeVisible()
+  await evidence(page, "12-realms")
   const realms = await call(page, "GET", "/realms?status=active")
   const byName = Object.fromEntries((realms.body as { name: string; id: string; pathLen: number; depth: number }[]).map((r) => [r.name, r]))
   const root = (realms.body as { depth: number; id: string; pathLen: number }[]).find((r) => r.depth === 0)!

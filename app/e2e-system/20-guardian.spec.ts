@@ -1,5 +1,5 @@
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 
 /**
  * The realm credential, as the console tells an operator about it: the signed
@@ -25,8 +25,10 @@ test("the console reports the credential's verified chain, and whether the tree 
   const banner = page.getByText("This tree is cut from the genesis tree. Nothing inside it has stopped.")
   if (lapsed) await expect(banner).toBeVisible()
   else await expect(banner).toHaveCount(0)
+  await evidence(page, "09-dashboard")
 
   await page.getByRole("link", { name: "Settings", exact: true }).click()
   await page.getByRole("tab", { name: "Realm credential" }).click()
   await expect(page.getByText("pathLen 5")).toBeVisible()
+  await evidence(page, "10-settings-realm-credential")
 })

@@ -12,21 +12,19 @@
  * one screenshot per page with every `[data-sensitive]` element masked, and
  * nothing else is captured (no trace, no video).
  */
-import { join } from "node:path"
-
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test"
 
 import { signedIn } from "./people"
 
-type As = (username: string) => Promise<Page>
+type As = (username: string, opts?: { shots?: string }) => Promise<Page>
 
 export const test = base.extend<{ as: As }>({
   as: async ({ browser }, use, testInfo) => {
     const opened: { username: string; context: BrowserContext; page: Page }[] = []
     const problems: string[] = []
 
-    await use(async (username) => {
-      const { context, page } = await signedIn(browser, username)
+    await use(async (username, opts) => {
+      const { context, page } = await signedIn(browser, username, opts)
       page.on("pageerror", (e) => problems.push(`${username}: uncaught ${e.message}`))
       page.on("console", (m) => {
         if (m.type() !== "error") return
@@ -56,13 +54,5 @@ export const test = base.extend<{ as: As }>({
 
 export { expect }
 
-/**
- * A screenshot of what a reviewer would want to see, with every
- * `[data-sensitive]` element masked -- only with `run.sh --evidence`, which
- * names the directory. Nothing is captured otherwise.
- */
-export async function evidence(page: Page, name: string): Promise<void> {
-  const dir = process.env.SYSTEM_EVIDENCE
-  if (!dir) return
-  await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true, mask: [page.locator("[data-sensitive]")] })
-}
+
+export { evidence } from "./evidence"
