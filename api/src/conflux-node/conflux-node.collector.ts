@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { ConfluxNodeService } from './conflux-node.service';
@@ -8,22 +9,27 @@ import { ConfluxNodeService } from './conflux-node.service';
 /**
  * Keeps the collector's credential file in step with the fleet.
  *
- * One line per active node that exports, in htpasswd format, in a volume the
+ * One line per active node that exports — `base64(nodeId:secret)`, the
+ * credential half of the `Basic` header in its manifest — in a volume the
  * collector reads and nothing else does. A node is added when it is
  * commissioned and removed when it is revoked — **which is what makes revoking
- * one machine possible at all.** The alternative every collector offers out of
- * the box is a single shared bearer token, and revoking one machine under that
- * costs rotating every machine in the fleet; since an anchor's export block is
+ * one machine possible at all.** A single shared token would cost rotating
+ * every machine in the fleet to revoke one; since an anchor's export block is
  * start-time configuration with no reload, rotating means restarting each of
  * them.
  *
+ * **The collector takes each rewrite as it lands.** Its `bearertokenauth`
+ * watches this file, so a node commissioned a minute ago reports and a node
+ * revoked a minute ago is refused, with no restart. The `basicauth` it replaced
+ * read its htpasswd once at start and did neither.
+ *
  * ## The secrets are not hashed, and that is the decision
  *
- * `basicauthextension` understands bcrypt, md5crypt and SHA-1. In a deployment
- * built to the FIPS bar all three are **worse than no hash at all**: none is an
- * approved password-storage function, so each would be an exception to register
- * in the compliance package, in exchange for defending a threshold nothing else
- * in this design assumes.
+ * Hashing would buy nothing a FIPS-bar deployment could use: the htpasswd hashes
+ * collectors understand are bcrypt, md5crypt and SHA-1, none an approved
+ * password-storage function, so each would be an exception to register in the
+ * compliance package in exchange for defending a threshold nothing else in this
+ * design assumes.
  *
  * And what is stored is not a password. It is 256 bits of CSPRNG output, so
  * there is no dictionary to run and nothing to guess — the same argument this
@@ -65,12 +71,12 @@ export class CollectorCredentials implements OnApplicationBootstrap {
   }
 
   async rewrite(): Promise<void> {
-    const path = this.config.get<string>('guardian.collectorHtpasswd');
+    const path = this.config.get<string>('guardian.collectorTokens');
     if (!path) return;
 
-    let credentials: { nodeId: string; secret: string }[];
+    let tokens: string[];
     try {
-      credentials = await this.nodes.collectorCredentials();
+      tokens = await this.nodes.collectorTokens();
     } catch (error) {
       // A guardian with no sealing key, or none ingested yet. Neither is a
       // reason to fail a boot: there are no nodes to authenticate either.
@@ -81,19 +87,25 @@ export class CollectorCredentials implements OnApplicationBootstrap {
       return;
     }
 
-    const body = credentials
-      .map(({ nodeId, secret }) => `${nodeId}:${secret}`)
-      .join('\n');
-
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 
       // Written beside and renamed over, so the collector never reads a file
       // that is half a fleet. A rename is atomic on the same filesystem; a
       // truncate-and-write is a window in which every node is refused.
-      const staging = join(dirname(path), `.${Date.now()}.htpasswd`);
-      writeFileSync(staging, `${body}\n`, { mode: 0o600 });
+      const staging = join(dirname(path), `.${Date.now()}.tokens`);
+      writeFileSync(
+        staging,
+        (tokens.length ? tokens : [unissued()]).map((t) => `${t}\n`).join(''),
+        {
+          mode: 0o600,
+        },
+      );
       renameSync(staging, path);
+
+      // The htpasswd the `basicauth` collector read, from before the switch: a
+      // second copy of every node's secret that nothing reads any more.
+      rmSync(join(dirname(path), 'nodes.htpasswd'), { force: true });
     } catch (error) {
       // Logged rather than thrown, and the caller is a commissioning request
       // that has already succeeded. A node that cannot yet report is a smaller
@@ -109,7 +121,20 @@ export class CollectorCredentials implements OnApplicationBootstrap {
     }
 
     this.logger.log(
-      `Wrote ${credentials.length} collector credential(s) to ${path}`,
+      `Wrote ${tokens.length} collector credential(s) to ${path}`,
     );
   }
+}
+
+/**
+ * The one line written when no node exports: a token nobody was ever given.
+ *
+ * **Never an empty file**, because the collector reads one as a fault — it
+ * refuses to start on it, which is a fresh deployment with no nodes yet, and
+ * revoking the last node would hand it the same. And not a fixed placeholder:
+ * every line in that file is a working credential, so the stand-in has to be
+ * one nobody can send. Random per write, held nowhere.
+ */
+function unissued(): string {
+  return `unissued-${randomBytes(32).toString('base64url')}`;
 }

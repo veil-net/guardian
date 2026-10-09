@@ -73,6 +73,7 @@ interface CommissionedNodeView {
 
 interface NodeTelemetryView {
   reporting: boolean;
+  source: 'in-band' | 'otlp' | null;
   lastSeen: string | null;
   connections: number | null;
   peersKnown: number | null;
@@ -759,11 +760,68 @@ describe('Guardian (e2e)', () => {
       expect(config.enabled).toBe(true);
       expect(config.endpoint).toBe(deployment.otlpEndpoint);
       expect(config.metrics).toBe(true);
+      // Flow records on by default, for every node guardian commissions.
+      expect(config.flows).toBe(true);
 
       // host:port, never a URL. anchor decides the scheme from `insecure`, and
       // a URL here would reach every node in a manifest and fail on each of
       // them, weeks apart.
       expect(String(config.endpoint)).not.toContain('://');
+    });
+
+    it('commissions a node with flows off when asked, and says so', async () => {
+      const quiet = body<CommissionedNodeView & { node: { flows: boolean } }>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'no-flows', flows: false })
+          .expect(201),
+      );
+
+      expect(quiet.node.flows).toBe(false);
+      // Metrics still: only the flow records are off.
+      expect(openManifest(quiet.manifest).export).toMatchObject({
+        metrics: true,
+        flows: false,
+      });
+
+      // And the panel's flow route says so rather than showing an empty table.
+      const flows = body<{ exportsFlows: boolean }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/nodes/${quiet.node.id}/flows`)
+          .expect(200),
+      );
+      expect(flows.exportsFlows).toBe(false);
+    });
+
+    it("serves a node's panel: in-band and history to users, flows to auditors", async () => {
+      const nodes = body<{ id: string }[]>(
+        await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
+      );
+      const route = `/realms/${realmId}/nodes/${nodes[0].id}`;
+
+      // No machine runs in this suite, so nothing has answered yet.
+      const answered = body<{ inBand: { state: string }; answer: unknown }>(
+        await as('user').get(`${route}/in-band`).expect(200),
+      );
+      expect(['running', 'starting']).toContain(answered.inBand.state);
+      expect(answered.answer).toBeNull();
+
+      const history = body<{ prometheus: string; charts: unknown[] }>(
+        await as('user').get(`${route}/metrics?range=6h`).expect(200),
+      );
+      expect(history.prometheus).toBe('ok');
+      expect(history.charts.length).toBeGreaterThan(70);
+      await as('user').get(`${route}/metrics?range=forever`).expect(400);
+
+      await as('auditor').get(`${route}/flows?window=1h`).expect(200);
+      await as('user').get(`${route}/flows`).expect(403);
+
+      // The realm's last hour, for the Telemetry page's live card.
+      const hour = body<{ prometheus: string; connections: unknown[] }>(
+        await as('user').get(`/realms/${realmId}/telemetry/hour`).expect(200),
+      );
+      expect(hour.prometheus).toBe('ok');
+      expect(Array.isArray(hour.connections)).toBe(true);
     });
 
     it('gives each node its own collector credential, not the fleet one', async () => {
@@ -796,11 +854,12 @@ describe('Guardian (e2e)', () => {
         .toString('utf8')
         .split(':');
 
-      // The username is the node id, which is what the htpasswd line is keyed
-      // on, and the secret is the sealed per-node one -- not the renewal
-      // bearer. Two secrets, deliberately: the collector is the edge-facing
-      // service every machine talks to, and one secret for both would mean its
-      // compromise yields chain-minting authority.
+      // The username is the node id, which makes each node's line in the
+      // collector's token file its own, and the secret is the sealed per-node
+      // one -- not the renewal bearer. Two secrets, deliberately: the
+      // collector is the edge-facing service every machine talks to, and one
+      // secret for both would mean its compromise yields chain-minting
+      // authority.
       expect(nodeId).toMatch(/^[0-9a-f-]{36}$/);
       expect(secret).not.toBe(manifest.renewalSecret);
       expect(secret.length).toBeGreaterThan(20);
@@ -958,19 +1017,23 @@ describe('Guardian (e2e)', () => {
      */
     it('lists every node in a realm, including the ones saying nothing', async () => {
       const fleet = body<{
-        configured: boolean;
+        prometheus: string;
+        inBand: { state: string };
         nodes: { node: NodeView; telemetry: NodeTelemetryView }[];
       }>(await as('admin').get(`/realms/${realmId}/telemetry`).expect(200));
 
-      // A real Prometheus answered, so this is "nothing is reporting" rather
-      // than "there is nowhere to ask" -- which is the distinction the route
-      // exists to keep.
-      expect(fleet.configured).toBe(true);
+      // A real Prometheus answered and the realm has an observer asking, so
+      // this is "nothing is reporting" rather than "there is nowhere to ask"
+      // -- which is the distinction the route exists to keep. No machine runs
+      // in this suite, so the observer's orders find nobody.
+      expect(fleet.prometheus).toBe('ok');
+      expect(['running', 'starting']).toContain(fleet.inBand.state);
       expect(fleet.nodes.length).toBeGreaterThan(0);
 
       for (const entry of fleet.nodes) {
         expect(entry.node.anchorId).toMatch(/^anchor/);
         expect(entry.telemetry.reporting).toBe(false);
+        expect(entry.telemetry.source).toBeNull();
 
         // Null rather than zero. A node that has never reported has no value,
         // and a zero would say "connected to nobody" where the truth is "we
@@ -987,7 +1050,7 @@ describe('Guardian (e2e)', () => {
         await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
       );
 
-      const one = body<{ configured: boolean; node: NodeView }>(
+      const one = body<{ prometheus: string; node: NodeView }>(
         await as('auditor')
           .get(`/realms/${realmId}/nodes/${nodes[0].id}/telemetry`)
           .expect(200),
@@ -995,7 +1058,7 @@ describe('Guardian (e2e)', () => {
 
       // Counters and a reachability class, never peers or traffic -- so there
       // is nothing here an auditor should not see.
-      expect(one.configured).toBe(true);
+      expect(one.prometheus).toBe('ok');
       expect(one.node.id).toBe(nodes[0].id);
     });
   });

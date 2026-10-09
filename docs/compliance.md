@@ -62,7 +62,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
-| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data, same-or-above for relaying and telemetry | `anchor/internal/realm/policy.go` |
+| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, which only guardian's own observers hold | `anchor/internal/realm/policy.go` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | Login banner (jurisdiction-specific text) | `profiles/*.env` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
@@ -158,8 +158,9 @@ route — `POST /nodes/<id>/credential` — which is `@Public()` to the session 
 and authenticated in its service by constant-time comparison against a sealed
 per-node secret, throttled per source address. Every operator route is reached
 through the app and nowhere else, with a Keycloak token carrying an audience
-and a role. The collector accepts only OTLP/gRPC behind a per-node credential and
-exports to Prometheus, which is not on caddy's network at all.
+and a role. The collector accepts only OTLP/gRPC behind a per-node credential —
+metrics, and flow records it turns into counters, nothing else — and exports to
+Prometheus, which is not on caddy's network at all.
 **Against:** a strict reading of SC-7 — machines on an untrusted network reach
 one route of the API and the collector, rather than nothing.
 **To close:** an allow-list of the deployment's own node addresses at caddy,
@@ -186,9 +187,11 @@ authentication rests on. That is a worse position on every axis but this one.
 
 **Contained by:** the algorithm is FIPS 204; the implementation is an upstream
 release rather than a local fork; the key material it signs with is sealed at
-rest with AES-256-GCM **through** the validated provider; the daemon is spawned
-with `-allow-observability=false` and never hosts an anchor, so its surface is a
-`0600` Unix socket behind a token regenerated on every spawn.
+rest with AES-256-GCM **through** the validated provider; the signing daemon is
+spawned with `-allow-observability=false` and never hosts an anchor, so its surface
+is a `0600` Unix socket behind a token regenerated on every spawn. The observers'
+daemons do host one each, and are spawned with `-allow-credentials=false` as well:
+they hold no key but their own identity, and sign nothing.
 **Evidence for the package:** the pinned `anchord` and `anchorctl` digests, the
 build-time proof in `api/Dockerfile` that the shipped `anchorctl` is the lockdown
 build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
@@ -200,21 +203,21 @@ build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
 
 ### 8. Collector credentials are stored unhashed — by design
 
-The collector authenticates each node against an htpasswd file guardian writes.
-The secrets in it are not hashed.
+The collector authenticates each node against a token file guardian writes, one
+line per node. The secrets in it are not hashed.
 
-`basicauthextension` understands bcrypt, md5crypt and SHA-1, and **all three are
-worse than no hash at all here**: none is an approved password-storage function,
-so each would add an exception to this register in exchange for defending a
-threshold nothing else in the design assumes. What is stored is not a password —
-it is 256 bits of CSPRNG output, so there is no dictionary to run and nothing to
-guess.
+The hashes htpasswd-style authenticators understand are bcrypt, md5crypt and SHA-1,
+and **all three are worse than no hash at all here**: none is an approved
+password-storage function, so each would add an exception to this register in
+exchange for defending a threshold nothing else in the design assumes. What is
+stored is not a password — it is 256 bits of CSPRNG output, so there is no
+dictionary to run and nothing to guess.
 
 **Contained by:** `0600` in a volume exactly two containers see; the same value
 exists in plaintext in the node's own manifest and in the `conflux.json` on its
 disk; an attacker who can read the volume already has the collector, which is
 what these credentials authenticate to. Revoking a node removes its line
-immediately.
+immediately, and the collector re-reads the file as it changes.
 **Recorded as a design position rather than a gap**, because it is one. See
 [observability.md](observability.md#per-node-credentials-and-why-they-are-not-hashed).
 
@@ -232,10 +235,27 @@ able to report. The overlay half is not.
 shorter, at the cost of more renewal traffic.
 **Not closed by** anchor's block orders, deliberately. `anchorctl block` makes a
 member an outsider to every other member of its realm within minutes, and needs a
-credential carrying `CAPABILITY_BLOCK`. Guardian issues no credential — node or
-sub-realm delegation — with any capability: revocation is by expiry and lifetimes
-are not bounded, so one stolen credential carrying a power could act on every
-machine in its realm for as long as it was signed.
+credential carrying `CAPABILITY_BLOCK`. Guardian issues no node a capability, and
+delegates sub-realms only `CAPABILITY_TELEMETRY`, which it uses for one holder: its
+own observer in each realm, on a week-long credential renewed daily. Telemetry reads
+a member's own report and changes nothing on it; the powers that act on other
+members — block, taint, subnets — are granted to nothing, because one stolen
+credential carrying one could act on every machine in its realm for as long as it
+was signed.
+
+### Flow records are traffic metadata — by design, and auditor-only
+
+Every node guardian commissions exports **flow records** unless the operator turns them
+off at commissioning: for each flow, the peer, both overlay addresses, the transport, the
+destination port, and bytes and packets each way. They are kept as Prometheus counters
+for as long as every other series (90 days as shipped).
+
+**Contained by:** never a payload, and nothing of relayed traffic but two hops and a
+byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of
+record a renewal's source address already is; per-node opt-out, recorded on the node
+(`nodes.flows`); Prometheus is internal-only.
+**To review with an accreditor:** whether 90-day retention of who-talks-to-whom suits the
+deployment, and whether the default should be off. Both are configuration.
 
 ### 10. Schema upgrades — closed
 

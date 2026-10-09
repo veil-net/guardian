@@ -48,9 +48,9 @@ test("a row opens its node by pointer or keyboard, and Escape closes it", async 
   const sheet = nodeSheet(page, "gateway-1")
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText("conflux up --subnet 192.168.20.0/24")
-  await expect(sheet.getByText("Telemetry · now")).toBeVisible()
-  await expect(sheet.getByText("Connections")).toBeVisible()
-  await expect(sheet.getByText("Recent renewals")).toBeVisible()
+  await expect(sheet.getByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true")
+  await expect(sheet.getByRole("region", { name: "Connectivity" }).getByText("Connections")).toBeVisible()
+  await expect(sheet.getByText("Last renewal")).toBeVisible()
   await page.keyboard.press("Escape")
   await expectNoOverlay(page)
   await expect(page.getByRole("button", { name: "Open gateway-1" })).toBeFocused()
@@ -60,10 +60,12 @@ test("a row opens its node by pointer or keyboard, and Escape closes it", async 
   await expect(nodeSheet(page, "genesis-2")).toContainText("gen2.example.gov:4700")
 })
 
-test("a node that exports nothing says why its telemetry is empty", async ({ page }) => {
+test("a node that exports nothing is still read in-band", async ({ page }) => {
   await page.getByRole("searchbox", { name: "Search nodes" }).fill("bench-3")
   await page.getByRole("button", { name: "Open bench-3" }).click()
-  await expect(nodeSheet(page, "bench-3")).toContainText("commissioned without an export block")
+  const sheet = nodeSheet(page, "bench-3")
+  await expect(sheet).toContainText("In-band · answered")
+  await expect(sheet.getByText("Uptime")).toBeVisible()
 })
 
 test.describe("revoking", () => {

@@ -18,12 +18,12 @@ import { join } from 'node:path';
  * path touches the overlay, so joining it would add a listener, a bootstrap
  * dependency and a presence in the operator's own realm for nothing.
  *
- * The reversible part of that: starting the daemon's anchor later would let
- * guardian use anchor's in-band telemetry (`CollectTelemetry`, `ListChildren`)
- * against its own sub-realms. Nothing built on this configuration prevents it.
- * What it would buy is small — those calls need a direct connection to each
- * anchor asked, and `ListChildren` is one link deep — and what it would cost is
- * a data-plane listener on the control plane. See docs/observability.md.
+ * **The observers are the exception, and they are other daemons.** In-band
+ * telemetry needs an anchor in each realm holding `CAPABILITY_TELEMETRY`, so
+ * guardian runs one more `anchord` per realm from a config derived from this
+ * one (`observerDaemonConfig`): Credentials off, an anchor started in it, and
+ * outbound UDP to this guardian's genesis nodes. The signer stays a signer.
+ * See `observability/observer.service.ts` and docs/observability.md.
  *
  * **Why a daemon at all, rather than shelling out to `anchorctl`.** There is no
  * argv-only mode to prefer: every `anchorctl` credential subcommand takes
@@ -36,6 +36,12 @@ import { join } from 'node:path';
 export interface AnchorConfig {
   /** The `anchord` executable. Root-owned and not writable by this uid. */
   binary: string;
+
+  /**
+   * What its log lines are prefixed with. `anchord` for the signer; an
+   * observer names its realm, so one of several daemons can be told apart.
+   */
+  name?: string;
 
   /**
    * Where the socket, the token and the pid file live.

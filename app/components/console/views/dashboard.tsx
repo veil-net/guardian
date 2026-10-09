@@ -21,7 +21,7 @@ import {
   StatTile,
   StatusDot,
 } from "@/components/console/primitives"
-import { ftime, ms } from "@/lib/guardian/format"
+import { ftime, ms, tierLabel } from "@/lib/guardian/format"
 import { useConsole } from "@/hooks/use-console"
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
@@ -60,7 +60,7 @@ function Dashboard() {
         <StatTile
           label="Realms"
           value={g.realms.length}
-          note={g.pathLen ? `1 guardian · ${g.realms.length - 1} sub-realms` : "guardian realm only · tier1"}
+          note={g.pathLen ? `1 guardian · ${g.realms.length - 1} sub-realms` : `guardian realm only · ${tierLabel(g.deployment.tier)}`}
           onClick={() => router.push("/realms")}
         />
         <StatTile
@@ -155,14 +155,19 @@ function CredentialCard() {
         <CardDescription>Renews itself with Traveller. A failed renewal stops nothing inside this tree.</CardDescription>
         <CardAction>
           <Badge variant="secondary" className="font-mono">
-            {g.deployment.tier}
+            {tierLabel(g.deployment.tier)}
           </Badge>
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="flex items-baseline gap-2">
-          <span className={cn("font-mono text-3xl font-semibold tracking-tight", toneText[c.tone])}>{c.days}</span>
-          <span className="text-sm text-muted-foreground">days until {c.notAfterLabel}</span>
+          <span className={cn("font-mono text-3xl font-semibold tracking-tight", toneText[c.tone])}>
+            {Math.abs(c.days)}
+          </span>
+          <span className="text-sm text-muted-foreground">
+            {/* A cut tree's delegation is in the past: "-7 days until" reads as nonsense. */}
+            {c.days < 0 ? `days since it lapsed on ${c.notAfterLabel}` : `days until ${c.notAfterLabel}`}
+          </span>
         </div>
         <Meter value={c.pct} tone={c.tone} label="Realm credential remaining" />
         <FactList
@@ -254,7 +259,7 @@ function HealthCard() {
     {
       name: "metrics",
       ver: store === "ok" ? "up" : store === "down" ? "503" : "—",
-      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — collecting telemetry from every node",
+      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — every node's OTLP history",
       tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
     },
   ]

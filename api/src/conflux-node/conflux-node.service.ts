@@ -109,18 +109,40 @@ export class ConfluxNodeService {
    * while the link above holds the fleet can also reach the tree through them.
    */
   async bootstrap(): Promise<string[]> {
-    const [rows, [upstream]] = await Promise.all([
-      this.db
-        .select({ publicAddr: nodes.publicAddr })
-        .from(nodes)
-        .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
-        .orderBy(nodes.issuedAt),
+    const [own, [upstream]] = await Promise.all([
+      this.genesisAddresses(),
       this.db.select({ bootstrap: guardian.bootstrap }).from(guardian).limit(1),
     ]);
 
-    const own = rows.map((r) => r.publicAddr!).filter(Boolean);
-
     return [...new Set([...own, ...(upstream?.bootstrap ?? [])])];
+  }
+
+  /**
+   * Every node's name by its AnchorID, revoked ones included: what a flow table
+   * shows in place of a peer's id when the peer is one of ours.
+   */
+  async namesByAnchorId(): Promise<Map<string, string>> {
+    const rows = await this.db
+      .select({ anchorId: nodes.anchorId, name: nodes.name })
+      .from(nodes);
+
+    return new Map(rows.map((r) => [r.anchorId, r.name]));
+  }
+
+  /**
+   * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
+   * else's: what an observer bootstraps from. It is there to reach this
+   * guardian's members, which its own genesis tier reaches, so it opens no
+   * dependency on the issuer's network.
+   */
+  async genesisAddresses(): Promise<string[]> {
+    const rows = await this.db
+      .select({ publicAddr: nodes.publicAddr })
+      .from(nodes)
+      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
+      .orderBy(nodes.issuedAt);
+
+    return rows.map((r) => r.publicAddr!).filter(Boolean);
   }
 
   // --- commissioning -------------------------------------------------------
@@ -152,6 +174,8 @@ export class ConfluxNodeService {
     publicAddr?: string;
     address?: string;
     taints?: string[];
+    /** Flow records in the export block; on unless turned off. */
+    flows?: boolean;
     issuedBy: string;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
@@ -247,6 +271,7 @@ export class ConfluxNodeService {
               Buffer.from(collectorSecret, 'utf8'),
             ),
             exports,
+            flows: exports && options.flows !== false,
             // Sealed on the way in, once. An empty list is stored as null
             // rather than as a sealed empty array: "this guardian did not
             // decide" and "this guardian decided on nothing" are the same
@@ -742,14 +767,15 @@ export class ConfluxNodeService {
   // --- the collector -------------------------------------------------------
 
   /**
-   * The export block written into a manifest, or null when no collector is
-   * configured.
+   * The export block written into a manifest. Null only when no collector is
+   * configured, which setup no longer allows: every manifest carries one.
    *
-   * Metrics only. Traces and logs are available and are not on by default: a
-   * daemon's logs are already on the machine's own journal, and control-plane
-   * spans are a debugging tool rather than something an operator reads. Turning
-   * either on is an edit to `conflux.json` on the node, which the operator makes
-   * deliberately.
+   * Metrics, and flow records unless the node was commissioned without them.
+   * Traces and daemon logs are available and are not on: a daemon's logs are
+   * already on the machine's own journal, and control-plane spans are a
+   * debugging tool rather than something an operator reads. The block is seeded
+   * on the machine at enrolment and never again, so changing any of it later is
+   * an edit to `conflux.json` on the node and a restart.
    */
   private exportConfig(
     node: NodeRow,
@@ -766,6 +792,11 @@ export class ConfluxNodeService {
       endpoint,
       insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
       metrics: true,
+      // Flow records: one per flow per interval, with both ends, the
+      // destination port and the bytes each way. The collector turns them into
+      // counters (collector/config.yaml); docs/observability.md says what they
+      // reveal and who may read them.
+      flows: node.flows,
 
       /**
        * **Without these, every node's metrics are indistinguishable.**
@@ -797,12 +828,13 @@ export class ConfluxNodeService {
   /**
    * How a node identifies itself to the collector.
    *
-   * HTTP Basic, because that is what the collector's `basicauthextension`
-   * checks against an htpasswd file this guardian writes — one line per active
-   * node, so revoking a node removes its line and the collector refuses it on
-   * the next connection. Per node rather than per realm, because per realm makes
-   * revoking one machine mean rotating every machine in its realm, and rotating
-   * means restarting each of them: the export block is start-time configuration.
+   * `Authorization: Basic base64(nodeId:secret)`, which the collector's
+   * `bearertokenauth` compares against one line per active node in a file this
+   * guardian writes (see `collectorTokens`), so revoking a node removes its line
+   * and the collector refuses it on the next connection. Per node rather than
+   * per realm, because per realm makes revoking one machine mean rotating every
+   * machine in its realm, and rotating means restarting each of them: the export
+   * block is start-time configuration.
    *
    * Anything in here is a credential. It reaches the manifest and nothing else.
    */
@@ -810,22 +842,27 @@ export class ConfluxNodeService {
     nodeId: string,
     secret: string,
   ): Record<string, string> {
-    const basic = Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-
-    return { authorization: `Basic ${basic}` };
+    return { authorization: `Basic ${collectorToken(nodeId, secret)}` };
   }
 
-  /** Every active node's collector credential, for the htpasswd file. */
-  async collectorCredentials(): Promise<{ nodeId: string; secret: string }[]> {
+  /**
+   * Every active node's collector token, for the collector's credential file.
+   *
+   * Built by the same function as the header in its manifest, so the line the
+   * collector compares and the value the node sends cannot drift apart.
+   */
+  async collectorTokens(): Promise<string[]> {
     const rows = await this.db
       .select({ id: nodes.id, collectorSecret: nodes.collectorSecret })
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
-    return rows.map((row) => ({
-      nodeId: row.id,
-      secret: this.sealer.open(row.collectorSecret).toString('utf8'),
-    }));
+    return rows.map((row) =>
+      collectorToken(
+        row.id,
+        this.sealer.open(row.collectorSecret).toString('utf8'),
+      ),
+    );
   }
 
   // --- helpers -------------------------------------------------------------
@@ -856,6 +893,15 @@ export class ConfluxNodeService {
 }
 
 const UNIQUE_VIOLATION = '23505';
+
+/**
+ * A node's collector token: the credential half of its `Basic` header, and one
+ * line of the collector's file. Exported for the spec; the service is the only
+ * caller.
+ */
+export function collectorToken(nodeId: string, secret: string): string {
+  return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
+}
 
 function pgErrorCode(error: unknown): string | undefined {
   const e = error as { code?: string; cause?: { code?: string } };

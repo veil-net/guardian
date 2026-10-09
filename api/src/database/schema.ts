@@ -24,13 +24,11 @@ import type { Sealed } from '../crypto/seal';
  * than trusting a generator, and a diff between the two is a review finding
  * rather than a mystery.
  *
- * **One migration, no history.** Guardian is pre-release, so the schema is
- * rewritten in place rather than accumulating `0001_*` files: edit this, run
- * `pnpm db:generate`, overwrite `drizzle/0000_initial_schema.sql`. What that
- * costs is stated in docs/deployment.md and is not small — drizzle records a
- * hash per migration file, a rewritten `0000` has a new one, and it is applied
- * over tables that already exist and fails. **Upgrading an existing deployment
- * means dropping the database.**
+ * **Every change is a new migration that keeps the rows already there.** Edit
+ * this, run `pnpm db:generate <what_changed>`, and commit the new file beside
+ * the old. An applied migration is never edited or regenerated: drizzle
+ * records a hash per file, and a rewritten one is applied again over tables
+ * that already exist and fails. See docs/deployment.md.
  *
  * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
  * indexes over active rows, all of which Drizzle emits. The one thing that used
@@ -156,8 +154,9 @@ export const guardian = pgTable(
      * **Generated once and never again**, which the single-row rule above
      * already enforces: re-adopting a fresh credential leaves it alone. Current
      * anchor and conflux read no such field — in-band telemetry is gated by
-     * `CAPABILITY_TELEMETRY` now, which guardian grants nobody — so it is kept
-     * as the design names it and changes nothing on a node.
+     * `CAPABILITY_TELEMETRY` now, which guardian grants its own observers and
+     * no node — so it is kept as the design names it and changes nothing on a
+     * node.
      */
     telemetrySecret: jsonb('telemetry_secret').$type<Sealed>().notNull(),
 
@@ -551,6 +550,16 @@ export const nodes = pgTable(
      */
     exports: boolean('exports').notNull().default(false),
 
+    /**
+     * Whether this node's export block turns flow records on.
+     *
+     * On unless the operator unticked it at commissioning. False for every row
+     * from before flows existed, because their manifests asked for none — and
+     * the block is seeded on the machine at enrolment and never again, so this
+     * records what the node was told rather than what it does now.
+     */
+    flows: boolean('flows').notNull().default(true),
+
     status: text('status').notNull().default('active'),
 
     // Keycloak subjects, not usernames: stable across a rename, which is what an
@@ -695,7 +704,62 @@ export const nodeRenewals = pgTable(
   ],
 );
 
+/**
+ * The observer guardian runs in each realm: an anchor of its own, admitted with
+ * `CAPABILITY_TELEMETRY`, that orders a report from every member and is how the
+ * console reads the fleet in-band. See `ObserverService`.
+ *
+ * **Not a node.** It is nobody's machine: it has no manifest, no address, no
+ * renewal bearer and no collector credential, it is never in the bootstrap list,
+ * and a row in `nodes` for the guardian realm would be a genesis node, which it
+ * is not. It runs in this container and is re-created from this row.
+ */
+export const observers = pgTable(
+  'observers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * One per realm. RESTRICT like every relation here; an archived realm's
+     * observer is deleted first, and the realm is never deleted at all.
+     */
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+
+    /** anchor's name for it, derived from the seed below. */
+    anchorId: text('anchor_id').notNull(),
+
+    /**
+     * The 32-byte identity seed, sealed. Kept so the observer is the same
+     * anchor across restarts: a fresh identity each boot would leave every
+     * member a stale peer record per restart.
+     */
+    identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
+
+    /**
+     * The one compartment it runs in: `guardian-observer-` and 32 random hex
+     * characters, so no member's taints contain it and it exchanges no data
+     * with anything. Orders pass regardless — taints gate data, not control.
+     */
+    taint: text('taint').notNull(),
+
+    /** Its credential, base64, as the realm root signed it. Not a secret. */
+    chain: text('chain').notNull(),
+    notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
+
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [uniqueIndex('observers_realm_id').on(table.realmId)],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
 export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
+export type ObserverRow = typeof observers.$inferSelect;

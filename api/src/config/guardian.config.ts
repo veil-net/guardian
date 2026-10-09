@@ -73,7 +73,7 @@ export interface GuardianConfig {
    * Empty turns the whole mechanism off, which is what a deployment with no
    * collector wants: there is nothing to authenticate to.
    */
-  collectorHtpasswd: string;
+  collectorTokens: string;
 
   /**
    * How long a node credential is signed for.
@@ -188,7 +188,7 @@ export function loadGuardianConfig(
     apiUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
-    collectorHtpasswd: env.GUARDIAN_COLLECTOR_HTPASSWD ?? '',
+    collectorTokens: env.GUARDIAN_COLLECTOR_TOKENS ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
     nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 90, 90),
     delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 180, 3650),

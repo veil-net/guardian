@@ -364,7 +364,8 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on
    * one running anchor so it spreads by gossip — is **deliberately ignored**:
-   * the daemon this API supervises hosts no anchor, and a sub-realm's stored
+   * the signing daemon hosts no anchor, the observers' credentials are re-issued
+   * from the realm's chain daily (see `ObserverService`), and a sub-realm's stored
    * chain is re-signed from the fresh one, so each node leaves its next
    * renewal with the fresher link inside its new chain.
    *
@@ -416,10 +417,18 @@ export class GuardianService implements OnApplicationBootstrap {
         response.status === 429 ||
         response.status >= 500;
       const retryAfter = Number(response.headers.get('retry-after'));
+      // The one refusal the credential explains on its own: traveller signs a
+      // tier0 delegation already expired and renews only a subscribed guardian,
+      // so a bare 403 would send an operator looking for a fault there is none of.
+      const unpaid =
+        response.status === 403 && row.tier === 'tier0'
+          ? ' (tier0: nothing is paying for this guardian, and the issuer renews ' +
+            'only a subscribed one; subscribing it is picked up at the next renewal)'
+          : '';
 
       return this.recordFailure(
         row.id,
-        `${response.status} from ${row.renewalUrl}: ${text.slice(0, 512)}`,
+        `${response.status} from ${row.renewalUrl}: ${text.slice(0, 512)}${unpaid}`,
         retryable,
         Number.isFinite(retryAfter) && retryAfter > 0
           ? retryAfter * 1000

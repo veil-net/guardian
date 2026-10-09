@@ -59,6 +59,9 @@ describe('guardian and conflux', () => {
   let genesis: ConfluxNode;
   let commissioned: CommissionedNodeView;
   let peerCommissioned: CommissionedNodeView;
+  let genesisCommissioned: CommissionedNodeView;
+  let rootId: string;
+  let officeId: string;
 
   const CONTAINER = 'guardian-e2e-conflux';
   const PEER = 'guardian-e2e-conflux-peer';
@@ -90,7 +93,7 @@ describe('guardian and conflux', () => {
     throw new Error(`\`${probe.join(' ')}\` never succeeded:\n${last.out}`);
   };
 
-  const as = (who: 'admin') => {
+  const as = (who: 'admin' | 'auditor' | 'user') => {
     const bearer = keycloak.tokens[who];
     const agent = request(deployment.apiUrl);
 
@@ -156,6 +159,10 @@ describe('guardian and conflux', () => {
 
     // The genesis node first, so the members have an address to dial.
     enrolAndUp(genesis, GENESIS, genesisNode.manifest);
+
+    genesisCommissioned = genesisNode;
+    rootId = root.id;
+    officeId = office.id;
   });
 
   afterAll(async () => {
@@ -277,6 +284,196 @@ describe('guardian and conflux', () => {
     );
   });
 
+  /** One node's telemetry, as the routes answer it. */
+  interface Reported {
+    prometheus: 'ok' | 'down' | 'none';
+    inBand: { state: string; reason: string | null };
+    telemetry: {
+      reporting: boolean;
+      source: 'in-band' | 'otlp' | null;
+      lastSeen: string | null;
+      otlpLastSeen: string | null;
+      connections: number | null;
+      uptimeSeconds: number | null;
+      overlayMtuBytes: number | null;
+      inBand: { askedAt: string | null; failure: string | null };
+    };
+  }
+
+  /** `[realmId, nodeId]` for each machine running in this suite. */
+  const machines = () => [
+    [officeId, commissioned.node.id],
+    [officeId, peerCommissioned.node.id],
+    [rootId, genesisCommissioned.node.id],
+  ];
+
+  /**
+   * Asks the per-node route for each machine until `ready` holds for every one
+   * of them, or five minutes pass, and returns the last answers.
+   *
+   * At least once, then until every machine is ready: `[].every` is true, so a
+   * loop guarded by it from an empty start would never ask at all.
+   */
+  const pollTelemetry = async (
+    which: string[][],
+    ready: (view: Reported) => boolean,
+  ): Promise<Reported[]> => {
+    let views: Reported[] = [];
+    for (let i = 0; i === 0 || (i < 60 && !views.every(ready)); i += 1) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      views = await Promise.all(
+        which.map(async ([realmId, id]) =>
+          body<Reported>(
+            await as('admin')
+              .get(`/realms/${realmId}/nodes/${id}/telemetry`)
+              .expect(200),
+          ),
+        ),
+      );
+    }
+    expect(views).toHaveLength(which.length);
+
+    return views;
+  };
+
+  /**
+   * The OTLP path, on the routes the telemetry page reads.
+   *
+   * **The only test that drives the whole of it**: anchord's own export,
+   * through the collector under each node's credential, scraped by Prometheus
+   * and joined onto the nodes by the API. Everything else asserts one link of
+   * it — the export block in a manifest, an empty answer from a real Prometheus
+   * — so this is the one that notices a collector release that renames a series
+   * or refuses a credential guardian wrote after it started.
+   *
+   * On `otlpLastSeen`, not on `reporting`: an in-band answer reports a node as
+   * well, and would hide this path going quiet.
+   *
+   * anchord sends every sixty seconds, the collector batches for ten and
+   * Prometheus scrapes every thirty, so the first report can take two minutes.
+   */
+  it('shows every machine exporting over OTLP on the telemetry routes', async () => {
+    const views = await pollTelemetry(
+      machines(),
+      (view) =>
+        view.prometheus === 'ok' && view.telemetry.otlpLastSeen !== null,
+    );
+
+    for (const view of views) {
+      expect(view.prometheus).toBe('ok');
+      // From the sample's own timestamp, so a machine that stopped reporting
+      // would read as stale here rather than as seen just now.
+      expect(
+        Date.now() - Date.parse(view.telemetry.otlpLastSeen!),
+      ).toBeLessThan(300_000);
+    }
+
+    // The fleet listing joins the same exports onto both members.
+    const fleet = body<{
+      nodes: { node: { id: string }; telemetry: Reported['telemetry'] }[];
+    }>(await as('admin').get(`/realms/${officeId}/telemetry`).expect(200));
+    for (const id of [commissioned.node.id, peerCommissioned.node.id]) {
+      expect(
+        fleet.nodes.find((n) => n.node.id === id)?.telemetry.otlpLastSeen,
+      ).not.toBeNull();
+    }
+  });
+
+  /**
+   * In-band: guardian's own observer in each realm orders a report from every
+   * member, with `CAPABILITY_TELEMETRY` on a credential this guardian issued it.
+   *
+   * Two observers here — the guardian realm's, which reaches the genesis node,
+   * and `office`'s, which reaches the two members through it — because an
+   * order is same-realm only. Uptime and MTU are what only this path supplies:
+   * anchor exports neither over OTLP until they change.
+   */
+  it("reads every machine in-band through guardian's observers", async () => {
+    const views = await pollTelemetry(
+      machines(),
+      (view) =>
+        view.telemetry.source === 'in-band' &&
+        (view.telemetry.uptimeSeconds ?? 0) > 0,
+    );
+
+    for (const view of views) {
+      expect(view.inBand.state).toBe('running');
+      expect(view.telemetry.source).toBe('in-band');
+      expect(view.telemetry.uptimeSeconds).toBeGreaterThan(0);
+      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+      expect(view.telemetry.overlayMtuBytes).toBeGreaterThan(0);
+      expect(view.telemetry.inBand.failure).toBeNull();
+    }
+  });
+
+  /**
+   * The node panel's three sources, for one member: the observer's last answer
+   * whole, every metric's history, and its flows — the last only to an auditor.
+   */
+  it("gives a member's panel its whole in-band answer and its history", async () => {
+    const route = `/realms/${officeId}/nodes/${commissioned.node.id}`;
+
+    const answered = body<{
+      answer: { samples: { name: string }[]; uptimeSeconds: number } | null;
+    }>(await as('user').get(`${route}/in-band`).expect(200));
+    expect(answered.answer?.uptimeSeconds).toBeGreaterThan(0);
+    // The member's whole metric store, not the seven figures the listing reads.
+    expect(answered.answer!.samples.length).toBeGreaterThan(20);
+
+    const history = body<{
+      prometheus: string;
+      charts: { id: string; series: { points: unknown[] }[] }[];
+    }>(await as('user').get(`${route}/metrics?range=1h`).expect(200));
+    expect(history.prometheus).toBe('ok');
+    expect(history.charts.length).toBeGreaterThan(70);
+    expect(
+      history.charts.find((c) => c.id === 'connections')!.series[0].points
+        .length,
+    ).toBeGreaterThan(0);
+
+    // A range nobody offered is refused, not passed to Prometheus.
+    await as('user').get(`${route}/metrics?range=1y`).expect(400);
+  });
+
+  /**
+   * Flows: the two members ping each other, anchor records the flow, the
+   * collector turns the record into counters, and the panel's table lists it —
+   * named by the peer's node name. A record is sent when a flow goes idle
+   * (15 s) or every minute while it lasts, so this waits for one.
+   */
+  it('lists a member\u2019s flows to auditors, and to nobody below', async () => {
+    const route = `/realms/${officeId}/nodes/${commissioned.node.id}`;
+    await eventually(
+      node,
+      'ping',
+      '-c',
+      '3',
+      '-W',
+      '2',
+      peerCommissioned.node.address!,
+    );
+
+    interface Flows {
+      exportsFlows: boolean;
+      flows?: { peerName: string | null; outBytes: number; inBytes: number }[];
+    }
+    let flows: Flows = { exportsFlows: false };
+    for (let i = 0; i === 0 || (i < 60 && !flows.flows?.length); i += 1) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      flows = body<Flows>(
+        await as('auditor').get(`${route}/flows?window=15m`).expect(200),
+      );
+    }
+
+    expect(flows.exportsFlows).toBe(true);
+    const toPeer = flows.flows!.find((f) => f.peerName === 'gateway-2');
+    expect(toPeer).toBeDefined();
+    expect(toPeer!.outBytes + toPeer!.inBytes).toBeGreaterThan(0);
+
+    // Who talks to whom is auditor-tier, like a renewal's source address.
+    await as('user').get(`${route}/flows`).expect(403);
+  });
+
   /**
    * conflux's own renewal, with the body it really sends — `{anchorId,
    * taints}` — against guardian's machine route.
@@ -323,6 +520,27 @@ describe('guardian and conflux', () => {
       '2',
       peerCommissioned.node.address!,
     );
+  });
+
+  /**
+   * The observers go on reading the members once the tree is cut above the
+   * guardian realm: anchor keeps ordering within a realm below a cut, as if
+   * the guardian were the root. The API restarted onto the lapsed delegation,
+   * so these answers are from observers brought up again after it.
+   */
+  it('goes on reading the members in-band once the tree is cut', async () => {
+    const since = Date.now();
+    const views = await pollTelemetry(
+      machines().slice(0, 2),
+      (view) =>
+        view.telemetry.source === 'in-band' &&
+        Date.parse(view.telemetry.lastSeen ?? '0') > since,
+    );
+
+    for (const view of views) {
+      expect(view.telemetry.source).toBe('in-band');
+      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
+    }
   });
 
   /**

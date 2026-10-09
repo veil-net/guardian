@@ -8,9 +8,9 @@
 # network clause is restricted or prohibited in much defence procurement, and
 # the same argument disqualifies the same way. See docs/architecture.md.
 #
-# contrib rather than core, for one extension: `basicauth`, which is what makes
-# a credential per node possible. Core ships no server-side authenticator that
-# can tell two callers apart.
+# contrib rather than core, for one extension: `bearertokenauth`, which takes a
+# file of per-node tokens and re-reads it as guardian rewrites it. Core ships no
+# server-side authenticator that can tell two callers apart.
 #
 # Pinned by digest, as every base image here is: a tag can be moved.
 ARG COLLECTOR_IMAGE=otel/opentelemetry-collector-contrib:0.162.0@sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6

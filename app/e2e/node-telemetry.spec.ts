@@ -1,0 +1,84 @@
+import { expect, nodeSheet, test } from "./fixtures"
+
+/**
+ * A node's panel: its facts always in view, then two tabs that scroll on their
+ * own — its metrics, now as gauges and over time as line charts, and its flows
+ * with their filters. Opened from the Telemetry page.
+ */
+test.beforeEach(async ({ page }) => {
+  await page.goto("/telemetry")
+  await page.getByRole("tab", { name: "Nodes" }).click()
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+})
+
+test("shows the node's facts, then its metrics as gauges", async ({ page }) => {
+  const sheet = nodeSheet(page, "genesis-1")
+  const facts = sheet.getByRole("region", { name: "genesis-1 details" })
+  await expect(facts).toContainText("AnchorID")
+  await expect(facts).toContainText("days left on its credential")
+
+  await expect(sheet.getByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true")
+  await expect(sheet.getByText(/^In-band · answered/)).toBeVisible()
+  // Grouped, and counters said to run from the anchor's start.
+  const traffic = sheet.getByRole("region", { name: "Traffic" })
+  await expect(traffic.getByText("Frames sent")).toBeVisible()
+  await expect(sheet.getByText("since this anchor started").first()).toBeVisible()
+  // Latency as a mean with its spread, and a labelled counter with its reasons.
+  await expect(sheet.getByText(/^mean of \d+ · /).first()).toBeVisible()
+  await expect(sheet.getByRole("region", { name: "Drops & errors" }).getByRole("listitem").first()).toBeVisible()
+  // A meter only where anchor gives a limit: punch successes, out of attempts.
+  await expect(sheet.getByRole("progressbar", { name: "Punch successes of attempts" })).toBeVisible()
+  await expect(sheet.getByRole("region", { name: "Connectivity" }).getByRole("progressbar")).toHaveCount(0)
+})
+
+test("follows the gauges with the OTLP history, one measure per chart, over a chosen range", async ({ page }) => {
+  const sheet = nodeSheet(page, "genesis-1")
+  const facts = sheet.getByRole("region", { name: "genesis-1 details" })
+  await sheet.getByRole("button", { name: "History" }).click()
+  const history = sheet.getByRole("region", { name: "History" })
+  await expect(history.getByRole("heading", { name: "History" })).toBeInViewport()
+  await expect(history.locator(".recharts-line").first()).toBeVisible()
+  // The tab scrolled; the facts above it did not.
+  await expect(facts).toBeInViewport()
+  // A metric with nothing in the range is named, not drawn.
+  await expect(history.getByText(/Nothing in this range: Peers isolated/)).toBeVisible()
+
+  await history.getByRole("tab", { name: "24h" }).click()
+  await expect(history.getByText("Messages", { exact: true })).toBeVisible()
+})
+
+test("filters and sorts its flows", async ({ page }) => {
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Flows" }).click()
+  const rows = sheet.getByRole("region", { name: "Flows" }).locator("tbody tr")
+  const all = await rows.count()
+  expect(all).toBeGreaterThan(2)
+  // ICMPv6 carries its message in the port: 32768 is an echo request.
+  await expect(rows.filter({ hasText: "icmpv6" }).first()).toContainText("echo request")
+
+  // By protocol: only that protocol is left, and the count says how many.
+  await sheet.getByRole("tab", { name: /^icmpv6/ }).click()
+  await expect(rows.filter({ hasNotText: "icmpv6" })).toHaveCount(0)
+  await expect(rows.first()).toBeVisible()
+
+  // By peer and by text, together; then cleared.
+  await sheet.getByRole("tab", { name: /^All/ }).click()
+  const peers = sheet.getByRole("combobox", { name: "Filter flows by peer" })
+  await peers.selectOption((await peers.locator("option", { hasText: /^genesis-2 / }).getAttribute("value"))!)
+  await expect(rows.filter({ hasNotText: "genesis-2" })).toHaveCount(0)
+  await sheet.getByRole("searchbox", { name: "Search flows" }).fill("port 443")
+  await expect(rows.filter({ hasNotText: "port 443" })).toHaveCount(0)
+  await sheet.getByRole("searchbox", { name: "Search flows" }).fill("no such flow")
+  await expect(sheet.getByText("No flow matches these filters.")).toBeVisible()
+  await sheet.getByRole("button", { name: "Clear filters" }).first().click()
+  await expect(rows).toHaveCount(all)
+
+  // Sorted by what it received, smallest first on the second press.
+  const received = sheet.getByRole("columnheader", { name: "Received" })
+  await received.getByRole("button").click()
+  await expect(received).toHaveAttribute("aria-sort", "descending")
+  await received.getByRole("button").click()
+  await expect(received).toHaveAttribute("aria-sort", "ascending")
+
+  await expect(sheet.getByText("Relayed for others")).toBeVisible()
+})

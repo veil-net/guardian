@@ -68,7 +68,7 @@ Three permissions, and two powers an order needs on top:
 | **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
 | **Relay** — carry a circuit | same realm, or I am anywhere above it, and never across a lapsed delegation |
 | **Data** — an end-to-end session | **same realm and nothing else** |
-| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential carrying `CAPABILITY_TELEMETRY`, which guardian never issues. The fleet reports over OTLP instead ([observability.md](observability.md)) |
+| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own observer ([observability.md](observability.md)) |
 | **Block** — make a member an outsider to every other | same realm, as an order — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian never issues |
 
 Three consequences run through the whole design:
@@ -132,7 +132,7 @@ the root seed into Postgres, and never returns it.
 | `chain`, `notAfter` | the delegation, and when it lapses |
 | `severedAt` | when the link **above** this realm lapses, if sooner. **Renewing does not move it** and nothing here acts on it |
 | `bootstrap` | the issuer's bootstrap addresses, listed in every manifest **after** this guardian's own genesis nodes and refreshed by every renewal |
-| `renewalUrl`, `renewalToken` | the one outbound call. **Both or neither**: a credential handed over for a deployment with no egress carries neither, and renewal is then offline. https only |
+| `renewalUrl`, `renewalToken` | the one outbound call off the overlay. **Both or neither**: a credential handed over for a deployment with no egress carries neither, and renewal is then offline. https only |
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
 
@@ -240,11 +240,14 @@ that is guardian's own: anchor signs any lifetime.
 
 anchor does have something faster. `anchorctl block` makes a member an outsider to
 every other member of its realm, within minutes rather than within a window. Guardian
-does not use it and issues no credential — node or sub-realm delegation — carrying
-`CAPABILITY_BLOCK` or any other power: revocation is by expiry and lifetimes are not
-bounded, so one stolen credential carrying a power could act on every machine in its
-realm for as long as it was signed. A sub-realm delegation that grants nothing
-withholds every power from the whole subtree beneath it.
+does not use it and issues no credential carrying `CAPABILITY_BLOCK`, `CAPABILITY_TAINT`
+or `CAPABILITY_SUBNETS`: revocation is by expiry and lifetimes are not bounded, so one
+stolen credential carrying a power that acts on other members could act on every
+machine in its realm for as long as it was signed. Nodes are issued no power at all.
+Sub-realm delegations grant `CAPABILITY_TELEMETRY` and nothing else — withholding every
+other power from the whole subtree — for the one credential beneath that carries it:
+guardian's own observer in that realm, which reads members' reports and changes
+nothing.
 
 ---
 
@@ -315,11 +318,12 @@ sub-realm.** `MayExchangeData` allows nothing else.
 | API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge` |
 | OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
+| Observers, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
 
 **Genesis-node UDP listeners are not this deployment's.** They are on the operator's
 own machines, wherever those are; guardian records a `publicAddr` for each and hands
 it out as the bootstrap list. It does not carry that traffic and opens no port for
-it.
+it. Its observers reach the overlay through those same genesis nodes, outbound.
 
 ---
 

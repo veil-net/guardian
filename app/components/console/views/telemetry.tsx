@@ -2,21 +2,10 @@
 
 import * as React from "react"
 import { CircleAlertIcon } from "lucide-react"
-import {
-  Area,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  XAxis,
-  YAxis,
-  type XAxisTickContentProps,
-  type YAxisTickContentProps,
-} from "recharts"
 import { cn } from "cn"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -35,8 +24,10 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { p2, seeded } from "@/lib/guardian/format"
+import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { useConsole } from "@/hooks/use-console"
+import { useRealmHour } from "@/hooks/use-telemetry"
+import type { ApiMetricChart } from "@/lib/guardian/api-types"
 import { toneText } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry } from "@/lib/guardian/types"
 
@@ -69,13 +60,19 @@ function Telemetry() {
 
   const ok = g.store === "ok"
   const down = g.store === "down"
+  const inBand = g.inBandOf(realmId)
+  const inBandUp = inBand.state === "running"
+  // Either path is enough to read the fleet: the observer asks every node
+  // whatever the metrics store is doing.
+  const anySource = ok || inBandUp || live.length > 0
+  const dark = down && !inBandUp
   const silent = nodes.length - live.length
 
   return (
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
-        description="OTLP from each node, stored in Prometheus under anchor's own metric names. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
+        description="In-band from this guardian's own observer in each realm — every node's own report of now — and OTLP into Prometheus, under anchor's own metric names, for history. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
       >
         <Segmented
           label="View"
@@ -98,26 +95,32 @@ function Telemetry() {
         </label>
       </PageHeader>
 
-      {ok && tab === "overview" && (
+      {anySource && tab === "overview" && (
         <>
           <StatGrid>
             <StatTile label="Reporting" value={`${live.length} / ${nodes.length}`} note="active nodes in this realm" />
             <StatTile
               label="Silent"
               value={silent}
-              note="export off, never reported, or gone quiet"
+              note="never reached, or gone quiet"
               tone={silent ? "warn" : "default"}
             />
-            <StatTile label="Prometheus" value="up" note="answering the API · asked every 15 s" tone="ok" />
-            <StatTile label="Retention" value="90 d" note="as shipped · storage.tsdb.retention.time" />
+            <StatTile
+              label="In-band"
+              value={inBand.state}
+              note={inBandUp ? "this realm's observer · asks every 30 s" : (inBand.reason ?? "no observer in this realm")}
+              tone={inBandUp ? "ok" : "warn"}
+            />
+            <StatTile
+              label="Prometheus"
+              value={ok ? "up" : down ? "down" : "none"}
+              note={ok ? "OTLP history · 90 d retention" : down ? "history unavailable" : "no store configured"}
+              tone={ok ? "ok" : down ? "warn" : "default"}
+            />
           </StatGrid>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <LiveCard
-              className="lg:col-span-2"
-              connections={live.reduce((a, x) => a + x.t.conn, 0)}
-              relay={live.reduce((a, x) => a + x.t.relay, 0)}
-            />
+            <LastHourCard className="lg:col-span-2" realmId={realmId} />
             <ReachCard live={live} total={nodes.length} />
             <RelayCard live={live} />
           </div>
@@ -129,35 +132,56 @@ function Telemetry() {
           <CircleAlertIcon />
           <AlertTitle className="font-semibold">Prometheus cannot be reached — 503</AlertTitle>
           <AlertDescription>
-            Your fleet is not dark; the metrics store is. Nodes keep renewing either way. Check the prometheus
-            container on guardian-internal.
+            Your fleet is not dark; the metrics store is. Nodes keep renewing either way
+            {inBandUp ? ", and the figures here come in-band from the observer" : ""}. Check the prometheus container
+            on guardian-internal.
           </AlertDescription>
         </Alert>
       )}
 
-      {g.store === "none" && (
+      {(inBand.state === "withheld" || inBand.state === "failed") && (
+        <Alert>
+          <CircleAlertIcon className="text-destructive" />
+          <AlertTitle className="font-semibold">
+            {inBand.state === "withheld"
+              ? "In-band telemetry is withheld from this guardian"
+              : "This realm's observer did not start"}
+          </AlertTitle>
+          <AlertDescription>
+            {inBand.state === "withheld"
+              ? "The delegation this guardian holds does not grant CAPABILITY_TELEMETRY, so no observer can be admitted. The fleet is read over OTLP only; a credential whose delegation grants telemetry enables it."
+              : `${inBand.reason ?? "No reason was given"}. It is tried again every 30 seconds.`}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {g.store === "none" && !inBandUp && live.length === 0 && (
         <Empty className="bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
             <EmptyTitle className="font-semibold">No metrics store is configured</EmptyTitle>
             <EmptyDescription>
-              That is a supported deployment — nodes are commissioned and renew without it. To collect telemetry,
-              set <span className="font-mono">GUARDIAN_TELEMETRY=on</span> in secrets/.env and re-run setup.sh;
-              manifests issued after that carry an export block.
+              Nodes are commissioned and renew without it, and every manifest still carries an export block. Point{" "}
+              <span className="font-mono">GUARDIAN_PROMETHEUS_URL</span> in secrets/.env at the stack&apos;s Prometheus
+              and re-run setup.sh to read what they send.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       )}
 
-      {g.store !== "none" && (tab === "nodes" || down) && (
+      {(anySource || g.store !== "none") && (tab === "nodes" || dark) && (
         <>
           <Card className="min-h-70 flex-1 gap-0 py-0">
-            <PanelHeader title="What each node reports now" meta="seven gauges · silent reads as —, never as 0" />
+            <PanelHeader
+              title="What each node reports now"
+              meta="in-band first, OTLP otherwise · silent reads as —, never as 0"
+            />
             <div className="flex-1">
               <Table className="min-w-240 text-xs">
                 <TableHeader>
                   <TableRow className={headRow}>
                     <TableHead className={head}>Node</TableHead>
-                    <TableHead className={cn(head, "w-31")}>Last report</TableHead>
+                    <TableHead className={cn(head, "w-36")}>Last report</TableHead>
+                    <TableHead className={cn(head, "w-18 text-right")}>Uptime</TableHead>
                     <TableHead className={cn(head, "w-16 text-right")}>Conns</TableHead>
                     <TableHead className={cn(head, "w-14 text-right")}>Peers</TableHead>
                     <TableHead className={cn(head, "w-20 text-right")}>Neighbours</TableHead>
@@ -169,7 +193,7 @@ function Telemetry() {
                 </TableHeader>
                 <TableBody>
                   {pageRows.map(({ n, t }) => (
-                    <TelemetryRow key={n.id} n={n} t={t} down={down} realmName={g.realmById(n.realm)?.name ?? n.realm} />
+                    <TelemetryRow key={n.id} n={n} t={t} dark={dark} realmName={g.realmById(n.realm)?.name ?? n.realm} />
                   ))}
                 </TableBody>
               </Table>
@@ -177,9 +201,10 @@ function Telemetry() {
             <DataPager pager={pager} />
           </Card>
           <p className="text-xs/relaxed text-muted-foreground">
-            Counters — how often something happened — live in Prometheus and are queried there with PromQL. Guardian
-            does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span> and{" "}
-            <span className="font-mono">guardian_realm_name</span> labels.
+            In-band answers are each node&apos;s own status and counters, never its peers or traffic, asked by an
+            observer this guardian runs in the realm. Counters over time live in Prometheus and are queried there with
+            PromQL; guardian does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span>{" "}
+            and <span className="font-mono">guardian_realm_name</span> labels.
           </p>
         </>
       )}
@@ -190,25 +215,25 @@ function Telemetry() {
 function TelemetryRow({
   n,
   t,
-  down,
+  dark,
   realmName,
 }: {
   n: ConfluxNode
   t: NodeTelemetry
-  down: boolean
+  /** The store is down and nothing asks in-band: silence here is not the node's. */
+  dark: boolean
   realmName: string
 }) {
   const g = useConsole()
   const open = rowOpenProps(() => g.openNode(n.id))
-  // A store outage reads as silence for every node, but is not the node's fault.
-  const r = down || t.silent ? null : t
-  const gauge = (v: number | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
+  const r = t.silent ? null : t
+  const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 
   return (
     <TableRow {...open} aria-label={`Open ${n.name}`} className={cn(open.className, "hover:bg-muted")}>
       <TableCell className={cell}>
         <div className="flex min-w-0 items-center gap-2.5">
-          <StatusDot tone={down ? "muted" : t.silent ? "warn" : "ok"} />
+          <StatusDot tone={t.silent ? (dark ? "muted" : "warn") : "ok"} />
           <div className="min-w-0">
             <div className="truncate text-sm font-medium">{n.name}</div>
             <div className="text-xs text-muted-foreground">
@@ -221,12 +246,17 @@ function TelemetryRow({
         <span
           className={cn(
             "inline-flex h-5 items-center px-2 text-xs font-medium whitespace-nowrap",
-            down ? "bg-muted text-foreground/60" : t.silent ? "bg-destructive/10 text-foreground" : "text-muted-foreground"
+            t.silent
+              ? dark
+                ? "bg-muted text-foreground/60"
+                : "bg-destructive/10 text-foreground"
+              : "text-muted-foreground"
           )}
         >
-          {down ? "store unavailable" : t.silent ? t.why : t.last}
+          {t.silent ? (dark ? "store unavailable" : t.why) : `${t.last} · ${t.source === "in-band" ? "in-band" : "OTLP"}`}
         </span>
       </TableCell>
+      <TableCell className={cn(cell, "text-right font-mono")}>{r?.uptime ?? "—"}</TableCell>
       {gauge(r?.conn)}
       {gauge(r?.peers)}
       {gauge(r?.neigh)}
@@ -238,118 +268,62 @@ function TelemetryRow({
   )
 }
 
-const liveChart = {
-  connections: { label: "connections", color: "var(--sidebar-primary)" },
-  relay: { label: "relay circuits", color: "var(--chart-3)" },
-} satisfies ChartConfig
+/**
+ * The realm's last hour, summed across its nodes, from Prometheus: what its
+ * nodes exported over OTLP, every 30 s. Drawn with the node panel's chart, so a
+ * fleet line and a node line read the same way.
+ */
+function LastHourCard({ realmId, className }: { realmId: string; className?: string }) {
+  const g = useConsole()
+  const q = useRealmHour(realmId, { enabled: true, poll: g.live })
+  const h = q.data
 
-/** 41 samples 15 s apart: the last ten minutes, oldest first. */
-const STEPS = 41
-const X_LABELS = ["−10 min", "−7.5", "−5", "−2.5", "now"]
-const sampleAt = (i: number) => {
-  const s = (STEPS - 1 - i) * 15
-  return s ? `−${Math.floor(s / 60)}:${p2(s % 60)}` : "now"
-}
-const X_TICKS = X_LABELS.map((_, k) => sampleAt((k * (STEPS - 1)) / (X_LABELS.length - 1)))
-/** A deterministic ±10% wobble around the current sum, standing in for the samples taken so far. */
-const wave = (i: number, seed: string) => 0.9 + 0.2 * (seeded(`${seed}${i}`, 0, 100) / 100)
-
-function TimeTick({ x, y, index, visibleTicksCount }: XAxisTickContentProps) {
-  const anchor = index === 0 ? "start" : index === visibleTicksCount - 1 ? "end" : "middle"
-  return (
-    <text x={x} y={y} dy="0.71em" textAnchor={anchor} className="fill-muted-foreground font-mono">
-      {X_LABELS[index]}
-    </text>
-  )
-}
-
-function CountTick({ x, y, payload }: YAxisTickContentProps) {
-  return (
-    <text x={x} y={y} dy={-4} textAnchor="start" className="fill-muted-foreground font-mono">
-      {Math.round(Number(payload.value))}
-    </text>
-  )
-}
-
-function LiveCard({ connections, relay, className }: { connections: number; relay: number; className?: string }) {
-  const { data, yMax } = React.useMemo(() => {
-    const data = Array.from({ length: STEPS }, (_, i) => ({
-      at: sampleAt(i),
-      connections: Math.round(connections * wave(i, "c")),
-      relay: Math.round(relay * wave(i, "r")),
-    }))
-    return { data, yMax: Math.max(4, ...data.flatMap((p) => [p.connections, p.relay])) * 1.12 }
-  }, [connections, relay])
-  const now = data[STEPS - 1]
+  const chart: ApiMetricChart | null =
+    h?.prometheus === "ok" && h.connections && h.relay
+      ? {
+          id: "hour",
+          group: "Connectivity",
+          title: "The last hour",
+          unit: "count",
+          series: [
+            { key: "connections", label: "connections", points: h.connections },
+            { key: "relay", label: "relay circuits", points: h.relay },
+          ],
+          breakdown: null,
+        }
+      : null
 
   return (
     <Card className={className}>
       <CardHeader>
-        <CardTitle>Since this page opened</CardTitle>
+        <CardTitle>The last hour</CardTitle>
         <CardDescription>
-          Summed across reporting nodes. Sampled from GET /realms/:id/telemetry every 15 s — nothing is stored, so the
-          line starts when the page does.
+          Summed across this realm&apos;s nodes, as they exported it over OTLP to Prometheus, every 30 s. Each
+          node&apos;s own history is in its panel.
         </CardDescription>
-        <CardAction className="flex flex-col gap-1 text-xs">
-          {(["connections", "relay"] as const).map((k) => (
-            <span key={k} className="flex items-center gap-1.5">
-              <span className={cn("size-2", k === "connections" ? "bg-sidebar-primary" : "bg-chart-3")} />
-              {liveChart[k].label} <b className="font-mono font-medium">{now[k]}</b>
-            </span>
-          ))}
-        </CardAction>
+        {chart && (
+          <CardAction className="flex flex-col gap-1 text-xs">
+            {chart.series.map((s, i) => (
+              <span key={s.key} className="flex items-center gap-1.5">
+                <LineSwatch dashed={i === 1} />
+                {s.label} <b className="font-mono font-medium">{s.points.at(-1)?.[1] ?? "—"}</b>
+              </span>
+            ))}
+          </CardAction>
+        )}
       </CardHeader>
       <CardContent>
-        <ChartContainer config={liveChart} className="aspect-auto h-52 w-full">
-          <ComposedChart data={data} margin={{ left: 0, right: 0, top: 14, bottom: 0 }}>
-            <CartesianGrid vertical={false} />
-            <XAxis
-              dataKey="at"
-              scale="point"
-              ticks={X_TICKS}
-              interval={0}
-              tickLine={false}
-              axisLine={false}
-              tickSize={0}
-              tickMargin={6}
-              height={20}
-              tick={TimeTick}
-            />
-            <YAxis
-              mirror
-              domain={[0, yMax]}
-              ticks={[0.25, 0.5, 0.75, 1].map((f) => yMax * f)}
-              tickLine={false}
-              axisLine={false}
-              tickSize={0}
-              tickMargin={0}
-              tick={CountTick}
-            />
-            <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
-            <Area
-              dataKey="connections"
-              type="linear"
-              stroke="var(--color-connections)"
-              strokeWidth={2}
-              strokeLinejoin="round"
-              fill="var(--color-connections)"
-              fillOpacity={0.12}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="relay"
-              type="linear"
-              stroke="var(--color-relay)"
-              strokeWidth={2}
-              strokeDasharray="5 4"
-              strokeLinejoin="round"
-              dot={false}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
-              isAnimationActive={false}
-            />
-          </ComposedChart>
-        </ChartContainer>
+        {chart && h?.start !== undefined && h.end !== undefined ? (
+          <SeriesChart chart={chart} start={h.start} end={h.end} />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {q.isPending
+              ? "Reading Prometheus…"
+              : h?.prometheus === "none"
+                ? "No metrics store is configured on this deployment."
+                : "Prometheus cannot be reached right now."}
+          </p>
+        )}
       </CardContent>
     </Card>
   )

@@ -95,6 +95,8 @@ export function useConsole() {
   const ui = useUiStore(
     useShallow((s) => ({
       drawer: s.drawer,
+      drawerTab: s.drawerTab,
+      setDrawerTab: s.setDrawerTab,
       modal: s.modal,
       bannerDismissed: s.bannerDismissed,
       openNode: s.openNode,
@@ -186,7 +188,7 @@ export function useConsole() {
     }
   }
 
-  /** What a node reports now, as Prometheus last said. */
+  /** What a node reports now: in-band from its realm's observer, or as Prometheus last said. */
   const telemetryOf = (n: ConfluxNode): NodeTelemetry =>
     telemetryQ.data[n.id] ??
     (n.status === "revoked"
@@ -214,6 +216,8 @@ export function useConsole() {
     upstreamOffline: deployment.upstream === "offline",
     cut: deployment.cut,
     store: deployment.metricsStore,
+    /** Where a realm's observer stands, once its telemetry has been asked for. */
+    inBandOf: (realmId: string) => telemetryQ.inBand[realmId] ?? { state: "off" as const, reason: null },
     realms,
     archived,
     allRealms,
@@ -248,7 +252,8 @@ export function useConsole() {
       pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
       error: guardian.error ?? health.error ?? realmsQ.error ?? nodesQ.error ?? renewalsQ.error ?? telemetryQ.error,
     },
-    state: { drawer: ui.drawer, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    setDrawerTab: ui.setDrawerTab,
     openNode: ui.openNode,
     closeNode: ui.closeNode,
     openModal: ui.openModal,

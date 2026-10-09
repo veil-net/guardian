@@ -23,6 +23,7 @@ import {
   type AnchorConfig,
 } from '../../src/anchor/anchor.config';
 import { AnchorDaemon } from '../../src/anchor/anchor.daemon';
+import { Capability } from '../../src/anchor/gen/anchor/v1/credentials';
 import type { GuardianCredential } from '../../src/guardian/guardian.credential';
 
 /**
@@ -344,7 +345,9 @@ export async function mintTree(
         pathLen,
         notBeforeUnixNanos: nanos(from),
         notAfterUnixNanos: nanos(until),
-        caps: [],
+        // Every power, as traveller delegates a guardian: what this guardian
+        // may grant beneath it, its observers' telemetry included.
+        caps: [Capability.CAPABILITY_ALL],
       });
 
       return {
@@ -962,7 +965,7 @@ export async function deploy(): Promise<Deployment> {
       '-e',
       'GUARDIAN_OTLP_INSECURE=true',
       '-e',
-      'GUARDIAN_COLLECTOR_HTPASSWD=/srv/app/collector/nodes.htpasswd',
+      'GUARDIAN_COLLECTOR_TOKENS=/srv/app/collector/nodes.tokens',
       // A real Prometheus, queried by container alias exactly as under compose.
       // No node is exporting in this suite, so what it answers is an empty
       // result -- which is the interesting case: "nothing is reporting" and
@@ -1069,11 +1072,11 @@ export async function deploy(): Promise<Deployment> {
     await waitFor('collector', () => {
       const logs = dockerLogs(COLLECTOR_CONTAINER);
 
-      // It exits rather than retrying when its credential file is missing, so a
-      // dead container has to be reported as dead rather than waited out for
-      // two minutes. `basicauth` refuses to start without an htpasswd, which is
-      // the right behaviour and the reason the API creates the directory in its
-      // own image -- see api/Dockerfile.
+      // It exits when its credential file never appears, so a dead container
+      // has to be reported as dead rather than waited out for two minutes.
+      // `wait_for_token_file` is what makes it exit, which is the right
+      // behaviour and the reason the API creates the directory in its own
+      // image -- see api/Dockerfile and collector/config.yaml.
       if (
         docker('inspect', '-f', '{{ .State.Running }}', COLLECTOR_CONTAINER) ===
         'false'

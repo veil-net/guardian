@@ -16,7 +16,8 @@
 /** Keycloak realm roles, lowest first. Each includes everything below it. */
 export type Role = "user" | "auditor" | "manager" | "admin"
 
-export type Tier = "tier1" | "tier2" | "tier3"
+/** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
+export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
 export type Profile = "us-dod" | "au-ism" | "uk-mod"
 export type MetricsStore = "ok" | "down" | "none"
@@ -31,7 +32,8 @@ export interface Deployment {
   /** `GUARDIAN_API_URL`: where a node reaches the API — the renewalUrl in every manifest. */
   apiUrl: string
   guardianId: string
-  tier: Tier
+  /** Null for a credential that names none, as one handed over for an offline deployment may. */
+  tier: Tier | null
   identityMode: IdentityMode
   profile: Profile
   /** Whether the realm credential has been ingested. */
@@ -113,6 +115,8 @@ export interface ConfluxNode {
   issuedAt: string
   desc: string
   exports: boolean
+  /** Whether its export block turned flow records on. */
+  flows: boolean
   revokedAt: string | null
   revokedBy: string | null
 }
@@ -128,20 +132,30 @@ export interface RenewalRecord {
 
 export type Reachability = "direct" | "cone NAT" | "symmetric NAT" | "unknown"
 
+/** Where a realm's observer stands. */
+export type InBandState = "running" | "starting" | "withheld" | "failed" | "off"
+
 /** The seven gauges a node reports, or why it reports nothing. */
 export type NodeTelemetry =
   | {
       silent: true
       why: "revoked" | "export off" | "never reported" | "not heard from"
+      /** Why the observer's last order went unanswered, when it was asked. */
+      detail?: string
     }
   | {
       silent: false
+      /** The realm's observer asked it in-band, or its OTLP export said so. */
+      source: "in-band" | "otlp"
       last: string
+      /** In-band only: OTLP carries no uptime. */
+      uptime: string | null
       conn: number
       peers: number
       neigh: number
       reach: Reachability
-      mtu: number
+      /** Null until anchor has exported it: it sends the gauge only when the MTU changes. */
+      mtu: number | null
       routes: number
       relay: number
     }

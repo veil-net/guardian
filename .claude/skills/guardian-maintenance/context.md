@@ -85,6 +85,8 @@ forks, and no paid tier anywhere.
   - **API:** NestJS 11, an OIDC resource server with `JwtAuthGuard` and
     `RolesGuard`. It supervises `anchord` as a child over gRPC on a `0600`
     socket. That `anchord` signs only: no listener, no membership, no peers.
+    One more `anchord` per realm, Credentials off, hosts an observer anchor with
+    `CAPABILITY_TELEMETRY` that orders each member's report in-band.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
   - **Collector:** OpenTelemetry.
   - **Caddy:** on 443, the only published port.

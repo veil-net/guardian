@@ -11,32 +11,62 @@ tabulated before anything is configured.
 
 ---
 
-## Two mechanisms, and only one of them is here
+## Two mechanisms, and both are here
 
 | | **In-band telemetry** | **OTLP export** |
 |---|---|---|
-| What | one anchor asks a **peer** for its own report | `anchord` ships metrics to a collector |
-| Carries | uptime, peers known, connections, reachability, MTU, routes, taints. **Never** the peer list, never events, nothing about traffic carried for others | the `anchor_*` metrics, and optionally control-plane spans and daemon logs |
-| Path | over the **overlay** | over the **IP network**, straight out of the daemon |
-| Gate | an **order**, same realm only, from a credential carrying `CAPABILITY_TELEMETRY` — which guardian grants nobody | none from the realm policy. The operator configures it |
-| Used here | **no** | **yes** |
+| What | one anchor orders a **member of its realm** to report on itself | `anchord` ships metrics to a collector |
+| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters. **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
+| Path | over the **overlay**, on a connection the asker holds or along a relayed route | over the **IP network**, straight out of the daemon |
+| Gate | a signed **order**, same realm only, from a credential whose whole chain grants `CAPABILITY_TELEMETRY`. The member asked cannot opt out | none from the realm policy. The operator configures it |
+| History | none: a snapshot of now | Prometheus, 90 days as shipped |
+| Used here | **yes**: the console's "now" | **yes**: history, and the fallback |
 
-### Why not the in-band one
+### In-band, through guardian's own observers
 
-Two reasons, and the first is structural.
+**A telemetry order reaches only the asker's own realm** — ancestors are refused as
+surely as strangers — so the asker has to be a member of each realm it reads. And one
+`anchord` hosts one anchor. Guardian therefore runs **an observer per realm** inside
+the api container: a second `anchord` per realm under `/var/lib/anchor/o/`, started
+with `-allow-credentials=false` so it signs nothing, holding an anchor credential
+guardian issued itself under that realm's root with `CAPABILITY_TELEMETRY` and nothing
+else (`api/src/observability/observer.service.ts`).
 
-**A telemetry order reaches only the asker's own realm.** So a collector in the
-guardian realm could ask nothing of a node in `office`; only a member of `office`
-could, and only with a credential carrying `CAPABILITY_TELEMETRY`. Guardian issues no
-capability to any credential (see [overlay.md](overlay.md#renewal-and-revocation)),
-and the asker would have to be an anchor besides. Guardian's `anchord` hosts none: it
-is a signer, with no UDP listener and no membership, for the reasons in
-`api/src/anchor/anchor.config.ts`.
+- **It is nobody's machine.** It has no manifest, no address, no renewal bearer and no
+  collector credential, it is in no bootstrap list, and it lives in its own
+  `observers` table rather than among the nodes.
+- **It carries no data.** It runs under one taint of its own,
+  `guardian-observer-<random>`, which no member's taints contain — so it exchanges
+  no data with anything. Orders pass regardless: taints gate peer-to-peer data, not
+  control traffic.
+- **It is passive.** No TUN device, no relaying for others, no port-mapping requests,
+  no LAN discovery. It dials **this guardian's own genesis nodes**, outbound UDP from
+  the api container, and nobody else's — so it adds no dependency on the issuer's
+  network, and **no port is published** for it.
+- **Its credential is short.** A week, renewed daily into the running anchor with
+  `SetRealmCred`, so a deployment that stops renewing it loses its observers within
+  days rather than leaving a capability-bearing credential alive for months.
 
-None of that is permanent, but using it would mean a power on some credential in
-every sub-realm and a data-plane listener on the control plane.
+A poller asks every active node in every observed realm every 30 seconds (10-second
+order lifetime, eight at a time) and keeps the last answer per node; the routes read
+those answers and never fan out per request. A member with no path yet answers
+`unreachable`, and the observer is asked to connect so the next round finds one.
 
-### So: OTLP, over the IP network, beside the API
+**The power has to survive the whole chain.** anchor intersects capabilities down a
+chain, so the guardian realm can grant telemetry only if its own delegation does —
+traveller delegates every power; a credential handed over for an offline deployment
+carries what its minter chose — and a sub-realm only if its delegation does.
+Sub-realms are delegated with `CAPABILITY_TELEMETRY` and nothing else, and a
+delegation stored before observers existed is re-signed once at boot (same root, same
+`pathLen`). Members are still issued with no power at all. If the guardian's own
+delegation withholds telemetry, no observer starts and the console says so; the fleet
+is then read over OTLP only.
+
+**It works below a cut.** A tree cut above the guardian realm goes on ordering within
+each realm "as if the guardian were the root" (anchor's `docs/hierarchy.md`), so an
+expired delegation from above stops nothing here.
+
+### And OTLP, over the IP network, beside the API
 
 Nodes already reach guardian over HTTPS to renew. The collector is one more port on
 a host they must already be able to talk to, which adds no reachability requirement
@@ -70,11 +100,21 @@ it this realm's operational detail".
 The true, narrower claim:
 
 > A genesis node carries a sub-realm's traffic without being able to read it or send
-> any, and in-band telemetry is same-realm only and needs a power no credential here
-> carries. What
-> the operator learns about a sub-realm through OTLP is whatever that sub-realm's
-> nodes are configured to export — which the operator configured, because the
-> operator commissioned them.
+> any. What the operator learns about a sub-realm is what its nodes report about
+> themselves: in-band, through the observer guardian runs in that realm, and over OTLP,
+> whatever those nodes are configured to export — both of which the operator set up,
+> because the operator commissioned them.
+>
+> In-band carries no node's peers and none of its traffic: its own counters can name a
+> peer by **short ID** where the metric does — dropped frames per peer, for one — and
+> include what it relayed for others in total, never whose traffic it was.
+>
+> **OTLP flow records do carry traffic metadata**, and are on by default: for each flow
+> a node carries, the peer's AnchorID, both overlay addresses (and their IPv4 images),
+> the transport, the destination port, and bytes and packets each way. Never a payload,
+> and never anything about traffic it relays for others but the two hops and the bytes.
+> They are read only at the `guardian-auditor` tier, kept as long as every other series
+> (90 days as shipped), and can be turned off per node at commissioning.
 
 That is honest, and for this product it is also fine: there is one operator here.
 The narrower claim would only be a problem in a multi-tenant guardian, which this is
@@ -102,8 +142,18 @@ the paragraph under it — that a permissive licence held by one company can cha
 turned out to apply to Grafana Labs as exactly as it applied to Zitadel.
 
 `contrib` rather than the core collector distribution, for one extension:
-`basicauth`. Core ships no server-side authenticator that can tell two callers
-apart.
+`bearertokenauth`, which takes a file of per-node tokens and re-reads it as
+guardian rewrites it. Core ships no server-side authenticator that can tell two
+callers apart.
+
+**The `anchor_*` names reach Prometheus unchanged**, and that is configured, not
+the default. The collector's Prometheus exporter appends a unit suffix unless
+told otherwise, and anchor declares unit `1` on every name without `_seconds` or
+`_bytes` — so by default `anchor_connections` is stored as
+`anchor_connections_ratio`, guardian's queries match nothing, and every node that
+is reporting reads as silent. `translation_strategy:
+UnderscoreEscapingWithoutSuffixes` in `collector/config.yaml` is what keeps the
+names anchor's documentation uses.
 
 ---
 
@@ -117,19 +167,28 @@ Per node rather than per realm, because per realm makes revoking one machine mea
 rotating every machine in its realm — and rotating means **restarting** each of
 them, since an anchor's export block is start-time configuration with no reload.
 
-Guardian writes one line per active node into an htpasswd file in a volume the
-collector reads, rewritten whole from the database whenever a node is commissioned
-or revoked. A revoked node's line disappears, and the collector refuses it on its
-next connection. That is the half of revocation that bites immediately; the other
-half — its anchor credential — lapses on its own schedule.
+Guardian writes one line per active node — `base64(nodeId:secret)` — into a token
+file in a volume the collector reads, rewritten whole from the database whenever a
+node is commissioned or revoked. The collector's `bearertokenauth` compares it
+under the scheme `Basic`, so what a node sends is the same
+`Authorization: Basic …` header its manifest has always carried, and it **watches
+the file**: a node commissioned a minute ago reports with no restart, and a revoked
+node's line disappears and the collector refuses it on its next export. That is
+the half of revocation that bites immediately; the other half — its anchor
+credential — lapses on its own schedule.
+
+`basicauth`, the obvious choice and the one used until 2026-10, reads its htpasswd
+once at start. Under it every node commissioned after the collector started was
+refused, and every node revoked after it went on reporting, until something
+restarted the collector — and nothing in this stack does.
 
 **The secrets are stored unhashed, and that is a decision rather than an omission.**
-`basicauthextension` understands bcrypt, md5crypt and SHA-1. In a deployment built
-to the FIPS bar all three are *worse than no hash at all*: none is an approved
-password-storage function, so each would be an exception to register in the
-compliance package in exchange for defending a threshold nothing else in this design
-assumes. And what is stored is not a password — it is 256 bits of CSPRNG output, so
-there is no dictionary to run and nothing to guess. The file is `0600` in a volume
+The hashes htpasswd-style collectors understand are bcrypt, md5crypt and SHA-1. In
+a deployment built to the FIPS bar all three are *worse than no hash at all*: none
+is an approved password-storage function, so each would be an exception to register
+in the compliance package in exchange for defending a threshold nothing else in this
+design assumes. And what is stored is not a password — it is 256 bits of CSPRNG
+output, so there is no dictionary to run and nothing to guess. The file is `0600` in a volume
 exactly two containers see, and the same value exists in plaintext in the node's own
 manifest and in the `conflux.json` on its disk. An attacker who can read that volume
 already has the collector, which is the thing these credentials authenticate to.
@@ -177,18 +236,61 @@ compose-managed volume. That is a starting point rather than a recommendation:
 
 ---
 
+## Flows
+
+A **flow** is one protocol, two addresses and two ports between a node and one peer,
+counted both ways. anchor exports one OTLP **log record** per active flow per minute
+(`anchor.flow`) and one when the flow ends, plus one per relayed circuit
+(`anchor.circuit`: two hops and bytes, no addresses).
+
+- **On by default.** Every node guardian commissions carries the export block with
+  `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
+  block is seeded on the machine at enrolment and never again, so turning flows on or off
+  later is `export.flows` in that machine's `conflux.json` and a restart — and a node
+  enrolled before flows existed exports none until then.
+- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline sums each
+  record's bytes and packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
+  `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by
+  the peer, both addresses, the transport and the **destination** port — never the source
+  port, the flow id or the relay path, each of which would make a series per connection.
+  Nothing else in a log record is kept, and no daemon log line is accepted.
+- **Read by auditors and above**, in the node's panel: the flows seen in a window, each
+  with its total since the collector first saw it — a short flow is a series that appears
+  at its final value, which `increase()` would read as zero — largest first, at most 500,
+  which the panel filters by peer, protocol and text and sorts by bytes either way.
+- **Both ends count a flow**, each from its own side; "sent" is what this node sent the
+  peer.
+
+Prometheus cardinality grows with each node's distinct peers, address pairs and
+destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
+no record, and stops tracking new flows past 200,000 at once.
+
+---
+
 ## Reading it back
 
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
-API is the only thing that queries it, over two routes at the `guardian-user`
-tier — which through the composites is every role, and which is the tier they are
-for: somebody who deployed a machine needs to see whether it came up.
+API is the only thing that queries it, and the only thing that asks the observers,
+over these routes — `guardian-user`, which through the composites is every role and is
+the tier they are for, except flows:
 
 ```
-GET /realms/:realmId/telemetry            every active node, and what it reports
-GET /realms/:realmId/nodes/:id/telemetry  one of them
+GET /realms/:realmId/telemetry                every active node, and what it reports
+GET /realms/:realmId/telemetry/hour           the realm's last hour, summed across nodes
+GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
+GET /realms/:realmId/nodes/:id/in-band        the observer's last answer, whole
+GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
+GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
 ```
+
+The node panel draws the last three under the node's facts, which stay in view. Its
+**Metrics** tab shows every sample of the in-band answer as a gauge tile, then every
+metric anchor exports as a line chart over time; its **Flows** tab, for auditors, is the
+flows in a table of their own.
+**Every query is one the API wrote** — a fixed catalogue (`node-metrics.catalogue.ts`)
+filled with nothing but the node's id, escaped — so the panel draws a node's whole
+history without guardian proxying an expression language.
 
 Three things about the shape are deliberate.
 
@@ -201,14 +303,22 @@ contain exactly the machines that are fine.
 connections" and "we have not heard from it" look identical on a dashboard and
 mean opposite things.
 
-**"No store configured" and "the store is down" are different answers.** A
-deployment with no collector is supported and says so; a Prometheus that cannot
-be reached is a 503. Collapsing them would eventually tell an operator their
-fleet is dark when the truth is that the metrics store is.
+**One answer per node, from whichever path has one.** A fresh in-band answer (under
+90 seconds) wins, because it is the node's own report of now; otherwise the node's
+OTLP export, as Prometheus last sampled it. Each node says which it came from
+(`source`), when its export was last seen regardless (`otlpLastSeen`, so neither path
+can hide the other going quiet), and why the observer's last order failed if it did.
 
-Seven gauges are read — connections, peers known, neighbours, reachability,
-overlay MTU, routes served, relay circuits — because those answer "what is this
-machine doing now". The rest are counters that answer "how often" and belong on
+**"No store configured" and "the store is down" are different answers**, and
+neither fails the route any more: the response says `prometheus: ok | down | none`
+beside `inBand: running | starting | withheld | failed | off`, and in-band figures
+stand on their own. Collapsing them would eventually tell an operator their fleet is
+dark when the truth is that the metrics store is.
+
+Seven figures are read — connections, peers known, neighbours, reachability,
+overlay MTU, routes served, relay circuits — plus uptime in-band, because those
+answer "what is this machine doing now". Reachability and MTU come only in-band in
+practice: anchor exports them over OTLP only when they change. The rest are counters that answer "how often" and belong on
 a graph, and they are all in Prometheus reachable with PromQL. **Guardian does
 not proxy queries**: a passthrough endpoint would put an unauthenticated
 expression language behind an authenticated route.

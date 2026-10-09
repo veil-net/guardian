@@ -3,7 +3,7 @@
  * modes: the fixture API answers in the API's shapes too.
  */
 import type { ApiGuardian, ApiHealth, ApiNode, ApiRealm, ApiRenewal, ApiTelemetry } from "./api-types"
-import { ago } from "./format"
+import { ago, uptime } from "./format"
 import type {
   ConfluxNode,
   Deployment,
@@ -66,6 +66,7 @@ export function nodeFromApi(n: ApiNode): ConfluxNode {
     issuedAt: n.issuedAt,
     desc: n.description,
     exports: n.exports,
+    flows: n.flows,
     revokedAt: n.revokedAt,
     revokedBy: n.revokedBy,
   }
@@ -86,22 +87,29 @@ const REACH: Record<number, Reachability> = { 1: "unknown", 2: "direct", 3: "con
 
 export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
   if (n.status === "revoked") return { silent: true, why: "revoked" }
-  if (!n.exports) return { silent: true, why: "export off" }
-  if (!t.reporting) return { silent: true, why: t.lastSeen ? "not heard from" : "never reported" }
+  if (!t.reporting) {
+    const detail = t.inBand.failure ?? undefined
+    // "Export off" only when nothing asks it in-band either: the observer reads
+    // a node whatever its export block says.
+    if (!n.exports && !t.inBand.askedAt) return { silent: true, why: "export off" }
+    return { silent: true, why: t.lastSeen ? "not heard from" : "never reported", detail }
+  }
   return {
     silent: false,
+    source: t.source === "in-band" ? "in-band" : "otlp",
     last: ago(t.lastSeen),
+    uptime: t.uptimeSeconds === null ? null : uptime(t.uptimeSeconds),
     conn: t.connections ?? 0,
     peers: t.peersKnown ?? 0,
     neigh: t.neighbours ?? 0,
     reach: REACH[t.reachability ?? 1] ?? "unknown",
-    mtu: t.overlayMtuBytes ?? 0,
+    mtu: t.overlayMtuBytes,
     routes: t.routesServed ?? 0,
     relay: t.relayCircuits ?? 0,
   }
 }
 
-const TIERS: Tier[] = ["tier1", "tier2", "tier3"]
+const TIERS: Tier[] = ["tier0", "tier1", "tier2", "tier3"]
 
 export function deploymentFrom(
   g: ApiGuardian,
@@ -113,7 +121,7 @@ export function deploymentFrom(
     ...settings,
     name: g.guardianName ?? "Guardian",
     guardianId: g.guardianId ?? "—",
-    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : "tier1",
+    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : null,
     credential: g.adopted ? "adopted" : "not ingested",
     signer: health.checks.anchord?.status === "up" ? "up" : "degraded",
     upstream: g.renewal === "offline" ? "offline" : g.renewal === "failed" ? "failing" : "online",

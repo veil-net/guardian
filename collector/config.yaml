@@ -1,32 +1,53 @@
 # What the collector accepts, and from whom.
 #
-# One receiver, one authenticator, one exporter. Traces and logs are deliberately
-# absent: an anchor's logs are already on its own machine's journal, and
-# control-plane spans are a debugging tool rather than something an operator
-# reads. Adding either is a receiver line here and an edit to `conflux.json` on
-# the node -- both deliberate, neither on by default.
+# One receiver, one authenticator, one exporter, and two kinds of signal:
+# metrics, and flow records. Traces and daemon logs are deliberately absent: an
+# anchor's logs are already on its own machine's journal, and control-plane
+# spans are a debugging tool rather than something an operator reads.
+#
+# **Flows arrive as OTLP log records and leave as Prometheus counters.** anchor
+# exports one `anchor.flow` record per flow per interval; the connector below
+# sums their byte and packet counts into counters keyed by the flow's ends,
+# because Prometheus is the one store here -- Loki would be a second, and AGPL.
+# Nothing else in a log record reaches Prometheus, and no daemon log line is
+# accepted: a record that is not a flow or a circuit is dropped by the
+# connector's conditions.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
   #
-  # A single shared token -- `bearertokenauth`, the obvious choice -- would mean
-  # revoking one machine costs rotating every machine in the fleet. And rotating
-  # means restarting each of them, because an anchor's export block is start-time
-  # configuration with no reload. So one credential per node, in a file guardian
-  # regenerates whenever a node is commissioned or revoked.
+  # A single shared token would mean revoking one machine costs rotating every
+  # machine in the fleet. And rotating means restarting each of them, because an
+  # anchor's export block is start-time configuration with no reload. So one
+  # credential per node, in a file guardian regenerates whenever a node is
+  # commissioned or revoked.
+  #
+  # **`bearertokenauth` rather than `basicauth`, because it re-reads the file.**
+  # `basicauth` parses its htpasswd once, at start: every node commissioned after
+  # that is refused, and every node revoked after it goes on reporting, until the
+  # collector restarts -- and nothing in this stack restarts it. This one watches
+  # the file and takes each rewrite as it lands, guardian's rename-over included.
+  #
+  # Each line is `base64(nodeId:secret)` and the scheme is `Basic`, so what it
+  # compares is exactly the `Authorization: Basic …` header a manifest has always
+  # carried: nodes already in the field keep reporting without a new manifest.
   #
   # The file holds the secrets **unhashed**, and that is a decision rather than
-  # an omission. Every hash htpasswd understands is bcrypt, md5crypt or SHA-1,
-  # and all three are worse than no hash at all in a deployment built to the FIPS
-  # bar -- none is an approved password-storage function, so each would be an
-  # exception to register in exchange for defending a threshold nothing else here
-  # assumes. What is being stored is not a password: it is 256 bits of CSPRNG
-  # output, so there is no dictionary to run and no guess to make. It lives 0600
-  # in a volume two containers share, and the same value exists in plaintext in
-  # the node's own manifest and config file. See docs/observability.md.
-  basicauth/nodes:
-    htpasswd:
-      file: /etc/otelcol/credentials/nodes.htpasswd
+  # an omission. What is being stored is not a password: it is 256 bits of
+  # CSPRNG output, so there is no dictionary to run and no guess to make. It
+  # lives 0600 in a volume two containers share, and the same value exists in
+  # plaintext in the node's own manifest and config file. See
+  # docs/observability.md.
+  bearertokenauth/nodes:
+    scheme: Basic
+    filename: /etc/otelcol/credentials/nodes.tokens
+    # Start fails, rather than refusing every node in silence, when the API has
+    # not written the file -- see api/Dockerfile for why it might not have.
+    wait_for_token_file: true
+    retry_on_failure:
+      enabled: true
+      max_retries: 10
+      interval: 1s
 
 receivers:
   otlp:
@@ -34,10 +55,67 @@ receivers:
       grpc:
         endpoint: 0.0.0.0:4317
         auth:
-          authenticator: basicauth/nodes
+          authenticator: bearertokenauth/nodes
         # A node's report is small. This bounds what one machine can make the
         # collector hold.
         max_recv_msg_size_mib: 4
+
+connectors:
+  # Flow records into counters. Keyed by both ends and the destination port --
+  # never the source port, the flow id or the relay list, each of which would
+  # make a series per connection. Deltas per batch; `delta_to_cumulative` below
+  # turns them into the running totals Prometheus expects.
+  signal_to_metrics/flows:
+    error_mode: ignore
+    logs:
+      - name: anchor_flow_out_bytes_total
+        description: IP bytes this node sent the peer, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: &flow
+          - key: anchor.peer
+          - key: network.transport
+          - key: source.address
+          - key: destination.address
+          - key: destination.port
+            optional: true
+          - key: anchor.flow.source.ipv4
+            optional: true
+          - key: anchor.flow.destination.ipv4
+            optional: true
+        sum:
+          value: 'log.attributes["anchor.flow.out.bytes"]'
+          monotonic: true
+      - name: anchor_flow_in_bytes_total
+        description: IP bytes the peer sent this node, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.in.bytes"]'
+          monotonic: true
+      - name: anchor_flow_out_packets_total
+        description: IP packets this node sent the peer, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.out.packets"]'
+          monotonic: true
+      - name: anchor_flow_in_packets_total
+        description: IP packets the peer sent this node, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.in.packets"]'
+          monotonic: true
+      # Traffic this node relays for others: hops and bytes, never addresses.
+      - name: anchor_circuit_bytes_total
+        description: Bytes this node relayed between two hops
+        conditions: ['log.attributes["anchor.circuit.id"] != nil']
+        attributes:
+          - key: anchor.circuit.from
+          - key: anchor.circuit.next
+        sum:
+          value: 'log.attributes["anchor.circuit.bytes"]'
+          monotonic: true
 
 processors:
   # Bounded, because the collector is edge-facing and the machines talking to it
@@ -50,6 +128,21 @@ processors:
   batch:
     timeout: 10s
 
+  # The connector stamps its own instance id on what it produces; with every
+  # resource attribute a label, that would be a label whose value changes each
+  # time the collector restarts.
+  resource/flows:
+    attributes:
+      - key: signal_to_metrics.service.instance.id
+        action: delete
+
+  # Per-batch deltas into running totals. Bounded: a flow's series is dropped
+  # once nothing has been added to it for `max_stale`, and past `max_streams`
+  # new flows are dropped rather than held.
+  delta_to_cumulative:
+    max_stale: 15m
+    max_streams: 200000
+
 exporters:
   # **The anchor_* metric names are carried through unchanged.**
   #
@@ -59,17 +152,35 @@ exporters:
   # wrong for this deployment only.
   prometheus:
     endpoint: 0.0.0.0:8889
+    # **Without this the mapping is not the identity.** The default strategy
+    # appends a unit suffix, and anchor declares unit `1` on every name without
+    # `_seconds` or `_bytes` -- so `anchor_connections` arrives as
+    # `anchor_connections_ratio`, guardian's queries match nothing, and every
+    # reporting node reads as silent. anchor's names already carry their units
+    # and their `_total`, so no suffix is needed; histograms keep their
+    # `_bucket`, `_sum` and `_count`, which are structure rather than suffix.
+    translation_strategy: UnderscoreEscapingWithoutSuffixes
     # The resource attributes a node was commissioned with -- its realm and its
-    # name -- become labels, which is what makes a fleet readable.
-    resource_to_telemetry_conversion:
-      enabled: true
+    # name -- become labels, which is what makes a fleet readable. Every
+    # attribute, as `resource_to_telemetry_conversion` did before it was
+    # deprecated: guardian queries the guardian_* ones.
+    resource_constant_labels:
+      included: ["*"]
 
 service:
-  extensions: [basicauth/nodes]
+  extensions: [bearertokenauth/nodes]
   pipelines:
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs/flows:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [signal_to_metrics/flows]
+    metrics/flows:
+      receivers: [signal_to_metrics/flows]
+      processors: [resource/flows, delta_to_cumulative]
       exporters: [prometheus]
   telemetry:
     logs:

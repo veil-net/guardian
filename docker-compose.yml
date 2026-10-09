@@ -259,7 +259,7 @@ services:
       # every manifest issued.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
 
-      GUARDIAN_COLLECTOR_HTPASSWD: /srv/app/collector/nodes.htpasswd
+      GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
 
       # Where per-node state is read from. Internal-only, and the only thing
       # that talks to it -- Prometheus has no authentication of its own and
@@ -312,14 +312,13 @@ services:
 
   # --- observability ---------------------------------------------------------
   #
-  # **Two mechanisms exist and only one of them is here.** anchor also carries
-  # in-band telemetry -- one anchor asking a peer for its own report, over the
-  # overlay, gated on the realm hierarchy and on the operator's telemetry secret.
-  # Guardian cannot use it: a sub-realm node cannot reach a guardian-realm
-  # collector over the overlay, because data is same-realm-and-nothing-else, and
-  # this deployment's anchord hosts no anchor to ask from anyway.
+  # **Two mechanisms, both here.** In-band: one observer per realm, inside the
+  # api container, holding a credential guardian issued it with
+  # CAPABILITY_TELEMETRY, orders every member of its realm to report on itself
+  # over the overlay -- outbound UDP to this guardian's own genesis nodes, no
+  # port published. That is the console's "now". And OTLP, for history:
   #
-  # So telemetry arrives by OTLP over the IP network, beside the API, on a host
+  # nodes send it over the IP network, beside the API, on a host
   # every node already reaches to renew. Which has a consequence worth stating
   # rather than burying: **OTLP export bypasses the realm hierarchy entirely.**
   # The genesis tier cannot read a sub-realm's traffic and cannot send it any,

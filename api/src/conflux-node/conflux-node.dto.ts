@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsIn,
   IsIP,
   IsOptional,
@@ -126,6 +127,16 @@ export class CommissionNodeDto {
   @Length(1, 64, { each: true })
   @Matches(TAINT, { each: true })
   taints?: string[];
+
+  /**
+   * Whether the node exports flow records: who it talks to, on what port, and
+   * how much. On unless turned off here; the export block is start-time
+   * configuration, so turning it off later is an edit to the machine's
+   * `conflux.json` and a restart.
+   */
+  @IsOptional()
+  @IsBoolean()
+  flows?: boolean;
 }
 
 export class ListNodesDto {
@@ -176,6 +187,8 @@ export interface NodeView {
   address: string | null;
   notAfter: string;
   exports: boolean;
+  /** Whether its export block turned flow records on. */
+  flows: boolean;
   status: string;
   issuedBy: string;
   issuedAt: string;
@@ -196,6 +209,7 @@ export function toNodeView(row: NodeRow): NodeView {
     address: row.address,
     notAfter: row.notAfter.toISOString(),
     exports: row.exports,
+    flows: row.flows,
     status: row.status,
     issuedBy: row.issuedBy,
     issuedAt: row.issuedAt.toISOString(),

@@ -135,9 +135,9 @@ RUN mkdir -p /var/lib/anchor/creds \
 # the failure is silent from this side and fatal on the other: Docker only
 # inherits ownership onto a fresh named volume from a directory that already
 # exists in the image. Without this the mountpoint is invented root-owned, the
-# API cannot write the file, and the *collector* is what fails -- basicauth
-# refuses to start without its htpasswd, so a container that never wrote a file
-# takes down the one that was going to read it.
+# API cannot write the file, and the *collector* is what fails -- it waits for
+# its token file and gives up after ten seconds, so a container that never wrote
+# a file takes down the one that was going to read it.
 RUN mkdir -p /srv/app/collector \
     && chown node:node /srv/app/collector \
     && chmod 700 /srv/app/collector

@@ -29,15 +29,17 @@ type Anchord = ChildProcessByStdio<null, Readable, Readable>;
  * The daemon outlives the anchor it hosts, so this class deliberately knows
  * nothing about anchors: it owns a binary, a token, a socket and a pid.
  *
- * **Guardian's daemon never hosts one.** `Lifecycle.Start` is never called, so
- * there is no anchor to re-create after a crash and nothing here subscribes to
- * `started$` for that purpose — a restarted daemon comes back able to sign,
- * which is the whole of what guardian asks of it. See `anchor.config.ts` for
- * why it is a signer rather than a member of the realm it issues into.
+ * **The signer never hosts one.** `Lifecycle.Start` is never called on it, so
+ * there is no anchor to re-create after a crash — a restarted signer comes back
+ * able to sign, which is the whole of what guardian asks of it. An observer's
+ * daemon is another instance of this class, and does host one: its client
+ * subscribes to `started$` and starts the anchor again after every restart
+ * (see `ObserverClient.connect`). See `anchor.config.ts` for why the signer is
+ * not a member of the realm it issues into.
  */
 @Injectable()
 export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
-  private readonly logger = new Logger('anchord');
+  private readonly logger: Logger;
 
   /** Fires after every spawn that reached a socket we could connect to. */
   readonly started$ = new Subject<void>();
@@ -66,7 +68,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    */
   private readonly recentLogs: string[] = [];
 
-  constructor(@Inject(ANCHOR_CONFIG) private readonly config: AnchorConfig) {}
+  constructor(@Inject(ANCHOR_CONFIG) private readonly config: AnchorConfig) {
+    this.logger = new Logger(config.name ?? 'anchord');
+  }
 
   async onModuleInit(): Promise<void> {
     await this.ensureStarted();
@@ -129,12 +133,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         this.config.socketPath,
         '-token-file',
         this.config.tokenFile,
-        // Credentials on, observability off, and both stated rather than
-        // defaulted. This daemon exists to sign; Observability is the one
-        // interface that tells a daemon to dial an arbitrary network address
-        // and ship it this realm's operational detail, and nothing here needs
-        // it — guardian's telemetry arrives from nodes over OTLP rather than
-        // being produced by this process.
+        // Credentials as configured -- on for the signer, off for an observer,
+        // which signs nothing -- and observability off, both stated rather
+        // than defaulted. Observability is the one interface that tells a
+        // daemon to dial an arbitrary network address and ship it this realm's
+        // operational detail, and nothing here needs it: guardian reads nodes'
+        // telemetry rather than producing its own.
         `-allow-credentials=${this.config.allowCredentials}`,
         '-allow-observability=false',
         // Confines every path a control-socket caller can name -- a

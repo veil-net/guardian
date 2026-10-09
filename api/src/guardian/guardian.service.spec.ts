@@ -72,10 +72,12 @@ describe('GuardianService.renewDelegation', () => {
     renewal: { url: string; token: string } | null,
     adopt: (chain: string, notAfter: Date) => Promise<boolean> = () =>
       Promise.resolve(true),
+    tier = 'tier2',
   ) => {
     const updates: Record<string, unknown>[] = [];
     const row = {
       id: 'row',
+      tier,
       renewalUrl: renewal?.url ?? null,
       renewalToken: renewal ? renewal.token : null,
     };
@@ -153,7 +155,24 @@ describe('GuardianService.renewDelegation', () => {
     expect(updates.at(-1)?.lastRenewalError).toMatch(
       /^403 from .*Not renewable/,
     );
+    expect(updates.at(-1)?.lastRenewalError).not.toMatch(/tier0/);
     expect(realms.adoptRenewedChain).not.toHaveBeenCalled();
+  });
+
+  it('says why when the refused guardian is on tier0', async () => {
+    // traveller signs a tier0 delegation already expired and renews only a
+    // subscribed guardian, so the refusal is expected rather than a fault --
+    // and it is still not worth retrying soon: paying is a person's act.
+    answer = json(403, { statusCode: 403, message: 'Not renewable' });
+    const { guardian, updates } = service(online(), undefined, 'tier0');
+
+    await expect(guardian.renewDelegation()).resolves.toMatchObject({
+      renewed: false,
+      retryable: false,
+    });
+    expect(updates.at(-1)?.lastRenewalError).toMatch(
+      /^403 from .*Not renewable.* \(tier0: nothing is paying for this guardian/,
+    );
   });
 
   it('retries a rate limit when traveller says to', async () => {

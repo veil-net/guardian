@@ -1,0 +1,187 @@
+import { Reachability } from '../anchor/gen/anchor/v1/common';
+import {
+  CollectTelemetryResponse,
+  RouteState,
+  type Sample,
+} from '../anchor/gen/anchor/v1/node';
+import { REQUIRED_ROLES_KEY } from '../auth/decorators';
+import { GuardianRole } from '../auth/roles';
+import { joinFlows } from './flows.service';
+import { answerOf } from './in-band.telemetry';
+import { CATALOGUE, GROUPS, stepFor } from './node-metrics.catalogue';
+import { breakdownOf } from './node-metrics.service';
+import { NodeTelemetryController } from './node-telemetry.controller';
+import { nodeSelector } from './promql';
+
+const NODE = '6a2812b3-576d-4a81-bf56-5e00089317f4';
+
+describe('the history catalogue', () => {
+  const selector = nodeSelector(NODE);
+
+  it('scopes every query to the one node, and nothing else reaches one', () => {
+    for (const chart of CATALOGUE) {
+      const queries = [
+        ...chart.series.map((s) => s.expr(selector, '300s')),
+        ...(chart.by ? [chart.by.expr(selector, '300s')] : []),
+      ];
+      for (const query of queries) {
+        // Every metric reference is filtered by this node's label, so no chart
+        // can read another node's series or the fleet's.
+        const refs = query.match(/anchor_[a-z0-9_]+\{[^}]*\}/g) ?? [];
+        expect(refs.length).toBeGreaterThan(0);
+        for (const ref of refs)
+          expect(ref).toContain(`guardian_node="${NODE}"`);
+      }
+    }
+  });
+
+  it('escapes the node id it is given', () => {
+    expect(nodeSelector('x"} or vector(1) #')).toBe(
+      '{guardian_node="x\\"} or vector(1) #"}',
+    );
+  });
+
+  it('keeps ids unique and every chart in a known group', () => {
+    const ids = CATALOGUE.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const chart of CATALOGUE) {
+      expect(GROUPS).toContain(chart.group);
+      expect(chart.series.length).toBeGreaterThanOrEqual(1);
+      expect(chart.series.length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('steps no finer than a scrape and windows no shorter than a step', () => {
+    expect(stepFor('1h')).toEqual({ step: 30, window: '300s' });
+    expect(stepFor('7d')).toEqual({ step: 5040, window: '5040s' });
+  });
+});
+
+describe('breakdownOf', () => {
+  const series = (label: string, values: number[]) => ({
+    labels: { reason: label },
+    points: values.map((v, i) => [i, v] as [number, number]),
+  });
+
+  it('keeps the five largest and folds the rest into other', () => {
+    const out = breakdownOf(
+      [
+        series('a', [1]),
+        series('b', [6]),
+        series('c', [5]),
+        series('d', [4]),
+        series('e', [3]),
+        series('f', [2]),
+        series('g', [0.5]),
+        series('silent', [0]),
+      ],
+      'reason',
+    );
+
+    expect(out.map((x) => x.label)).toEqual(['b', 'c', 'd', 'e', 'f', 'other']);
+    expect(out.at(-1)!.mean).toBeCloseTo(1.5);
+  });
+});
+
+describe('joinFlows', () => {
+  const labels = {
+    anchor_peer: 'anchorpeer',
+    network_transport: 'icmp',
+    source_address: 'fd00::1',
+    destination_address: 'fd00::2',
+    destination_port: '128.0',
+  };
+
+  it('joins a flow’s four counters into one row, named when it is ours', () => {
+    const rows = joinFlows(
+      {
+        outBytes: [{ labels, value: 840 }],
+        inBytes: [{ labels, value: 840 }],
+        outPackets: [{ labels, value: 10 }],
+        inPackets: [{ labels, value: 10 }],
+      },
+      new Map([['anchorpeer', 'gateway-2']]),
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        peer: 'anchorpeer',
+        peerName: 'gateway-2',
+        transport: 'icmp',
+        port: '128.0',
+        outBytes: 840,
+        inPackets: 10,
+      }),
+    ]);
+  });
+});
+
+describe('answerOf', () => {
+  it('turns an answer into charts’ inputs, labels as a map', () => {
+    const samples: Sample[] = [
+      {
+        name: 'anchor_frames_dropped_total',
+        labels: ['reason', 'full'],
+        value: { $case: 'counter', counter: 7n },
+      },
+      {
+        name: 'anchor_rtt_seconds',
+        labels: [],
+        value: {
+          $case: 'observations',
+          observations: { count: 4n, sum: 0.2, min: 0.01, max: 0.1 },
+        },
+      },
+    ];
+    const answer = answerOf(
+      {
+        ...CollectTelemetryResponse.fromPartial({
+          uptimeNanos: 90_000_000_000n,
+          connections: 3,
+          reachability: Reachability.REACHABILITY_PUBLIC,
+          mtu: 1380,
+          routes: [
+            { prefix: '10.9.0.0/24', state: RouteState.ROUTE_STATE_SERVED },
+          ],
+        }),
+        samples,
+      },
+      new Date(0),
+    );
+
+    expect(answer.uptimeSeconds).toBe(90);
+    expect(answer.samples[0]).toEqual({
+      name: 'anchor_frames_dropped_total',
+      labels: { reason: 'full' },
+      kind: 'counter',
+      value: 7,
+      observations: null,
+    });
+    expect(answer.samples[1].observations).toEqual({
+      count: 4,
+      sum: 0.2,
+      min: 0.01,
+      max: 0.1,
+    });
+    expect(answer.routes[0].state).toBe('served');
+  });
+});
+
+describe('who may read what', () => {
+  const rolesOf = (method: keyof NodeTelemetryController) =>
+    Reflect.getMetadata(
+      REQUIRED_ROLES_KEY,
+      Object.getOwnPropertyDescriptor(
+        NodeTelemetryController.prototype,
+        method,
+      )!.value as object,
+    ) as GuardianRole[];
+
+  it('gives flows to auditors and above, and the rest to every user', () => {
+    // Who talks to whom, on what port and how much: the class of record a
+    // renewal's source address already is.
+    expect(rolesOf('flows')).toEqual([GuardianRole.Auditor]);
+    expect(rolesOf('answer')).toEqual([GuardianRole.User]);
+    expect(rolesOf('history')).toEqual([GuardianRole.User]);
+  });
+});

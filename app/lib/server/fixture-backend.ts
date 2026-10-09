@@ -12,8 +12,9 @@ import type {
   ApiTelemetry,
   CommissionBody,
 } from "@/lib/guardian/api-types"
-import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor } from "@/lib/guardian/fixtures"
+import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
+import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
 const REACH_CODE = { direct: 2, "cone NAT": 3, "symmetric NAT": 4, unknown: 1 } as const
@@ -49,6 +50,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     address: n.address,
     notAfter: n.notAfter,
     exports: n.exports,
+    flows: n.flows,
     status: n.status,
     issuedBy: n.issuedBy,
     issuedAt: n.issuedAt,
@@ -68,6 +70,10 @@ const silent = (): ApiTelemetry => ({
   overlayMtuBytes: null,
   routesServed: null,
   relayCircuits: null,
+  source: null,
+  uptimeSeconds: null,
+  inBand: { askedAt: null, failure: null },
+  otlpLastSeen: null,
 })
 
 /** The shape of a node the fixture telemetry is computed from. */
@@ -80,17 +86,28 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   lastRenewed: n.lastRenewedAt,
   status: n.status === "revoked" ? "revoked" : "active",
   exports: n.exports,
+  flows: n.flows,
 })
 
 function toApiTelemetry(n: ApiNode): ApiTelemetry {
-  const t = telemetryFor(asConflux(n))
+  const node = asConflux(n)
+  const t = telemetryFor(node)
+  const asked = { askedAt: new Date(getNow() - 12_000).toISOString(), failure: null }
   if (t.silent) {
     // "Not heard from" is a node that reported once; the rest never have.
-    return t.why === "not heard from" ? { ...silent(), lastSeen: n.lastRenewedAt } : silent()
+    const inBand = { ...asked, failure: t.detail ?? null }
+    return t.why === "not heard from"
+      ? { ...silent(), lastSeen: n.lastRenewedAt, inBand }
+      : { ...silent(), inBand: t.why === "revoked" ? silent().inBand : inBand }
   }
+  const lastSeen = new Date(getNow() - Number.parseInt(t.last, 10) * 1000).toISOString()
   return {
     reporting: true,
-    lastSeen: new Date(getNow() - Number.parseInt(t.last, 10) * 1000).toISOString(),
+    lastSeen,
+    source: t.source,
+    uptimeSeconds: uptimeFor(node),
+    inBand: asked,
+    otlpLastSeen: n.exports ? lastSeen : null,
     connections: t.conn,
     peersKnown: t.peers,
     neighbours: t.neigh,
@@ -206,15 +223,23 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // /realms/:id/telemetry/hour
+    if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
+      return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
+    }
+
     // /realms/:id/telemetry
     if (id && b === "telemetry" && method === "GET") {
-      if (DEPLOYMENT.metricsStore === "down") {
-        throw new Refusal(503, "The metrics store is unreachable, so node state cannot be read.")
-      }
+      // In-band figures stand on their own: the store being down or absent
+      // changes what the OTLP side says, not whether the route answers.
       const here = nodes.filter((n) => n.realmId === id && n.status === "active")
       const out: ApiRealmTelemetry = {
-        configured: DEPLOYMENT.metricsStore === "ok",
-        nodes: here.map((node) => ({ node, telemetry: DEPLOYMENT.metricsStore === "ok" ? toApiTelemetry(node) : silent() })),
+        prometheus: DEPLOYMENT.metricsStore,
+        inBand: { state: "running", reason: null },
+        nodes: here.map((node) => {
+          const t = toApiTelemetry(node)
+          return { node, telemetry: DEPLOYMENT.metricsStore === "ok" ? t : { ...t, otlpLastSeen: null } }
+        }),
       }
       return out
     }
@@ -239,9 +264,10 @@ function createFixtureBackend(): FixtureBackend {
             lr: null,
             ia: new Date(at).toISOString(),
             by: "r.okafor",
-            ex: DEPLOYMENT.metricsStore !== "none",
+            ex: true,
             desc: input.description ?? "",
           }),
+          flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
         const node = toApiNode(made, realms)
@@ -260,6 +286,13 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))
+      if (c === "metrics" && method === "GET") {
+        return fixtureHistory(asConflux(node), query.get("range") ?? "1h", DEPLOYMENT.metricsStore)
+      }
+      if (c === "flows" && method === "GET") {
+        return fixtureFlows(asConflux(node), query.get("window") ?? "1h", nodes, DEPLOYMENT.metricsStore)
+      }
       if (c === "renewals" && method === "GET") {
         return renewals
           .filter((r) => r.nodeId === nodeId)

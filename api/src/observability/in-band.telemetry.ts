@@ -1,0 +1,341 @@
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnApplicationShutdown,
+} from '@nestjs/common';
+
+import { anchorReason, isServiceError } from '../anchor/anchor.errors';
+import { Reachability, Reason } from '../anchor/gen/anchor/v1/common';
+import {
+  RouteState,
+  type CollectTelemetryResponse,
+} from '../anchor/gen/anchor/v1/node';
+import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { GuardianService } from '../guardian/guardian.service';
+import type { ObserverClient } from './observer.client';
+import { ObserverService } from './observer.service';
+
+/** What a member said about itself, the last time it was asked and answered. */
+export interface InBandReading {
+  at: Date;
+  uptimeSeconds: number;
+  connections: number;
+  peersKnown: number;
+  /** anchor's reachability classification, as the enum's number. */
+  reachability: number | null;
+  overlayMtuBytes: number | null;
+  routesServed: number;
+  neighbours: number | null;
+  relayCircuits: number | null;
+}
+
+/** One of the member's own samples, as it reported it. */
+export interface InBandSample {
+  name: string;
+  /** Its labels, as a map: anchor sends them as alternating key and value. */
+  labels: Record<string, string>;
+  kind: 'counter' | 'gauge' | 'observations';
+  /** The counter's total since the anchor started, or the gauge's value. */
+  value: number | null;
+  /** count, sum, min and max of the observed values, for an observation. */
+  observations: { count: number; sum: number; min: number; max: number } | null;
+}
+
+/** One network in the member's routing table. */
+export interface InBandRoute {
+  prefix: string;
+  via: string[];
+  state: 'served' | 'accepted' | 'refused' | 'unknown';
+  reason: string;
+}
+
+/**
+ * The whole of a member's answer, as the panel shows it: its status, every
+ * sample it sent — up to 512, unlabelled first — and its routes.
+ */
+export interface InBandAnswer {
+  at: string;
+  uptimeSeconds: number;
+  peersKnown: number;
+  connections: number;
+  reachability: number | null;
+  mtu: number | null;
+  /** The answer was trimmed to fit one frame; some samples or routes are missing. */
+  truncated: boolean;
+  samples: InBandSample[];
+  routes: InBandRoute[];
+}
+
+/** The last answer, and why the last attempt failed if it did. */
+export interface InBandReport {
+  reading: InBandReading | null;
+  /** The last answer whole, for the node's own panel. */
+  answer: InBandAnswer | null;
+  /** When the last attempt was made, answered or not. */
+  askedAt: Date;
+  /** Why the last attempt failed, or null when it was answered. */
+  failure: string | null;
+}
+
+/**
+ * Asks every member of every observed realm how it is, on a timer, and keeps
+ * the answers.
+ *
+ * **A pull, so the route never fans out.** The console polls its telemetry page
+ * every fifteen seconds; ordering a report from each node per page load would
+ * multiply orders by viewers. This asks each active node once per `TICK_MS`
+ * and the routes read what came back.
+ *
+ * An order goes on a connection the observer holds or along a relayed route,
+ * and dials nothing. A member it has no route to answers
+ * `REASON_ORDER_UNREACHABLE`, and is asked to connect so the next tick finds a
+ * path.
+ */
+@Injectable()
+export class InBandTelemetry
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
+  private readonly logger = new Logger(InBandTelemetry.name);
+
+  /** By node id. */
+  private readonly reports = new Map<string, InBandReport>();
+
+  private timer?: NodeJS.Timeout;
+  private stopped = false;
+
+  constructor(
+    private readonly observers: ObserverService,
+    private readonly nodes: ConfluxNodeService,
+    private readonly guardian: GuardianService,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    void this.guardian.ready().then(
+      () => this.run(),
+      () => undefined,
+    );
+  }
+
+  onApplicationShutdown(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+  }
+
+  private async run(): Promise<void> {
+    if (this.stopped) return;
+    await this.tick();
+    if (this.stopped) return;
+    this.timer = setTimeout(() => void this.run(), TICK_MS);
+    this.timer.unref();
+  }
+
+  /** The last report from a node, if it has been asked. */
+  reportOf(nodeId: string): InBandReport | null {
+    return this.reports.get(nodeId) ?? null;
+  }
+
+  /**
+   * One round: bring the observers in line with the realms, then ask every
+   * active node in every observed realm. Never throws.
+   */
+  async tick(): Promise<void> {
+    await this.observers.sync();
+
+    for (const { realm, client } of this.observers.observing()) {
+      try {
+        const nodes = await this.nodes.findAll(realm.id, 'active');
+        await inBatches(nodes, CONCURRENCY, (node) =>
+          this.ask(client, node.id, node.anchorId),
+        );
+
+        // Forget the nodes that are no longer active in this realm.
+        const active = new Set(nodes.map((node) => node.id));
+        for (const node of await this.nodes.findAll(realm.id)) {
+          if (!active.has(node.id)) this.reports.delete(node.id);
+        }
+      } catch (error) {
+        this.logger.error(
+          `Could not ask the nodes in ${realm.name}: ${describe(error)}`,
+        );
+      }
+    }
+  }
+
+  private async ask(
+    client: ObserverClient,
+    nodeId: string,
+    anchorId: string,
+  ): Promise<void> {
+    const previous = this.reports.get(nodeId);
+    const askedAt = new Date();
+
+    try {
+      const answer = await client.collectTelemetry(anchorId, ORDER_MS);
+      this.reports.set(nodeId, {
+        reading: readingOf(answer, askedAt),
+        answer: answerOf(answer, askedAt),
+        askedAt,
+        failure: null,
+      });
+    } catch (error) {
+      const reason = isServiceError(error) ? anchorReason(error) : null;
+
+      if (reason === Reason.REASON_ORDER_UNREACHABLE) {
+        // No path yet. Open one, so the next tick has something to go on.
+        void client.connectPeer(anchorId, ORDER_MS).catch(() => undefined);
+      }
+
+      this.reports.set(nodeId, {
+        reading: previous?.reading ?? null,
+        answer: previous?.answer ?? null,
+        askedAt,
+        failure: failureOf(reason, error),
+      });
+    }
+  }
+}
+
+/** How often every node is asked. */
+const TICK_MS = 30_000;
+
+/** An order's lifetime: the call's deadline. */
+const ORDER_MS = 10_000;
+
+/** Orders in flight at once, per realm. */
+const CONCURRENCY = 8;
+
+/**
+ * An answer as the console reads it.
+ *
+ * Uptime, connections, peers known, reachability and MTU are the member's own
+ * live status. Routes served are counted from its routes. Neighbours and relay
+ * circuits are its own unlabelled gauges, which anchor puts first in the
+ * samples so they survive a truncated answer.
+ */
+export function readingOf(
+  answer: CollectTelemetryResponse,
+  at: Date,
+): InBandReading {
+  const gauge = (name: string): number | null => {
+    const sample = answer.samples.find(
+      (s) => s.name === name && s.labels.length === 0,
+    );
+
+    return sample?.value?.$case === 'gauge' ? sample.value.gauge : null;
+  };
+
+  return {
+    at,
+    uptimeSeconds: Math.floor(Number(answer.uptimeNanos / 1_000_000_000n)),
+    connections: answer.connections,
+    peersKnown: answer.peersKnown,
+    reachability:
+      answer.reachability === Reachability.REACHABILITY_UNSPECIFIED ||
+      answer.reachability === Reachability.UNRECOGNIZED
+        ? null
+        : answer.reachability,
+    overlayMtuBytes: answer.mtu > 0 ? answer.mtu : null,
+    routesServed: answer.routes.filter(
+      (route) => route.state === RouteState.ROUTE_STATE_SERVED,
+    ).length,
+    neighbours: gauge('anchor_neighbors'),
+    relayCircuits: gauge('anchor_relay_circuits'),
+  };
+}
+
+/** The answer whole, in a shape the console can chart without protobuf. */
+export function answerOf(
+  answer: CollectTelemetryResponse,
+  at: Date,
+): InBandAnswer {
+  const reading = readingOf(answer, at);
+
+  return {
+    at: at.toISOString(),
+    uptimeSeconds: reading.uptimeSeconds,
+    peersKnown: answer.peersKnown,
+    connections: answer.connections,
+    reachability: reading.reachability,
+    mtu: reading.overlayMtuBytes,
+    truncated: answer.truncated,
+    samples: answer.samples.map((sample) => {
+      const labels: Record<string, string> = {};
+      for (let i = 0; i + 1 < sample.labels.length; i += 2) {
+        labels[sample.labels[i]] = sample.labels[i + 1];
+      }
+      const value = sample.value;
+
+      return {
+        name: sample.name,
+        labels,
+        kind:
+          value?.$case === 'observations'
+            ? 'observations'
+            : value?.$case === 'gauge'
+              ? 'gauge'
+              : 'counter',
+        value:
+          value?.$case === 'counter'
+            ? Number(value.counter)
+            : value?.$case === 'gauge'
+              ? value.gauge
+              : null,
+        observations:
+          value?.$case === 'observations'
+            ? {
+                count: Number(value.observations.count),
+                sum: value.observations.sum,
+                min: value.observations.min,
+                max: value.observations.max,
+              }
+            : null,
+      };
+    }),
+    routes: answer.routes.map((route) => ({
+      prefix: route.prefix,
+      via: route.via,
+      state:
+        route.state === RouteState.ROUTE_STATE_SERVED
+          ? 'served'
+          : route.state === RouteState.ROUTE_STATE_ACCEPTED
+            ? 'accepted'
+            : route.state === RouteState.ROUTE_STATE_REFUSED
+              ? 'refused'
+              : 'unknown',
+      reason: route.reason,
+    })),
+  };
+}
+
+/** Why an order failed, in words an operator reads. */
+function failureOf(reason: Reason | null, error: unknown): string {
+  switch (reason) {
+    case Reason.REASON_ORDER_UNREACHABLE:
+      return 'no path to it from the observer';
+    case Reason.REASON_ORDER_TIMEOUT:
+      return 'it did not answer in time';
+    case Reason.REASON_ORDER_REFUSED:
+      return `the order was refused: ${describe(error)}`;
+    case Reason.REASON_ORDER_FAILED:
+      return `it answered with an error: ${describe(error)}`;
+    default:
+      return describe(error);
+  }
+}
+
+async function inBatches<T>(
+  items: T[],
+  size: number,
+  each: (item: T) => Promise<void>,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(each));
+  }
+}
+
+function describe(error: unknown): string {
+  if (isServiceError(error)) return error.details || error.message;
+
+  return error instanceof Error ? error.message : String(error);
+}

@@ -13,15 +13,21 @@ export interface Sample {
   value: number;
 }
 
+/** One series over a window: `[unix seconds, value]` per step. */
+export interface Series {
+  labels: Record<string, string>;
+  points: [number, number][];
+}
+
 /**
  * Reads Prometheus, and nothing else.
  *
- * **Instant queries only, and deliberately.** What guardian needs to answer is
- * "what is this machine doing now" — a fleet listing and a node page — and that
- * is one value per series. Range queries are what a graph wants, and a graph is
- * what a dashboard product is for; adding one here would mean this API growing
- * a downsampling and windowing surface that Prometheus already has and that
- * nothing in guardian's UI asks for yet.
+ * **Every query is one this API wrote.** Instant queries answer "what is this
+ * machine doing now" for the fleet listing; range queries draw a node's own
+ * history in its panel. Both are built from a fixed catalogue on this side
+ * (`node-metrics.catalogue.ts`, `flows.service.ts`) with nothing of a request in
+ * them but a node id — there is no passthrough, because one would put an
+ * unauthenticated expression language behind an authenticated route.
  *
  * Prometheus is on `guardian-internal` and has no authentication of its own, so
  * it is unreachable from outside the stack and this is the only thing that talks
@@ -50,6 +56,50 @@ export class PrometheusClient {
    * Prometheus is.
    */
   async instant(query: string): Promise<Sample[]> {
+    const rows = await this.query<{
+      metric?: Record<string, string>;
+      value?: [number, string];
+    }>(`query?query=${encodeURIComponent(query)}`);
+
+    return rows.flatMap((row) => {
+      const value = finite(row.value?.[1]);
+
+      // NaN and the two infinities are values Prometheus genuinely returns, and
+      // none of them is a number to show an operator. Dropped rather than
+      // rendered, so a gauge that has never been set reads as absent.
+      return value === null ? [] : [{ labels: row.metric ?? {}, value }];
+    });
+  }
+
+  /**
+   * One range query, with the same 503 for a store that is down. Points that
+   * are not finite numbers are dropped, so a gap reads as a gap rather than as
+   * a zero.
+   */
+  async range(
+    query: string,
+    start: number,
+    end: number,
+    step: number,
+  ): Promise<Series[]> {
+    const rows = await this.query<{
+      metric?: Record<string, string>;
+      values?: [number, string][];
+    }>(
+      `query_range?query=${encodeURIComponent(query)}` +
+        `&start=${start}&end=${end}&step=${step}`,
+    );
+
+    return rows.map((row) => ({
+      labels: row.metric ?? {},
+      points: (row.values ?? []).flatMap(([at, raw]) => {
+        const value = finite(raw);
+        return value === null ? [] : [[at, value] as [number, number]];
+      }),
+    }));
+  }
+
+  private async query<Row>(path: string): Promise<Row[]> {
     const base = this.base();
     if (!base) {
       throw new ServiceUnavailableException(
@@ -58,11 +108,11 @@ export class PrometheusClient {
       );
     }
 
-    const url = `${base}/api/v1/query?query=${encodeURIComponent(query)}`;
-
     let response: Response;
     try {
-      response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+      response = await fetch(`${base}/api/v1/${path}`, {
+        signal: AbortSignal.timeout(5_000),
+      });
     } catch (error) {
       this.logger.warn(
         `Prometheus is unreachable: ${(error as Error).message}`,
@@ -82,12 +132,7 @@ export class PrometheusClient {
 
     const payload = (await response.json()) as {
       status?: string;
-      data?: {
-        result?: {
-          metric?: Record<string, string>;
-          value?: [number, string];
-        }[];
-      };
+      data?: { result?: Row[] };
     };
 
     if (payload.status !== 'success') {
@@ -96,17 +141,7 @@ export class PrometheusClient {
       );
     }
 
-    return (payload.data?.result ?? []).flatMap((row) => {
-      const raw = row.value?.[1];
-      const value = raw === undefined ? Number.NaN : Number(raw);
-
-      // NaN and the two infinities are values Prometheus genuinely returns, and
-      // none of them is a number to show an operator. Dropped rather than
-      // rendered, so a gauge that has never been set reads as absent.
-      if (!Number.isFinite(value)) return [];
-
-      return [{ labels: row.metric ?? {}, value }];
-    });
+    return payload.data?.result ?? [];
   }
 
   private base(): string {
@@ -114,4 +149,10 @@ export class PrometheusClient {
       .getOrThrow<GuardianConfig['prometheusUrl']>('guardian.prometheusUrl')
       .replace(/\/+$/, '');
   }
+}
+
+function finite(raw: string | undefined): number | null {
+  const value = raw === undefined ? Number.NaN : Number(raw);
+
+  return Number.isFinite(value) ? value : null;
 }
