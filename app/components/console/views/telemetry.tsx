@@ -2,21 +2,10 @@
 
 import * as React from "react"
 import { CircleAlertIcon } from "lucide-react"
-import {
-  Area,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  XAxis,
-  YAxis,
-  type XAxisTickContentProps,
-  type YAxisTickContentProps,
-} from "recharts"
 import { cn } from "cn"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -35,8 +24,10 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { p2, seeded } from "@/lib/guardian/format"
+import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { useConsole } from "@/hooks/use-console"
+import { useRealmHour } from "@/hooks/use-telemetry"
+import type { ApiMetricChart } from "@/lib/guardian/api-types"
 import { toneText } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry } from "@/lib/guardian/types"
 
@@ -129,11 +120,7 @@ function Telemetry() {
           </StatGrid>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <LiveCard
-              className="lg:col-span-2"
-              connections={live.reduce((a, x) => a + x.t.conn, 0)}
-              relay={live.reduce((a, x) => a + x.t.relay, 0)}
-            />
+            <LastHourCard className="lg:col-span-2" realmId={realmId} />
             <ReachCard live={live} total={nodes.length} />
             <RelayCard live={live} />
           </div>
@@ -173,9 +160,9 @@ function Telemetry() {
           <EmptyHeader className="max-w-md">
             <EmptyTitle className="font-semibold">No metrics store is configured</EmptyTitle>
             <EmptyDescription>
-              That is a supported deployment — nodes are commissioned and renew without it. To collect telemetry,
-              set <span className="font-mono">GUARDIAN_TELEMETRY=on</span> in secrets/.env and re-run setup.sh;
-              manifests issued after that carry an export block.
+              Nodes are commissioned and renew without it, and every manifest still carries an export block. Point{" "}
+              <span className="font-mono">GUARDIAN_PROMETHEUS_URL</span> in secrets/.env at the stack&apos;s Prometheus
+              and re-run setup.sh to read what they send.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -238,7 +225,7 @@ function TelemetryRow({
   realmName: string
 }) {
   const g = useConsole()
-  const open = rowOpenProps(() => g.openNode(n.id))
+  const open = rowOpenProps(() => g.openNode(n.id, "in-band"))
   const r = t.silent ? null : t
   const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 
@@ -281,118 +268,62 @@ function TelemetryRow({
   )
 }
 
-const liveChart = {
-  connections: { label: "connections", color: "var(--sidebar-primary)" },
-  relay: { label: "relay circuits", color: "var(--chart-3)" },
-} satisfies ChartConfig
+/**
+ * The realm's last hour, summed across its nodes, from Prometheus: what its
+ * nodes exported over OTLP, every 30 s. Drawn with the node panel's chart, so a
+ * fleet line and a node line read the same way.
+ */
+function LastHourCard({ realmId, className }: { realmId: string; className?: string }) {
+  const g = useConsole()
+  const q = useRealmHour(realmId, { enabled: true, poll: g.live })
+  const h = q.data
 
-/** 41 samples 15 s apart: the last ten minutes, oldest first. */
-const STEPS = 41
-const X_LABELS = ["−10 min", "−7.5", "−5", "−2.5", "now"]
-const sampleAt = (i: number) => {
-  const s = (STEPS - 1 - i) * 15
-  return s ? `−${Math.floor(s / 60)}:${p2(s % 60)}` : "now"
-}
-const X_TICKS = X_LABELS.map((_, k) => sampleAt((k * (STEPS - 1)) / (X_LABELS.length - 1)))
-/** A deterministic ±10% wobble around the current sum, standing in for the samples taken so far. */
-const wave = (i: number, seed: string) => 0.9 + 0.2 * (seeded(`${seed}${i}`, 0, 100) / 100)
-
-function TimeTick({ x, y, index, visibleTicksCount }: XAxisTickContentProps) {
-  const anchor = index === 0 ? "start" : index === visibleTicksCount - 1 ? "end" : "middle"
-  return (
-    <text x={x} y={y} dy="0.71em" textAnchor={anchor} className="fill-muted-foreground font-mono">
-      {X_LABELS[index]}
-    </text>
-  )
-}
-
-function CountTick({ x, y, payload }: YAxisTickContentProps) {
-  return (
-    <text x={x} y={y} dy={-4} textAnchor="start" className="fill-muted-foreground font-mono">
-      {Math.round(Number(payload.value))}
-    </text>
-  )
-}
-
-function LiveCard({ connections, relay, className }: { connections: number; relay: number; className?: string }) {
-  const { data, yMax } = React.useMemo(() => {
-    const data = Array.from({ length: STEPS }, (_, i) => ({
-      at: sampleAt(i),
-      connections: Math.round(connections * wave(i, "c")),
-      relay: Math.round(relay * wave(i, "r")),
-    }))
-    return { data, yMax: Math.max(4, ...data.flatMap((p) => [p.connections, p.relay])) * 1.12 }
-  }, [connections, relay])
-  const now = data[STEPS - 1]
+  const chart: ApiMetricChart | null =
+    h?.prometheus === "ok" && h.connections && h.relay
+      ? {
+          id: "hour",
+          group: "Connectivity",
+          title: "The last hour",
+          unit: "count",
+          series: [
+            { key: "connections", label: "connections", points: h.connections },
+            { key: "relay", label: "relay circuits", points: h.relay },
+          ],
+          breakdown: null,
+        }
+      : null
 
   return (
     <Card className={className}>
       <CardHeader>
-        <CardTitle>Since this page opened</CardTitle>
+        <CardTitle>The last hour</CardTitle>
         <CardDescription>
-          Summed across reporting nodes. Sampled from GET /realms/:id/telemetry every 15 s — nothing is stored, so the
-          line starts when the page does.
+          Summed across this realm&apos;s nodes, as they exported it over OTLP to Prometheus, every 30 s. Each
+          node&apos;s own history is in its panel.
         </CardDescription>
-        <CardAction className="flex flex-col gap-1 text-xs">
-          {(["connections", "relay"] as const).map((k) => (
-            <span key={k} className="flex items-center gap-1.5">
-              <span className={cn("size-2", k === "connections" ? "bg-sidebar-primary" : "bg-chart-3")} />
-              {liveChart[k].label} <b className="font-mono font-medium">{now[k]}</b>
-            </span>
-          ))}
-        </CardAction>
+        {chart && (
+          <CardAction className="flex flex-col gap-1 text-xs">
+            {chart.series.map((s, i) => (
+              <span key={s.key} className="flex items-center gap-1.5">
+                <LineSwatch dashed={i === 1} />
+                {s.label} <b className="font-mono font-medium">{s.points.at(-1)?.[1] ?? "—"}</b>
+              </span>
+            ))}
+          </CardAction>
+        )}
       </CardHeader>
       <CardContent>
-        <ChartContainer config={liveChart} className="aspect-auto h-52 w-full">
-          <ComposedChart data={data} margin={{ left: 0, right: 0, top: 14, bottom: 0 }}>
-            <CartesianGrid vertical={false} />
-            <XAxis
-              dataKey="at"
-              scale="point"
-              ticks={X_TICKS}
-              interval={0}
-              tickLine={false}
-              axisLine={false}
-              tickSize={0}
-              tickMargin={6}
-              height={20}
-              tick={TimeTick}
-            />
-            <YAxis
-              mirror
-              domain={[0, yMax]}
-              ticks={[0.25, 0.5, 0.75, 1].map((f) => yMax * f)}
-              tickLine={false}
-              axisLine={false}
-              tickSize={0}
-              tickMargin={0}
-              tick={CountTick}
-            />
-            <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
-            <Area
-              dataKey="connections"
-              type="linear"
-              stroke="var(--color-connections)"
-              strokeWidth={2}
-              strokeLinejoin="round"
-              fill="var(--color-connections)"
-              fillOpacity={0.12}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="relay"
-              type="linear"
-              stroke="var(--color-relay)"
-              strokeWidth={2}
-              strokeDasharray="5 4"
-              strokeLinejoin="round"
-              dot={false}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }}
-              isAnimationActive={false}
-            />
-          </ComposedChart>
-        </ChartContainer>
+        {chart && h?.start !== undefined && h.end !== undefined ? (
+          <SeriesChart chart={chart} start={h.start} end={h.end} />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {q.isPending
+              ? "Reading Prometheus…"
+              : h?.prometheus === "none"
+                ? "No metrics store is configured on this deployment."
+                : "Prometheus cannot be reached right now."}
+          </p>
+        )}
       </CardContent>
     </Card>
   )

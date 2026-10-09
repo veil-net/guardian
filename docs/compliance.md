@@ -158,8 +158,9 @@ route — `POST /nodes/<id>/credential` — which is `@Public()` to the session 
 and authenticated in its service by constant-time comparison against a sealed
 per-node secret, throttled per source address. Every operator route is reached
 through the app and nowhere else, with a Keycloak token carrying an audience
-and a role. The collector accepts only OTLP/gRPC behind a per-node credential and
-exports to Prometheus, which is not on caddy's network at all.
+and a role. The collector accepts only OTLP/gRPC behind a per-node credential —
+metrics, and flow records it turns into counters, nothing else — and exports to
+Prometheus, which is not on caddy's network at all.
 **Against:** a strict reading of SC-7 — machines on an untrusted network reach
 one route of the API and the collector, rather than nothing.
 **To close:** an allow-list of the deployment's own node addresses at caddy,
@@ -241,6 +242,20 @@ a member's own report and changes nothing on it; the powers that act on other
 members — block, taint, subnets — are granted to nothing, because one stolen
 credential carrying one could act on every machine in its realm for as long as it
 was signed.
+
+### Flow records are traffic metadata — by design, and auditor-only
+
+Every node guardian commissions exports **flow records** unless the operator turns them
+off at commissioning: for each flow, the peer, both overlay addresses, the transport, the
+destination port, and bytes and packets each way. They are kept as Prometheus counters
+for as long as every other series (90 days as shipped).
+
+**Contained by:** never a payload, and nothing of relayed traffic but two hops and a
+byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of
+record a renewal's source address already is; per-node opt-out, recorded on the node
+(`nodes.flows`); Prometheus is internal-only.
+**To review with an accreditor:** whether 90-day retention of who-talks-to-whom suits the
+deployment, and whether the default should be off. Both are configuration.
 
 ### 10. Schema upgrades — closed
 

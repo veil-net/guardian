@@ -57,6 +57,8 @@ export interface ApiNode {
   address: string | null
   notAfter: string
   exports: boolean
+  /** Whether its export block turned flow records on. */
+  flows: boolean
   status: string
   issuedBy: string
   issuedAt: string
@@ -110,4 +112,89 @@ export interface CommissionBody {
   publicAddr?: string
   address?: string
   taints?: string[]
+  /** Flow records in the export block; on unless false. */
+  flows?: boolean
+}
+
+/** One of a member's own samples, from its last in-band answer. */
+export interface ApiInBandSample {
+  name: string
+  labels: Record<string, string>
+  kind: "counter" | "gauge" | "observations"
+  value: number | null
+  observations: { count: number; sum: number; min: number; max: number } | null
+}
+
+/** `GET /realms/:id/nodes/:id/in-band`: the observer's last answer, whole. */
+export interface ApiNodeInBand {
+  inBand: { state: ApiInBandState; reason: string | null }
+  askedAt: string | null
+  failure: string | null
+  answer: {
+    at: string
+    uptimeSeconds: number
+    peersKnown: number
+    connections: number
+    reachability: number | null
+    mtu: number | null
+    truncated: boolean
+    samples: ApiInBandSample[]
+    routes: { prefix: string; via: string[]; state: "served" | "accepted" | "refused" | "unknown"; reason: string }[]
+  } | null
+}
+
+export type MetricUnit = "count" | "per_second" | "bytes" | "bytes_per_second" | "seconds" | "reachability"
+
+/** One chart of a node's history, as the API ran it against Prometheus. */
+export interface ApiMetricChart {
+  id: string
+  group: string
+  title: string
+  unit: MetricUnit
+  series: { key: string; label: string; points: [number, number][] }[]
+  breakdown: { label: string; mean: number }[] | null
+}
+
+/** `GET /realms/:id/nodes/:id/metrics?range=`. */
+export interface ApiNodeHistory {
+  prometheus: "ok" | "down" | "none"
+  range?: string
+  start?: number
+  end?: number
+  step?: number
+  charts?: ApiMetricChart[]
+}
+
+export interface ApiFlow {
+  peer: string
+  peerName: string | null
+  transport: string
+  source: string
+  destination: string
+  port: string | null
+  sourceIpv4: string | null
+  destinationIpv4: string | null
+  outBytes: number
+  inBytes: number
+  outPackets: number
+  inPackets: number
+}
+
+/** `GET /realms/:id/nodes/:id/flows?window=`, auditor and above. */
+export interface ApiNodeFlows {
+  prometheus: "ok" | "down" | "none"
+  exportsFlows: boolean
+  window: string
+  flows?: ApiFlow[]
+  circuits?: { from: string; fromName: string | null; next: string; nextName: string | null; bytes: number }[]
+  total?: number
+}
+
+/** `GET /realms/:id/telemetry/hour`: a realm's last hour, summed across its nodes. */
+export interface ApiRealmHour {
+  prometheus: "ok" | "down" | "none"
+  start?: number
+  end?: number
+  connections?: [number, number][]
+  relay?: [number, number][]
 }

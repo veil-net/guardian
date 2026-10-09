@@ -1,10 +1,17 @@
 # What the collector accepts, and from whom.
 #
-# One receiver, one authenticator, one exporter. Traces and logs are deliberately
-# absent: an anchor's logs are already on its own machine's journal, and
-# control-plane spans are a debugging tool rather than something an operator
-# reads. Adding either is a receiver line here and an edit to `conflux.json` on
-# the node -- both deliberate, neither on by default.
+# One receiver, one authenticator, one exporter, and two kinds of signal:
+# metrics, and flow records. Traces and daemon logs are deliberately absent: an
+# anchor's logs are already on its own machine's journal, and control-plane
+# spans are a debugging tool rather than something an operator reads.
+#
+# **Flows arrive as OTLP log records and leave as Prometheus counters.** anchor
+# exports one `anchor.flow` record per flow per interval; the connector below
+# sums their byte and packet counts into counters keyed by the flow's ends,
+# because Prometheus is the one store here -- Loki would be a second, and AGPL.
+# Nothing else in a log record reaches Prometheus, and no daemon log line is
+# accepted: a record that is not a flow or a circuit is dropped by the
+# connector's conditions.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
@@ -53,6 +60,63 @@ receivers:
         # collector hold.
         max_recv_msg_size_mib: 4
 
+connectors:
+  # Flow records into counters. Keyed by both ends and the destination port --
+  # never the source port, the flow id or the relay list, each of which would
+  # make a series per connection. Deltas per batch; `delta_to_cumulative` below
+  # turns them into the running totals Prometheus expects.
+  signal_to_metrics/flows:
+    error_mode: ignore
+    logs:
+      - name: anchor_flow_out_bytes_total
+        description: IP bytes this node sent the peer, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: &flow
+          - key: anchor.peer
+          - key: network.transport
+          - key: source.address
+          - key: destination.address
+          - key: destination.port
+            optional: true
+          - key: anchor.flow.source.ipv4
+            optional: true
+          - key: anchor.flow.destination.ipv4
+            optional: true
+        sum:
+          value: 'log.attributes["anchor.flow.out.bytes"]'
+          monotonic: true
+      - name: anchor_flow_in_bytes_total
+        description: IP bytes the peer sent this node, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.in.bytes"]'
+          monotonic: true
+      - name: anchor_flow_out_packets_total
+        description: IP packets this node sent the peer, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.out.packets"]'
+          monotonic: true
+      - name: anchor_flow_in_packets_total
+        description: IP packets the peer sent this node, per flow
+        conditions: ['log.attributes["anchor.flow.id"] != nil']
+        attributes: *flow
+        sum:
+          value: 'log.attributes["anchor.flow.in.packets"]'
+          monotonic: true
+      # Traffic this node relays for others: hops and bytes, never addresses.
+      - name: anchor_circuit_bytes_total
+        description: Bytes this node relayed between two hops
+        conditions: ['log.attributes["anchor.circuit.id"] != nil']
+        attributes:
+          - key: anchor.circuit.from
+          - key: anchor.circuit.next
+        sum:
+          value: 'log.attributes["anchor.circuit.bytes"]'
+          monotonic: true
+
 processors:
   # Bounded, because the collector is edge-facing and the machines talking to it
   # are ones an operator may have lost control of.
@@ -63,6 +127,21 @@ processors:
 
   batch:
     timeout: 10s
+
+  # The connector stamps its own instance id on what it produces; with every
+  # resource attribute a label, that would be a label whose value changes each
+  # time the collector restarts.
+  resource/flows:
+    attributes:
+      - key: signal_to_metrics.service.instance.id
+        action: delete
+
+  # Per-batch deltas into running totals. Bounded: a flow's series is dropped
+  # once nothing has been added to it for `max_stale`, and past `max_streams`
+  # new flows are dropped rather than held.
+  delta_to_cumulative:
+    max_stale: 15m
+    max_streams: 200000
 
 exporters:
   # **The anchor_* metric names are carried through unchanged.**
@@ -94,6 +173,14 @@ service:
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs/flows:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [signal_to_metrics/flows]
+    metrics/flows:
+      receivers: [signal_to_metrics/flows]
+      processors: [resource/flows, delta_to_cumulative]
       exporters: [prometheus]
   telemetry:
     logs:

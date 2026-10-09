@@ -105,6 +105,8 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     issuedAt: o.ia ?? "2026-06-05T10:00:00Z",
     desc: o.desc ?? "",
     exports: o.ex !== false,
+    // On wherever export is: the default for a node guardian commissions.
+    flows: o.ex !== false,
     revokedAt: o.ra ?? null,
     revokedBy: o.rb ?? null,
   }

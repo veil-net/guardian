@@ -115,6 +115,8 @@ export interface ConfluxNode {
   issuedAt: string
   desc: string
   exports: boolean
+  /** Whether its export block turned flow records on. */
+  flows: boolean
   revokedAt: string | null
   revokedBy: string | null
 }

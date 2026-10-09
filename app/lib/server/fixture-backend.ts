@@ -14,6 +14,7 @@ import type {
 } from "@/lib/guardian/api-types"
 import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
+import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
 const REACH_CODE = { direct: 2, "cone NAT": 3, "symmetric NAT": 4, unknown: 1 } as const
@@ -49,6 +50,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     address: n.address,
     notAfter: n.notAfter,
     exports: n.exports,
+    flows: n.flows,
     status: n.status,
     issuedBy: n.issuedBy,
     issuedAt: n.issuedAt,
@@ -84,6 +86,7 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   lastRenewed: n.lastRenewedAt,
   status: n.status === "revoked" ? "revoked" : "active",
   exports: n.exports,
+  flows: n.flows,
 })
 
 function toApiTelemetry(n: ApiNode): ApiTelemetry {
@@ -220,6 +223,11 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // /realms/:id/telemetry/hour
+    if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
+      return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
+    }
+
     // /realms/:id/telemetry
     if (id && b === "telemetry" && method === "GET") {
       // In-band figures stand on their own: the store being down or absent
@@ -256,9 +264,10 @@ function createFixtureBackend(): FixtureBackend {
             lr: null,
             ia: new Date(at).toISOString(),
             by: "r.okafor",
-            ex: DEPLOYMENT.metricsStore !== "none",
+            ex: true,
             desc: input.description ?? "",
           }),
+          flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
         const node = toApiNode(made, realms)
@@ -277,6 +286,13 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))
+      if (c === "metrics" && method === "GET") {
+        return fixtureHistory(asConflux(node), query.get("range") ?? "1h", DEPLOYMENT.metricsStore)
+      }
+      if (c === "flows" && method === "GET") {
+        return fixtureFlows(asConflux(node), query.get("window") ?? "1h", nodes, DEPLOYMENT.metricsStore)
+      }
       if (c === "renewals" && method === "GET") {
         return renewals
           .filter((r) => r.nodeId === nodeId)

@@ -7,7 +7,8 @@ test.beforeEach(async ({ page }) => {
 test("the overview reports the guardian realm and draws its charts", async ({ page }) => {
   await expect(page.getByLabel("Realm")).toHaveValue("g")
   await expect(page.getByText("3 / 3")).toBeVisible()
-  await expect(page.locator("[data-slot=chart] .recharts-area")).toHaveCount(1)
+  // The realm's last hour from Prometheus: connections, and relay circuits dashed.
+  await expect(page.locator("[data-slot=chart] .recharts-line")).toHaveCount(2)
   for (const n of ["genesis-1", "genesis-2", "genesis-3"]) {
     await expect(page.locator("[data-slot=card]").filter({ hasText: "Relay load" }).getByText(n)).toBeVisible()
   }

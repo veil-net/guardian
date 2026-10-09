@@ -60,7 +60,7 @@ export function SettingsView() {
   const credentials: Row[] = [
     { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. This guardian allows 90 days at most; anchor no longer caps it.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
     { k: "Clamp", d: "Each node credential is clamped to its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
-    { k: "Export block", d: "Seeded into every manifest when an OTLP endpoint is set, with a collector credential of its own.", v: otlp ? `seeded · ${otlp}` : "not seeded — telemetry off", src: "GUARDIAN_TELEMETRY · secrets/.env" },
+    { k: "Export block", d: "Seeded into every manifest, with a collector credential of its own. Flow records are on unless turned off when the node is commissioned.", v: otlp ? `seeded · ${otlp}` : "not seeded", src: "GUARDIAN_HOST · secrets/.env" },
     { k: "Taints", d: "Chosen per node at commissioning, and committed to by its credential. None is the realm’s default compartment.", v: "per node", src: "POST /realms/:id/nodes" },
     { k: "Renewal route", d: "The one machine route. Works after expiry; refusals all look the same to the caller.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
@@ -87,7 +87,7 @@ export function SettingsView() {
   ]
 
   const telemetry: Row[] = [
-    { k: "OTLP endpoint", d: "Written into each manifest’s export block. Leaving it unset is supported.", v: otlp || "not configured", src: "GUARDIAN_TELEMETRY · secrets/.env", tone: otlp ? "default" : "muted" },
+    { k: "OTLP endpoint", d: "Written into each manifest’s export block: this stack's address on 443, which caddy forwards to the collector.", v: otlp || "not configured", src: "GUARDIAN_HOST · secrets/.env", tone: otlp ? "default" : "muted" },
     { k: "Metrics store", d: "Internal only, no authentication of its own. Only the API queries it.", v: store === "ok" ? "prometheus:9090 · up" : store === "down" ? "prometheus:9090 · unreachable" : "none", src: "guardian-internal", tone: store === "down" ? "bad" : "default" },
     { k: "Retention", d: "A starting point. Size the volume against the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
     { k: "Scrape interval", d: "Prometheus reads what the collector has accumulated.", v: "30s", src: "prometheus.yml" },

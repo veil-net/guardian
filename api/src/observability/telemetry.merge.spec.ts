@@ -54,6 +54,7 @@ const report = (
   failure: string | null = null,
 ): InBandReport => ({
   reading: readingOf(answer, new Date(NOW - ageMs)),
+  answer: null,
   askedAt: new Date(NOW - 1_000),
   failure,
 });

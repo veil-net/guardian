@@ -16,7 +16,7 @@ tabulated before anything is configured.
 | | **In-band telemetry** | **OTLP export** |
 |---|---|---|
 | What | one anchor orders a **member of its realm** to report on itself | `anchord` ships metrics to a collector |
-| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters. **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and optionally control-plane spans and daemon logs |
+| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters. **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
 | Path | over the **overlay**, on a connection the asker holds or along a relayed route | over the **IP network**, straight out of the daemon |
 | Gate | a signed **order**, same realm only, from a credential whose whole chain grants `CAPABILITY_TELEMETRY`. The member asked cannot opt out | none from the realm policy. The operator configures it |
 | History | none: a snapshot of now | Prometheus, 90 days as shipped |
@@ -105,9 +105,16 @@ The true, narrower claim:
 > whatever those nodes are configured to export — both of which the operator set up,
 > because the operator commissioned them.
 >
-> Neither path carries a node's peers or its traffic. Its own counters can name a peer
-> by **short ID** where the metric does — dropped frames per peer, for one — and include
-> what it relayed for others in total, never whose traffic it was.
+> In-band carries no node's peers and none of its traffic: its own counters can name a
+> peer by **short ID** where the metric does — dropped frames per peer, for one — and
+> include what it relayed for others in total, never whose traffic it was.
+>
+> **OTLP flow records do carry traffic metadata**, and are on by default: for each flow
+> a node carries, the peer's AnchorID, both overlay addresses (and their IPv4 images),
+> the transport, the destination port, and bytes and packets each way. Never a payload,
+> and never anything about traffic it relays for others but the two hops and the bytes.
+> They are read only at the `guardian-auditor` tier, kept as long as every other series
+> (90 days as shipped), and can be turned off per node at commissioning.
 
 That is honest, and for this product it is also fine: there is one operator here.
 The narrower claim would only be a problem in a multi-tenant guardian, which this is
@@ -229,19 +236,58 @@ compose-managed volume. That is a starting point rather than a recommendation:
 
 ---
 
+## Flows
+
+A **flow** is one protocol, two addresses and two ports between a node and one peer,
+counted both ways. anchor exports one OTLP **log record** per active flow per minute
+(`anchor.flow`) and one when the flow ends, plus one per relayed circuit
+(`anchor.circuit`: two hops and bytes, no addresses).
+
+- **On by default.** Every node guardian commissions carries the export block with
+  `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
+  block is seeded on the machine at enrolment and never again, so turning flows on or off
+  later is `export.flows` in that machine's `conflux.json` and a restart — and a node
+  enrolled before flows existed exports none until then.
+- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline sums each
+  record's bytes and packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
+  `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by
+  the peer, both addresses, the transport and the **destination** port — never the source
+  port, the flow id or the relay path, each of which would make a series per connection.
+  Nothing else in a log record is kept, and no daemon log line is accepted.
+- **Read by auditors and above**, in the node's panel: the flows seen in a window, each
+  with its total since the collector first saw it — a short flow is a series that appears
+  at its final value, which `increase()` would read as zero — largest first, at most 100.
+- **Both ends count a flow**, each from its own side; "sent" is what this node sent the
+  peer.
+
+Prometheus cardinality grows with each node's distinct peers, address pairs and
+destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
+no record, and stops tracking new flows past 200,000 at once.
+
+---
+
 ## Reading it back
 
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the observers,
-over two routes at the `guardian-user` tier — which through the composites is every
-role, and which is the tier they are for: somebody who deployed a machine needs to
-see whether it came up.
+over these routes — `guardian-user`, which through the composites is every role and is
+the tier they are for, except flows:
 
 ```
-GET /realms/:realmId/telemetry            every active node, and what it reports
-GET /realms/:realmId/nodes/:id/telemetry  one of them
+GET /realms/:realmId/telemetry                every active node, and what it reports
+GET /realms/:realmId/telemetry/hour           the realm's last hour, summed across nodes
+GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
+GET /realms/:realmId/nodes/:id/in-band        the observer's last answer, whole
+GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
+GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
 ```
+
+The node panel draws the last three: every sample of the in-band answer as a snapshot,
+every metric anchor exports as a chart over time, and the flows in a table of their own.
+**Every query is one the API wrote** — a fixed catalogue (`node-metrics.catalogue.ts`)
+filled with nothing but the node's id, escaped — so the panel draws a node's whole
+history without guardian proxying an expression language.
 
 Three things about the shape are deliberate.
 

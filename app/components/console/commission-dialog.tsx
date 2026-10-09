@@ -13,7 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useLatest } from "@/hooks/use-latest"
@@ -60,6 +61,10 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     addr: "",
     desc: "",
   })
+  // On by default: every node guardian commissions exports its flows unless the
+  // operator says otherwise here. The block is seeded at enrolment, so this is
+  // the one place it is decided without editing the machine.
+  const [flows, setFlows] = React.useState(true)
   const [error, setError] = React.useState("")
   const commission = useCommissionNode()
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -102,6 +107,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: f.addr.trim() || undefined,
           taints: genesis || !taints.length ? undefined : taints,
+          flows,
         },
       })
       g.closeNode()
@@ -182,6 +188,17 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             Description <span className="font-normal text-muted-foreground">— optional</span>
           </FieldLabel>
           <Input id="c-desc" value={f.desc} onChange={set("desc")} placeholder="Where it lives, who looks after it" />
+        </Field>
+
+        <Field orientation="horizontal">
+          <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+          <FieldContent>
+            <FieldLabel htmlFor="c-flows">Export flow records</FieldLabel>
+            <FieldDescription>
+              Who this machine talks to, on what port, and how much — shown to auditors in its telemetry. Turning it off
+              later is an edit to the machine&apos;s conflux.json and a restart.
+            </FieldDescription>
+          </FieldContent>
         </Field>
 
         {error && <FieldError>{error}</FieldError>}

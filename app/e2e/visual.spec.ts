@@ -40,6 +40,18 @@ test.describe("screens @visual", () => {
     await expect(sheet).toHaveScreenshot("node-sheet.png")
   })
 
+  for (const tab of ["In-band", "OTLP", "Flows"] as const) {
+    test(`node telemetry · ${tab}`, async ({ page }) => {
+      await page.goto("/telemetry")
+      await page.getByRole("tab", { name: "Nodes" }).click()
+      await page.getByRole("button", { name: "Open genesis-1" }).click()
+      const sheet = nodeSheet(page, "genesis-1")
+      await sheet.getByRole("tab", { name: tab }).click()
+      await settle(page)
+      await expect(sheet).toHaveScreenshot(`node-telemetry-${tab.toLowerCase()}.png`)
+    })
+  }
+
   test("commission and manifest", async ({ page }) => {
     await page.goto("/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()

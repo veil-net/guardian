@@ -118,6 +118,18 @@ export class ConfluxNodeService {
   }
 
   /**
+   * Every node's name by its AnchorID, revoked ones included: what a flow table
+   * shows in place of a peer's id when the peer is one of ours.
+   */
+  async namesByAnchorId(): Promise<Map<string, string>> {
+    const rows = await this.db
+      .select({ anchorId: nodes.anchorId, name: nodes.name })
+      .from(nodes);
+
+    return new Map(rows.map((r) => [r.anchorId, r.name]));
+  }
+
+  /**
    * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
    * else's: what an observer bootstraps from. It is there to reach this
    * guardian's members, which its own genesis tier reaches, so it opens no
@@ -162,6 +174,8 @@ export class ConfluxNodeService {
     publicAddr?: string;
     address?: string;
     taints?: string[];
+    /** Flow records in the export block; on unless turned off. */
+    flows?: boolean;
     issuedBy: string;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
@@ -257,6 +271,7 @@ export class ConfluxNodeService {
               Buffer.from(collectorSecret, 'utf8'),
             ),
             exports,
+            flows: exports && options.flows !== false,
             // Sealed on the way in, once. An empty list is stored as null
             // rather than as a sealed empty array: "this guardian did not
             // decide" and "this guardian decided on nothing" are the same
@@ -752,14 +767,15 @@ export class ConfluxNodeService {
   // --- the collector -------------------------------------------------------
 
   /**
-   * The export block written into a manifest, or null when no collector is
-   * configured.
+   * The export block written into a manifest. Null only when no collector is
+   * configured, which setup no longer allows: every manifest carries one.
    *
-   * Metrics only. Traces and logs are available and are not on by default: a
-   * daemon's logs are already on the machine's own journal, and control-plane
-   * spans are a debugging tool rather than something an operator reads. Turning
-   * either on is an edit to `conflux.json` on the node, which the operator makes
-   * deliberately.
+   * Metrics, and flow records unless the node was commissioned without them.
+   * Traces and daemon logs are available and are not on: a daemon's logs are
+   * already on the machine's own journal, and control-plane spans are a
+   * debugging tool rather than something an operator reads. The block is seeded
+   * on the machine at enrolment and never again, so changing any of it later is
+   * an edit to `conflux.json` on the node and a restart.
    */
   private exportConfig(
     node: NodeRow,
@@ -776,6 +792,11 @@ export class ConfluxNodeService {
       endpoint,
       insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
       metrics: true,
+      // Flow records: one per flow per interval, with both ends, the
+      // destination port and the bytes each way. The collector turns them into
+      // counters (collector/config.yaml); docs/observability.md says what they
+      // reveal and who may read them.
+      flows: node.flows,
 
       /**
        * **Without these, every node's metrics are indistinguishable.**

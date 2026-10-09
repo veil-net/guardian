@@ -1,8 +1,8 @@
 "use client"
 
-import { queryOptions, useQueries, type UseQueryResult } from "@tanstack/react-query"
+import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiRealmTelemetry } from "@/lib/guardian/api-types"
+import type { ApiRealmHour, ApiRealmTelemetry } from "@/lib/guardian/api-types"
 import { telemetryFromApi } from "@/lib/guardian/map"
 import type { InBandState, MetricsStore, NodeTelemetry } from "@/lib/guardian/types"
 import { ApiError, read, retryUnlessAnswered, type ById } from "@/lib/query"
@@ -16,6 +16,7 @@ import { realmKeys } from "@/hooks/use-realms"
  */
 const telemetryKeys = {
   telemetry: (realmId: string) => [...realmKeys.realm(realmId), "telemetry"] as const,
+  hour: (realmId: string) => [...telemetryKeys.telemetry(realmId), "hour"] as const,
 }
 
 interface RealmTelemetry {
@@ -64,6 +65,20 @@ function combineTelemetry(results: UseQueryResult<RealmTelemetry>[]) {
   }
 }
 
+/** `GET /realms/:id/telemetry/hour`: the realm's last hour from Prometheus, summed across nodes. */
+const hourQuery = (realmId: string, poll: boolean) =>
+  queryOptions({
+    queryKey: telemetryKeys.hour(realmId),
+    queryFn: async () =>
+      read<ApiRealmHour>(await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/telemetry/hour`)),
+    refetchInterval: poll ? 30_000 : false,
+    retry: retryUnlessAnswered,
+  })
+
+function useRealmHour(realmId: string, { enabled, poll }: { enabled: boolean; poll: boolean }) {
+  return useQuery({ ...hourQuery(realmId, poll), enabled })
+}
+
 /** Every overlay realm's telemetry at once, merged by node id. */
 function useRealmTelemetry(realmIds: string[], { enabled, poll }: { enabled: boolean; poll: boolean }) {
   return useQueries({
@@ -72,4 +87,4 @@ function useRealmTelemetry(realmIds: string[], { enabled, poll }: { enabled: boo
   })
 }
 
-export { telemetryKeys, telemetryQuery, useRealmTelemetry }
+export { telemetryKeys, telemetryQuery, useRealmHour, useRealmTelemetry }

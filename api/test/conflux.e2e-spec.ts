@@ -93,7 +93,7 @@ describe('guardian and conflux', () => {
     throw new Error(`\`${probe.join(' ')}\` never succeeded:\n${last.out}`);
   };
 
-  const as = (who: 'admin') => {
+  const as = (who: 'admin' | 'auditor' | 'user') => {
     const bearer = keycloak.tokens[who];
     const agent = request(deployment.apiUrl);
 
@@ -404,6 +404,74 @@ describe('guardian and conflux', () => {
       expect(view.telemetry.overlayMtuBytes).toBeGreaterThan(0);
       expect(view.telemetry.inBand.failure).toBeNull();
     }
+  });
+
+  /**
+   * The node panel's three sources, for one member: the observer's last answer
+   * whole, every metric's history, and its flows — the last only to an auditor.
+   */
+  it("gives a member's panel its whole in-band answer and its history", async () => {
+    const route = `/realms/${officeId}/nodes/${commissioned.node.id}`;
+
+    const answered = body<{
+      answer: { samples: { name: string }[]; uptimeSeconds: number } | null;
+    }>(await as('user').get(`${route}/in-band`).expect(200));
+    expect(answered.answer?.uptimeSeconds).toBeGreaterThan(0);
+    // The member's whole metric store, not the seven figures the listing reads.
+    expect(answered.answer!.samples.length).toBeGreaterThan(20);
+
+    const history = body<{
+      prometheus: string;
+      charts: { id: string; series: { points: unknown[] }[] }[];
+    }>(await as('user').get(`${route}/metrics?range=1h`).expect(200));
+    expect(history.prometheus).toBe('ok');
+    expect(history.charts.length).toBeGreaterThan(70);
+    expect(
+      history.charts.find((c) => c.id === 'connections')!.series[0].points
+        .length,
+    ).toBeGreaterThan(0);
+
+    // A range nobody offered is refused, not passed to Prometheus.
+    await as('user').get(`${route}/metrics?range=1y`).expect(400);
+  });
+
+  /**
+   * Flows: the two members ping each other, anchor records the flow, the
+   * collector turns the record into counters, and the panel's table lists it —
+   * named by the peer's node name. A record is sent when a flow goes idle
+   * (15 s) or every minute while it lasts, so this waits for one.
+   */
+  it('lists a member\u2019s flows to auditors, and to nobody below', async () => {
+    const route = `/realms/${officeId}/nodes/${commissioned.node.id}`;
+    await eventually(
+      node,
+      'ping',
+      '-c',
+      '3',
+      '-W',
+      '2',
+      peerCommissioned.node.address!,
+    );
+
+    interface Flows {
+      exportsFlows: boolean;
+      flows?: { peerName: string | null; outBytes: number; inBytes: number }[];
+    }
+    let flows: Flows = { exportsFlows: false };
+    for (let i = 0; i === 0 || (i < 60 && !flows.flows?.length); i += 1) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      flows = body<Flows>(
+        await as('auditor').get(`${route}/flows?window=15m`).expect(200),
+      );
+    }
+
+    expect(flows.exportsFlows).toBe(true);
+    const toPeer = flows.flows!.find((f) => f.peerName === 'gateway-2');
+    expect(toPeer).toBeDefined();
+    expect(toPeer!.outBytes + toPeer!.inBytes).toBeGreaterThan(0);
+
+    // Who talks to whom is auditor-tier, like a renewal's source address.
+    await as('user').get(`${route}/flows`).expect(403);
   });
 
   /**

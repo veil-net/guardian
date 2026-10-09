@@ -30,9 +30,48 @@ export interface InBandReading {
   relayCircuits: number | null;
 }
 
+/** One of the member's own samples, as it reported it. */
+export interface InBandSample {
+  name: string;
+  /** Its labels, as a map: anchor sends them as alternating key and value. */
+  labels: Record<string, string>;
+  kind: 'counter' | 'gauge' | 'observations';
+  /** The counter's total since the anchor started, or the gauge's value. */
+  value: number | null;
+  /** count, sum, min and max of the observed values, for an observation. */
+  observations: { count: number; sum: number; min: number; max: number } | null;
+}
+
+/** One network in the member's routing table. */
+export interface InBandRoute {
+  prefix: string;
+  via: string[];
+  state: 'served' | 'accepted' | 'refused' | 'unknown';
+  reason: string;
+}
+
+/**
+ * The whole of a member's answer, as the panel shows it: its status, every
+ * sample it sent — up to 512, unlabelled first — and its routes.
+ */
+export interface InBandAnswer {
+  at: string;
+  uptimeSeconds: number;
+  peersKnown: number;
+  connections: number;
+  reachability: number | null;
+  mtu: number | null;
+  /** The answer was trimmed to fit one frame; some samples or routes are missing. */
+  truncated: boolean;
+  samples: InBandSample[];
+  routes: InBandRoute[];
+}
+
 /** The last answer, and why the last attempt failed if it did. */
 export interface InBandReport {
   reading: InBandReading | null;
+  /** The last answer whole, for the node's own panel. */
+  answer: InBandAnswer | null;
   /** When the last attempt was made, answered or not. */
   askedAt: Date;
   /** Why the last attempt failed, or null when it was answered. */
@@ -135,6 +174,7 @@ export class InBandTelemetry
       const answer = await client.collectTelemetry(anchorId, ORDER_MS);
       this.reports.set(nodeId, {
         reading: readingOf(answer, askedAt),
+        answer: answerOf(answer, askedAt),
         askedAt,
         failure: null,
       });
@@ -148,6 +188,7 @@ export class InBandTelemetry
 
       this.reports.set(nodeId, {
         reading: previous?.reading ?? null,
+        answer: previous?.answer ?? null,
         askedAt,
         failure: failureOf(reason, error),
       });
@@ -200,6 +241,70 @@ export function readingOf(
     ).length,
     neighbours: gauge('anchor_neighbors'),
     relayCircuits: gauge('anchor_relay_circuits'),
+  };
+}
+
+/** The answer whole, in a shape the console can chart without protobuf. */
+export function answerOf(
+  answer: CollectTelemetryResponse,
+  at: Date,
+): InBandAnswer {
+  const reading = readingOf(answer, at);
+
+  return {
+    at: at.toISOString(),
+    uptimeSeconds: reading.uptimeSeconds,
+    peersKnown: answer.peersKnown,
+    connections: answer.connections,
+    reachability: reading.reachability,
+    mtu: reading.overlayMtuBytes,
+    truncated: answer.truncated,
+    samples: answer.samples.map((sample) => {
+      const labels: Record<string, string> = {};
+      for (let i = 0; i + 1 < sample.labels.length; i += 2) {
+        labels[sample.labels[i]] = sample.labels[i + 1];
+      }
+      const value = sample.value;
+
+      return {
+        name: sample.name,
+        labels,
+        kind:
+          value?.$case === 'observations'
+            ? 'observations'
+            : value?.$case === 'gauge'
+              ? 'gauge'
+              : 'counter',
+        value:
+          value?.$case === 'counter'
+            ? Number(value.counter)
+            : value?.$case === 'gauge'
+              ? value.gauge
+              : null,
+        observations:
+          value?.$case === 'observations'
+            ? {
+                count: Number(value.observations.count),
+                sum: value.observations.sum,
+                min: value.observations.min,
+                max: value.observations.max,
+              }
+            : null,
+      };
+    }),
+    routes: answer.routes.map((route) => ({
+      prefix: route.prefix,
+      via: route.via,
+      state:
+        route.state === RouteState.ROUTE_STATE_SERVED
+          ? 'served'
+          : route.state === RouteState.ROUTE_STATE_ACCEPTED
+            ? 'accepted'
+            : route.state === RouteState.ROUTE_STATE_REFUSED
+              ? 'refused'
+              : 'unknown',
+      reason: route.reason,
+    })),
   };
 }
 

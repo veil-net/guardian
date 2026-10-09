@@ -550,6 +550,16 @@ export const nodes = pgTable(
      */
     exports: boolean('exports').notNull().default(false),
 
+    /**
+     * Whether this node's export block turns flow records on.
+     *
+     * On unless the operator unticked it at commissioning. False for every row
+     * from before flows existed, because their manifests asked for none — and
+     * the block is seeded on the machine at enrolment and never again, so this
+     * records what the node was told rather than what it does now.
+     */
+    flows: boolean('flows').notNull().default(true),
+
     status: text('status').notNull().default('active'),
 
     // Keycloak subjects, not usernames: stable across a rename, which is what an

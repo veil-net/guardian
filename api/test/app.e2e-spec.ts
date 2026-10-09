@@ -760,11 +760,68 @@ describe('Guardian (e2e)', () => {
       expect(config.enabled).toBe(true);
       expect(config.endpoint).toBe(deployment.otlpEndpoint);
       expect(config.metrics).toBe(true);
+      // Flow records on by default, for every node guardian commissions.
+      expect(config.flows).toBe(true);
 
       // host:port, never a URL. anchor decides the scheme from `insecure`, and
       // a URL here would reach every node in a manifest and fail on each of
       // them, weeks apart.
       expect(String(config.endpoint)).not.toContain('://');
+    });
+
+    it('commissions a node with flows off when asked, and says so', async () => {
+      const quiet = body<CommissionedNodeView & { node: { flows: boolean } }>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'no-flows', flows: false })
+          .expect(201),
+      );
+
+      expect(quiet.node.flows).toBe(false);
+      // Metrics still: only the flow records are off.
+      expect(openManifest(quiet.manifest).export).toMatchObject({
+        metrics: true,
+        flows: false,
+      });
+
+      // And the panel's flow route says so rather than showing an empty table.
+      const flows = body<{ exportsFlows: boolean }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/nodes/${quiet.node.id}/flows`)
+          .expect(200),
+      );
+      expect(flows.exportsFlows).toBe(false);
+    });
+
+    it("serves a node's panel: in-band and history to users, flows to auditors", async () => {
+      const nodes = body<{ id: string }[]>(
+        await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
+      );
+      const route = `/realms/${realmId}/nodes/${nodes[0].id}`;
+
+      // No machine runs in this suite, so nothing has answered yet.
+      const answered = body<{ inBand: { state: string }; answer: unknown }>(
+        await as('user').get(`${route}/in-band`).expect(200),
+      );
+      expect(['running', 'starting']).toContain(answered.inBand.state);
+      expect(answered.answer).toBeNull();
+
+      const history = body<{ prometheus: string; charts: unknown[] }>(
+        await as('user').get(`${route}/metrics?range=6h`).expect(200),
+      );
+      expect(history.prometheus).toBe('ok');
+      expect(history.charts.length).toBeGreaterThan(70);
+      await as('user').get(`${route}/metrics?range=forever`).expect(400);
+
+      await as('auditor').get(`${route}/flows?window=1h`).expect(200);
+      await as('user').get(`${route}/flows`).expect(403);
+
+      // The realm's last hour, for the Telemetry page's live card.
+      const hour = body<{ prometheus: string; connections: unknown[] }>(
+        await as('user').get(`/realms/${realmId}/telemetry/hour`).expect(200),
+      );
+      expect(hour.prometheus).toBe('ok');
+      expect(Array.isArray(hour.connections)).toBe(true);
     });
 
     it('gives each node its own collector credential, not the fleet one', async () => {

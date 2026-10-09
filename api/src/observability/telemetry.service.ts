@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { PrometheusClient, type Sample } from './prometheus.client';
+import { escapeLabel as escape } from './promql';
 
 /**
  * What one machine is reporting, as an operator reads it.
@@ -146,16 +147,3 @@ const empty = (): NodeTelemetry => ({
   routesServed: null,
   relayCircuits: null,
 });
-
-/**
- * Escapes a label value for a PromQL matcher.
- *
- * The values interpolated here are a UUID and anchor's own realm identifier, so
- * neither can contain a quote today — which is exactly the reasoning that stops
- * being true the first time somebody passes one of these a name. Escaped
- * anyway, because a matcher built by string concatenation is an injection site
- * whatever is currently on the other end of it.
- */
-function escape(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}

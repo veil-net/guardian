@@ -248,7 +248,7 @@ fi
 problems=()
 problem() { problems+=("$*"); }
 
-for key in GUARDIAN_PROFILE GUARDIAN_MODE GUARDIAN_TLS GUARDIAN_TELEMETRY \
+for key in GUARDIAN_PROFILE GUARDIAN_MODE GUARDIAN_TLS \
            GUARDIAN_BIND_ADDR KC_BOOTSTRAP_ADMIN_USERNAME KC_LOG_LEVEL NODE_BASE \
            GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
   [ -n "${CONF[$key]:-}" ] || problem "${key} is not set"
@@ -332,12 +332,13 @@ case "$TLS_MODE" in
   *) problem "GUARDIAN_TLS=${TLS_MODE} must be internal, own or acme" ;;
 esac
 
-TELEMETRY="${CONF[GUARDIAN_TELEMETRY]:-}"
-case "$TELEMETRY" in
-  on)     OTLP_ENDPOINT="${HOST}:443" ;;
-  ""|off) OTLP_ENDPOINT="" ;;
-  *)      problem "GUARDIAN_TELEMETRY=${TELEMETRY} must be on or off" ;;
-esac
+# Every manifest carries an export block: the collector is part of the stack,
+# so there is nothing to turn off. GUARDIAN_TELEMETRY was the switch and is
+# retired; an old secrets/.env that still says off is told so rather than obeyed.
+OTLP_ENDPOINT="${HOST}:443"
+[ "${CONF[GUARDIAN_TELEMETRY]:-on}" = on ] ||
+  warn "GUARDIAN_TELEMETRY=${CONF[GUARDIAN_TELEMETRY]} is retired and ignored: every manifest carries the export block now. Flow records are on by default and can be turned off per node at commissioning."
+
 
 for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
   value="${CONF[$key]:-}"
@@ -536,7 +537,7 @@ info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 info "certificate  ${TLS_MODE}"
-info "telemetry    ${TELEMETRY}$([ -n "$OTLP_ENDPOINT" ] && echo " (${OTLP_ENDPOINT})")"
+info "telemetry    every manifest exports to ${OTLP_ENDPOINT}"
 
 if [ "$HOST_KIND" = local ]; then
   warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
@@ -1409,7 +1410,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   profile     ${PROFILE} (${MODE})
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
-  telemetry   $([ -n "$OTLP_ENDPOINT" ] && echo "${OTLP_ENDPOINT}" || echo "off in every manifest")
+  telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.
   operators   $([ "$SEED_TEST_USERS" = "1" ] && echo "test-admin / test-manager / test-auditor / test-user -- passwords in ./secrets/test-users.env${N}${Y} NOT FOR AN ACCREDITED DEPLOYMENT${N}" || echo "none seeded by this run -- they are made in Keycloak (step 3)")

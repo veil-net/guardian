@@ -51,8 +51,8 @@ export function DeploymentView() {
       link: { label: "Go to the guardian realm", href: `/realms/${g.rootRealm?.id ?? ""}`, external: false },
     },
     {
-      title: "Configure an OTLP endpoint",
-      note: "GUARDIAN_TELEMETRY=on in secrets/.env · optional, and supported without.",
+      title: "Collect telemetry",
+      note: "Every manifest carries an export block to this stack's collector; flows are on unless turned off per node.",
       done: g.store !== "none",
       by: "api",
     },

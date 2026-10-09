@@ -95,6 +95,8 @@ export function useConsole() {
   const ui = useUiStore(
     useShallow((s) => ({
       drawer: s.drawer,
+      drawerTab: s.drawerTab,
+      setDrawerTab: s.setDrawerTab,
       modal: s.modal,
       bannerDismissed: s.bannerDismissed,
       openNode: s.openNode,
@@ -250,7 +252,8 @@ export function useConsole() {
       pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
       error: guardian.error ?? health.error ?? realmsQ.error ?? nodesQ.error ?? renewalsQ.error ?? telemetryQ.error,
     },
-    state: { drawer: ui.drawer, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    setDrawerTab: ui.setDrawerTab,
     openNode: ui.openNode,
     closeNode: ui.closeNode,
     openModal: ui.openModal,
