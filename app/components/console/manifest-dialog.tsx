@@ -83,7 +83,7 @@ function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
         <DialogDescription>
           {overlay.reissue
             ? "The same document it was commissioned with, for a machine being rebuilt. Every fetch is logged."
-            : `Signed from the ${genesis ? "guardian realm" : `${realm?.name} sub-realm`} root · valid ${g.credDays} days.`}
+            : `Signed from the ${genesis ? "guardian realm" : `${realm?.name} sub-realm`} root · valid ${g.credDays} ${g.credDays === 1 ? "day" : "days"}.`}
         </DialogDescription>
       </DialogHeader>
 
