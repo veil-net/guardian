@@ -10,19 +10,20 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 
 | Path | What |
 |---|---|
-| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait`. Flags: `--no-start`, `--force`, `--skip-build` (build and pull nothing: the air-gapped path), `--seed-test-users`, `-h`. |
-| `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `KC_*`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, `NODE_BASE`. After the first run, `secrets/.env` is the configuration. |
+| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait`. After the stack is up it reconciles Keycloak as the bootstrap admin (`reconcile_keycloak`: the app client's address, the `guardian-accounts` client, its secret and its four roles). Flags: `--no-start`, `--force`, `--skip-build` (build and pull nothing: the air-gapped path), `--first-admin NAME`, `--seed-test-users`, `-h`. |
+| `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `KC_*`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, optional `GUARDIAN_INBAND_INTERVAL_SECONDS`/`GUARDIAN_METRIC_INTERVAL_SECONDS`, `NODE_BASE`, and for a second stack on one host `COMPOSE_PROJECT_NAME`, `GUARDIAN_IMAGE_NAMESPACE`, `GUARDIAN_VOLUME_PREFIX`. After the first run, `secrets/.env` is the configuration. |
 | `profiles/{us-dod,au-ism,uk-mod}.env` | Session, password, lockout, and banner settings per baseline |
-| `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`. The api build takes `bin/` as the named context `anchorbin`. The `guardian_{pg,kc,ca,edge}tls` volumes are external. |
+| `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`. The api build takes `bin/` as the named context `anchorbin`. Images are `${GUARDIAN_IMAGE_NAMESPACE:-guardian}/<svc>:<ver>`; the `${GUARDIAN_VOLUME_PREFIX:-guardian}_{pg,kc,ca,edge}tls` volumes are external. The api alone gets `keycloak_accounts_client_secret`. |
 | `caddy/` | `Caddyfile` with snippets `tls-internal`/`tls-own`/`tls-acme`. Routes: `/auth*` to Keycloak, `POST /nodes/<uuid>/credential` to the API, `/opentelemetry.proto.collector.*` to the collector (h2c), everything else to the app. |
 | `keycloak/` | `Dockerfile` (upstream + BC-FIPS jars from Maven Central), `entrypoint.sh`, `realms/{standalone,brokered}.json`, `scripts/configure-x509.sh` |
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
-| `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/` |
+| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
+| `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
-| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`), `actions/anchor-bins/action.yml` (pinned pair from the shelf, test pair by `make dist` at the lock), `actionlint.yaml` |
+| `ci/system/` | The system suite: `run.sh` (host: bash and docker only), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services), `conflux.lock.json` |
+| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `actions/anchor-bins/action.yml` (pinned pair from the shelf, test pair by `make dist` at the lock), `actionlint.yaml` |
 | `bin/` | Gitignored. Exactly `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned, lockdown). |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
@@ -95,6 +96,19 @@ ci/run.sh $N app pnpm build                # console build: record du -sb app/.n
 
 `app/AGENTS.md` carries a block that `next dev` rewrites. Leave it as Next writes
 it.
+
+## System suite (CI job `system`, runnable locally)
+
+```bash
+ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs   # in a scratch copy, to keep ./bin
+ci/system/run.sh --credential <offline realm credential> --bin <dir with the shelf pair> [--keep] [--grep <spec>]
+ci/system/run.sh --sweep                                          # remove whatever runs left
+```
+
+Sealed (`compose.system.yml`), in its own copy of the tree and under its own
+names, so it leaves this host's deployment alone. One run per host (a lock in
+`/tmp/guardian-system-lock`). The report and redacted logs land in
+`system-report/` (`--artifacts`). Wall time: record it with the baseline.
 
 ## Deployment checks (CI job `deploy`, runnable locally)
 

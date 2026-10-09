@@ -49,6 +49,10 @@ These cost something that can't be undone. Check each one before acting.
   `api/drizzle/`. A schema change is a new, data-preserving migration.
 - **Tests never reach a real `renewalUrl`.** The e2e suite mints its own tree and
   must not ingest `secrets/guardian_credential`.
+- **The system suite runs a production-chained credential.** Only through
+  `ci/system/run.sh` (its own copy of the tree, sealed, under its own names),
+  only with the dedicated offline one, and never with this host's
+  `secrets/guardian_credential`.
 
 ## Workflow
 
@@ -171,6 +175,8 @@ Run everything below and fix what fails.
     or conflux, is a failure.
 - **Console:** lint, typecheck, and `app/e2e/docker.sh`. Update baselines only
   for intended visual changes.
+- **System suite:** `ci/system/run.sh` once in full, where the dedicated
+  credential is to hand (CI runs it on every pull request).
 - **Deployment:**
   - ShellCheck
   - `setup.sh --help`

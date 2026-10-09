@@ -53,10 +53,11 @@ affected. Then run only the affected tests (see "Which tests" below).
 | Machine controller | `conflux-node.machine.controller.ts` (`POST /nodes/:id/credential`, throttled), `auth/machine.token.ts`, the `@renewal` matcher in `caddy/Caddyfile` |
 | Observability | `collector/` (`Dockerfile`, `config.yaml`), `prometheus/` (`Dockerfile`, `prometheus.yml`), `api/src/observability/`, `conflux-node.collector.ts`, `docs/observability.md` |
 | Health and status | `api/src/health/`, `guardian.controller.ts` (`GET /guardian`: renewal online, offline, failed, cut) |
+| Accounts | `api/src/accounts/`, `api/src/auth/token-revocations.ts`, the `guardian-accounts` client in `keycloak/realms/*.json`, `reconcile_keycloak` and `--first-admin` in `setup.sh`, `app/components/console/views/accounts.tsx`, `account-dialogs.tsx`, `app/hooks/use-{accounts,me}.ts`, the BFF refresh in `app/lib/server/{api,session}.ts`, `docs/identity.md#accounts-in-the-console` |
 | Console | `app/app/` (pages, `api/auth/*` OIDC callback, `api/guardian/[...path]` BFF), `app/lib/server/` (session, OIDC, config, fixture backend), `app/hooks/`, `app/stores/`, `app/components/console/` (including how online, offline, and expired states show), `app/CLAUDE.md`, `app/AGENTS.md` |
 | FIPS Node base (optional) | `node-fips/Dockerfile`, `build-node-fips.sh`, `NODE_BASE` in `.env.example`, compose, the Dockerfiles, `setup.sh`, `docs/fips.md` |
 | Test suites | everything under "Tests" below |
-| CI/CD | `.github/workflows/ci.yml`, `.github/actions/anchor-bins/action.yml`, `.github/actionlint.yaml`, `ci/run.sh`, `ci/anchor-bins.mjs` |
+| CI/CD | `.github/workflows/ci.yml`, `.github/actions/anchor-bins/action.yml`, `.github/actionlint.yaml`, `ci/run.sh`, `ci/anchor-bins.mjs`, `ci/system/` |
 | Docs and compliance | `README.md`, `api/README.md`, `app/README.md`, `docs/*.md`, `docs/contracts/guardian-node.md` |
 
 ## Invariants: verify every run
@@ -86,6 +87,9 @@ exist, add it.
 | Keycloak in strict FIPS, Postgres rejects plaintext, pgaudit on, Caddy 443 the only published port | e2e (strict-FIPS Keycloak), `docs/deployment.md#verifying-a-deployment` commands on the clean-slate stack, `docker compose config` showing `ports:` only under `caddy` |
 | Builds and runs on stock Node. The FIPS base path still builds when opted in. | image builds in step 7. FIPS base only if already available. |
 | Every migration preserves data, and `setup.sh` is idempotent without `--force` | migration review, plus running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
+| An account change applies at the holder's next request: a re-roled person stays signed in with the new role; disabled, reset and deleted ones are signed out and refused. Nobody changes their own account; the last enabled admin stays. | `accounts.service.spec.ts`, `token-revocations.spec.ts`, system `95-account-changes`, `10-accounts` |
+| `guardian-accounts` holds exactly `view-users`, `query-users`, `manage-users` and `view-clients`; guardian maps only the four guardian roles, and refuses an account holding a client role, a foreign realm role or a group. The API stores and logs no password. | `keycloak-admin.client.spec.ts` (no client role-mapping URL), `accounts.service.spec.ts`, system `00-stack` (kcadm), `reconcile_keycloak` |
+| The system run is sealed: every network internal, nothing published, no container with a way off the host, an offline credential only, artifacts redacted | `deploy` job "The system suite's stack is sealed", system `00-stack`, the credential check in `ci/system/inside.sh` |
 | Every command, path, script, and file name this skill references exists and works | step 8 |
 
 ## Tests
@@ -96,6 +100,7 @@ exist, add it.
 | API e2e: whole guardian on a private network with no egress, a traveller stub, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `traveller-stub.mjs`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-- -t name]` on the host (needs `secrets/`, the TLS volumes from `setup.sh`, `pnpm anchor:build`, and conflux built against an unpinned anchor) |
 | Console UI, with axe and screenshot baselines | `app/e2e/*.spec.ts`, `app/e2e/__screenshots__/linux/{desktop,mobile,dark}/` | `app/e2e/docker.sh [--project=desktop] [file]`, re-recording with `--update-snapshots=all` only for intended visual changes |
 | Console live journey | `app/e2e-live/` and `app/playwright.live.config.ts` | `cd app && pnpm test:e2e:live` against a deployed stack |
+| System suite: the sealed stack with a real credential, real sub-realms and machines, every role through the console | `ci/system/`, `app/e2e-system/`, `app/playwright.system.config.ts` | `ci/system/run.sh` (`reference.md`); CI job `system` on pull requests |
 | Deployment checks | `.github/workflows/ci.yml` job `deploy` | the commands in `reference.md` |
 
 Tests are code under maintenance. Update assertions and fixtures that encode
