@@ -12,16 +12,26 @@ import { NoRole } from "@/components/console/no-role"
 
 /**
  * Holds the console back until the first read of the fleet is in, so no page
- * renders half a picture. A session that ended leads back to sign-in; any other
- * failure says what the API said and offers to try again.
+ * renders half a picture. A session that ended leads back to sign-in at any
+ * time; any other failure of that first read says what the API said and offers
+ * to try again.
+ *
+ * Once the console has shown, a later refresh that fails -- a 503 from a
+ * restarting API, a 429 -- leaves it standing on the data it has, which the
+ * next refresh replaces. Taking the whole console away for one failed poll
+ * would turn a blip into an outage.
  */
 export function ConsoleGate({ children }: { children: React.ReactNode }) {
   const g = useConsole()
   const retry = useRetryConsole()
   const { pending, error } = g.status
+  // Whether it has shown yet: state adjusted during render, React's pattern for
+  // remembering something about earlier renders.
+  const [shown, setShown] = React.useState(false)
+  if (!shown && !pending && !error) setShown(true)
+  const ended = error instanceof ApiError && error.status === 401
 
-  if (error) {
-    const ended = error instanceof ApiError && error.status === 401
+  if (error && (ended || !shown)) {
     return (
       <Empty className="min-h-svh">
         <EmptyHeader>

@@ -57,8 +57,12 @@ function putEntry<T extends { id: string }>(client: QueryClient, collectionKey: 
   client.setQueryData(documentKey, doc)
 }
 
-/** A 503, 401 or 403 is an answer; anything else is worth one more try. */
+/**
+ * A 503, 401, 403 or 429 is an answer; anything else is worth one more try. A
+ * throttled request asked again a second later is throttled again, and adds to
+ * what tripped it.
+ */
 const retryUnlessAnswered = (count: number, error: Error) =>
-  !(error instanceof ApiError && [401, 403, 503].includes(error.status)) && count < 2
+  !(error instanceof ApiError && [401, 403, 429, 503].includes(error.status)) && count < 2
 
 export { ApiError, byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById }

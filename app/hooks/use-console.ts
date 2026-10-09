@@ -19,7 +19,7 @@ import { useHealth } from "@/hooks/use-health"
 import { useMe } from "@/hooks/use-me"
 import { useRealmNodes } from "@/hooks/use-nodes"
 import { useRealms } from "@/hooks/use-realms"
-import { useNodeRenewals } from "@/hooks/use-renewals"
+import { useRenewals } from "@/hooks/use-renewals"
 import { useRealmTelemetry } from "@/hooks/use-telemetry"
 import { REFUSED_BY_HOUR, RENEWED_BY_HOUR } from "@/lib/guardian/fixtures"
 import { ago, barPct, daysLeft, fdate, getNow, h32, p2, short } from "@/lib/guardian/format"
@@ -122,7 +122,7 @@ export function useConsole() {
   const allRealms = Object.values(realmsQ.data ?? {})
   const activeIds = allRealms.filter((r) => r.status !== "archived").map((r) => r.id)
   const nodesQ = useRealmNodes(activeIds)
-  const renewalsQ = useNodeRenewals(nodesQ.data, rank >= 1)
+  const renewalsQ = useRenewals(activeIds, rank >= 1)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
 
   const deployment = deploymentFrom(

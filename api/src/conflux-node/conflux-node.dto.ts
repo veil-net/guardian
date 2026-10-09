@@ -259,6 +259,15 @@ export interface RenewalView {
   presentedAnchorId: string | null;
 }
 
+/** A renewal in a realm-wide record: which node it was, as well. */
+export interface RealmRenewalView extends RenewalView {
+  nodeId: string;
+}
+
+export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {
+  return { nodeId: row.nodeId, ...toRenewalView(row) };
+}
+
 export function toRenewalView(row: NodeRenewalRow): RenewalView {
   return {
     at: row.at.toISOString(),

@@ -134,6 +134,11 @@ export interface ApiRenewal {
   presentedAnchorId: string | null
 }
 
+/** One renewal in an overlay realm's record (`GET /realms/:id/renewals`). */
+export interface ApiRealmRenewal extends ApiRenewal {
+  nodeId: string
+}
+
 export interface ApiTelemetry {
   reporting: boolean
   lastSeen: string | null

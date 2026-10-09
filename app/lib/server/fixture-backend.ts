@@ -254,6 +254,14 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     // /realms/:id/telemetry/hour
+    if (id && b === "renewals" && !nodeId && method === "GET") {
+      realmOf(id)
+      const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
+      return renewals
+        .filter((r) => inRealm.has(r.nodeId))
+        .map((r) => ({ nodeId: r.nodeId, at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
+    }
+
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
     }
