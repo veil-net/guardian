@@ -1,0 +1,15 @@
+# An HTTP server on the overlay address only, so an answer proves the overlay
+# carried the request. Restarts until the address exists: it is assigned when
+# anchor brings the TUN up, after this unit may already have started.
+[Unit]
+Description=system suite: HTTP on the overlay address
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/guardian-system/machine.env
+ExecStart=/bin/busybox httpd -f -p ${BIND}:80 -h /srv/www
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

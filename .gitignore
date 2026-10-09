@@ -6,6 +6,9 @@
 # system suite's, say, before it is set as a CI secret. Same material, same rule.
 /guardian.credentials
 
+# The system suite's report and redacted logs (ci/system/run.sh).
+/system-report/
+
 # ./.env is only compose's link to secrets/.env. .env.example is the committed
 # template; copies of a real .env stay out with it.
 /.env

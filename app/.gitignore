@@ -17,6 +17,7 @@
 /blob-report/
 /playwright/.cache/
 /playwright-report-live/
+/system-report/
 /e2e-live/screenshots/
 
 # next.js

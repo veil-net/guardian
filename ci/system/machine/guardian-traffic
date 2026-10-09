@@ -1,0 +1,18 @@
+#!/bin/sh
+# Generates traffic to each of $TARGETS, space separated: http:<ip>, tcp:<ip>,
+# dns:<ip> or ping:<ip>. Failures are expected while the overlay converges and
+# are not this script's to judge -- the suite reads what was carried from the
+# flow records.
+while :; do
+  for target in $TARGETS; do
+    kind="${target%%:*}"
+    ip="${target#*:}"
+    case "$kind" in
+      http) curl -s -o /dev/null --max-time 3 "http://${ip}/" ;;
+      tcp)  printf 'hello\n' | socat -T 2 - "TCP:${ip}:5432,connect-timeout=3" >/dev/null ;;
+      dns)  dig +short +time=2 +tries=1 "@${ip}" web.lab.test >/dev/null ;;
+      ping) ping -c 1 -W 2 "$ip" >/dev/null ;;
+    esac
+  done
+  sleep 2
+done

@@ -49,7 +49,7 @@ const eslintConfig = defineConfig([
   // Playwright fixtures hand their value on through a callback named `use`,
   // which the React hooks rule mistakes for React's `use`.
   {
-    files: ["e2e/**/*.ts", "e2e-live/**/*.ts"],
+    files: ["e2e/**/*.ts", "e2e-live/**/*.ts", "e2e-system/**/*.ts"],
     rules: { "react-hooks/rules-of-hooks": "off" },
   },
   // Override default ignores of eslint-config-next.

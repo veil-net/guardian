@@ -4,9 +4,12 @@ out
 coverage
 e2e
 e2e-live
+e2e-system
 playwright.config.ts
 playwright.live.config.ts
+playwright.system.config.ts
 playwright-report-live
+system-report
 test-results
 playwright-report
 blob-report
