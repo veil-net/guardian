@@ -2,6 +2,10 @@
 # secrets, the PKI and the rendered Keycloak realm. Never commit -- back it up.
 /secrets/
 
+# A realm credential kept beside the checkout rather than in ./secrets/ -- the
+# system suite's, say, before it is set as a CI secret. Same material, same rule.
+/guardian.credentials
+
 # ./.env is only compose's link to secrets/.env. .env.example is the committed
 # template; copies of a real .env stay out with it.
 /.env

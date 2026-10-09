@@ -93,8 +93,8 @@ Options:
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
                        unreadable.
-  --skip-build         Build nothing, and pull nothing: use the guardian/*
-                       images already loaded, as an air-gapped install does
+  --skip-build         Build nothing, and pull nothing: use the images already
+                       loaded, as an air-gapped install does
                        (docker load). Every image the stack runs must be
                        present; setup names any that is not.
   --seed-test-users    Seed one local account per operator tier -- test-admin,
@@ -345,6 +345,18 @@ for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEW
   [ -z "$value" ] || [[ "$value" =~ ^[1-9][0-9]*$ ]] || problem "${key}=${value} must be a whole number of days"
 done
 
+# What this stack's images and TLS volumes are called. Both default to
+# `guardian`, and are set only to run a second stack on the same host -- the
+# system suite does (ci/system/) -- because neither is scoped by the compose
+# project: an image tag and an external volume are the host's.
+IMAGE_NAMESPACE="${CONF[GUARDIAN_IMAGE_NAMESPACE]:-guardian}"
+VOLUME_PREFIX="${CONF[GUARDIAN_VOLUME_PREFIX]:-guardian}"
+for key in GUARDIAN_IMAGE_NAMESPACE GUARDIAN_VOLUME_PREFIX; do
+  value="${CONF[$key]:-}"
+  [ -z "$value" ] || [[ "$value" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] \
+    || problem "${key}=${value} must be lowercase letters, digits, '.', '_' and '-'"
+done
+
 # Brokered: what the agency's identity provider gave you. Refused rather than
 # rendered with a gap, because Keycloak would import a realm with a literal
 # placeholder where a URL or a group name should be.
@@ -538,6 +550,8 @@ info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 info "certificate  ${TLS_MODE}"
 info "telemetry    every manifest exports to ${OTLP_ENDPOINT}"
+[ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
+  || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
 
 if [ "$HOST_KIND" = local ]; then
   warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
@@ -949,24 +963,26 @@ chmod 444 "${TLS}/ca-public/ca.crt"
 
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
 # image. These are properties of the upstream images, not choices made here.
-stage_volume guardian_pgtls "${TLS}/postgres" 999 999
+stage_volume "${VOLUME_PREFIX}_pgtls" "${TLS}/postgres" 999 999
 
 # The trust bundle is staged root-owned and world-readable rather than chowned
 # to an application uid. A CA certificate is public by definition, and the
 # application uid is not fixed: it is 10001 in the FIPS base image but 1000 in
 # the stock node image used for development builds. Ownership that matched one
 # would break the other.
-stage_volume guardian_catls "${TLS}/ca-public" 0 0
+stage_volume "${VOLUME_PREFIX}_catls" "${TLS}/ca-public" 0 0
 
 # uid 10080 is the unprivileged user caddy/Dockerfile creates.
-stage_volume guardian_edgetls "${TLS}/edge" 10080 10080
+stage_volume "${VOLUME_PREFIX}_edgetls" "${TLS}/edge" 10080 10080
 
 # --------------------------------------------------------------------------
 # Keycloak image (needed before keystore generation)
 # --------------------------------------------------------------------------
 step "Keycloak image"
 
-KC_IMAGE="guardian/keycloak:26.8.0"
+# The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names.
+KC_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/keycloak:' || true)"
+[ -n "$KC_IMAGE" ] || die "docker compose config names no keycloak image; run docker compose config to see why"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   # Every image, not only Keycloak's: the stack is started with --no-build, and
   # an image missing on a host with no egress is one compose could neither
@@ -1060,7 +1076,7 @@ else
 fi
 
 # Staged after generation so the keystores are included.
-stage_volume guardian_kctls "${TLS}/keycloak" 1000 0
+stage_volume "${VOLUME_PREFIX}_kctls" "${TLS}/keycloak" 1000 0
 
 # --------------------------------------------------------------------------
 # render realm

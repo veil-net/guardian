@@ -334,6 +334,24 @@ It is idempotent. Re-running after a profile change re-renders only the realm.
 invalidates existing sessions and strands a database created with the old
 passwords.
 
+### More than one stack on a host
+
+Containers, networks and compose-managed volumes are scoped by the compose
+project, but an image tag and an external volume are the host's. A second stack
+on the same host — the system suite runs one beside whatever else is there
+(`ci/system/`) — sets all three in its own checkout's `secrets/.env`:
+
+```
+COMPOSE_PROJECT_NAME=guardian-two
+GUARDIAN_IMAGE_NAMESPACE=guardian-two     # images guardian-two/<service>:<version>
+GUARDIAN_VOLUME_PREFIX=guardian-two       # TLS volumes guardian-two_pgtls, …
+```
+
+compose reads `COMPOSE_PROJECT_NAME` from `./.env` like any other setting, so
+every `docker compose` command run in that checkout — setup's included — acts on
+that stack alone. Only one stack can publish 443 on an address; set
+`GUARDIAN_BIND_ADDR` apart, or publish nothing, as the system suite does.
+
 ## After first run
 
 1. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the

@@ -126,7 +126,7 @@ exists. Remove the `guardian-ci/*` tags afterwards.
 
 ## Version pins: bump together
 
-Find them with `git grep -nE 'node:2[0-9]-|guardian/(keycloak|postgres|collector|prometheus|api|app|caddy|node-fips):|caddy:2|shellcheck:v|pnpm@|PNPM_VERSION=|actions/[a-z-]+@v|_VERSION=|_IMAGE=' -- ':!*.png' ':!*pnpm-lock.yaml'`.
+Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-guardian\})/(keycloak|postgres|collector|prometheus|api|app|caddy|node-fips):|caddy:2|shellcheck:v|pnpm@|PNPM_VERSION=|actions/[a-z-]+@v|_VERSION=|_IMAGE=' -- ':!*.png' ':!*pnpm-lock.yaml'`.
 
 | Pin | Lives in |
 |---|---|
@@ -264,31 +264,29 @@ noted either way. Numbers go to `$S`, never into the repo.
 ## Clean slate (step 7)
 
 The host may run the operator's own stack, and its `secrets/` holds a realm
-credential that can't be re-derived. Never tear it down. And **a second checkout
-shares more than port 443**: compose names its images with fixed tags
-(`guardian/api:0.1.0`, …), and the `guardian_{pg,kc,ca,edge}tls` volumes are
-external, so a clean slate built in a worktree overwrites the deployment's image
-tags and re-stages its TLS volumes. Only run it where all of that is restored
-exactly:
+credential that can't be re-derived. Never tear it down. A second checkout keeps
+off it by naming its own stack in its `.env.example` (`COMPOSE_PROJECT_NAME`,
+`GUARDIAN_IMAGE_NAMESPACE`, `GUARDIAN_VOLUME_PREFIX`, see
+`docs/deployment.md#more-than-one-stack-on-a-host`); only 443 is shared. The
+system suite (`ci/system/`) is that, sealed and scripted; this is the by-hand
+version for the live suite:
 
-1. Record the deployment's state: `docker compose ps`, and `docker tag` every
-   image `docker compose config --images` names to `guardian-backup/<name>`.
-2. `git worktree add "$S/clean" HEAD`. Its `secrets/` is empty and its compose
-   project (`clean`) has its own named volumes. Put the **test pair** in its
-   `bin/` (a throwaway tree needs an unpinned `anchord`).
-3. Mint a throwaway credential with the test pair (`mintTree()` and
+1. `git worktree add "$S/clean" HEAD`. Put the **test pair** in its `bin/` (a
+   throwaway tree needs an unpinned `anchord`).
+2. Mint a throwaway credential with the test pair (`mintTree()` and
    `encodeCredential()` in `api/test/support/deployment.ts`; `tree.fresh` has
    no renewal pair) into `$S/clean/secrets/guardian_credential`. Fill
-   `.env.example` there (`GUARDIAN_HOST=localhost`).
-4. Stop the host's stack (`docker compose stop`, never `down -v`). Build the
-   clean images with egress still open (`docker compose build` in `$S/clean`).
-5. Block egress, e.g. `sudo iptables -I DOCKER-USER -s 172.16.0.0/12 ! -d
+   `.env.example` there: `GUARDIAN_HOST=localhost`, and the three names, all
+   `clean`.
+3. Stop the host's caddy (`docker compose stop caddy`, never `down -v`), which
+   holds 443. Build the clean images with egress still open
+   (`docker compose build` in `$S/clean`).
+4. Block egress, e.g. `sudo iptables -I DOCKER-USER -s 172.16.0.0/12 ! -d
    10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP`, then
    `time ./setup.sh --skip-build --seed-test-users` in `$S/clean`, then
    `pnpm test:e2e:live` from `$S/clean/app` (after `pnpm install`), then the
    `docs/deployment.md#verifying-a-deployment` commands. Remove the rule.
-6. Tear down: `docker compose down -v` in `$S/clean`, then
-   `git worktree remove --force "$S/clean"`. Restore the image tags from
-   `guardian-backup/*`, re-stage the TLS volumes with `./setup.sh --no-start`
-   from the commit the deployment runs, and `docker compose up -d --wait` if it
-   was running.
+5. Tear down: `docker compose down -v` in `$S/clean`, `docker volume rm
+   clean_{pg,kc,ca,edge}tls`, `docker image rm` every `clean/*`, then
+   `git worktree remove --force "$S/clean"` and `docker compose start caddy`
+   in the host's checkout.

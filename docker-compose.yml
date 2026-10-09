@@ -55,7 +55,7 @@ services:
       context: ./postgres
       args:
         PG_MAJOR: "18"
-    image: guardian/postgres:18.6
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/postgres:18.6
     <<: *hardening
     logging: *logging
     networks:
@@ -104,7 +104,7 @@ services:
   keycloak:
     build:
       context: ./keycloak
-    image: guardian/keycloak:26.8.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -209,7 +209,7 @@ services:
         anchorbin: ./bin
       args:
         NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
-    image: guardian/api:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -328,7 +328,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: guardian/collector:0.162.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.162.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -368,7 +368,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-    image: guardian/prometheus:3.15.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.0
     <<: *hardening
     logging: *logging
     networks:
@@ -391,7 +391,7 @@ services:
       context: ./app
       args:
         NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
-    image: guardian/app:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/app:0.1.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -464,7 +464,7 @@ services:
   caddy:
     build:
       context: ./caddy
-    image: guardian/caddy:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/caddy:0.1.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -525,21 +525,22 @@ volumes:
 
   # Created and populated by setup.sh, which is why they are external: the TLS
   # material must have in-container ownership applied before any service starts,
-  # and compose cannot do that on its own.
+  # and compose cannot do that on its own. Named from GUARDIAN_VOLUME_PREFIX --
+  # external volumes are not scoped by the compose project, so a second stack on
+  # the same host (the system suite's, see ci/system/) needs names of its own.
   guardian_pgtls:
     external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_pgtls
   guardian_kctls:
     external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_kctls
   guardian_catls:
     external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_catls
   guardian_edgetls:
     external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_edgetls
   caddy-data:
-
-  # The leaf node's config and its credential. Same reasoning: both hold
-  # material that must be owned by the in-container uid, and both are written by
-  # setup.sh rather than by anything in the stack. Absent until a credential has
-  # been ingested, which is why the service that mounts them is profile-gated.
 
   # Compose-managed rather than external, unlike the TLS volumes above: nothing
   # is staged into them before the stack starts, and the images own their layout.
