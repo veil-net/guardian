@@ -787,6 +787,10 @@ export class ConfluxNodeService {
 
     if (!endpoint) return null;
 
+    const metricIntervalSeconds = this.config.getOrThrow<
+      GuardianConfig['metricIntervalSeconds']
+    >('guardian.metricIntervalSeconds');
+
     return {
       enabled: true,
       endpoint,
@@ -814,6 +818,12 @@ export class ConfluxNodeService {
        * dot is not one. Letting the exporter sanitise them would work and would
        * mean the name an operator queries is not the name written here.
        */
+      // anchor's own default is 60 s, and a manifest at the default says
+      // nothing, so it stays byte-for-byte what it was before this was a
+      // setting. The system suite runs at 5 s.
+      ...(metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
+        ? {}
+        : { metricIntervalNanos: metricIntervalSeconds * 1_000_000_000 }),
       serviceName: 'anchord',
       resourceAttributes: {
         guardian_node: node.id,
@@ -908,3 +918,6 @@ function pgErrorCode(error: unknown): string | undefined {
 
   return e?.code ?? e?.cause?.code;
 }
+
+/** anchor's own metric export interval, which a manifest leaves unsaid. */
+const DEFAULT_METRIC_INTERVAL_SECONDS = 60;

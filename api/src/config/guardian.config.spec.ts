@@ -92,7 +92,36 @@ describe('loadGuardianConfig', () => {
         ...base(),
         GUARDIAN_NODE_CREDENTIAL_DAYS: '120',
       }),
-    ).toThrow(/between 1 and 90/);
+    ).toThrow(/GUARDIAN_NODE_CREDENTIAL_DAYS is 120.*between 1 and 90/);
+  });
+
+  it('asks in-band every 30 s and leaves the export interval at anchor’s 60 s, by default', () => {
+    const config = loadGuardianConfig(base());
+
+    expect(config.inBandIntervalSeconds).toBe(30);
+    expect(config.metricIntervalSeconds).toBe(60);
+  });
+
+  it('takes quicker telemetry intervals, down to 5 s and no lower', () => {
+    const config = loadGuardianConfig({
+      ...base(),
+      GUARDIAN_INBAND_INTERVAL_SECONDS: '5',
+      GUARDIAN_METRIC_INTERVAL_SECONDS: '5',
+    });
+    expect(config.inBandIntervalSeconds).toBe(5);
+    expect(config.metricIntervalSeconds).toBe(5);
+
+    expect(() =>
+      loadGuardianConfig({ ...base(), GUARDIAN_INBAND_INTERVAL_SECONDS: '1' }),
+    ).toThrow(
+      /GUARDIAN_INBAND_INTERVAL_SECONDS is 1.*seconds between 5 and 300/,
+    );
+    expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_METRIC_INTERVAL_SECONDS: '2.5',
+      }),
+    ).toThrow(/GUARDIAN_METRIC_INTERVAL_SECONDS/);
   });
 
   it('refuses a sealing key that is not 32 bytes', () => {

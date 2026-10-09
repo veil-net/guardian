@@ -66,7 +66,7 @@ function Now({ n }: { n: NodeView }) {
             ? `Not answered yet — the observer's last order: ${failure}.`
             : t.silent && t.why === "never reported"
               ? "Nothing received yet. It reports once conflux up is running."
-              : "Not asked yet: the realm's observer asks every node every 30 seconds."}
+              : "Not asked yet: the realm's observer asks every node on a short timer."}
       </Note>
     )
   }

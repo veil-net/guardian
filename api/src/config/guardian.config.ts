@@ -98,6 +98,23 @@ export interface GuardianConfig {
 
   /** How long before `notAfter` a renewal is attempted. */
   renewalLeadDays: number;
+
+  /**
+   * How often the observers ask every node for its telemetry, in seconds. 30
+   * by default: the console polls every 15, and a round that asked more often
+   * than an operator looks would be orders nobody reads. The system suite runs
+   * at 5.
+   */
+  inBandIntervalSeconds: number;
+
+  /**
+   * How often a node exports its metrics over OTLP, in seconds, written into
+   * every manifest's export block. 60 is anchor's own default and is left out of
+   * the manifest; anything else is written as `metricIntervalNanos`. Like the
+   * rest of the block it is seeded at enrolment, so a change reaches nodes
+   * enrolled after it.
+   */
+  metricIntervalSeconds: number;
 }
 
 export const GUARDIAN_CONFIG = 'guardian';
@@ -190,9 +207,36 @@ export function loadGuardianConfig(
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorTokens: env.GUARDIAN_COLLECTOR_TOKENS ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
-    nodeCredentialDays: positiveInt(env.GUARDIAN_NODE_CREDENTIAL_DAYS, 90, 90),
-    delegationDays: positiveInt(env.GUARDIAN_DELEGATION_DAYS, 180, 3650),
-    renewalLeadDays: positiveInt(env.GUARDIAN_RENEWAL_LEAD_DAYS, 14, 365),
+    nodeCredentialDays: boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
+      fallback: 90,
+      min: 1,
+      max: 90,
+      unit: 'days',
+    }),
+    delegationDays: boundedInt('GUARDIAN_DELEGATION_DAYS', env, {
+      fallback: 180,
+      min: 1,
+      max: 3650,
+      unit: 'days',
+    }),
+    renewalLeadDays: boundedInt('GUARDIAN_RENEWAL_LEAD_DAYS', env, {
+      fallback: 14,
+      min: 1,
+      max: 365,
+      unit: 'days',
+    }),
+    inBandIntervalSeconds: boundedInt('GUARDIAN_INBAND_INTERVAL_SECONDS', env, {
+      fallback: 30,
+      min: 5,
+      max: 300,
+      unit: 'seconds',
+    }),
+    metricIntervalSeconds: boundedInt('GUARDIAN_METRIC_INTERVAL_SECONDS', env, {
+      fallback: 60,
+      min: 5,
+      max: 3600,
+      unit: 'seconds',
+    }),
   };
 }
 
@@ -203,17 +247,19 @@ export function loadGuardianConfig(
  * policy on revocation latency, not a limit borrowed from anchor, which no
  * longer has one.
  */
-function positiveInt(
-  value: string | undefined,
-  fallback: number,
-  max: number,
+function boundedInt(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  bounds: { fallback: number; min: number; max: number; unit: string },
 ): number {
-  if (!value) return fallback;
+  const value = env[name];
+  if (!value) return bounds.fallback;
 
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 1 || n > max) {
+  if (!Number.isInteger(n) || n < bounds.min || n > bounds.max) {
     throw new Error(
-      `${value} is not a whole number of days between 1 and ${max}`,
+      `${name} is ${value}, and wants a whole number of ${bounds.unit} ` +
+        `between ${bounds.min} and ${bounds.max}`,
     );
   }
 

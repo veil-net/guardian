@@ -50,7 +50,15 @@ else (`api/src/observability/observer.service.ts`).
 A poller asks every active node in every observed realm every 30 seconds (10-second
 order lifetime, eight at a time) and keeps the last answer per node; the routes read
 those answers and never fan out per request. A member with no path yet answers
-`unreachable`, and the observer is asked to connect so the next round finds one.
+`unreachable`, and the observer is asked to connect so the next round finds one. An
+answer counts as now for three rounds; after that the node's figures come from OTLP.
+
+The round is `GUARDIAN_INBAND_INTERVAL_SECONDS` (5–300, default 30), and a node's
+OTLP export interval is `GUARDIAN_METRIC_INTERVAL_SECONDS` (5–3600, default 60,
+anchor's own), written into the export block as `metricIntervalNanos` when it is not
+the default — seeded at enrolment like the rest of the block. The defaults suit a
+fleet. The system suite runs both at 5, with Prometheus scraping every 5 seconds
+(`ci/system/prometheus.yml`), so a run sees a node's telemetry within seconds.
 
 **The power has to survive the whole chain.** anchor intersects capabilities down a
 chain, so the guardian realm can grant telemetry only if its own delegation does —
@@ -221,8 +229,9 @@ indistinguishable series.
 Prometheus is configured for **90 days** at `--storage.tsdb.retention.time`, on a
 compose-managed volume. That is a starting point rather than a recommendation:
 
-- **Disk is the operator's.** A node reporting the `anchor_*` set every 60 seconds is
-  on the order of a few megabytes a month before compression; a hundred of them for
+- **Disk is the operator's.** Prometheus keeps one point per series per 30-second
+  scrape, whatever a node's export interval, so a node's `anchor_*` set is on the
+  order of a few megabytes a month before compression; a hundred of them for
   ninety days is comfortably inside a small volume, and a thousand is not. Size it
   against the fleet, and put it on the encrypted storage the rest of the deployment
   assumes ([deployment.md](deployment.md)).

@@ -92,6 +92,8 @@ export class TelemetryController {
         telemetry: mergeTelemetry(
           reported.get(node.id) ?? null,
           this.inBand.reportOf(node.id),
+          Date.now(),
+          this.inBand.freshMs,
         ),
       })),
     };
@@ -116,6 +118,8 @@ export class TelemetryController {
       telemetry: mergeTelemetry(
         reported.get(node.id) ?? null,
         this.inBand.reportOf(node.id),
+        Date.now(),
+        this.inBand.freshMs,
       ),
     };
   }

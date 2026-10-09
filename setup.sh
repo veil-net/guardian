@@ -345,6 +345,18 @@ for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEW
   [ -z "$value" ] || [[ "$value" =~ ^[1-9][0-9]*$ ]] || problem "${key}=${value} must be a whole number of days"
 done
 
+# Telemetry intervals, optional. The API refuses a value out of range at boot;
+# said here first, where nobody has to read a restarting container's log.
+check_seconds() {
+  local key="$1" min="$2" max="$3" value="${CONF[$1]:-}"
+  [ -z "$value" ] && return 0
+  if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
+    problem "${key}=${value} must be a whole number of seconds between ${min} and ${max}"
+  fi
+}
+check_seconds GUARDIAN_INBAND_INTERVAL_SECONDS 5 300
+check_seconds GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600
+
 # What this stack's images and TLS volumes are called. Both default to
 # `guardian`, and are set only to run a second stack on the same host -- the
 # system suite does (ci/system/) -- because neither is scoped by the compose

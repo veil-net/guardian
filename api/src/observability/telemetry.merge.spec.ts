@@ -112,6 +112,17 @@ describe('mergeTelemetry', () => {
     expect(view.inBand.failure).toBe('no path');
   });
 
+  it('judges staleness by the round this deployment runs, not the default', () => {
+    // Three missed 5 s rounds: an answer 16 s old is no longer now.
+    const quick = 15_000;
+    expect(mergeTelemetry(otlp, report(14_000), NOW, quick).source).toBe(
+      'in-band',
+    );
+    expect(mergeTelemetry(otlp, report(16_000), NOW, quick).source).toBe(
+      'otlp',
+    );
+  });
+
   it('reports a node nobody has heard from as silent, never as zero', () => {
     const view = mergeTelemetry(null, null, NOW);
 
