@@ -1064,7 +1064,12 @@ else
     -passout "pass:${KS_PASS}" \
     -out "${TLS}/keycloak/keycloak.p12"
 
+  # As whoever is running setup: ./secrets is theirs and 0700, and the image's
+  # own keycloak user (uid 1000) can write into it only on a host where they
+  # happen to share that uid -- a CI runner's user, typically, does not.
   docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
     -v "${TLS}/keycloak:/work" \
     -v "${TLS}/ca:/ca:ro" \
     -e KS_PASS="$KS_PASS" \
