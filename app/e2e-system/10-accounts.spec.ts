@@ -1,13 +1,14 @@
 import type { Page } from "@playwright/test"
 
 import { call } from "./support/bff"
-import { BASE, firstAdmin } from "./support/env"
+import { BASE, firstAdmin, profileSetting } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
-import { signIn } from "./support/keycloak"
+import { CONSENT, signIn } from "./support/keycloak"
 import { load, person, save } from "./support/state"
 
 /**
- * People: the first admin setup made signs in for the first time, makes
+ * People: every sign-in page shows the profile's system-use notice first; the
+ * first admin setup made signs in for the first time, makes
  * everybody else in the console, and each of them signs in for the first time
  * — a one-time code, then a password of their own — into what their role shows.
  */
@@ -24,6 +25,34 @@ const PEOPLE = [
 ] as const
 
 const row = (page: Page, username: string) => page.getByRole("row", { name: username, exact: true })
+
+test("every sign-in page shows the profile's notice, and asks for nothing until it is accepted", async ({ browser }) => {
+  const title = profileSetting("GUARDIAN_LOGIN_BANNER_TITLE")
+  const text = profileSetting("GUARDIAN_LOGIN_BANNER_TEXT")
+  expect(title, "the run's profile turns the login banner on").toBeTruthy()
+  const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
+  const page = await context.newPage()
+
+  // Guardian's realm, as the console's sign-in link reaches it.
+  await page.goto("/login")
+  await page.getByRole("link", { name: "Sign in" }).click()
+  await page.waitForURL(/\/auth\/realms\/guardian\//)
+  await expect(page.getByRole("region", { name: title })).toContainText(text)
+  await expect(page.locator("#username")).toBeHidden()
+  await expect(page.locator("#kc-login")).toBeHidden()
+  await evidence(page, "00-notice-a-guardian")
+  await page.getByRole("checkbox", { name: CONSENT }).check()
+  await expect(page.locator("#username")).toBeVisible()
+  await evidence(page, "00-notice-b-consented")
+
+  // The master realm, where Keycloak's own administrators sign in.
+  await page.goto("/auth/admin/master/console/")
+  await page.waitForURL(/\/auth\/realms\/master\//)
+  await expect(page.getByRole("region", { name: title })).toContainText(text)
+  await expect(page.locator("#username")).toBeHidden()
+  await evidence(page, "00-notice-c-master")
+  await context.close()
+})
 
 test("the first admin signs in for the first time, setting up a code and a password", async ({ as }) => {
   const { username, password } = firstAdmin()

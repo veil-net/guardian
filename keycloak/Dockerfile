@@ -59,7 +59,38 @@ RUN set -eu; \
     done
 
 # ---------------------------------------------------------------------------
-# Stage 2: Keycloak build with FIPS strict
+# Stage 2: the login theme, checked against the Keycloak it extends
+#
+# themes/guardian/login/login.ftl is upstream's keycloak.v2 login.ftl with the
+# system-use notice (AC-8) added. A copy falls behind quietly -- upstream fixes
+# its page and ours keeps the old one -- so the build stops when the Keycloak
+# above ships any other login.ftl than the one it was copied from. Take the new
+# one, put the guardian blocks back, and record its SHA-256 here.
+# ---------------------------------------------------------------------------
+FROM ${KEYCLOAK_IMAGE} AS upstream
+
+FROM ${DEBIAN_BASE} AS theme
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG UPSTREAM_LOGIN_FTL_SHA256=c9ec5c28a14aa30f0d6887044f431c2c04cbe1ad7732c1bf4a1c3c89250efe31
+
+COPY --from=upstream /opt/keycloak/lib/lib/main/org.keycloak.keycloak-themes-[0-9]*.jar /tmp/
+RUN set -eu; \
+    unzip -p /tmp/org.keycloak.keycloak-themes-*.jar theme/keycloak.v2/login/login.ftl > /tmp/login.ftl; \
+    if ! echo "${UPSTREAM_LOGIN_FTL_SHA256}  /tmp/login.ftl" | sha256sum -c - >/dev/null 2>&1; then \
+      echo "FATAL: this Keycloak's keycloak.v2 login.ftl is not the one themes/guardian/login/login.ftl was copied from." >&2; \
+      echo "       Copy the new one, put the guardian blocks back, and set UPSTREAM_LOGIN_FTL_SHA256=$(sha256sum /tmp/login.ftl | cut -d' ' -f1)" >&2; \
+      exit 1; \
+    fi
+COPY themes/ /themes/
+# Whatever the checkout's umask: Keycloak runs in group root, which owns these.
+RUN chmod -R u=rwX,go=rX /themes
+
+# ---------------------------------------------------------------------------
+# Stage 3: Keycloak build with FIPS strict
 # ---------------------------------------------------------------------------
 FROM ${KEYCLOAK_IMAGE} AS builder
 
@@ -88,11 +119,15 @@ RUN /opt/keycloak/bin/kc.sh build \
       --http-management-relative-path=/
 
 # ---------------------------------------------------------------------------
-# Stage 3: runtime
+# Stage 4: runtime
 # ---------------------------------------------------------------------------
 FROM ${KEYCLOAK_IMAGE} AS runtime
 
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
+
+# Themes are read at run time, not built in. Which one a realm uses is the
+# realm's loginTheme: guardian, in both realm templates.
+COPY --from=theme /themes/ /opt/keycloak/themes/
 
 # Realm definitions. Which one is imported is chosen at deploy time by
 # KC_IMPORT_REALM_FILE -- see docs/identity.md for brokered vs standalone.

@@ -1219,6 +1219,26 @@ if policy:
     kept = [t for t in terms if t != "forceExpiredPasswordChange(0)"]
     parsed["passwordPolicy"] = " and ".join(kept)
 
+# AC-8: the system-use notice the realm's login theme shows before anybody signs
+# in (keycloak/themes/guardian/login/login.ftl), from the profile or from
+# GUARDIAN_LOGIN_BANNER_* in secrets/.env over it. Set here rather than through
+# a placeholder because it is prose: a quote in it would end the JSON string.
+# Turned on with no text, it would claim the control and show nothing.
+banner = os.environ.get("GUARDIAN_LOGIN_BANNER_ENABLED", "false")
+title = os.environ.get("GUARDIAN_LOGIN_BANNER_TITLE", "").strip()
+text = os.environ.get("GUARDIAN_LOGIN_BANNER_TEXT", "").strip()
+if banner not in ("true", "false"):
+    print("GUARDIAN_LOGIN_BANNER_ENABLED=%s must be true or false" % banner, file=sys.stderr)
+    sys.exit(1)
+if banner == "true" and not (title and text):
+    print("GUARDIAN_LOGIN_BANNER_ENABLED=true wants GUARDIAN_LOGIN_BANNER_TITLE and "
+          "GUARDIAN_LOGIN_BANNER_TEXT -- a login banner with nothing in it is no AC-8 notice",
+          file=sys.stderr)
+    sys.exit(1)
+attributes = parsed.setdefault("attributes", {})
+attributes["guardianLoginBannerTitle"] = title if banner == "true" else ""
+attributes["guardianLoginBannerText"] = text if banner == "true" else ""
+
 for field in ("realm", "clients", "roles"):
     if field not in parsed:
         print("rendered realm is missing required field: %s" % field, file=sys.stderr)
@@ -1370,6 +1390,25 @@ fi
 # mount skips the 0700 parent: that stays the host-side control.
 chmod 444 "$RENDERED"
 chmod 755 "$REALMS"
+
+# Whether the login banner moved since the realm last rendered: a Keycloak that
+# has imported its realm takes a new one only from the reconcile further down,
+# and is told by hand when that cannot run.
+BANNER_ON=0
+[ "${GUARDIAN_LOGIN_BANNER_ENABLED:-false}" = true ] && BANNER_ON=1
+BANNER_MOVED=0
+if [ -r "${REALMS}/${REALM_TEMPLATE}" ] && ! python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" <<'SAME'
+import json, sys
+def banner(path):
+    realm = json.load(open(path, encoding="utf-8"))
+    attributes = realm.get("attributes", {})
+    return realm.get("loginTheme"), [attributes.get(k, "") for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")]
+sys.exit(0 if banner(sys.argv[1]) == banner(sys.argv[2]) else 1)
+SAME
+then
+  BANNER_MOVED=1
+fi
+
 if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
   rm -f "$RENDERED"
   skip "secrets/realms/${REALM_TEMPLATE} (unchanged)"
@@ -1416,13 +1455,26 @@ info "delegation   until ${GUARDIAN_NOTAFTER}"
 # register BC-FIPS), which is why setup emits a PKCS12 copy holding only the CA
 # certificate.
 reconcile_keycloak() {
-  local client
+  local client banner
   client="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'CLIENT'
 import json, sys
 realm = json.load(open(sys.argv[1], encoding="utf-8"))
 print(json.dumps(next(c for c in realm["clients"] if c["clientId"] == "guardian-accounts")))
 CLIENT
 )" || return 1
+  # BANNER, BANNER_TITLE and BANNER_TEXT, as the rendered realm has them.
+  banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'BANNER'
+import json, shlex, sys
+realm = json.load(open(sys.argv[1], encoding="utf-8"))
+attributes = {k: realm.get("attributes", {}).get(k, "")
+              for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")}
+print("BANNER=%s" % shlex.quote(json.dumps({"loginTheme": realm["loginTheme"], "attributes": attributes})))
+print("BANNER_TITLE=%s" % shlex.quote(attributes["guardianLoginBannerTitle"]))
+print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
+BANNER
+)" || return 1
+  local BANNER BANNER_TITLE BANNER_TEXT
+  eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
        KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
@@ -1432,8 +1484,10 @@ CLIENT
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
+       BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e ACCOUNTS_CLIENT \
-         -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW keycloak bash -s) <<'KCADM'
+         -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
@@ -1487,6 +1541,22 @@ for role in $have; do
   esac
 done
 [ "$changed" -eq 1 ] && echo "accounts_roles=set" || echo "accounts_roles=unchanged"
+
+# The login theme and its system-use notice (AC-8), in both realms anybody signs
+# in to: guardian's, and master's, where Keycloak's own administrators do.
+# Merged into what each realm holds, because a realm update drops every custom
+# attribute it is not given -- guardian's acr.loa.map among them.
+field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
+for realm in guardian master; do
+  if [ "$(field "$realm" loginTheme)" = guardian ] \
+     && [ "$(field "$realm" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
+     && [ "$(field "$realm" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
+    echo "banner_${realm}=unchanged"
+  else
+    printf '%s' "$BANNER" | kc update "realms/${realm}" --merge -f - >/dev/null
+    echo "banner_${realm}=set"
+  fi
+done
 
 # The first admin, if asked for and not there yet. The default required action
 # adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
@@ -1545,6 +1615,14 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in
+      *banner_guardian=set*|*banner_master=set*)
+        if [ "$BANNER_ON" -eq 1 ]; then
+          info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
+        else
+          info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
+        fi ;;
+    esac
+    case "$RECONCILED" in
       *first_admin=created*)
         rm -f "${SECRETS}/first-admin.env"
         (umask 377 && printf '# The first guardian admin, created by setup.sh --first-admin. A temporary\n# password: Keycloak asks for a one-time code setup and a new password at\n# first sign-in. Delete this file once that is done.\nFIRST_ADMIN_USERNAME=%s\nFIRST_ADMIN_PASSWORD=%s\n' \
@@ -1555,10 +1633,12 @@ print("".join(chars))')"
   else
     [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
     [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+    [ "$BANNER_MOVED" -eq 0 ] || warn "could not put the login banner on Keycloak's sign-in pages -- usually because the bootstrap admin has been disabled, as it should be. Until a Keycloak administrator does, they show the old one, or none. See docs/deployment.md#the-login-banner."
     [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not set up Keycloak's guardian-accounts client -- usually because the bootstrap admin has been disabled, as it should be. The console's Accounts page needs it. In Keycloak's admin console, realm guardian: create client guardian-accounts (client authentication on, service accounts on, every flow off), set its secret to the contents of ./secrets/keycloak_accounts_client_secret, and give its service account realm-management view-users, query-users, manage-users and view-clients. See docs/identity.md#accounts-in-the-console."
   fi
-elif [ "$APP_URL_MOVED" -eq 1 ]; then
-  warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
+else
+  [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
+  [ "$BANNER_MOVED" -eq 0 ] || warn "the login banner changed. A Keycloak that has imported its realm keeps showing the old one, or none; run setup again without --no-start and it is put on its sign-in pages once the stack is up."
 fi
 
 # --------------------------------------------------------------------------
@@ -1576,7 +1656,7 @@ cat <<EOF
 ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.")${N}
 
   address     https://${HOST}
-  profile     ${PROFILE} (${MODE})
+  profile     ${PROFILE} (${MODE}), $([ "$BANNER_ON" -eq 1 ] && echo "its login banner before every sign-in" || echo "no login banner")
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node

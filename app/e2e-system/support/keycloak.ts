@@ -5,10 +5,20 @@ import { save, type Person } from "./state"
 import { freshCode } from "./totp"
 
 /**
+ * Where Keycloak says why it stopped someone: a field's error, or the page's
+ * alert. Not the system-use notice, which is an alert too, and comes first.
+ */
+const REFUSAL = "#input-error, [id^=input-error], .kc-feedback-text, .pf-v5-c-alert:not(#guardian-banner)"
+
+/** What a person ticks under the system-use notice (keycloak/themes/guardian). */
+export const CONSENT = "I have read this notice and consent to its conditions"
+
+/**
  * Signing in through Keycloak's own pages, as a person would: the console's
- * sign-in link, the username and password, then whatever Keycloak asks for on
- * the way — setting up a one-time code and choosing a password at the first
- * sign-in (in that order, by the realm's priorities), a code every time after.
+ * sign-in link, consent to the system-use notice, the username and password,
+ * then whatever Keycloak asks for on the way — setting up a one-time code and
+ * choosing a password at the first sign-in (in that order, by the realm's
+ * priorities), a code every time after.
  * Whatever is chosen or enrolled is recorded against the person.
  */
 export async function signIn(
@@ -19,6 +29,7 @@ export async function signIn(
   await page.goto("/login")
   await page.getByRole("link", { name: "Sign in" }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
+  await consent(page)
   await page.fill("#username", person.username)
   await page.fill("#password", person.password)
   if (opts.shots) await evidence(page, `${opts.shots}-a-sign-in`)
@@ -64,7 +75,7 @@ export async function signIn(
       record(person)
     } else {
       const error = await page
-        .locator("#input-error, [id^=input-error], .pf-v5-c-alert__title, [class*=alert]")
+        .locator(REFUSAL)
         .first()
         .textContent({ timeout: 3_000 })
         .catch(() => null)
@@ -82,13 +93,24 @@ export async function refusedSignIn(page: Page, username: string, password: stri
   await page.goto("/login")
   await page.getByRole("link", { name: "Sign in" }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
+  await consent(page)
   await page.fill("#username", username)
   await page.fill("#password", password)
   await page.click("#kc-login")
   await page.waitForLoadState("domcontentloaded")
   expect(page.url()).toContain("/auth/")
-  const message = page.locator("#input-error, [id^=input-error], .kc-feedback-text, [class*=alert]").first()
+  const message = page.locator(REFUSAL).first()
   return ((await message.textContent({ timeout: 10_000 }).catch(() => null)) ?? "").trim()
+}
+
+/**
+ * Ticks the system-use notice's consent, which the profile's banner puts
+ * before the sign-in form. 10-accounts proves the notice is there; this only
+ * gets past it.
+ */
+async function consent(page: Page) {
+  const box = page.getByRole("checkbox", { name: CONSENT })
+  if (await box.count()) await box.check()
 }
 
 function record(person: Person) {

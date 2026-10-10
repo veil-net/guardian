@@ -1,0 +1,17 @@
+/*
+ * The system-use notice (AC-8, login.ftl): until its box is ticked, the sign-in
+ * form and every identity provider are not on the page at all -- not merely
+ * disabled -- so there is nothing to type into or follow. :has() is in every
+ * browser Keycloak 26 supports.
+ */
+body:has(#guardian-consent:not(:checked)) .guardian-gated {
+    display: none;
+}
+
+#guardian-banner-text {
+    white-space: pre-line;
+}
+
+.guardian-consent {
+    margin-block-end: var(--pf-v5-global--spacer--lg);
+}

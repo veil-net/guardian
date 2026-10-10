@@ -16,11 +16,16 @@ function password(role: Role): string {
   return line.slice(key.length).trim()
 }
 
-/** Signs in through Keycloak's own page, as the BFF sends the browser there. */
+/**
+ * Signs in through Keycloak's own page, as the BFF sends the browser there,
+ * consenting to the profile's system-use notice where it shows one.
+ */
 export async function signIn(page: Page, role: Role) {
   await page.goto("/login")
   await page.getByRole("link", { name: "Sign in", exact: true }).click()
   await page.waitForURL(/\/realms\/guardian\/protocol\/openid-connect\/auth|\/login-actions\//)
+  const consent = page.getByRole("checkbox", { name: "I have read this notice and consent to its conditions" })
+  if (await consent.count()) await consent.check()
   await page.locator("#username").fill(`test-${role}`)
   await page.locator("#password").fill(password(role))
   await page.locator("#kc-login").click()

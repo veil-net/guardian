@@ -34,5 +34,16 @@ export function firstAdmin(): { username: string; password: string } {
   return { username: get("FIRST_ADMIN_USERNAME"), password: get("FIRST_ADMIN_PASSWORD") }
 }
 
+/** A setting of the jurisdiction profile the run deployed (`profiles/<GUARDIAN_PROFILE>.env`). */
+export function profileSetting(key: string): string {
+  const read = (file: string, name: string) =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .find((l) => l.startsWith(`${name}=`))
+      ?.slice(name.length + 1)
+      .replace(/^"(.*)"$/, "$1") ?? ""
+  return read(join(TREE, "profiles", `${read(join(SECRETS, ".env"), "GUARDIAN_PROFILE")}.env`), key)
+}
+
 /** A compose service's container in this run's stack. */
 export const service = (name: string) => `${RUN}-${name}-1`

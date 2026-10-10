@@ -39,7 +39,7 @@ affected. Then run only the affected tests (see "Which tests" below).
 | Air-gapped install | `docs/deployment.md#air-gapped-install` (`docker save` list, `bin/`, SBOM), `setup.sh` (no pulls when images are present) |
 | Profiles | `profiles/{us-dod,au-ism,uk-mod}.env`, realm rendering in `setup.sh`, `docs/compliance.md` (One system, three profiles) |
 | Caddy | `caddy/Caddyfile`, `caddy/Dockerfile`; `GUARDIAN_TLS` = `internal`/`own`/`acme`. Only `acme` may reach the internet. |
-| Keycloak | `keycloak/Dockerfile` (BC-FIPS jars), `keycloak/entrypoint.sh` (fail-closed FIPS check), `keycloak/realms/{standalone,brokered}.json` (templates; rendered copies in `secrets/realms/` are generated), `keycloak/scripts/configure-x509.sh`, break-glass and bootstrap admin in `docs/identity.md` |
+| Keycloak | `keycloak/Dockerfile` (BC-FIPS jars, the login theme's upstream check), `keycloak/entrypoint.sh` (fail-closed FIPS check), `keycloak/realms/{standalone,brokered}.json` (templates; rendered copies in `secrets/realms/` are generated), `keycloak/themes/guardian/` (the AC-8 notice), `keycloak/scripts/configure-x509.sh`, break-glass and bootstrap admin in `docs/identity.md` |
 | Postgres | `postgres/Dockerfile`, `postgres/conf/{postgresql.conf,pg_hba.conf}`, `postgres/init/01-init-databases.sh` |
 | API auth and roles | `api/src/auth/` (`jwt-auth.guard.ts`, `roles.guard.ts`, `roles.ts`, `decorators.ts`, `jwt.strategy.ts`, `machine.token.ts`) |
 | Config | `api/src/config/` (`configuration.ts`, `guardian.config.ts`), compose `environment:` blocks, `.env.example` |
@@ -89,6 +89,7 @@ exist, add it.
 | Every migration preserves data, and `setup.sh` is idempotent without `--force` | migration review, plus running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
 | An account change applies at the holder's next request: a re-roled person stays signed in with the new role; disabled, reset and deleted ones are signed out and refused. Nobody changes their own account; the last enabled admin stays. | `accounts.service.spec.ts`, `token-revocations.spec.ts`, system `95-account-changes`, `10-accounts` |
 | `guardian-accounts` holds exactly `view-users`, `query-users`, `manage-users` and `view-clients`; guardian maps only the four guardian roles, and refuses an account holding a client role, a foreign realm role or a group. The API stores and logs no password. | `keycloak-admin.client.spec.ts` (no client role-mapping URL), `accounts.service.spec.ts`, system `00-stack` (kcadm), `reconcile_keycloak` |
+| A profile with the login banner on puts its notice on Keycloak's sign-in page in both realms, guardian's and master's, before anything is asked; the form and every identity provider appear only after consent. Setup refuses the banner on with no text. | system `10-accounts` ("every sign-in page shows the profile's notice"), the render check in `setup.sh`, stage `theme` in `keycloak/Dockerfile` |
 | The system run is sealed: every network internal, nothing published, no container with a way off the host, an offline credential only, artifacts redacted | `deploy` job "The system suite's stack is sealed", system `00-stack`, the credential check in `ci/system/inside.sh` |
 | Every command, path, script, and file name this skill references exists and works | step 8 |
 
