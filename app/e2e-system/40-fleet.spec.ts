@@ -1,0 +1,148 @@
+import { readFileSync } from "node:fs"
+
+import { call } from "./support/bff"
+import { eventually } from "./support/docker"
+import { HOST } from "./support/env"
+import { evidence, expect, test } from "./support/fixtures"
+import { Machine } from "./support/machine"
+import { load, save } from "./support/state"
+
+/**
+ * The fleet, commissioned by a manager in the console and enrolled the way an
+ * operator does it -- the manifest downloaded from the dialog, copied onto the
+ * machine, `conflux enrol`, `conflux up`:
+ *
+ *   guardian realm   genesis-1, genesis-2     public addresses on the `outside` network
+ *   office           web (HTTP)  db (TCP echo)  client (sends traffic)
+ *                    finance (HTTP, compartment `finance`: same realm, never reachable)
+ *   lab              lab-1 (DNS)  lab-2 (asks lab-1; exports no flow records)
+ *
+ * Traffic starts as soon as the machines are up, so by the time the telemetry
+ * spec looks, flows and history are already there.
+ */
+
+// Each test builds on the one before: after a failure, the rest are skipped.
+test.describe.configure({ mode: "serial" })
+interface Planned {
+  name: string
+  realm: "root" | "office" | "lab"
+  publicAddr?: string
+  taints?: string
+  flows?: false
+}
+
+const FLEET: Planned[] = [
+  { name: "genesis-1", realm: "root", publicAddr: "genesis-1:4700" },
+  { name: "genesis-2", realm: "root", publicAddr: "genesis-2:4700" },
+  { name: "web", realm: "office" },
+  { name: "db", realm: "office" },
+  { name: "client", realm: "office" },
+  { name: "finance", realm: "office", taints: "finance" },
+  { name: "lab-1", realm: "lab" },
+  { name: "lab-2", realm: "lab", flows: false },
+]
+
+/** What a manifest says in the clear: never its seed, chain or secrets. */
+function publicFieldsOf(manifest: string) {
+  const doc = JSON.parse(Buffer.from(manifest, "base64").toString("utf8")) as {
+    kind: string
+    renewalUrl: string
+    bootstrap: string[]
+    taints?: string[]
+    export?: { endpoint: string; flows: boolean; metricIntervalNanos?: number }
+  }
+  return {
+    kind: doc.kind,
+    renewalUrl: doc.renewalUrl,
+    bootstrap: doc.bootstrap,
+    endpoint: doc.export?.endpoint,
+    flows: doc.export?.flows,
+    interval: doc.export?.metricIntervalNanos,
+  }
+}
+
+test("a manager commissions every machine in the console, and each one comes up", async ({ as }) => {
+  test.setTimeout(15 * 60_000)
+  const mgr = await as("mgr")
+  await mgr.goto("/nodes")
+  const realms = load().realms
+
+  for (const m of FLEET) {
+    await mgr.getByRole("button", { name: "Commission node" }).click()
+    const form = mgr.getByRole("dialog", { name: "Commission a node" })
+    await form.getByLabel("Realm").selectOption(realms[m.realm])
+    await form.getByLabel("Name").fill(m.name)
+    if (m.publicAddr) await form.getByLabel("Public address").fill(m.publicAddr)
+    if (m.taints) await form.getByLabel("Taints").fill(m.taints)
+    const flows = form.getByRole("checkbox", { name: "Export flow records" })
+    await expect(flows).toBeChecked()
+    if (m.flows === false) await flows.uncheck()
+    if (m.name === "genesis-1") await evidence(mgr, "13-commission-genesis")
+    if (m.name === "lab-2") await evidence(mgr, "14-commission-without-flows")
+    await form.getByRole("button", { name: "Commission and sign" }).click()
+
+    const shown = mgr.getByRole("dialog", { name: `${m.name} is commissioned` })
+    if (m.name === "web") {
+      await expect(shown.getByRole("button", { name: "Download web.b64" })).toBeEnabled()
+      await evidence(mgr, "15-manifest")
+    }
+    const [download] = await Promise.all([
+      mgr.waitForEvent("download"),
+      shown.getByRole("button", { name: `Download ${m.name}.b64` }).click(),
+    ])
+    const manifest = readFileSync((await download.path())!, "utf8")
+    await download.delete()
+
+    const seen = publicFieldsOf(manifest)
+    expect(seen.kind).toBe("anchor")
+    expect(seen.renewalUrl).toMatch(new RegExp(`^https://${HOST.replace(".", "\\.")}/nodes/[0-9a-f-]{36}/credential$`))
+    expect(seen.bootstrap).toContain("genesis-1:4700")
+    expect(seen.endpoint).toBe(`${HOST}:443`)
+    expect(seen.interval, "the suite's 5 s export interval").toBe(5_000_000_000)
+    expect(seen.flows).toBe(m.flows !== false)
+
+    const machine = await new Machine(m.name).start()
+    machine.enrol(manifest)
+    await shown.getByRole("button", { name: "I have stored it" }).click()
+    await expect(shown).toBeHidden()
+  }
+
+  // What the API says about each, kept for the specs after this one.
+  for (const realm of ["root", "office", "lab"] as const) {
+    const { body } = await call(mgr, "GET", `/realms/${realms[realm]}/nodes?status=active`)
+    save((s) => {
+      for (const n of body as { id: string; name: string; address: string | null; anchorId: string; publicAddr: string | null }[]) {
+        s.nodes[n.name] = { id: n.id, realmId: realms[realm], realm, address: n.address, anchorId: n.anchorId, publicAddr: n.publicAddr }
+      }
+    })
+  }
+  const nodes = load().nodes
+  expect(Object.keys(nodes).sort()).toEqual(FLEET.map((m) => m.name).sort())
+
+  // Every anchor is up, and is the anchor guardian says it commissioned.
+  for (const m of FLEET) {
+    const status = await new Machine(m.name).up()
+    expect(status.anchorId, m.name).toBe(nodes[m.name].anchorId)
+    if (m.realm !== "root") expect(status.ipv4, m.name).toBe(nodes[m.name].address)
+  }
+
+  await mgr.goto("/nodes")
+  for (const m of FLEET) await expect(mgr.getByRole("button", { name: `Open ${m.name}` })).toBeVisible()
+  await evidence(mgr, "16-fleet")
+})
+
+test("the machines serve, and the clients start talking", async () => {
+  const n = load().nodes
+  const address = (name: string) => n[name].address!
+
+  new Machine("web").serve(address("web"), ["http"])
+  new Machine("db").serve(address("db"), ["echo"])
+  new Machine("finance").serve(address("finance"), ["http"])
+  new Machine("lab-1").serve(address("lab-1"), ["dns"])
+  new Machine("client").serve(address("client"), ["traffic"], [`http:${address("web")}`, `tcp:${address("db")}`, `ping:${address("web")}`])
+  new Machine("lab-2").serve(address("lab-2"), ["traffic"], [`dns:${address("lab-1")}`])
+
+  for (const [name, unit] of [["web", "http"], ["db", "echo"], ["lab-1", "dns"]] as const) {
+    await eventually(`${name}'s ${unit} service`, () => new Machine(name).run(["systemctl", "is-active", `guardian-${unit}.service`]).out.trim() === "active", 60_000)
+  }
+})

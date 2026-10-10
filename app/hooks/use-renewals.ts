@@ -2,31 +2,33 @@
 
 import { queryOptions, useQueries, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiRenewal } from "@/lib/guardian/api-types"
+import type { ApiRealmRenewal } from "@/lib/guardian/api-types"
 import { renewalFromApi } from "@/lib/guardian/map"
-import type { ConfluxNode, RenewalRecord } from "@/lib/guardian/types"
+import type { RenewalRecord } from "@/lib/guardian/types"
 import { read, retryUnlessAnswered } from "@/lib/query"
-import { nodeKeys } from "@/hooks/use-nodes"
+import { realmKeys } from "@/hooks/use-realms"
 
 /**
- * Every time a machine came back for a fresh credential.
+ * Every time a machine came back for a fresh credential, a realm at a time.
  *
- *     ["realms", realmId, "nodes", nodeId, "renewals"]    one node's record
+ *     ["realms", realmId, "renewals"]    every node's record in one overlay realm
+ *
+ * One request per realm, not per node: a page load used to send one for every
+ * node, all to one throttled route from one address, and an auditor with a
+ * modest fleet could be throttled by their own console.
  */
 const renewalKeys = {
-  renewals: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "renewals"] as const,
+  renewals: (realmId: string) => [...realmKeys.realm(realmId), "renewals"] as const,
 }
 
-/** `GET /realms/:id/nodes/:id/renewals`. Requires auditor. */
-const renewalsQuery = (node: ConfluxNode) =>
+/** `GET /realms/:id/renewals`: each node's latest fifty. Requires auditor. */
+const renewalsQuery = (realmId: string) =>
   queryOptions({
-    queryKey: renewalKeys.renewals(node.realm, node.id),
+    queryKey: renewalKeys.renewals(realmId),
     queryFn: async () =>
-      (
-        await read<ApiRenewal[]>(
-          await fetch(`/api/guardian/realms/${encodeURIComponent(node.realm)}/nodes/${encodeURIComponent(node.id)}/renewals`)
-        )
-      ).map((r) => renewalFromApi(node.id, r)),
+      (await read<ApiRealmRenewal[]>(await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/renewals`))).map(
+        (r) => renewalFromApi(r.nodeId, r)
+      ),
     retry: retryUnlessAnswered,
   })
 
@@ -38,9 +40,9 @@ function combineRenewals(results: UseQueryResult<RenewalRecord[]>[]) {
   }
 }
 
-/** The renewal record of every node given, newest first. The API has no fleet-wide route. */
-function useNodeRenewals(nodes: ConfluxNode[], enabled: boolean) {
-  return useQueries({ queries: enabled ? nodes.map(renewalsQuery) : [], combine: combineRenewals })
+/** The renewal record of every node in the overlay realms given, newest first. */
+function useRenewals(realmIds: string[], enabled: boolean) {
+  return useQueries({ queries: enabled ? realmIds.map(renewalsQuery) : [], combine: combineRenewals })
 }
 
-export { renewalKeys, renewalsQuery, useNodeRenewals }
+export { renewalKeys, renewalsQuery, useRenewals }

@@ -18,7 +18,9 @@
 # URIs, its issuer and every manifest's renewalUrl are built from this one.
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
-	https_port 8443
+	# CADDY_HTTPS_PORT is for a stack with nothing published, whose clients share
+	# its network and dial 443 directly: the system suite's (ci/system/).
+	https_port {$CADDY_HTTPS_PORT:8443}
 	http_port 8080
 	# Port 80 is not published, so there is nothing to redirect from.
 	auto_https disable_redirects

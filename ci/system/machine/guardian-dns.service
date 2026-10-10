@@ -1,0 +1,16 @@
+# DNS over UDP on the overlay address only, answering one name and refusing to
+# forward anything: it has nowhere to forward to, and must not try.
+[Unit]
+Description=system suite: DNS on the overlay address
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/guardian-system/machine.env
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --no-resolv --no-hosts --no-poll \
+  --user=nobody --bind-interfaces --listen-address=${BIND} --port=53 \
+  --address=/web.lab.test/10.30.0.99
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -295,7 +295,7 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
    comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
    `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`. Links `./.env` to it
    for compose
-3. Generates eight secrets under `./secrets/` (never environment variables —
+3. Generates nine secrets under `./secrets/` (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
@@ -326,23 +326,56 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
 8. Makes the realm credential readable to the API's uid, and changes nothing
    else about it
 9. Builds and starts the stack and waits for every service to be healthy
-   (`--no-start` stops before this), then checks Keycloak's `guardian-app`
-   client names the current address and re-points it if not
+   (`--no-start` stops before this), then, as the bootstrap admin, brings
+   Keycloak in line with what setup decided since its realm was imported: the
+   `guardian-app` client names the current address; the `guardian-accounts`
+   client exists, with the secret in `./secrets/`; its service account holds
+   exactly `view-users`, `query-users`, `manage-users` and `view-clients`. Each
+   is changed only when it differs. With `--first-admin <name>` it then creates
+   that guardian admin, if there is no account by that name, with a temporary
+   password in `./secrets/first-admin.env` (0400) — never printed
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
 invalidates existing sessions and strands a database created with the old
 passwords.
 
+### More than one stack on a host
+
+Containers, networks and compose-managed volumes are scoped by the compose
+project, but an image tag and an external volume are the host's. A second stack
+on the same host — the system suite runs one beside whatever else is there
+(`ci/system/`) — sets all three in its own checkout's `secrets/.env`:
+
+```
+COMPOSE_PROJECT_NAME=guardian-two
+GUARDIAN_IMAGE_NAMESPACE=guardian-two     # images guardian-two/<service>:<version>
+GUARDIAN_VOLUME_PREFIX=guardian-two       # TLS volumes guardian-two_pgtls, …
+```
+
+compose reads `COMPOSE_PROJECT_NAME` from `./.env` like any other setting, so
+every `docker compose` command run in that checkout — setup's included — acts on
+that stack alone. Only one stack can publish 443 on an address; set
+`GUARDIAN_BIND_ADDR` apart, or publish nothing, as the system suite does.
+
 ## After first run
 
-1. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
+1. Standalone: run `./setup.sh --first-admin <name>` once, and sign in to the
+   app as that admin with the temporary password in `./secrets/first-admin.env`
+   — Keycloak has it set up a one-time code and choose a new password, then
+   delete the file. Everyone after it is made in the console's **Accounts**
+   page ([identity.md](identity.md#accounts-in-the-console)). Brokered: the
+   agency identity provider holds the accounts, and its groups the roles
+2. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
    password in `./secrets/keycloak_bootstrap_password` — setup.sh does not print
    it, because scrollback, session recordings and CI logs all keep it
-2. **Create the real break-glass admin, verify it works, disable
-   `bootstrap-admin`** — see [identity.md](identity.md#break-glass)
-3. Point audit shipping at your SIEM
-4. Exercise the break-glass path with the IdP unreachable
+3. **Create the real break-glass admin in the master realm, verify it works,
+   disable `bootstrap-admin`** — see [identity.md](identity.md#break-glass).
+   Setup signs in as `bootstrap-admin` to keep Keycloak in line (step 9 above),
+   so with it disabled a later change of address or account-management client
+   is applied by hand; setup says what to set
+4. Point audit shipping at your SIEM
+5. Exercise the break-glass path with the IdP unreachable
 
 Smartcard sign-in is not available behind caddy yet; see
 [compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
@@ -436,6 +469,16 @@ every secret in place, overwrites none of them, stages the TLS volumes, and
 brings the stack up; `.env.example` is not read. Then restore the database dump.
 
 ## Upgrades
+
+> ### Re-run `./setup.sh` before `docker compose up`
+>
+> A release may add a secret — account management added
+> `keycloak_accounts_client_secret` — and compose refuses to start a stack whose
+> secret file is missing. `./setup.sh` generates what is new, keeps everything
+> already in `./secrets/`, and applies to Keycloak what its realm, imported once,
+> does not carry: the account-management client and its service account's
+> roles. With `bootstrap-admin` disabled that last step is done by hand, and
+> setup names each setting.
 
 > ### Guardian's own schema migrates in place, keeping every row
 >

@@ -71,6 +71,17 @@ only when the user says so.
     - Never contact the live traveller API or any production service from tests.
       Online renewal is tested against a local stub built from traveller's
       contract.
+    - **One exception, agreed 2026-10-09:** the system suite (`ci/system/`, CI
+      job `system`) runs the real stack on one dedicated, offline realm
+      credential, held only as the repository secret `GUARDIAN_SYSTEM_CREDENTIAL`
+      (refused if it carries a renewal pair). It is sealed: every network is
+      internal and no container can reach anything outside its host, so the
+      production chain is never presented anywhere. It runs the production-pinned
+      pair and conflux's release checked against `ci/system/conflux.lock.json`,
+      issues one-day node credentials, and its artifacts carry no trace,
+      manifest, seed or password (logs redacted by `ci/system/redact.py`). It is
+      never a deployment's credential, lives only in the run's own copy of the
+      tree, and goes with it.
 15. `anchoradmin` never enters guardian: not in `bin/`, not in an image.
 16. The skill maintains itself under the same standards as the code: accurate,
     concise, no dead steps, and no report files. `context.md` and this file
@@ -98,6 +109,8 @@ only when the user says so.
   - the `setup.sh` parse, the compose resolve, and the Caddyfile `adapt` per TLS
     mode (they verify the stack's configuration works)
   - every image build
+- The system suite (`ci/system/run.sh`) runs in CI on same-repository pull
+  requests, one run per runner host, sealed as Rule 14 says.
 - The API e2e suite and `e2e-live` stay manual and run locally as part of this
   skill: they need real containers and volumes, or a deployed stack.
 - **Utility checks run locally, not in CI.** ESLint, Prettier, ShellCheck,
@@ -115,7 +128,8 @@ only when the user says so.
 - Every check keeps running in a container through `ci/run.sh`, so the runner
   needs only Docker.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
-  runner. The only credential stays the anchor GitHub App's read token.
+  runner. The only credentials are the anchor GitHub App's read token and
+  `GUARDIAN_SYSTEM_CREDENTIAL`.
 - CI can't be run without pushing. Validate workflow and composite-action
   changes locally (`actionlint`, or `act` if available), and state in the
   summary which CI changes couldn't be verified locally.

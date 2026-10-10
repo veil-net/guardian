@@ -4,17 +4,10 @@ import { connection } from "next/server"
 import type { SessionInit } from "@/components/console/session-hydrator"
 import { DEPLOYMENT, SESSION } from "@/lib/guardian/fixtures"
 import { p2 } from "@/lib/guardian/format"
-import type { Role } from "@/lib/guardian/types"
+import { highestRole } from "@/lib/guardian/map"
 import { currentSession } from "./api"
 import { dataMode, liveConfig } from "./config"
 import type { SessionUser } from "./session"
-
-const ORDER: Role[] = ["admin", "manager", "auditor", "user"]
-
-/** The highest Keycloak realm role the token carries; the roles are cumulative. */
-export function highestRole(roles: string[]): Role | undefined {
-  return ORDER.find((r) => roles.includes(`guardian-${r}`))
-}
 
 const initials = (name: string) =>
   name

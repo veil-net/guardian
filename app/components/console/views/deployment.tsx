@@ -56,9 +56,20 @@ export function DeploymentView() {
       done: g.store !== "none",
       by: "api",
     },
+    ...(deployment.identityMode === "brokered"
+      ? []
+      : [
+          {
+            title: "Make the people who sign in",
+            note: "setup.sh --first-admin makes the first guardian admin; everyone after it is made on the Accounts page.",
+            done: false,
+            by: "you" as const,
+            link: { label: "Go to Accounts", href: "/accounts", external: false },
+          },
+        ]),
     {
       title: "Replace the bootstrap admin",
-      note: "Create the real break-glass admin, verify you can sign in as it, then disable bootstrap-admin.",
+      note: "Create the real break-glass admin in Keycloak's master realm, verify you can sign in as it, then disable bootstrap-admin.",
       done: false,
       by: "you",
       link: { label: "Open Keycloak users (master realm)", href: `${admin}master/console/#/master/users`, external: true },

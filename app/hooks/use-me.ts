@@ -1,0 +1,37 @@
+"use client"
+
+import { queryOptions, useQuery } from "@tanstack/react-query"
+
+import type { ApiMe } from "@/lib/guardian/api-types"
+import { read, retryUnlessAnswered } from "@/lib/query"
+
+/**
+ * Who the signed-in operator is now, as the API reads their token — not as the
+ * console first heard it at sign-in.
+ *
+ * An admin can change somebody's role, or disable them, while their console is
+ * open. The API refuses their older tokens at once; this is how the open page
+ * follows: polled, refetched when the window regains focus, and invalidated
+ * whenever a write is refused with a 403 (`lib/query-client.ts`), so a demoted
+ * manager's buttons go within seconds of the change and a disabled account's
+ * page says its session has ended.
+ */
+const meKeys = {
+  me: ["auth", "me"] as const,
+}
+
+/** `GET /auth/me`. Any signed-in account may read its own. */
+const meQuery = () =>
+  queryOptions({
+    queryKey: meKeys.me,
+    queryFn: async () => read<ApiMe>(await fetch("/api/guardian/auth/me")),
+    retry: retryUnlessAnswered,
+    staleTime: 15_000,
+  })
+
+/** Live only: with fixtures the session is the fixture's, and never changes. */
+function useMe(live: boolean) {
+  return useQuery({ ...meQuery(), enabled: live, refetchInterval: live ? 30_000 : false, refetchOnWindowFocus: true })
+}
+
+export { meKeys, meQuery, useMe }

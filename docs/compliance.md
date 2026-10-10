@@ -49,19 +49,22 @@ a `setup.sh` run, and a realm re-import.
 | IA-2 | Keycloak as OIDC issuer; brokered to agency IdP where one exists | `keycloak/realms/*.json` |
 | IA-2(1)(2) | MFA — x509 smartcard (CAC/PIV/MOD), or TOTP-SHA256 / WebAuthn standalone | `configure-x509.sh`, realm `otpPolicy` |
 | IA-5 | PBKDF2-HMAC-SHA512 @ 210k iterations; policy from profile | realm `passwordPolicy` |
-| IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero | `profiles/*.env`, `setup.sh` |
+| IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero. A password set by an admin is temporary, generated to the policy, shown once, never stored or logged, and must be changed at the next sign-in | `profiles/*.env`, `setup.sh`, `api/src/accounts/temporary-password.ts` |
 
 ### Access control
 
 | Control | Implementation | Where |
 |---|---|---|
-| AC-2 | Account lifecycle in Keycloak; brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here | `brokered.json` |
+| AC-2 | Account lifecycle in Keycloak, managed standalone from the console's Accounts page by admins: create with a role and a forced first-sign-in password change and TOTP enrolment, change role, disable, reset, delete. A change applies at the holder's next request — their earlier tokens are refused — and disabling ends their sessions. Brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here, and the console creates and re-roles nobody | `brokered.json`, `api/src/accounts/` |
+| AC-2(4) | Every account change made through the console is recorded with the admin who made it, the account, the role before and after and the source address (`account_events`); Keycloak's admin events record the same changes as the service account's | `api/src/accounts/`, realm `adminEventsEnabled` |
+| AC-2(j) | Access review: auditors read every account, its role and status, and the change record, and write nothing | `api/src/accounts/accounts.controller.ts` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
 | AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
 | AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, and the node write surface is `manager` | `docs/identity.md#where-they-bite` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
+| AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, which only guardian's own observers hold | `anchor/internal/realm/policy.go` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | Login banner (jurisdiction-specific text) | `profiles/*.env` |
@@ -71,7 +74,7 @@ a `setup.sh` run, and a realm re-import.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details; pgaudit `write, ddl, role, function` | realm `eventsEnabled`, `postgresql.conf` |
+| AU-2 / AU-12 | Keycloak login + admin events with details; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events` | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipped off-host | `docker-compose.yml` (`pgaudit` volume) |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
@@ -297,6 +300,29 @@ decision from it; it is read by people.
 **To close:** set `trust proxy` in `main.ts` to the number of hops the deployment
 actually has, in the same change that puts a proxy in front of the API. Guessing
 it here would be worse than leaving it.
+### 13. Account management runs as one service account, from one API instance
+
+Three things follow from the API changing accounts itself rather than an
+operator doing it in Keycloak's console.
+
+- **`account_events` is not append-only at the database.** The API's database
+  role owns the table, so the process that writes a record could also rewrite
+  one. pgaudit records every write to it, which is what an assessor checks.
+- **Token revocation is in the API's memory**, seeded from `account_events` at
+  start. Two API instances would each refuse only the changes made through
+  them — the same single-instance assumption as the throttle.
+- **The service account's token endpoint is reachable at the edge**, because
+  caddy forwards `/auth/*` and Keycloak serves every client there. What stands
+  in the way is a 256-bit secret held in one file mounted into one container.
+
+**Contained by:** pgaudit on the table; a single API instance by design; the
+secret's entropy and placement.
+**Against:** AU-9 (protection of audit information), AC-2(4).
+**To close:** a `REVOKE UPDATE, DELETE` on the table for a separate writer role;
+a shared revocation store if the API is ever scaled out; a caddy rule refusing
+`/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`
+from outside the stack.
+
 ## Evidence to collect
 
 `pnpm run test:e2e` in `api/` produces a transcript for the access control

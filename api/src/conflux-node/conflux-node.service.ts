@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, lte, sql } from 'drizzle-orm';
 
 import { AnchorClient } from '../anchor/anchor.client';
 import { secretMatches } from '../auth/machine.token';
@@ -592,6 +592,56 @@ export class ConfluxNodeService {
       .limit(limit);
   }
 
+  /**
+   * Every node's renewal history in one overlay realm: the most recent `perNode`
+   * of each, newest first across them all.
+   *
+   * One query for the realm rather than one per node, which is what the console
+   * used to make -- a request per node on every page load, all against one
+   * throttled route and one client address, which an auditor with a modest
+   * fleet could trip on their own.
+   */
+  async realmRenewals(
+    realmId: string,
+    perNode = 50,
+  ): Promise<NodeRenewalRow[]> {
+    await this.realms.findOne(realmId);
+
+    const ranked = this.db
+      .select({
+        id: nodeRenewals.id,
+        nodeId: nodeRenewals.nodeId,
+        at: nodeRenewals.at,
+        outcome: nodeRenewals.outcome,
+        reason: nodeRenewals.reason,
+        sourceAddr: nodeRenewals.sourceAddr,
+        presentedAnchorId: nodeRenewals.presentedAnchorId,
+        rank: sql<number>`row_number() over (partition by ${nodeRenewals.nodeId} order by ${nodeRenewals.at} desc)`.as(
+          'rank',
+        ),
+      })
+      .from(nodeRenewals)
+      .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
+      .where(eq(nodes.realmId, realmId))
+      .as('ranked');
+
+    const rows = await this.db
+      .select()
+      .from(ranked)
+      .where(lte(ranked.rank, perNode))
+      .orderBy(desc(ranked.at));
+
+    return rows.map((row) => ({
+      id: row.id,
+      nodeId: row.nodeId,
+      at: row.at,
+      outcome: row.outcome,
+      reason: row.reason,
+      sourceAddr: row.sourceAddr,
+      presentedAnchorId: row.presentedAnchorId,
+    }));
+  }
+
   // --- revocation ----------------------------------------------------------
 
   /**
@@ -787,6 +837,10 @@ export class ConfluxNodeService {
 
     if (!endpoint) return null;
 
+    const metricIntervalSeconds = this.config.getOrThrow<
+      GuardianConfig['metricIntervalSeconds']
+    >('guardian.metricIntervalSeconds');
+
     return {
       enabled: true,
       endpoint,
@@ -814,6 +868,12 @@ export class ConfluxNodeService {
        * dot is not one. Letting the exporter sanitise them would work and would
        * mean the name an operator queries is not the name written here.
        */
+      // anchor's own default is 60 s, and a manifest at the default says
+      // nothing, so it stays byte-for-byte what it was before this was a
+      // setting. The system suite runs at 5 s.
+      ...(metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
+        ? {}
+        : { metricIntervalNanos: metricIntervalSeconds * 1_000_000_000 }),
       serviceName: 'anchord',
       resourceAttributes: {
         guardian_node: node.id,
@@ -908,3 +968,6 @@ function pgErrorCode(error: unknown): string | undefined {
 
   return e?.code ?? e?.cause?.code;
 }
+
+/** anchor's own metric export interval, which a manifest leaves unsaid. */
+const DEFAULT_METRIC_INTERVAL_SECONDS = 60;

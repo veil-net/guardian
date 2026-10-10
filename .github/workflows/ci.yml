@@ -16,14 +16,24 @@
 # them as artifacts: the pinned pair the API image bakes in, from anchor's
 # `shelf` release, verified against its manifest; and the unpinned test pair the
 # unit suite runs, built by anchor's `make dist` at the commit the proto lock
-# names -- a pinned anchord refuses the throwaway genesis every test mints. The
-# only credential is the anchor GitHub App's one-hour read token (secrets
-# ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY). A failed fetch is a red run.
+# names -- a pinned anchord refuses the throwaway genesis every test mints. A
+# failed fetch is a red run.
+#
+# Two credentials, no more: the anchor GitHub App's one-hour read token (secrets
+# ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), and GUARDIAN_SYSTEM_CREDENTIAL, the
+# offline realm credential the system suite runs its sealed stack on. Anybody who
+# can push a branch to this repository can read both, as with any repository
+# secret; neither goes near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
 # from forks, and this refusal is the belt beside that, since running a
 # stranger's code here is worth refusing on its own.
+#
+# The system suite (ci/system/) runs the whole product on every pull request:
+# setup.sh's stack, sealed off from everything but its own machines, on the
+# pinned pair and conflux's locked release, with real sub-realms, real machines
+# exchanging data, and every role through the console.
 #
 # Two suites stay manual, and run in the maintenance pass:
 #   - the API's e2e suite (api: pnpm test:e2e) needs setup.sh's secrets and the
@@ -160,6 +170,32 @@ jobs:
             echo "::error::docker-compose.yml reads a variable neither .env.example nor setup.sh provides"
             exit 1
           fi
+      # The system suite's override over the same file: it must leave nothing
+      # published and no network with a way off the host, or the run is not
+      # sealed and its production-chained credential could be presented.
+      - name: The system suite's stack is sealed
+        run: |
+          env="${RUNNER_TEMP}/system.env"
+          sed 's/@RUN@/guardian-system-ci/g' ci/system/system.env > "$env"
+          {
+            echo KC_IMPORT_REALM_FILE=standalone.json
+            echo GUARDIAN_APP_URL=https://guardian.test
+            echo GUARDIAN_API_URL=https://guardian.test
+            echo KEYCLOAK_PUBLIC_URL=https://guardian.test/auth
+            echo GUARDIAN_OTLP_ENDPOINT=guardian.test:443
+            echo NODE_UID=1000
+          } >> "$env"
+          docker compose --env-file "$env" -f docker-compose.yml -f ci/system/compose.system.yml config --format json \
+            | docker run --rm -i "$NODE_IMAGE" node -e '
+                let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+                  const c = JSON.parse(s), bad = []
+                  for (const [n, v] of Object.entries(c.services)) if ((v.ports ?? []).length) bad.push(`${n} publishes ${JSON.stringify(v.ports)}`)
+                  for (const [n, v] of Object.entries(c.networks)) if (!v.internal) bad.push(`network ${n} is not internal`)
+                  if (bad.length) { console.error(bad.join("\n")); process.exit(1) }
+                  console.log(`sealed: ${Object.keys(c.services).length} services, ${Object.keys(c.networks).length} internal networks, nothing published`)
+                })'
+      - name: The system suite's scripts parse
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash ./ci/system/run.sh --help >/dev/null && bash -n ci/system/inside.sh ci/system/sweep.sh'
       - name: Caddyfile adapts in each certificate mode
         run: |
           for tls in internal own acme; do
@@ -215,3 +251,54 @@ jobs:
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
+
+  # The whole product, sealed (ci/system/run.sh): setup.sh's stack with the CI
+  # realm credential, every network internal, the pinned pair, conflux's locked
+  # release on real machines in real sub-realms, and every role through the
+  # console. Pull requests only.
+  #
+  # One run at a time per runner host, by a lock inside run.sh: a concurrency
+  # group here would cancel the queued runs rather than let them wait. With no
+  # credential configured it says so and passes, rather than fail every pull
+  # request on a repository that has not set one.
+  system:
+    name: System · sealed stack, real machines, every role
+    needs: anchor
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 120
+    steps:
+      - id: gate
+        env:
+          CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
+        run: |
+          if [ -n "$CREDENTIAL" ]; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=System suite skipped::GUARDIAN_SYSTEM_CREDENTIAL is not set for this repository"
+            echo run=false >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v7
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: anchor-pinned
+          path: bin
+      - if: steps.gate.outputs.run == 'true'
+        run: chmod 0755 bin/*
+      - name: System suite
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
+        run: ci/system/run.sh --artifacts "${RUNNER_TEMP}/system-report"
+      # The HTML report and the stack's and machines' logs, redacted before they
+      # leave the run (ci/system/redact.py). No trace, video or unmasked screen.
+      - name: Report
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: system-report
+          path: ${{ runner.temp }}/system-report/
+          retention-days: 14
+          if-no-files-found: warn

@@ -1,0 +1,170 @@
+import type { Page } from "@playwright/test"
+
+import { call } from "./support/bff"
+import { BASE, firstAdmin } from "./support/env"
+import { evidence, expect, test } from "./support/fixtures"
+import { signIn } from "./support/keycloak"
+import { load, person, save } from "./support/state"
+
+/**
+ * People: the first admin setup made signs in for the first time, makes
+ * everybody else in the console, and each of them signs in for the first time
+ * — a one-time code, then a password of their own — into what their role shows.
+ */
+
+// Each test builds on the one before: after a failure, the rest are skipped.
+test.describe.configure({ mode: "serial" })
+
+const PEOPLE = [
+  { username: "mgr", first: "Morgan", last: "Manager", role: "guardian-manager" },
+  { username: "aud", first: "Avery", last: "Auditor", role: "guardian-auditor" },
+  { username: "usr", first: "Uma", last: "User", role: "guardian-user" },
+  { username: "norole", first: "Noor", last: "Nobody", role: null },
+  { username: "admin2", first: "Ada", last: "Second", role: "guardian-admin" },
+] as const
+
+const row = (page: Page, username: string) => page.getByRole("row", { name: username, exact: true })
+
+test("the first admin signs in for the first time, setting up a code and a password", async ({ as }) => {
+  const { username, password } = firstAdmin()
+  expect(username).toBe("sysadmin")
+  // Recorded once: a rerun against a kept stack signs in as what it became.
+  save((s) => {
+    s.people[username] ??= { username, password, role: "guardian-admin" }
+  })
+
+  const page = await as("sysadmin", { shots: "01-first-sign-in" })
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await evidence(page, "01-first-sign-in-d-dashboard")
+  // The temporary password is spent: the account now has its own, and a code.
+  const me = person("sysadmin")
+  expect(me.totp).toBeTruthy()
+  expect(me.password === password, "the temporary password was spent").toBe(false)
+  const who = await call(page, "GET", "/auth/me")
+  expect(who.body.roles).toContain("guardian-admin")
+})
+
+test("a wrong one-time code is refused, and the right one let through", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
+  const page = await context.newPage()
+  await signIn(page, person("sysadmin"), { wrongCodeFirst: true, shots: "02-sign-in" })
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await context.close()
+})
+
+test("an admin makes everybody else in the console, each shown a password once", async ({ as }) => {
+  const page = await as("sysadmin")
+  await page.getByRole("link", { name: "Accounts", exact: true }).click()
+  await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible()
+  // Only the admin so far, marked as the caller; the service account is not a person.
+  await expect(row(page, "sysadmin")).toContainText("you")
+  await expect(page.getByRole("row", { name: /service-account/ })).toHaveCount(0)
+
+  const create = page.getByRole("main").getByRole("button", { name: "Create account" })
+  await create.click()
+  const form = page.getByRole("dialog", { name: "Create account" })
+  await form.getByLabel("Username").fill("Not Valid")
+  await form.getByRole("button", { name: "Create account" }).click()
+  await expect(form.getByRole("alert")).toContainText("lowercase letters")
+  await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
+  for (const p of PEOPLE) {
+    await create.click()
+    const dialog = page.getByRole("dialog", { name: "Create account" })
+    await dialog.getByLabel("Username").fill(p.username)
+    await dialog.getByLabel("First name").fill(p.first)
+    await dialog.getByLabel("Last name").fill(p.last)
+    await dialog.getByLabel("Role").selectOption(p.role ?? "none")
+    if (p.username === "mgr") await evidence(page, "03-create-account")
+    await dialog.getByRole("button", { name: "Create account" }).click()
+
+    const shown = page.getByRole("dialog", { name: `Temporary password for ${p.username}` })
+    const output = shown.getByRole("status", { name: "Temporary password" })
+    await expect(output).toHaveText(/^\S{20}$/)
+    if (p.username === "mgr") await evidence(page, "04-temporary-password")
+    const temporary = (await output.textContent())!.trim()
+    save((s) => {
+      s.people[p.username] = { username: p.username, password: temporary, role: p.role }
+    })
+    await shown.getByRole("button", { name: "I have handed it over" }).click()
+    await expect(shown).toBeHidden()
+
+    await expect(row(page, p.username)).toContainText("Not signed in yet")
+    await expect(row(page, p.username)).toContainText(p.role ?? "no role")
+  }
+
+  // Recorded, by the admin who did it.
+  for (const p of PEOPLE) await expect(page.getByText(`sysadmin created ${p.username}`)).toBeVisible()
+  await evidence(page, "05-accounts-created")
+  const ids = await call(page, "GET", "/accounts")
+  save((s) => {
+    for (const a of ids.body.accounts) if (s.people[a.username]) s.people[a.username].id = a.id
+  })
+})
+
+test("the API holds every account to its rules", async ({ as }) => {
+  const page = await as("sysadmin")
+  const me = person("sysadmin")
+  const base = { firstName: "A", lastName: "B" }
+
+  expect((await call(page, "POST", "/accounts", { ...base, username: "mgr", role: "guardian-user" })).status, "a taken name").toBe(409)
+  expect((await call(page, "POST", "/accounts", { ...base, username: "x1", role: "realm-admin" })).status, "a role guardian does not grant").toBe(400)
+  expect((await call(page, "POST", "/accounts", { ...base, username: "service-account-x", role: null })).status, "Keycloak's own prefix").toBe(400)
+  expect((await call(page, "POST", "/accounts", { ...base, username: "x2", role: null, groups: ["admins"] })).status, "an unknown field").toBe(400)
+
+  const self = load().people.sysadmin.id!
+  expect(me.username).toBe("sysadmin")
+  for (const [method, path, body] of [
+    ["PATCH", `/accounts/${self}`, { role: "guardian-user" }],
+    ["PATCH", `/accounts/${self}`, { enabled: false }],
+    ["POST", `/accounts/${self}/password`, undefined],
+    ["DELETE", `/accounts/${self}`, undefined],
+  ] as const) {
+    const r = await call(page, method, path, body)
+    expect(r.status, `${method} own account`).toBe(409)
+    expect(r.body.message).toContain("your own account")
+  }
+})
+
+test("everybody signs in for the first time, into what their role shows", async ({ as }) => {
+  for (const p of PEOPLE) {
+    const page = await as(p.username)
+    expect(person(p.username).totp, `${p.username} enrolled a code`).toBeTruthy()
+    if (p.role === null) {
+      await expect(page.getByRole("heading", { name: "norole has no role yet" })).toBeVisible()
+      await evidence(page, "06-no-role")
+      continue
+    }
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await expect(page.getByText(p.role).first()).toBeVisible()
+  }
+
+  // And the page says so: nobody is "not signed in yet" any more.
+  const admin = await as("sysadmin")
+  await admin.goto("/accounts")
+  for (const p of PEOPLE) await expect(row(admin, p.username)).not.toContainText("Not signed in yet")
+})
+
+test("an auditor reads the accounts and changes none; a user does not see them", async ({ as }) => {
+  const aud = await as("aud")
+  await aud.getByRole("link", { name: "Accounts", exact: true }).click()
+  await expect(row(aud, "mgr")).toBeVisible()
+  await expect(aud.getByRole("button", { name: "Create account" })).toHaveCount(0)
+  await expect(aud.getByRole("button", { name: /^Change / })).toHaveCount(0)
+  await evidence(aud, "07-accounts-auditor-read-only")
+  expect((await call(aud, "POST", "/accounts", { username: "x3", firstName: "A", lastName: "B", role: null })).status).toBe(403)
+  expect((await call(aud, "GET", "/accounts/events")).status).toBe(200)
+
+  const mgr = await as("mgr")
+  await mgr.goto("/accounts")
+  await expect(row(mgr, "aud")).toBeVisible()
+  await expect(mgr.getByRole("button", { name: "Create account" })).toHaveCount(0)
+
+  const usr = await as("usr")
+  await expect(usr.getByRole("link", { name: "Accounts", exact: true })).toHaveCount(0)
+  await usr.goto("/accounts")
+  await expect(usr.getByText("Accounts need guardian-auditor")).toBeVisible()
+  await evidence(usr, "08-accounts-user-locked")
+  expect((await call(usr, "GET", "/accounts")).status).toBe(403)
+})

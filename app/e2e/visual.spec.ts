@@ -16,6 +16,7 @@ test.describe("screens @visual", () => {
     ["renewals", "/renewals"],
     ["telemetry", "/telemetry"],
     ["telemetry-nodes", "/telemetry?view=nodes"],
+    ["accounts", "/accounts"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
   ] as const

@@ -150,7 +150,7 @@ function Telemetry() {
           <AlertDescription>
             {inBand.state === "withheld"
               ? "The delegation this guardian holds does not grant CAPABILITY_TELEMETRY, so no observer can be admitted. The fleet is read over OTLP only; a credential whose delegation grants telemetry enables it."
-              : `${inBand.reason ?? "No reason was given"}. It is tried again every 30 seconds.`}
+              : `${inBand.reason ?? "No reason was given"}. It is tried again on the next round.`}
           </AlertDescription>
         </Alert>
       )}

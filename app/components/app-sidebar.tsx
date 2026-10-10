@@ -12,6 +12,7 @@ import {
   ServerIcon,
   SettingsIcon,
   ShieldIcon,
+  UsersIcon,
 } from "lucide-react"
 
 import { NavMain, type NavItem } from "@/components/nav-main"
@@ -54,6 +55,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     { title: "Telemetry", href: "/telemetry", icon: <ActivityIcon /> },
   ]
   const deployment: NavItem[] = [
+    // The access review: auditors and up. A user's own account is Keycloak's page.
+    ...(g.can.audit ? [{ title: "Accounts", href: "/accounts", icon: <UsersIcon /> }] : []),
     { title: "Stack & compliance", href: "/deployment", icon: <LayersIcon /> },
     { title: "Settings", href: "/settings", icon: <SettingsIcon /> },
   ]

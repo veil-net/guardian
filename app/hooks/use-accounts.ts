@@ -1,0 +1,125 @@
+"use client"
+
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
+
+import type {
+  ApiAccount,
+  ApiAccountEvent,
+  ApiAccounts,
+  ApiCreatedAccount,
+  CreateAccountBody,
+} from "@/lib/guardian/api-types"
+import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+
+/**
+ * The people who may sign in, as Keycloak holds them and the API reads them:
+ * one role each, or none. Admins change them; auditors read them.
+ *
+ *     ["accounts"]            every account, by id
+ *     ["accounts", id]        one account
+ *     ["accounts", "events"]  what admins changed, newest first
+ *
+ * An account id is a UUID, so it never reads as "events".
+ */
+const accountKeys = {
+  accounts: ["accounts"] as const,
+  account: (id: string) => [...accountKeys.accounts, id] as const,
+  events: ["accounts", "events"] as const,
+}
+
+const enc = encodeURIComponent
+
+/** `GET /accounts`. Auditor and up. */
+const accountsQuery = () =>
+  queryOptions({
+    queryKey: accountKeys.accounts,
+    queryFn: async (): Promise<ById<ApiAccount>> =>
+      byId((await read<ApiAccounts>(await fetch("/api/guardian/accounts"))).accounts),
+    retry: retryUnlessAnswered,
+  })
+
+function useAccounts(enabled: boolean) {
+  return useQuery({ ...accountsQuery(), enabled })
+}
+
+/** `GET /accounts/events`. Auditor and up. */
+function useAccountEvents(enabled: boolean) {
+  return useQuery({
+    queryKey: accountKeys.events,
+    queryFn: async () => read<ApiAccountEvent[]>(await fetch("/api/guardian/accounts/events?limit=200")),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `POST /accounts`. Admin. Answers the temporary password once; nothing keeps it. */
+function useCreateAccount() {
+  return useMutation({
+    mutationFn: async (body: CreateAccountBody) =>
+      read<ApiCreatedAccount>(await fetch("/api/guardian/accounts", { method: "POST", ...jsonBody(body) })),
+    onSuccess: ({ account }, _body, _result, { client }) => {
+      putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+  })
+}
+
+/** `PATCH /accounts/:id`: its role, or whether it may sign in. Admin. */
+function useUpdateAccount() {
+  return useMutation({
+    mutationFn: async ({ id, ...change }: { id: string; role?: ApiAccount["role"]; enabled?: boolean }) =>
+      read<ApiAccount>(await fetch(`/api/guardian/accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(change) })),
+    onSuccess: (account, _vars, _result, { client }) => {
+      putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+  })
+}
+
+/** `POST /accounts/:id/password`: a new temporary password, answered once. Admin. */
+function useResetAccountPassword() {
+  return useMutation({
+    mutationFn: async (id: string) =>
+      read<{ temporaryPassword: string }>(await fetch(`/api/guardian/accounts/${enc(id)}/password`, { method: "POST" })),
+    onSettled: (_data, _error, _id, _result, { client }) => {
+      // Keycloak now asks for a new password at sign-in, which only it can say.
+      void client.invalidateQueries({ queryKey: accountKeys.accounts, exact: true })
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+  })
+}
+
+/** `POST /accounts/:id/sign-out`: ends every session it has. Admin. */
+function useSignOutAccount() {
+  return useMutation({
+    mutationFn: async (id: string) => read<void>(await fetch(`/api/guardian/accounts/${enc(id)}/sign-out`, { method: "POST" })),
+    onSettled: (_data, _error, _id, _result, { client }) =>
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true }),
+  })
+}
+
+/** `DELETE /accounts/:id`. Admin. Its changes stay in the activity log. */
+function useDeleteAccount() {
+  return useMutation({
+    mutationFn: async (id: string) => read<void>(await fetch(`/api/guardian/accounts/${enc(id)}`, { method: "DELETE" })),
+    onSuccess: (_data, id, _result, { client }) => {
+      client.setQueryData<ById<ApiAccount>>(accountKeys.accounts, (map) =>
+        map ? Object.fromEntries(Object.entries(map).filter(([key]) => key !== id)) : map
+      )
+      client.removeQueries({ queryKey: accountKeys.account(id), exact: true })
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+  })
+}
+
+export {
+  accountKeys,
+  accountsQuery,
+  useAccountEvents,
+  useAccounts,
+  useCreateAccount,
+  useDeleteAccount,
+  useResetAccountPassword,
+  useSignOutAccount,
+  useUpdateAccount,
+}

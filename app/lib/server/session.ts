@@ -40,9 +40,13 @@ interface PendingLogin {
 }
 
 const g = globalThis as unknown as {
-  __guardianBff?: { sessions: Map<string, Session>; pending: Map<string, PendingLogin> }
+  __guardianBff?: {
+    sessions: Map<string, Session>
+    pending: Map<string, PendingLogin>
+    refreshing: Map<string, Promise<Session | undefined>>
+  }
 }
-const store = (g.__guardianBff ??= { sessions: new Map(), pending: new Map() })
+const store = (g.__guardianBff ??= { sessions: new Map(), pending: new Map(), refreshing: new Map() })
 
 export const SESSION_COOKIE = "guardian_session"
 export const STATE_COOKIE = "guardian_auth"
@@ -82,6 +86,24 @@ export function updateSession(id: string, session: Session) {
 
 export function destroySession(id: string | undefined) {
   if (id) store.sessions.delete(key(id))
+}
+
+/**
+ * Runs `work` for a session unless it is already running, in which case the
+ * caller waits for that one.
+ *
+ * **A session's refresh token is good once.** The realm sets
+ * `revokeRefreshToken` with no reuse, and a console page fires a dozen queries
+ * at once — so near expiry a dozen refreshes went to Keycloak with one token,
+ * one succeeded, and the rest ended a session that was fine.
+ */
+export function refreshOnce(id: string, work: () => Promise<Session | undefined>): Promise<Session | undefined> {
+  const k = key(id)
+  const running = store.refreshing.get(k)
+  if (running) return running
+  const run = work().finally(() => store.refreshing.delete(k))
+  store.refreshing.set(k, run)
+  return run
 }
 
 export function savePending(state: string, pending: PendingLogin) {

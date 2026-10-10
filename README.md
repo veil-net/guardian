@@ -57,8 +57,10 @@ $EDITOR .env.example
 
 # 3. Setup checks both, populates secrets/ with everything the stack runs on --
 #    the settings included, as secrets/.env -- then builds and starts it. caddy
-#    on 443 is the only port it publishes.
-./setup.sh
+#    on 443 is the only port it publishes. --first-admin makes the first guardian
+#    admin, with a temporary password in secrets/first-admin.env; everyone after
+#    it is made in the console's Accounts page.
+./setup.sh --first-admin <name>
 ```
 
 Nothing asks questions, so the same three steps are an unattended install.
@@ -89,10 +91,24 @@ assessment.
 ## CI
 
 `.github/workflows/ci.yml` runs on the organisation's self-hosted runner, on
-every pull request and push to `main`: the API's lint, format, build and unit
-tests; the app's lint, typecheck and browser tests (in Playwright's image,
-where its screenshot baselines are recorded); ShellCheck, the compose file and
-the Caddyfile; and every image build.
+every pull request and push to `main`: the API's build and unit tests; the
+app's typecheck and browser tests (in Playwright's image, where its screenshot
+baselines are recorded); setup.sh, the compose file and the Caddyfile; and every
+image build. Lint, format and ShellCheck run locally, in the maintenance pass.
+
+On every pull request it also runs **the system suite** (`ci/system/run.sh`):
+the whole product, deployed by `setup.sh` with a real realm credential and
+sealed off from everything but its own machines. Two genesis nodes and two
+sub-realms of real conflux machines serve HTTP, TCP and DNS to each other; the
+suite proves what the overlay carries and what it refuses, reads the fleet's
+in-band telemetry, history and flows through the console, revokes, reboots and
+rebuilds machines, and drives every role -- accounts created in the console,
+first sign-ins with a one-time code, demotion, disabling, reset and deletion.
+It runs here too:
+
+```bash
+ci/system/run.sh --credential <offline realm credential> --bin <the pinned pair> [--keep]
+```
 
 Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
@@ -110,7 +126,9 @@ one-hour token minted from the organisation's GitHub App — as conflux does
 Copying the pair in by hand works as ever.
 
 The API's e2e suite and the app's live suite stay manual: one writes the
-stack's named volumes, the other needs a deployed stack.
+stack's named volumes, the other needs a deployed stack. The system suite needs
+neither: it brings up its own, under its own names, and leaves this host's
+alone.
 
 ## Status
 
@@ -128,6 +146,8 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | The delegation above — online renewal, a failing or slow traveller, offline, expired, rejoin | Verified against a stub built from traveller's contract, on a network with no egress |
 | conflux — install, two members exchanging data through a genesis node, renew, reboot, after the delegation lapsed, revocation | Verified with conflux built from its checkout |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
+| Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
+| The whole product, sealed — a production-chained credential, the pinned pair, conflux's release on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
 Run it yourself — [api/README.md](api/README.md) has the prerequisites:
@@ -183,8 +203,14 @@ api/
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
   src/database/         Drizzle schema; drizzle/ holds the one migration
-app/                    Next.js BFF
-  test/                 app.e2e-spec.ts, the one e2e suite; support/ brings up the stack
+  src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
+  test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
+app/                    Next.js BFF and console
+  e2e/                  the browser suite on fixtures, with its screenshots
+  e2e-system/           the system suite's specs
+ci/
+  run.sh                any check, in a container
+  system/               the system suite: sealed stack, machines, runner
 docs/                   The documents indexed above
 ```
 
@@ -199,7 +225,9 @@ These are covered properly in the docs, but they surprise people:
   → [architecture.md](docs/architecture.md#database-stock-postgresql)
 
 - **No locally-managed passwords in the API.** Keycloak owns every credential.
-  In brokered mode the agency IdP owns them and Guardian never sees one.
+  The console's Accounts page creates people through Keycloak's admin API, and
+  the one password the API ever handles is a temporary one, shown once and kept
+  nowhere. In brokered mode the agency IdP owns them and Guardian never sees one.
   → [identity.md](docs/identity.md)
 
 - **PBKDF2, not argon2.** Argon2 is the better algorithm and is not

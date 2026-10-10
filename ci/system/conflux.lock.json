@@ -1,0 +1,7 @@
+{
+  "repository": "veil-net/conflux",
+  "release": "1.0.0-pre",
+  "asset": "conflux-linux-amd64",
+  "sha256": "e6f261a374ec7394aa6daac1ce142f08643b9da9f0f492b80a414f7bd95202b9",
+  "sha256sums": "cbacc5996c12720c7d237d04329493370e195b97f2f25d6e322ae0a834e2b235"
+}

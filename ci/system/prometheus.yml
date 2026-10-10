@@ -1,0 +1,14 @@
+# prometheus/prometheus.yml, scraping every 5 s instead of 30 for the system
+# suite, so a node's history has points within seconds of it exporting.
+# Prometheus does not expand environment variables in its configuration, so the
+# suite mounts this over the image's rather than templating that one.
+
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: anchors
+    static_configs:
+      - targets: ['collector:8889']
+    honor_labels: true

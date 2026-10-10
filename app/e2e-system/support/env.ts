@@ -1,0 +1,38 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+/**
+ * What ci/system/inside.sh hands the suite: the run's name, its private tree
+ * (and the secrets setup.sh made in it), where the suite keeps state, and the
+ * network and image its machines use.
+ */
+function need(name: string): string {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is not set: the system suite runs under ci/system/run.sh`)
+  return value
+}
+
+export const RUN = need("SYSTEM_RUN")
+export const TREE = need("SYSTEM_TREE")
+export const STATE_FILE = need("SYSTEM_STATE")
+export const NETWORK = need("SYSTEM_NETWORK")
+export const MACHINE_IMAGE = need("SYSTEM_MACHINE_IMAGE")
+
+export const HOST = "guardian.test"
+export const BASE = `https://${HOST}`
+export const SECRETS = join(TREE, "secrets")
+/** The stack's CA, which machines are given and browsers are not (they ignore it). */
+export const CA = join(SECRETS, "tls", "ca-public", "ca.crt")
+
+/** A generated secret's contents. Never logged, never asserted on. */
+export const secret = (name: string) => readFileSync(join(SECRETS, name), "utf8").trim()
+
+/** `secrets/first-admin.env`: the first admin setup.sh made, and its temporary password. */
+export function firstAdmin(): { username: string; password: string } {
+  const lines = readFileSync(join(SECRETS, "first-admin.env"), "utf8").split("\n")
+  const get = (key: string) => lines.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1) ?? ""
+  return { username: get("FIRST_ADMIN_USERNAME"), password: get("FIRST_ADMIN_PASSWORD") }
+}
+
+/** A compose service's container in this run's stack. */
+export const service = (name: string) => `${RUN}-${name}-1`

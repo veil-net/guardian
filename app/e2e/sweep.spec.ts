@@ -12,6 +12,7 @@ const ROUTES = [
   { path: "/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },
   { path: "/renewals", heading: "Renewals", title: "Renewals · Guardian" },
   { path: "/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
+  { path: "/accounts", heading: "Accounts", title: "Accounts · Guardian" },
   { path: "/deployment", heading: "Stack & compliance", title: "Stack & compliance · Guardian" },
   { path: "/settings", heading: "Settings", title: "Settings · Guardian" },
 ]

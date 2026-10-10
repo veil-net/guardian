@@ -115,7 +115,10 @@ all three are AGPLv3.
 
 The API is an OIDC resource server. It validates JWTs against Keycloak's JWKS and
 reads claims. It hashes no passwords and stores no user credentials — Keycloak
-owns all of that.
+owns all of that. Its Accounts page changes people through Keycloak's admin API,
+as the `guardian-accounts` service account, and the one password the API ever
+handles is a temporary one it generates, answers once and keeps nowhere
+([identity.md](identity.md#accounts-in-the-console)).
 
 **Its own cryptographic surface is still small**: TLS, JWT signature
 verification, and AES-256-GCM sealing of the handful of secrets it holds at rest.
@@ -192,6 +195,8 @@ node ──OTLP/gRPC, Basic per node─────> collector ──internal─
 
 api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
         the one outbound call off the overlay, and it is allowed to fail
+api  ──TLS (internal CA), client_credentials──> keycloak admin API
+        people, as guardian-accounts: four realm-management roles, no more
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network

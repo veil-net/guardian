@@ -4,6 +4,7 @@ import {
   OnApplicationBootstrap,
   OnApplicationShutdown,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 
 import { anchorReason, isServiceError } from '../anchor/anchor.errors';
 import { Reachability, Reason } from '../anchor/gen/anchor/v1/common';
@@ -11,6 +12,7 @@ import {
   RouteState,
   type CollectTelemetryResponse,
 } from '../anchor/gen/anchor/v1/node';
+import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { GuardianService } from '../guardian/guardian.service';
 import type { ObserverClient } from './observer.client';
@@ -84,8 +86,9 @@ export interface InBandReport {
  *
  * **A pull, so the route never fans out.** The console polls its telemetry page
  * every fifteen seconds; ordering a report from each node per page load would
- * multiply orders by viewers. This asks each active node once per `TICK_MS`
- * and the routes read what came back.
+ * multiply orders by viewers. This asks each active node once a round --
+ * `GUARDIAN_INBAND_INTERVAL_SECONDS`, 30 by default -- and the routes read
+ * what came back.
  *
  * An order goes on a connection the observer holds or along a relayed route,
  * and dials nothing. A member it has no route to answers
@@ -104,11 +107,28 @@ export class InBandTelemetry
   private timer?: NodeJS.Timeout;
   private stopped = false;
 
+  /** How long a round is. */
+  private readonly tickMs: number;
+
   constructor(
     private readonly observers: ObserverService,
     private readonly nodes: ConfluxNodeService,
     private readonly guardian: GuardianService,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.tickMs =
+      config.getOrThrow<GuardianConfig['inBandIntervalSeconds']>(
+        'guardian.inBandIntervalSeconds',
+      ) * 1000;
+  }
+
+  /**
+   * How old an answer may be and still count as now: three missed rounds, so
+   * one slow or lost order never flips a node to its OTLP figures.
+   */
+  get freshMs(): number {
+    return this.tickMs * 3;
+  }
 
   onApplicationBootstrap(): void {
     void this.guardian.ready().then(
@@ -126,7 +146,7 @@ export class InBandTelemetry
     if (this.stopped) return;
     await this.tick();
     if (this.stopped) return;
-    this.timer = setTimeout(() => void this.run(), TICK_MS);
+    this.timer = setTimeout(() => void this.run(), this.tickMs);
     this.timer.unref();
   }
 
@@ -195,9 +215,6 @@ export class InBandTelemetry
     }
   }
 }
-
-/** How often every node is asked. */
-const TICK_MS = 30_000;
 
 /** An order's lifetime: the call's deadline. */
 const ORDER_MS = 10_000;

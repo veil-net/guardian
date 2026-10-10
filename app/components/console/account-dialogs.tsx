@@ -1,0 +1,440 @@
+"use client"
+
+/**
+ * Creating and changing the people who sign in to this console. Every one of
+ * these is an admin's, against Keycloak through the API; the API refuses an
+ * admin's own account, a protected one, and anything that would leave no
+ * enabled admin, in its own words, which are shown as they come.
+ */
+import * as React from "react"
+import { KeyRoundIcon } from "lucide-react"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { useLatest } from "@/hooks/use-latest"
+import {
+  useAccounts,
+  useCreateAccount,
+  useDeleteAccount,
+  useResetAccountPassword,
+  useUpdateAccount,
+} from "@/hooks/use-accounts"
+import { useConsole } from "@/hooks/use-console"
+import type { ApiAccount } from "@/lib/guardian/api-types"
+import { ROLE_LADDER } from "@/lib/guardian/fixtures"
+import type { Overlay } from "@/stores/ui"
+
+/** The same rule the API applies: lowercase, as Keycloak stores every username. */
+const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+
+const NO_ROLE = "none"
+
+const roleOf = (value: string): ApiAccount["role"] => (value === NO_ROLE ? null : (value as ApiAccount["role"]))
+
+function RoleSelect({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <NativeSelect id={id} className="w-full" value={value} onChange={(e) => onChange(e.target.value)}>
+      {ROLE_LADDER.map((r) => (
+        <NativeSelectOption key={r.id} value={r.id}>
+          {r.id} — {r.what}
+        </NativeSelectOption>
+      ))}
+      <NativeSelectOption value={NO_ROLE}>No role — may sign in, sees nothing</NativeSelectOption>
+    </NativeSelect>
+  )
+}
+
+export function NewAccountDialog() {
+  const g = useConsole()
+  return (
+    <Dialog open={g.state.modal?.kind === "new-account"} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-lg">
+        <NewAccountForm />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function NewAccountForm() {
+  const g = useConsole()
+  const create = useCreateAccount()
+  const accounts = useAccounts(g.can.audit)
+  const [f, setF] = React.useState({ username: "", firstName: "", lastName: "", email: "", role: "guardian-user" })
+  const [error, setError] = React.useState("")
+  const set = (k: keyof typeof f) => (value: string) => {
+    setF((s) => ({ ...s, [k]: value }))
+    setError("")
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const username = f.username.trim().toLowerCase()
+    if (!USERNAME.test(username) || username.startsWith("service-account-"))
+      return setError("A username is 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.")
+    if (Object.values(accounts.data ?? {}).some((a) => a.username === username))
+      return setError(`An account named ${username} already exists`)
+    if (!f.firstName.trim() || !f.lastName.trim()) return setError("Give their first and last name.")
+    try {
+      const { account, temporaryPassword } = await create.mutateAsync({
+        username,
+        firstName: f.firstName.trim(),
+        lastName: f.lastName.trim(),
+        ...(f.email.trim() ? { email: f.email.trim() } : {}),
+        role: roleOf(f.role),
+      })
+      g.openModal({ kind: "account-password", username: account.username, password: temporaryPassword, created: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Create account</DialogTitle>
+        <DialogDescription>
+          In Keycloak, with one role or none. You hand over a temporary password; at the first sign-in they set up a
+          one-time code and choose their own.
+        </DialogDescription>
+      </DialogHeader>
+      <FieldGroup>
+        <Field>
+          <FieldLabel htmlFor="a-username">Username</FieldLabel>
+          <Input
+            id="a-username"
+            className="font-mono"
+            value={f.username}
+            onChange={(e) => set("username")(e.target.value)}
+            placeholder="j.okafor"
+            autoComplete="off"
+            autoFocus
+          />
+        </Field>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor="a-first">First name</FieldLabel>
+            <Input id="a-first" value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="a-last">Last name</FieldLabel>
+            <Input id="a-last" value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />
+          </Field>
+        </div>
+        <Field>
+          <FieldLabel htmlFor="a-email">Email — optional</FieldLabel>
+          <Input id="a-email" type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="a-role">Role</FieldLabel>
+          <RoleSelect id="a-role" value={f.role} onChange={set("role")} />
+          <FieldDescription>Each role includes the ones below it. Give the lowest that covers the job.</FieldDescription>
+        </Field>
+        {error && <FieldError>{error}</FieldError>}
+      </FieldGroup>
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={create.isPending}>
+          {create.isPending ? "Creating…" : "Create account"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+type PasswordOverlay = Extract<Overlay, { kind: "account-password" }>
+
+/** The one time a temporary password is shown. Closing this forgets it. */
+export function TemporaryPasswordDialog() {
+  const g = useConsole()
+  const modal = g.state.modal
+  const shown = useLatest(modal?.kind === "account-password" ? modal : null)
+  return (
+    <Dialog open={modal?.kind === "account-password"} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-md">{shown && <TemporaryPassword overlay={shown} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
+  const g = useConsole()
+  const [copied, setCopied] = React.useState(false)
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(overlay.password)
+      setCopied(true)
+    } catch {
+      g.flash("The browser refused clipboard access. Read it off the screen instead.")
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Temporary password for {overlay.username}</DialogTitle>
+        <DialogDescription>
+          {overlay.created
+            ? "The account exists. Hand this over by a channel you trust."
+            : "Their sessions have ended. Hand this over by a channel you trust."}
+        </DialogDescription>
+      </DialogHeader>
+      <Alert className="bg-muted">
+        <KeyRoundIcon className="text-destructive" />
+        <AlertDescription className="text-foreground">
+          <b className="font-semibold">Shown once.</b> Guardian keeps it nowhere. At the next sign-in Keycloak has{" "}
+          {overlay.username} set up a one-time code and choose a password of their own.
+        </AlertDescription>
+      </Alert>
+      <div className="flex items-center gap-2">
+        <output
+          aria-label="Temporary password"
+          data-sensitive
+          className="min-w-0 flex-1 bg-muted px-3 py-2.5 font-mono text-sm break-all select-all"
+        >
+          {overlay.password}
+        </output>
+        <Button variant="outline" onClick={copy}>
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+      <DialogFooter>
+        <Button onClick={g.closeModal}>I have handed it over</Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+type AccountOverlay = Extract<Overlay, { kind: "account-role" | "account-enable" | "account-reset" | "account-delete" }>
+
+/** The account a change dialog is open for, kept while it closes. */
+function useAccountOverlay(kind: AccountOverlay["kind"]) {
+  const g = useConsole()
+  const modal = g.state.modal
+  const mine = modal?.kind === kind ? modal : null
+  const shown = useLatest(mine)
+  const accounts = useAccounts(g.can.audit)
+  const account = shown ? accounts.data?.[shown.accountId] : undefined
+  return { g, open: mine !== null, account }
+}
+
+/** Errors as the API words them, beside a submit that runs one mutation. */
+function useSubmit() {
+  const [error, setError] = React.useState("")
+  const run = async (work: () => Promise<unknown>) => {
+    setError("")
+    try {
+      await work()
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      return false
+    }
+  }
+  return { error, run }
+}
+
+export function ChangeRoleDialog() {
+  const { g, open, account } = useAccountOverlay("account-role")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-md">{account && <ChangeRoleForm account={account} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function ChangeRoleForm({ account }: { account: ApiAccount }) {
+  const g = useConsole()
+  const update = useUpdateAccount()
+  const { error, run } = useSubmit()
+  const [role, setRole] = React.useState<string>(account.role ?? NO_ROLE)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (
+      await run(() => update.mutateAsync({ id: account.id, role: roleOf(role) }))
+    ) {
+      g.closeModal()
+      g.flash(`${account.username} is now ${role === NO_ROLE ? "without a role" : role}, from their next request.`)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Change {account.username}’s role</DialogTitle>
+        <DialogDescription>
+          It applies at their next request: the tokens they hold now stop working, and their console picks up the new
+          role without signing them out.
+        </DialogDescription>
+      </DialogHeader>
+      <Field>
+        <FieldLabel htmlFor="a-new-role">Role</FieldLabel>
+        <RoleSelect id="a-new-role" value={role} onChange={setRole} />
+      </Field>
+      {error && <FieldError>{error}</FieldError>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={update.isPending || role === (account.role ?? NO_ROLE)}>
+          Change role
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function EnableAccountDialog() {
+  const { g, open, account } = useAccountOverlay("account-enable")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-md">{account && <EnableForm account={account} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function EnableForm({ account }: { account: ApiAccount }) {
+  const g = useConsole()
+  const update = useUpdateAccount()
+  const { error, run } = useSubmit()
+  const disabling = account.enabled
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (await run(() => update.mutateAsync({ id: account.id, enabled: !disabling }))) {
+      g.closeModal()
+      g.flash(disabling ? `${account.username} is disabled and signed out.` : `${account.username} may sign in again.`)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>
+          {disabling ? "Disable" : "Enable"} {account.username}?
+        </DialogTitle>
+        <DialogDescription>
+          {disabling
+            ? "Every session they have ends now, and sign-in is refused until an admin enables the account again. Nothing about it is deleted."
+            : "They sign in as before, with their own password and one-time code."}
+        </DialogDescription>
+      </DialogHeader>
+      {error && <FieldError>{error}</FieldError>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" variant={disabling ? "destructive" : "default"} disabled={update.isPending}>
+          {disabling ? "Disable account" : "Enable account"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function ResetPasswordDialog() {
+  const { g, open, account } = useAccountOverlay("account-reset")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-md">{account && <ResetForm account={account} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function ResetForm({ account }: { account: ApiAccount }) {
+  const g = useConsole()
+  const reset = useResetAccountPassword()
+  const { error, run } = useSubmit()
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    let password = ""
+    if (await run(async () => (password = (await reset.mutateAsync(account.id)).temporaryPassword))) {
+      g.openModal({ kind: "account-password", username: account.username, password, created: false })
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Reset {account.username}’s password?</DialogTitle>
+        <DialogDescription>
+          Their password stops working and every session they have ends. You are shown a temporary one to hand over;
+          at the next sign-in they choose their own. Their one-time code stays as it is.
+        </DialogDescription>
+      </DialogHeader>
+      {error && <FieldError>{error}</FieldError>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" variant="destructive" disabled={reset.isPending}>
+          Reset password
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function DeleteAccountDialog() {
+  const { g, open, account } = useAccountOverlay("account-delete")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className="sm:max-w-md">{account && <DeleteForm account={account} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function DeleteForm({ account }: { account: ApiAccount }) {
+  const g = useConsole()
+  const remove = useDeleteAccount()
+  const { error, run } = useSubmit()
+  const [typed, setTyped] = React.useState("")
+  const matches = typed === account.username
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!matches) return
+    if (await run(() => remove.mutateAsync(account.id))) {
+      g.closeModal()
+      g.flash(`${account.username} is deleted. What was done to the account stays in the activity log.`)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Delete {account.username}?</DialogTitle>
+        <DialogDescription>
+          The account goes from Keycloak, with its password and one-time code. Disabling keeps it, if they may be back.
+        </DialogDescription>
+      </DialogHeader>
+      <Field>
+        <FieldLabel htmlFor="delete-confirm">
+          Type <span className="font-mono">{account.username}</span> to confirm
+        </FieldLabel>
+        <Input
+          id="delete-confirm"
+          className="font-mono"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          autoComplete="off"
+          autoFocus
+        />
+      </Field>
+      {error && <FieldError>{error}</FieldError>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" variant="destructive" disabled={!matches || remove.isPending}>
+          Delete account
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
+import { TokenRevocations } from './token-revocations';
 
 @Module({
   // No session: every request carries its own bearer token and is validated
@@ -11,6 +12,9 @@ import { JwtStrategy } from './jwt.strategy';
     PassportModule.register({ defaultStrategy: 'jwt', session: false }),
   ],
   controllers: [AuthController],
-  providers: [JwtStrategy],
+  providers: [JwtStrategy, TokenRevocations],
+  // For the accounts module, which revokes a person's tokens when it changes
+  // their account.
+  exports: [TokenRevocations],
 })
 export class AuthModule {}

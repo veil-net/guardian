@@ -5,14 +5,30 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import type {
+  ApiAccount,
+  ApiAccountEvent,
   ApiNode,
   ApiRealm,
   ApiRealmTelemetry,
   ApiRenewal,
   ApiTelemetry,
   CommissionBody,
+  CreateAccountBody,
 } from "@/lib/guardian/api-types"
-import { DEPLOYMENT, fixtureManifest, makeNode, NODES, REALMS, seedRenewals, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
+import {
+  ACCOUNT_EVENTS,
+  ACCOUNTS,
+  DEPLOYMENT,
+  FIXTURE_TEMPORARY_PASSWORD,
+  fixtureManifest,
+  makeNode,
+  NODES,
+  REALMS,
+  SESSION,
+  seedRenewals,
+  telemetryFor,
+  uptimeFor,
+} from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
@@ -134,6 +150,9 @@ function createFixtureBackend(): FixtureBackend {
   let nodes = NODES.map((n) => toApiNode(n, realms))
   const renewals = seedRenewals(NODES)
   const stamp = () => new Date(getNow()).toISOString()
+  const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
+  const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
+  const me = accounts.find((a) => a.self)!
 
   const realmOf = (id: string) => {
     const r = realms.find((x) => x.id === id)
@@ -172,6 +191,17 @@ function createFixtureBackend(): FixtureBackend {
         checks: { database: { status: "up", latencyMs: 3 }, jwks: { status: "up", latencyMs: 14 }, anchord: { status: up ? "up" : "down" } },
       }
     }
+
+    if (method === "GET" && a === "auth" && id === "me") {
+      const ladder = ["admin", "manager", "auditor", "user"]
+      return {
+        subject: me.id,
+        username: SESSION.username,
+        roles: ladder.slice(ladder.indexOf(SESSION.role)).map((r) => `guardian-${r}`),
+      }
+    }
+
+    if (a === "accounts") return accountsRoute(method, id, b, query, body)
 
     if (a !== "realms") throw new Refusal(404, "Not an operator route.")
 
@@ -224,6 +254,14 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     // /realms/:id/telemetry/hour
+    if (id && b === "renewals" && !nodeId && method === "GET") {
+      realmOf(id)
+      const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
+      return renewals
+        .filter((r) => inRealm.has(r.nodeId))
+        .map((r) => ({ nodeId: r.nodeId, at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
+    }
+
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
     }
@@ -301,6 +339,99 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     throw new Refusal(404, `No fixture for ${method} ${path}.`)
+  }
+
+  /** `/accounts`, held to the API's rules: the admin's own account, protected ones, the last admin, brokered. */
+  function accountsRoute(method: string, id: string | undefined, b: string | undefined, query: URLSearchParams, body: unknown): unknown {
+    const brokered = DEPLOYMENT.identityMode === "brokered"
+    const record = (action: ApiAccountEvent["action"], target: string, details: ApiAccountEvent["details"] = {}) =>
+      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, details, sourceAddr: "10.4.0.12" })
+    const standaloneOnly = () => {
+      if (brokered)
+        throw new Refusal(409, "Accounts are not changed here: in brokered mode the agency identity provider holds them.")
+    }
+    const target = (accountId: string) => {
+      const acct = accounts.find((x) => x.id === accountId)
+      if (!acct) throw new Refusal(404, "There is no such account")
+      if (acct.self)
+        throw new Refusal(409, "That is your own account. Another admin changes it, so nobody can lock themselves out or promote themselves.")
+      if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian leaves it alone. Change it in Keycloak.`)
+      return acct
+    }
+    const keepAnAdmin = (acct: ApiAccount) => {
+      if (acct.role === "guardian-admin" && acct.enabled && !accounts.some((x) => x !== acct && x.enabled && x.role === "guardian-admin"))
+        throw new Refusal(409, "That would leave no enabled guardian admin. Make another admin first.")
+    }
+
+    if (!id) {
+      if (method === "GET") return { mode: DEPLOYMENT.identityMode, accounts }
+      if (method === "POST") {
+        standaloneOnly()
+        const req = body as CreateAccountBody
+        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, "username is not one guardian makes")
+        if (accounts.some((x) => x.username === req.username)) throw new Refusal(409, `An account named ${req.username} already exists`)
+        const account: ApiAccount = {
+          id: `0b0f1c55-1a51-4d7e-9a0b-${h32(req.username, 12)}`,
+          username: req.username,
+          firstName: req.firstName,
+          lastName: req.lastName,
+          email: req.email ?? null,
+          enabled: true,
+          role: req.role,
+          createdAt: stamp(),
+          pending: ["CONFIGURE_TOTP", "UPDATE_PASSWORD"],
+          federated: false,
+          protected: null,
+          self: false,
+        }
+        accounts.push(account)
+        record("created", account.username, { role: account.role })
+        return { account, temporaryPassword: FIXTURE_TEMPORARY_PASSWORD }
+      }
+    }
+
+    if (id === "events" && method === "GET") return accountEvents.slice(0, Number(query.get("limit") ?? 100))
+
+    if (id && !b) {
+      const acct = target(id)
+      if (method === "PATCH") {
+        const change = body as { role?: ApiAccount["role"]; enabled?: boolean }
+        if (change.role !== undefined && change.role !== acct.role) {
+          standaloneOnly()
+          if (change.role !== "guardian-admin") keepAnAdmin(acct)
+          record("role-changed", acct.username, { from: acct.role, to: change.role })
+          acct.role = change.role
+        }
+        if (change.enabled !== undefined && change.enabled !== acct.enabled) {
+          if (brokered && !acct.federated) throw new Refusal(409, `${acct.username} is a local account in a brokered deployment`)
+          if (!change.enabled) keepAnAdmin(acct)
+          acct.enabled = change.enabled
+          record(change.enabled ? "enabled" : "disabled", acct.username)
+        }
+        return acct
+      }
+      if (method === "DELETE") {
+        standaloneOnly()
+        keepAnAdmin(acct)
+        accounts.splice(accounts.indexOf(acct), 1)
+        record("deleted", acct.username, { role: acct.role })
+        return null
+      }
+    }
+
+    if (id && b === "password" && method === "POST") {
+      standaloneOnly()
+      const acct = target(id)
+      if (!acct.pending.includes("UPDATE_PASSWORD")) acct.pending.push("UPDATE_PASSWORD")
+      record("password-reset", acct.username)
+      return { temporaryPassword: FIXTURE_TEMPORARY_PASSWORD }
+    }
+    if (id && b === "sign-out" && method === "POST") {
+      record("signed-out", target(id).username)
+      return null
+    }
+
+    throw new Refusal(404, `No fixture for ${method} /accounts.`)
   }
 
   return (method, path, query, body) => {

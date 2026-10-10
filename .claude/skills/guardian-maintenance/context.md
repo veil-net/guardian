@@ -78,8 +78,10 @@ forks, and no paid tier anywhere.
   renewal bearer. Prometheus uses anchor's own `anchor_*` metric names.
 - **Components:**
   - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone, and
-    four operator roles. It owns every credential, and the API manages no
-    passwords.
+    four operator roles. It owns every credential. The API never stores or
+    logs a password; in standalone mode its Accounts page may set a temporary
+    one in Keycloak, generated server-side, answered once to the admin who
+    asked, and changed at the first sign-in.
   - **Postgres:** stock upstream with pgaudit and pgcrypto, TLS enforced,
     least-privilege roles.
   - **API:** NestJS 11, an OIDC resource server with `JwtAuthGuard` and
