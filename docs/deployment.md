@@ -309,8 +309,8 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
 5. Stages TLS material into named volumes with correct **in-container**
    ownership — Postgres refuses to start unless its key is mode 0600 owned by
    the database uid, which a host bind-mount cannot satisfy
-6. Builds the Keycloak image and generates BCFKS keystores using its BC-FIPS
-   provider (the host's `keytool` has no such provider). Also emits a PKCS12
+6. Builds the Keycloak image, guardian's login theme in it, and generates
+   BCFKS keystores using its BC-FIPS provider (the host's `keytool` has no such provider). Also emits a PKCS12
    copy of the truststore for the `kcadm` CLI, which does not register the
    BC-FIPS provider and cannot read a BCFKS store
 7. Renders the Keycloak realm from the chosen profile into `secrets/realms/`,
@@ -319,7 +319,9 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
    required action with no `providerId` — which Keycloak resolves the action
    factory by, and which makes every login against the realm a 500 when it is
    absent — and dropping `forceExpiredPasswordChange(0)`, because a profile
-   saying "0" means never and Keycloak reads it as "already expired".
+   saying "0" means never and Keycloak reads it as "already expired". Writes
+   the profile's login banner into it, refusing one turned on with no text
+   ([below](#the-login-banner)).
    With `--seed-test-users`, also seeds one local account per operator tier;
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
    for what that costs
@@ -330,7 +332,8 @@ is not; it never builds one, so a deployment can be timed. Keycloak runs in stri
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
    client exists, with the secret in `./secrets/`; its service account holds
-   exactly `view-users`, `query-users`, `manage-users` and `view-clients`. Each
+   exactly `view-users`, `query-users`, `manage-users` and `view-clients`; both
+   realms sign in through guardian's login theme with the profile's banner. Each
    is changed only when it differs. With `--first-admin <name>` it then creates
    that guardian admin, if there is no account by that name, with a temporary
    password in `./secrets/first-admin.env` (0400) — never printed
@@ -357,6 +360,35 @@ compose reads `COMPOSE_PROJECT_NAME` from `./.env` like any other setting, so
 every `docker compose` command run in that checkout — setup's included — acts on
 that stack alone. Only one stack can publish 443 on an address; set
 `GUARDIAN_BIND_ADDR` apart, or publish nothing, as the system suite does.
+
+### The login banner
+
+Before anybody signs in — to the console, to Keycloak's account pages, or as one
+of Keycloak's own administrators — Keycloak's sign-in page shows the profile's
+system-use notice (AC-8). The sign-in form, and in brokered mode the agency's
+sign-in, appear only once the person ticks that they have read it and consent.
+
+Each profile turns it on and words it: `GUARDIAN_LOGIN_BANNER_ENABLED`,
+`GUARDIAN_LOGIN_BANNER_TITLE` and `GUARDIAN_LOGIN_BANNER_TEXT` in
+`profiles/*.env`, which the same three in `secrets/.env` override. Setup refuses
+one turned on with no title or text.
+
+The words live in the Keycloak realm, as the attributes `guardianLoginBannerTitle`
+and `guardianLoginBannerText`, which guardian's login theme
+(`keycloak/themes/guardian/`) reads. So a change needs no rebuild and no
+re-import: setup applies it to both realms once the stack is up (step 9). With
+`bootstrap-admin` disabled, a Keycloak administrator applies it, to each of
+`realms/guardian` and `realms/master`:
+
+```bash
+kcadm.sh update realms/guardian --merge \
+  -s loginTheme=guardian \
+  -s 'attributes.guardianLoginBannerTitle=<the title>' \
+  -s 'attributes.guardianLoginBannerText=<the text>'
+```
+
+`--merge` is not optional: a realm update without it drops every custom
+attribute it does not name, guardian's `acr.loa.map` among them.
 
 ## After first run
 
@@ -477,8 +509,8 @@ brings the stack up; `.env.example` is not read. Then restore the database dump.
 > secret file is missing. `./setup.sh` generates what is new, keeps everything
 > already in `./secrets/`, and applies to Keycloak what its realm, imported once,
 > does not carry: the account-management client and its service account's
-> roles. With `bootstrap-admin` disabled that last step is done by hand, and
-> setup names each setting.
+> roles, and the login theme and banner. With `bootstrap-admin` disabled that
+> last step is done by hand, and setup names each setting.
 
 > ### Guardian's own schema migrates in place, keeping every row
 >

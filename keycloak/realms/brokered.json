@@ -5,6 +5,9 @@
   "displayName": "Guardian Control Plane",
   "enabled": true,
 
+  "_comment_login_theme": "AC-8. Keycloak's own sign-in pages plus the system-use notice: until the person ticks that they consent, the sign-in form and every identity provider stay off the page. In this mode the agency's sign-in waits behind it too, as does the break-glass account. The notice is the profile's, written by setup.sh into attributes.guardianLoginBanner* -- see keycloak/themes/guardian/login/login.ftl.",
+  "loginTheme": "guardian",
+
   "sslRequired": "all",
   "registrationAllowed": false,
   "rememberMe": false,

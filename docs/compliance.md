@@ -22,6 +22,7 @@ Everything jurisdiction-specific lives in `profiles/*.env`:
 | Password max age | 60d | 365d | **0 (disabled)** | IA-5 |
 | Lockout threshold | 3 | 5 | 5 | AC-7 |
 | Audit retention (hot) | 90d | 90d | 90d | AU-11 |
+| Login banner | USG consent to monitoring | authorised use, consent to monitoring | authorised use, Computer Misuse Act | AC-8 |
 
 Two of those are worth explaining rather than just tabulating:
 
@@ -67,7 +68,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, which only guardian's own observers hold | `anchor/internal/realm/policy.go` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
-| AC-8 | Login banner (jurisdiction-specific text) | `profiles/*.env` |
+| AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
 
 ### Audit and accountability
@@ -365,3 +366,8 @@ kept as the fallback in any case.
 **To close:** caddy `client_auth` in `verify_if_given` mode against the
 agency's smartcard CA, `header_up` of the certificate to Keycloak only, and
 `--spi-x509cert-lookup-provider` in `kc.sh build` — tested with a real card.
+`configure-x509.sh` needs the same: it adds the x509 step disabled and last in
+the flow, where it never runs, and turns its confirmation page off. A card
+holder would then sign in without meeting a page, and so without the AC-8
+notice; the confirmation page, `login-x509-info.ftl`, wants the guardian
+theme's notice as `login.ftl` has it.
