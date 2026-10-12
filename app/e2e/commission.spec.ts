@@ -29,7 +29,12 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   await expect(form.getByLabel(/Overlay address/)).toHaveAttribute("placeholder", "lowest free: 10.20.0.2")
   await form.getByLabel("Name").fill("gateway-3")
   await form.getByLabel(/Description/).fill("Annex LAN")
-  await form.getByRole("button", { name: "Commission and sign" }).click()
+  const [commissioned] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
+    form.getByRole("button", { name: "Commission and sign" }).click(),
+  ])
+  // The answer carries the machine's identity seed: nothing may keep it.
+  expect(commissioned.headers()["cache-control"]).toBe("no-store")
 
   const manifest = dialog(page, "gateway-3 is commissioned")
   await expect(manifest).toContainText("Signed from the office sub-realm root · valid 90 days.")

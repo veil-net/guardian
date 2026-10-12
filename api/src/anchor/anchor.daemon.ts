@@ -141,10 +141,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // telemetry rather than producing its own.
         `-allow-credentials=${this.config.allowCredentials}`,
         '-allow-observability=false',
-        // Confines every path a control-socket caller can name -- a
-        // Credentials `save_path`, and every Secret path -- to one directory.
-        // Guardian passes key material inline and never names a path, so this
-        // is defence in depth rather than a working constraint: it means a
+        // Confines every path a control-socket caller can name to one
+        // directory: a Credentials `save_path`, every Secret path, an
+        // ExportConfig's certificates, a Start config's key files, dir,
+        // qlog_dir and uplink device, and SetRealmCred's credential. Guardian
+        // passes key material inline; the one path it names is an admin node's
+        // state `dir`, which lives here. Beyond that it is defence in depth: a
         // mistake in this API cannot ask the daemon to read or write anywhere
         // else on the filesystem.
         '-credentials-dir',
@@ -152,9 +154,10 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         ...(this.config.verbose ? ['-v'] : []),
       ],
       {
-        // anchord resolves a `Secret{path}` against its *own* working
-        // directory. Pinning it here is what makes "the daemon's filesystem" a
-        // knowable thing rather than whatever this process happened to inherit.
+        // anchord resolves a relative path against the credentials directory,
+        // and anything it opens unfenced against its own working directory.
+        // Pinning that here is what makes "the daemon's filesystem" a knowable
+        // thing rather than whatever this process happened to inherit.
         cwd: this.config.runtimeDir,
         stdio: ['ignore', 'pipe', 'pipe'],
         // Not our whole environment. The daemon needs none of it, and
@@ -319,9 +322,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       return;
     }
 
-    // SIGTERM: the daemon's own handler stops serving and removes the socket.
-    // It hosts no anchor, so there is nothing to say goodbye to and nothing a
-    // gRPC call first would add but a call that can hang on the way out.
+    // SIGTERM: the daemon's own handler stops serving and removes the socket,
+    // and closes the anchor an admin node's daemon hosts on the way. A gRPC
+    // call first would add nothing but a call that can hang on the way out.
     const exited = new Promise<void>((resolve) =>
       child.once('exit', () => resolve()),
     );

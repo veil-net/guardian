@@ -20,7 +20,8 @@ import { RealmService } from './realm.service';
  * What `admitAdminNode` signs and stores for a realm's admin node, against a
  * real signer: an identity of its own, a compartment of its own, and a
  * standing credential carrying telemetry when the chain grants it and no power
- * otherwise — never a power that acts on members.
+ * otherwise — never a power that acts on members. And what `mintControlAnchor`
+ * signs for an operator in CLI mode: the powers asked for and no others.
  */
 jest.setTimeout(60_000);
 
@@ -30,6 +31,8 @@ const inline = (value: Uint8Array) => ({
 });
 const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 const TELEMETRY = 1n << 16n;
+const SUBNETS = 1n << 17n;
+const BLOCK = 1n << 18n;
 
 describe('RealmService.admitAdminNode against a real signer', () => {
   let runtimeDir: string;
@@ -148,6 +151,36 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     // Telemetry, and only telemetry: block, taint and subnets are given for
     // the length of an action and never stored.
     expect(leaf?.caps).toBe(TELEMETRY);
+  });
+
+  it('mints an operator’s control anchor holding exactly the powers asked, for the hours asked', async () => {
+    const { genesis, realm } = await subRealm();
+    const { realms } = service();
+
+    const minted = await realms.mintControlAnchor(realm, {
+      taint: 'guardian-cli-00ff',
+      powers: ['block', 'subnets'],
+      days: 2 / 24,
+    });
+
+    expect(minted.identitySeed).toHaveLength(32);
+    const read = await signer.inspectCredential(
+      Buffer.from(minted.chain, 'base64'),
+      inline(genesis.publicKey),
+    );
+    expect(read.verified).toBe(true);
+    const leaf = read.links.find(
+      (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
+    );
+    expect(leaf?.subject).toBe(minted.anchorId);
+    expect(leaf?.caps).toBe(BLOCK | SUBNETS);
+    // anchor keeps whole seconds.
+    expect(leaf?.notAfterUnixNanos).toBe(
+      BigInt(Math.floor(minted.notAfter.getTime() / 1000)) * 1_000_000_000n,
+    );
+    expect(minted.notAfter.getTime() - minted.issuedAt.getTime()).toBe(
+      2 * 3_600_000,
+    );
   });
 
   it('holds no power at all when the chain withholds telemetry', async () => {

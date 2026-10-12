@@ -7,7 +7,7 @@
 #
 # Built from the conflux checkout, so what runs is the binary that repository
 # produces rather than a release that may predate the change under test.
-FROM debian:bookworm-slim
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv ca-certificates iproute2 iputils-ping dbus \

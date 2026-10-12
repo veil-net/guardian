@@ -111,8 +111,8 @@ export interface GuardianConfig {
    * Whether operators block, move and route nodes from the console
    * (`GUARDIAN_CONSOLE_CONTROL=on`, the default), through the admin node of
    * each realm. Off, no admin node is ever given a power that acts on members,
-   * and an operator does the same things with `anchorctl` and a credential
-   * guardian issues them.
+   * and an operator does the same things from conflux, with a control
+   * credential guardian issues them.
    */
   consoleControl: boolean;
 

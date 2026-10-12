@@ -1,9 +1,22 @@
+import { readFile } from "node:fs/promises"
+
 import type { Page } from "@playwright/test"
 
 import { cliMode, dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
+
+/** Holds the API's answers on `url` until the test lets them through. */
+async function holdAnswers(page: Page, url: string) {
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  await page.route(url, async (route) => {
+    await held
+    await route.continue()
+  })
+  return release
+}
 
 /**
  * Realm control in the console: an admin blocks and unblocks a machine and
@@ -83,6 +96,26 @@ test("blocking a genesis node says what it is", async ({ page }) => {
   await page.getByRole("button", { name: "Open genesis-2" }).click()
   await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block", exact: true }).click()
   await expect(dialog(page, "Block genesis-2?")).toContainText("genesis-2 is a genesis node")
+})
+
+test("an action that lands after its dialog was closed leaves whatever is open now", async ({ page }) => {
+  const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes/*/block")
+  await page.goto("/nodes")
+  await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+  const sheet = nodeSheet(page, "ws-ops-02")
+  await sheet.getByRole("button", { name: "Block", exact: true }).click()
+  const form = dialog(page, "Block ws-ops-02?")
+  await form.getByLabel("Reason").fill("Laptop left in a taxi")
+  await form.getByRole("button", { name: "Block ws-ops-02" }).click()
+  await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
+  await sheet.getByRole("button", { name: "Revoke" }).click()
+  const revoke = dialog(page, "Revoke ws-ops-02?")
+  await expect(revoke).toBeVisible()
+  release()
+  await expect(toast(page, /ws-ops-02 blocked/)).toBeVisible()
+  await expect(revoke).toBeVisible()
 })
 
 test("every action is on record, newest first, for auditors", async ({ page }) => {
@@ -205,14 +238,11 @@ test.describe("with console control off", () => {
     await expect(card(page, "Blocks").getByRole("button", { name: "Unblock" })).toHaveCount(0)
   })
 
-  test("an admin issues a control credential for their own anchor, and is shown how to use it", async ({ page }) => {
+  test("an admin issues a control credential, and is handed a conflux manifest and how to use it", async ({ page }) => {
     await page.goto("/realms/office")
     await card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" }).click()
 
     const form = dialog(page, "Control credential for office")
-    await form.getByRole("button", { name: "Issue credential" }).click()
-    await expect(form.getByRole("alert")).toContainText("Give your anchor’s AnchorID")
-    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
     await form.getByRole("button", { name: "Issue credential" }).click()
     await expect(form.getByRole("alert")).toContainText("Choose what it may do")
     await form.getByRole("checkbox", { name: "Block" }).check()
@@ -220,18 +250,33 @@ test.describe("with console control off", () => {
     await form.getByRole("button", { name: "Issue credential" }).click()
 
     const shown = dialog(page, "Your credential for office")
-    await expect(shown).toContainText("anchoroperator1")
+    await expect(shown).toContainText("Shown once.")
+    await expect(shown).toContainText(/Anchor\s*anchor[a-z0-9]{52}/)
     await expect(shown).toContainText(/guardian-cli-[0-9a-f]{32} · its own/)
-    await expect(shown).toContainText("anchorctl start -identity op.key -root genesis.pub -cred op.cred -taints guardian-cli-")
-    await expect(shown).toContainText("-peers guardian.example.gov:4700,gen2.example.gov:4700")
-    await expect(shown).toContainText("anchorctl block -target")
-    await expect(shown).not.toContainText("anchorctl subnets")
+    await expect(shown).toContainText("sudo conflux enrol --manifest office-control.b64 && rm office-control.b64")
+    await expect(shown).toContainText("sudo conflux up --no-ipv4")
+    await expect(shown).toContainText("sudo conflux connect -to")
+    await expect(shown).toContainText("sudo conflux block -target")
+    await expect(shown).toContainText("sudo conflux uninstall --yes")
+    await expect(shown).not.toContainText("conflux subnets")
+    await expect(shown).not.toContainText("anchorctl")
+
+    // The file is what conflux enrol reads: anchor's fields in a compartment of
+    // its own, relaying for nobody, and nothing to renew with — it lapses.
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      shown.getByRole("button", { name: "Download op.cred" }).click(),
+      shown.getByRole("button", { name: "Download office-control.b64" }).click(),
     ])
-    expect(download.suggestedFilename()).toBe("op.cred")
-    await shown.getByRole("button", { name: "Done" }).click()
+    expect(download.suggestedFilename()).toBe("office-control.b64")
+    const doc = JSON.parse(Buffer.from(await readFile((await download.path())!, "utf8"), "base64").toString()) as Record<
+      string,
+      unknown
+    >
+    expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", relay: false, useExit: false })
+    expect(doc.taints).toEqual([expect.stringMatching(/^guardian-cli-[0-9a-f]{32}$/)])
+    for (const field of ["renewalUrl", "renewalAuth", "renewalSecret", "ipv4", "export"]) expect(doc).not.toHaveProperty(field)
+
+    await shown.getByRole("button", { name: "I have stored it" }).click()
     await expect(shown).toBeHidden()
 
     // On record, by whom and for which anchor; never the credential itself.
@@ -239,5 +284,27 @@ test.describe("with console control off", () => {
     await expect(activity.locator("tbody tr").first()).toContainText("r.okafor issued a control credential")
     await expect(activity.locator("tbody tr").first()).toContainText("block for ")
     await expect(activity.locator("tbody tr").first()).toContainText("· 4 h")
+  })
+
+  test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
+    const release = await holdAnswers(page, "**/api/guardian/realms/*/control-credentials")
+    await page.goto("/realms/office")
+    const issue = card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" })
+    await issue.click()
+    const form = dialog(page, "Control credential for office")
+    await form.getByRole("checkbox", { name: "Block" }).check()
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(form.getByRole("button", { name: "Signing…" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(form).toBeHidden()
+
+    // Opened again before the first answer lands: it asks afresh, and the late
+    // answer is dropped rather than shown here.
+    await issue.click()
+    await expect(form.getByRole("checkbox", { name: "Block" })).not.toBeChecked()
+    release()
+    await expect(card(page, "Control activity").locator("tbody tr").first()).toContainText("issued a control credential")
+    await expect(form).toBeVisible()
+    await expect(dialog(page, "Your credential for office")).toHaveCount(0)
   })
 })

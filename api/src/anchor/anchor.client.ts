@@ -13,6 +13,7 @@ import {
   type ClientUnaryCall,
   type ServiceError,
 } from '@grpc/grpc-js';
+import type { Subscription } from 'rxjs';
 
 import {
   openChannel,
@@ -64,6 +65,7 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
 
   private channel?: Channel;
   private credentials!: CredentialsClient;
+  private restarts?: Subscription;
 
   /**
    * Memoised, so hook ordering cannot decide whether the channel exists. Nest
@@ -88,19 +90,20 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    this.restarts?.unsubscribe();
     this.channel?.close();
   }
 
   private async establish(): Promise<void> {
     await this.daemon.ensureStarted();
     this.openChannel();
-    await this.waitForReady();
-
-    this.daemon.started$.subscribe(() => {
+    // Before the wait, so a restart while it waits rebuilds the channel too.
+    this.restarts = this.daemon.started$.subscribe(() => {
       this.logger.log('anchord restarted; rebuilding the channel');
       this.channel?.close();
       this.openChannel();
     });
+    await this.waitForReady();
   }
 
   private openChannel(): void {
@@ -114,7 +117,7 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
 
   private waitForReady(): Promise<void> {
     return waitForReady(
-      this.channel!,
+      () => this.channel!,
       this.config.startTimeoutMs,
       this.config.socketPath,
     );

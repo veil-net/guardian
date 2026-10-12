@@ -417,10 +417,11 @@ export const nodes = pgTable(
      * The 32-byte identity seed, sealed.
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
-     * daemon keeps nothing. It leaves here exactly once, inside the manifest
-     * handed to the operator at commissioning, and is never in a response body
-     * again — which is also why the manifest is the machine, and why conflux's
-     * security documentation says anyone holding it *is* that anchor.
+     * daemon keeps nothing. It leaves here only inside the machine's manifest:
+     * handed to the operator at commissioning, and again by `GET
+     * …/nodes/:id/manifest` for a manager rebuilding the machine — which is
+     * why the manifest is the machine, and why conflux's security
+     * documentation says anyone holding it *is* that anchor.
      */
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
 

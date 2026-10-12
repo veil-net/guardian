@@ -37,7 +37,7 @@ const NAME = /^[A-Za-z0-9 _-]+$/;
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
 /** An AnchorID as anchor prints it: `anchor` and its lower-case base32. */
-export const ANCHOR_ID = /^anchor[a-z0-9]+$/;
+const ANCHOR_ID = /^anchor[a-z0-9]+$/;
 
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>

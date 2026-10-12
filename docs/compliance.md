@@ -66,7 +66,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
-| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a block, taint or subnets order the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's own anchor holds them, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) for the AnchorID they bring — and no node holds one | `anchor/internal/realm/policy.go`, `api/src/observability/admin-node.service.ts` |
+| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a block, taint or subnets order the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go`, `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
@@ -94,7 +94,7 @@ identity store *are* forensically interesting. Enable per-database with
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | OpenSSL FIPS Provider 3.1.2 (cert #4985) + BC-FIPS; PBKDF2 for credentials | [fips.md](fips.md) |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |
-| SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level | [deployment.md](deployment.md) |
+| SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
 
@@ -238,13 +238,21 @@ able to report. The overlay half is not.
 (`GUARDIAN_NODE_CREDENTIAL_DAYS`); a deployment that needs faster sets it
 shorter, at the cost of more renewal traffic.
 **Shortened by** a block. A block makes a member an outsider to every other member
-of its realm within minutes, without reaching the machine, and needs a credential
+of its realm within minutes, from a member that has met the machine (the admin node
+connects first, and meets every running member as it reads them), and needs a credential
 carrying `CAPABILITY_BLOCK`. Guardian holds that power in one place per realm — its
 own admin node — and only for ten minutes around the operator's action that asked
-for it ([overlay.md](overlay.md#realm-control)); no node is ever issued a power, so a
-stolen machine carries none. A block does not touch the credential: removing a
+for it ([overlay.md](overlay.md#realm-control)); with console control off, in an
+operator's control anchor instead, for at most a day and fixed-term, so it lapses
+unrenewed. No node is ever issued a power, so a stolen machine carries none; a stolen
+control manifest can act on its realm until it lapses, which is why it is handed
+over once, kept nowhere, and lasts an hour unless asked. A block does not touch the credential: removing a
 machine for good is still refusing to renew it, and the block is what covers the
-window until it lapses.
+window until it lapses. One gap stays open: anchor takes a block only for a machine
+whose realm a member has proved by meeting it, so a machine that is off, and that the
+admin node has not met since it last started (an API restart, a new genesis node),
+cannot be blocked until it is seen. Raised with anchor, which could take the chain
+guardian holds for the machine as that proof.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 

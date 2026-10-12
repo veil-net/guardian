@@ -258,8 +258,11 @@ without `--force`: a run fills in what is missing, re-derives what follows from
 the settings — a certificate that no longer names the address, the rendered
 realm, the derived block — and leaves the rest byte for byte as it was.
 `--force` regenerates every secret and the PKI and rebuilds `secrets/.env` from
-`.env.example`; on a deployment that has run, that strands the databases on the
-passwords they were created with, so it is for starting over.
+`.env.example`, keeping the settings it replaces as `secrets/.env.<time>.bak`; on
+a deployment that has run, that strands the databases on the passwords they were
+created with, so it is for starting over. Either way `secrets/.env` is written
+beside itself and renamed into place, so an interrupted run leaves the old file or
+the new one, never half of either.
 
 Then commission the genesis tier and carve up sub-realms:
 [overlay.md](overlay.md#the-operator-flow-end-to-end).
@@ -398,10 +401,11 @@ else.
 
 - **`on`:** from the console. Each realm's admin node is given the one power an
   action needs, for ten minutes, and its standing credential is put back.
-- **`off`:** from `anchorctl`. No admin node is ever given a power that acts on
-  members. Instead, a realm's page issues a credential of up to a day for the
-  operator's own anchor, and the console shows what is in force and acts on
-  nothing. The runbook is in [overlay.md](overlay.md#from-the-cli-with-console-control-off).
+- **`off`:** from conflux. No admin node is ever given a power that acts on
+  members. Instead, a realm's page issues a control credential of up to a day — a
+  fixed-term conflux manifest for an anchor guardian mints, handed over once and
+  kept nowhere — and the console shows what is in force and acts on nothing. The
+  runbook is in [overlay.md](overlay.md#from-the-cli-with-console-control-off).
 
 Either way, every action and every credential issued is in the realm's Control
 activity (`control_events`). To change it, edit `secrets/.env` and run

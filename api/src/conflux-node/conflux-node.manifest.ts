@@ -1,8 +1,13 @@
 import type { NodeRow, RealmRow } from '../database/schema';
 
-/**
- * The document a commissioned machine is handed: **anchor's anchor manifest**,
- * with the fields the issuing service supplies added to it.
+/*
+ * The documents guardian hands to conflux: **anchor's anchor manifest**, which
+ * `conflux enrol` installs. Two kinds —
+ *
+ * - a commissioned machine's (`NodeManifest`), with the fields the issuing
+ *   service supplies added: where and how to renew, and the telemetry suggestion;
+ * - an operator's control manifest in CLI mode (`ControlManifest`): fixed-term,
+ *   carrying the powers asked for, and nothing to renew with.
  *
  * The contract is `docs/contracts/guardian-node.md`, which two repositories
  * implement and neither owns. Anything here that disagrees with that document is
@@ -15,7 +20,12 @@ import type { NodeRow, RealmRow } from '../database/schema';
  * *read* in order to work: a field older builds lack cannot become required
  * without a coordinated release, which is what `formatVersion` is for.
  */
-export interface NodeManifest {
+
+/**
+ * What every manifest guardian writes carries: anchor's own fields, which
+ * `conflux enrol` and `anchorctl start -manifest` read.
+ */
+export interface AnchorManifest {
   /** `1`, compared for equality by conflux and by anchor. */
   formatVersion: 1;
 
@@ -28,7 +38,13 @@ export interface NodeManifest {
    */
   kind: 'anchor';
 
-  /** anchor's name for the realm this machine is admitted to. */
+  /**
+   * The realm this machine is admitted to, as guardian names it: its realm ID.
+   * anchor's own `mint-anchor` writes the issuing realm's public key here
+   * instead. Nothing reads the field — anchor takes the realm from the chain,
+   * and conflux carries it through untouched — so it is a label for a person
+   * reading the document, and guardian's is the one its console shows.
+   */
   realm: string;
 
   /** Hex. The genesis root this machine pins, and the only trust anchor it has. */
@@ -45,7 +61,7 @@ export interface NodeManifest {
    */
   identity: string;
 
-  /** The credential chain, base64. conflux rewrites this in place on renewal. */
+  /** The credential chain, base64. conflux rewrites a node's in place on renewal. */
   chain: string;
 
   notAfter: string;
@@ -70,6 +86,18 @@ export interface NodeManifest {
   taints: string[];
 
   /**
+   * Whether this machine sends its own internet traffic over the overlay
+   * through an exit. **Always false here, and conflux reads neither exit field
+   * from a document anyway** — it passes both exit flags explicitly, because an
+   * anchor whose routing changed because a document said so is the worst kind
+   * of surprise. Written because the field is part of anchor's shape.
+   */
+  useExit: false;
+}
+
+/** A commissioned machine's document: anchor's fields and the service's. */
+export interface NodeManifest extends AnchorManifest {
+  /**
    * The tree's telemetry secret, hex: one value for the whole tree, generated
    * once. Current anchor and conflux read no such field — in-band telemetry is
    * gated by `CAPABILITY_TELEMETRY` — so it is a field conflux ignores.
@@ -77,10 +105,12 @@ export interface NodeManifest {
   telemetrySecret: string;
 
   /**
-   * Where to come back for a fresh chain. **Always set, never conditional.**
+   * Where to come back for a fresh chain. **Always set on a node's, never
+   * conditional.**
    *
    * conflux treats a manifest with no renewal fields as fixed-term and lets it
-   * lapse at the end of its first window, and refuses one that names
+   * lapse at the end of its first window — what an operator's control manifest
+   * is meant to do, and a machine's never — and refuses one that names
    * `renewalAuth` but no URL. A test asserts it.
    */
   renewalUrl: string;
@@ -113,15 +143,28 @@ export interface NodeManifest {
    * node is dialled by nobody and has none.
    */
   listenPort?: number;
+}
 
+/**
+ * An operator's control manifest, in CLI mode: an anchor to send orders from,
+ * installed with `conflux enrol` on the operator's own machine.
+ *
+ * Fixed-term, by having no renewal fields at all: conflux runs it to its expiry
+ * and renews nothing, which is the point of a power handed out for a day at
+ * most. Its own `guardian-cli-<hex>` compartment, so it exchanges data with
+ * nothing; orders pass regardless. No `ipv4`, `export` or `listenPort`: it is
+ * not a member anybody reaches, reports or dials.
+ */
+export interface ControlManifest extends AnchorManifest {
   /**
-   * Whether this machine sends its own internet traffic over the overlay
-   * through an exit. **Always false here, and conflux reads neither exit field
-   * from a document anyway** — it passes both exit flags explicitly, because an
-   * anchor whose routing changed because a document said so is the worst kind
-   * of surprise. Written because the field is part of anchor's shape.
+   * `false`: it carries no circuits for other members. anchor's manifest field,
+   * which `anchorctl start` applies and conflux passes through; absent would
+   * leave the anchor to decide from its own reachability, and an operator's
+   * machine is nobody's relay. Whether it looks for peers on its LAN
+   * (`lanDiscovery`) is that network's call, not the issuer's — the operator
+   * passes `conflux up --lan-discovery no` for that.
    */
-  useExit: false;
+  relay: false;
 }
 
 /** What the caller supplies that is not on a row. */
@@ -141,24 +184,48 @@ export interface ManifestInputs {
   exportConfig: Record<string, unknown> | null;
 }
 
+/** anchor's fields, which every document here starts from. */
+interface AnchorFields {
+  realm: Pick<RealmRow, 'realmId'>;
+  genesis: string;
+  identitySeed: Buffer;
+  chain: string;
+  notAfter: Date;
+  /** When the chain was signed. */
+  issuedAt: Date;
+  bootstrap: string[];
+  taints: string[];
+}
+
+function anchorManifest(fields: AnchorFields): Omit<AnchorManifest, 'useExit'> {
+  return {
+    formatVersion: 1,
+    kind: 'anchor',
+    realm: fields.realm.realmId,
+    genesis: fields.genesis,
+    identity: fields.identitySeed.toString('hex'),
+    chain: fields.chain,
+    notAfter: fields.notAfter.toISOString(),
+    issuedAt: fields.issuedAt.toISOString(),
+    bootstrap: fields.bootstrap,
+    taints: fields.taints,
+  };
+}
+
 /**
- * Builds the document. One function, so there is one place that decides what a
- * machine is told.
+ * Builds a machine's document. One function, so there is one place that
+ * decides what a machine is told.
  */
 export function buildManifest(inputs: ManifestInputs): NodeManifest {
   const manifest: NodeManifest = {
-    formatVersion: 1,
-    kind: 'anchor',
-    realm: inputs.realm.realmId,
-    genesis: inputs.genesis,
-    identity: inputs.identitySeed.toString('hex'),
-    chain: inputs.node.chain,
-    notAfter: inputs.node.notAfter.toISOString(),
-    // When the chain in this document was signed, which is what conflux
-    // schedules its next renewal from: the last renewal, or commissioning.
-    issuedAt: (inputs.node.lastRenewedAt ?? inputs.node.issuedAt).toISOString(),
-    bootstrap: inputs.bootstrap,
-    taints: inputs.taints,
+    ...anchorManifest({
+      ...inputs,
+      chain: inputs.node.chain,
+      notAfter: inputs.node.notAfter,
+      // When the chain in this document was signed, which is what conflux
+      // schedules its next renewal from: the last renewal, or commissioning.
+      issuedAt: inputs.node.lastRenewedAt ?? inputs.node.issuedAt,
+    }),
     telemetrySecret: inputs.telemetrySecret,
     renewalUrl: renewalUrl(inputs.apiUrl, inputs.node.id),
     renewalAuth: 'node-secret',
@@ -184,6 +251,17 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
   return manifest;
 }
 
+/** Builds an operator's control manifest: anchor's fields, and `relay: false`. */
+export function controlManifest(
+  fields: Omit<AnchorFields, 'taints'> & { taint: string },
+): ControlManifest {
+  return {
+    ...anchorManifest({ ...fields, taints: [fields.taint] }),
+    relay: false,
+    useExit: false,
+  };
+}
+
 /**
  * The renewal endpoint for one node.
  *
@@ -199,12 +277,13 @@ export function renewalUrl(apiUrl: string, nodeId: string): string {
 /**
  * Base64 of the JSON, which is packaging rather than protection.
  *
- * It carries an identity seed and a renewal bearer, so it is as secret as
- * anything this API emits. Encoding it keeps a single opaque string for an
- * operator to be handed rather than a JSON document somebody is tempted to
- * hand-edit — and conflux refuses a decomposed one anyway.
+ * It carries an identity seed — and a node's a renewal bearer, an operator's a
+ * credential with powers — so it is as secret as anything this API emits.
+ * Encoding it keeps a single opaque string for an operator to be handed rather
+ * than a JSON document somebody is tempted to hand-edit — and conflux refuses a
+ * decomposed one anyway.
  */
-export function encodeManifest(manifest: NodeManifest): string {
+export function encodeManifest(manifest: AnchorManifest): string {
   return Buffer.from(JSON.stringify(manifest), 'utf8').toString('base64');
 }
 

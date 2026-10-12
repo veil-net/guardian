@@ -65,20 +65,27 @@ export function stubOptions(channel: Channel, token: () => string) {
   return { channelOverride: channel, interceptors: [bearer(token)] };
 }
 
-/** Waits until the channel is connected, or throws after `timeoutMs`. */
+/**
+ * Waits until the channel is connected, or throws after `timeoutMs`.
+ *
+ * Takes the channel as a getter: a daemon that restarts while this waits has
+ * its channel rebuilt underneath, and the wait follows the new one rather than
+ * watching one that has been closed.
+ */
 export async function waitForReady(
-  channel: Channel,
+  channel: () => Channel,
   timeoutMs: number,
   socketPath: string,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    const state = channel.getConnectivityState(true);
+    const current = channel();
+    const state = current.getConnectivityState(true);
     if (state === connectivityState.READY) return;
 
     await new Promise<void>((resolve) =>
-      channel.watchConnectivityState(state, Date.now() + 500, () => resolve()),
+      current.watchConnectivityState(state, Date.now() + 500, () => resolve()),
     ).catch(() => undefined);
   }
 

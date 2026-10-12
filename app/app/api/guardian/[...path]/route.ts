@@ -77,4 +77,16 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   })
 }
 
-export { forward as GET, forward as POST, forward as PUT, forward as PATCH, forward as DELETE }
+/**
+ * Never kept by the browser or anything between: an answer here can be a
+ * machine's manifest or an operator's control manifest, each carrying a private
+ * key, and one header on every answer is simpler to trust than a list of the
+ * routes that need it.
+ */
+async function answer(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+  const res = await forward(request, ctx)
+  res.headers.set("Cache-Control", "no-store")
+  return res
+}
+
+export { answer as GET, answer as POST, answer as PUT, answer as PATCH, answer as DELETE }

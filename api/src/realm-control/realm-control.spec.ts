@@ -54,7 +54,7 @@ describe('RealmControlService', () => {
   const ACTOR = { subject: 'sub-1', username: 'rhea', sourceAddr: '10.0.0.9' };
 
   const setup = (
-    client: Record<string, jest.Mock>,
+    orders: Record<string, jest.Mock>,
     options: {
       running?: boolean;
       status?: string;
@@ -62,9 +62,18 @@ describe('RealmControlService', () => {
       grants?: Partial<Record<string, boolean>>;
     } = {},
   ) => {
-    const issueAdminCred = jest.fn(() =>
+    // Every block connects first: a connection is what proves the target's
+    // realm to anchor.
+    const client = {
+      connectPeer: jest.fn(() => Promise.resolve({})),
+      ...orders,
+    };
+    const mintControlAnchor = jest.fn(() =>
       Promise.resolve({
+        anchorId: 'anchoroperator',
+        identitySeed: Buffer.alloc(32, 7),
         chain: 'Y2hhaW4=',
+        issuedAt: new Date('2030-01-01T00:00:00Z'),
         notAfter: new Date('2030-01-01T02:00:00Z'),
       }),
     );
@@ -101,7 +110,7 @@ describe('RealmControlService', () => {
       {
         findOne: jest.fn(() => Promise.resolve({ id: 'realm-1' })),
         findActive: jest.fn(() =>
-          Promise.resolve({ id: 'realm-1', name: 'office' }),
+          Promise.resolve({ id: 'realm-1', name: 'office', realmId: 'realm9' }),
         ),
         grants: jest.fn(() =>
           Promise.resolve({
@@ -113,7 +122,7 @@ describe('RealmControlService', () => {
           }),
         ),
         genesis: jest.fn(() => Promise.resolve('ab'.repeat(32))),
-        issueAdminCred,
+        mintControlAnchor,
       } as unknown as RealmService,
       {
         findOne: jest.fn(() => Promise.resolve(node)),
@@ -142,12 +151,19 @@ describe('RealmControlService', () => {
       } as unknown as ControlEventsService,
     );
 
-    return { service, withPower, recorded, recordTaintMove, issueAdminCred };
+    return {
+      service,
+      withPower,
+      recorded,
+      recordTaintMove,
+      mintControlAnchor,
+      client,
+    };
   };
 
   it('blocks through the admin node holding block, and records how far it reached', async () => {
     const blockPeer = jest.fn(() => Promise.resolve({ reached: 14 }));
-    const { service, withPower, recorded } = setup({ blockPeer });
+    const { service, withPower, recorded, client } = setup({ blockPeer });
     const until = new Date('2030-01-01T00:00:00Z');
 
     const answer = await service.block(
@@ -157,6 +173,11 @@ describe('RealmControlService', () => {
       ACTOR,
     );
 
+    // Connected first, before the power is lent, then blocked under it.
+    expect(client.connectPeer).toHaveBeenCalledWith('anchordb', 10_000);
+    expect(client.connectPeer.mock.invocationCallOrder[0]).toBeLessThan(
+      withPower.mock.invocationCallOrder[0],
+    );
     expect(withPower).toHaveBeenCalledWith(
       'realm-1',
       'block',
@@ -516,20 +537,67 @@ describe('RealmControlService', () => {
     ]);
   });
 
+  it('records which networks were served and how many compartments each was bound to, never which', async () => {
+    const setPeerSubnets = jest.fn(() =>
+      Promise.resolve({
+        subnets: {
+          entries: ['lan0@finance+ops', 'lan1'],
+          by: 'anchoradmin',
+          atUnixNanos: 1_700_000_000_000_000_000n,
+          withheld: ['lan1'],
+          offered: ['lan0@finance+ops'],
+        },
+      }),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await service.setSubnets(
+      'realm-1',
+      'node-1',
+      ['lan0@finance+ops', 'lan1'],
+      ACTOR,
+    );
+
+    expect(recorded[0].details).toEqual({
+      subnets: ['lan0 (2 compartments)', 'lan1'],
+      offered: ['lan0 (2 compartments)'],
+      withheld: ['lan1'],
+    });
+    expect(JSON.stringify(recorded)).not.toMatch(/finance|ops/);
+  });
+
+  it('keeps a bound compartment out of anchor’s words too, when it refuses', async () => {
+    const words =
+      'setting subnets: entry "lan9@finance" names no interface here';
+    const setPeerSubnets = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error(words), {
+          code: status.INVALID_ARGUMENT,
+          details: words,
+          metadata: new Metadata(),
+        }),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await expect(
+      service.setSubnets('realm-1', 'node-1', ['lan9@finance'], ACTOR),
+    ).rejects.toThrow(BadRequestException);
+    expect(JSON.stringify(recorded)).not.toContain('finance');
+  });
+
   describe('control credentials, in CLI mode', () => {
-    const ASK = {
-      anchorId: 'anchoroperator',
-      powers: ['block' as const],
-      hours: 2,
-    };
+    const ASK = { powers: ['block' as const], hours: 2 };
     const ADMIN = [GuardianRole.Admin, GuardianRole.Manager];
     const MANAGER = [GuardianRole.Manager];
+    const decode = (manifest: string) =>
+      JSON.parse(Buffer.from(manifest, 'base64').toString('utf8')) as Record<
+        string,
+        unknown
+      >;
 
-    it('issues one for the operator’s own anchor, in a compartment of its own, and records it without the chain', async () => {
-      const { service, recorded, issueAdminCred } = setup(
-        {},
-        { consoleActs: false },
-      );
+    it('mints an anchor in a compartment of its own and answers with its fixed-term conflux manifest', async () => {
+      const { service, mintControlAnchor } = setup({}, { consoleActs: false });
 
       const issued = await service.issueCredential(
         'realm-1',
@@ -539,14 +607,9 @@ describe('RealmControlService', () => {
       );
 
       expect(issued.taint).toMatch(/^guardian-cli-[0-9a-f]{32}$/);
-      expect(issueAdminCred).toHaveBeenCalledWith(
-        { id: 'realm-1', name: 'office' },
-        {
-          anchorId: 'anchoroperator',
-          taint: issued.taint,
-          powers: ['block'],
-          days: 2 / 24,
-        },
+      expect(mintControlAnchor).toHaveBeenCalledWith(
+        { id: 'realm-1', name: 'office', realmId: 'realm9' },
+        { taint: issued.taint, powers: ['block'], days: 2 / 24 },
       );
       expect(issued).toEqual({
         realmId: 'realm-1',
@@ -554,10 +617,36 @@ describe('RealmControlService', () => {
         powers: ['block'],
         taint: issued.taint,
         notAfter: '2030-01-01T02:00:00.000Z',
-        chain: 'Y2hhaW4=',
-        genesis: 'ab'.repeat(32),
-        bootstrap: ['genesis-1:4700'],
+        manifest: expect.any(String) as unknown,
       });
+      // What conflux enrol installs: anchor's fields, relay off, and nothing to
+      // renew with, so it runs to its expiry.
+      expect(decode(issued.manifest)).toEqual({
+        formatVersion: 1,
+        kind: 'anchor',
+        realm: 'realm9',
+        genesis: 'ab'.repeat(32),
+        identity: '07'.repeat(32),
+        chain: 'Y2hhaW4=',
+        notAfter: '2030-01-01T02:00:00.000Z',
+        issuedAt: '2030-01-01T00:00:00.000Z',
+        bootstrap: ['genesis-1:4700'],
+        taints: [issued.taint],
+        relay: false,
+        useExit: false,
+      });
+    });
+
+    it('records the anchor it minted, and nothing that would let anyone act as it', async () => {
+      const { service, recorded } = setup({}, { consoleActs: false });
+
+      const issued = await service.issueCredential(
+        'realm-1',
+        ASK,
+        ACTOR,
+        ADMIN,
+      );
+
       expect(recorded).toEqual([
         {
           actor: ACTOR,
@@ -566,40 +655,47 @@ describe('RealmControlService', () => {
           action: 'credential-issued',
           outcome: 'done',
           details: {
-            anchorId: 'anchoroperator',
             powers: ['block'],
             hours: 2,
+            anchorId: 'anchoroperator',
             notAfter: '2030-01-01T02:00:00.000Z',
           },
         },
       ]);
-      expect(JSON.stringify(recorded)).not.toContain('Y2hhaW4=');
-      expect(JSON.stringify(recorded)).not.toContain(issued.taint);
+      const kept = JSON.stringify(recorded);
+      for (const secret of [
+        'Y2hhaW4=',
+        '07'.repeat(32),
+        issued.taint,
+        issued.manifest,
+      ]) {
+        expect(kept).not.toContain(secret);
+      }
     });
 
     it('is an hour unless asked', async () => {
-      const { service, issueAdminCred } = setup({}, { consoleActs: false });
+      const { service, mintControlAnchor } = setup({}, { consoleActs: false });
 
       await service.issueCredential(
         'realm-1',
-        { anchorId: 'anchoroperator', powers: ['subnets'] },
+        { powers: ['subnets'] },
         ACTOR,
         MANAGER,
       );
 
-      expect(issueAdminCred).toHaveBeenCalledWith(
+      expect(mintControlAnchor).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ powers: ['subnets'], days: 1 / 24 }),
       );
     });
 
     it('refuses while the console acts, and records the refusal', async () => {
-      const { service, recorded, issueAdminCred } = setup({});
+      const { service, recorded, mintControlAnchor } = setup({});
 
       await expect(
         service.issueCredential('realm-1', ASK, ACTOR, ADMIN),
       ).rejects.toThrow(/Console control is on/);
-      expect(issueAdminCred).not.toHaveBeenCalled();
+      expect(mintControlAnchor).not.toHaveBeenCalled();
       expect(recorded).toEqual([
         expect.objectContaining({
           action: 'credential-issued',
@@ -609,7 +705,7 @@ describe('RealmControlService', () => {
     });
 
     it('holds block and taint to an admin, as the console does', async () => {
-      const { service, recorded, issueAdminCred } = setup(
+      const { service, recorded, mintControlAnchor } = setup(
         {},
         { consoleActs: false },
       );
@@ -617,19 +713,19 @@ describe('RealmControlService', () => {
       await expect(
         service.issueCredential(
           'realm-1',
-          { anchorId: 'anchoroperator', powers: ['subnets', 'taint'] },
+          { powers: ['subnets', 'taint'] },
           ACTOR,
           MANAGER,
         ),
       ).rejects.toThrow(ForbiddenException);
-      expect(issueAdminCred).not.toHaveBeenCalled();
+      expect(mintControlAnchor).not.toHaveBeenCalled();
       expect(recorded[0]).toEqual(
         expect.objectContaining({ outcome: 'refused' }),
       );
     });
 
     it('refuses a power the delegation withholds', async () => {
-      const { service, issueAdminCred } = setup(
+      const { service, mintControlAnchor } = setup(
         {},
         { consoleActs: false, grants: { block: false } },
       );
@@ -637,7 +733,7 @@ describe('RealmControlService', () => {
       await expect(
         service.issueCredential('realm-1', ASK, ACTOR, ADMIN),
       ).rejects.toThrow(/does not grant block/);
-      expect(issueAdminCred).not.toHaveBeenCalled();
+      expect(mintControlAnchor).not.toHaveBeenCalled();
     });
   });
 });

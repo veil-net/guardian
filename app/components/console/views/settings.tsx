@@ -113,7 +113,7 @@ export function SettingsView() {
       k: "Console control",
       d: consoleControl
         ? "Operators block, move and route nodes here, through each realm's admin node."
-        : "Off: no admin node is given a power that acts on members. Operators do the same with anchorctl and a control credential.",
+        : "Off: no admin node is given a power that acts on members. Operators do the same from conflux, with a control credential.",
       v: consoleControl ? "on" : "off — CLI",
       src: "GUARDIAN_CONSOLE_CONTROL · secrets/.env",
       tone: consoleControl ? "ok" : "muted",

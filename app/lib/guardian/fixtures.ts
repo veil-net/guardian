@@ -54,7 +54,7 @@ export const DEPLOYMENT: Deployment = {
   otlpEndpoint: "guardian.example.gov:443",
   bindAddr: "0.0.0.0",
   tls: "internal",
-  nodeBase: "node:24-bookworm-slim",
+  nodeBase: "node:24-trixie-slim",
   control: "console",
   powers: { telemetry: true, block: true, taint: true, subnets: true },
 }
@@ -287,6 +287,33 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     renewalAuth: "node-secret",
     renewalSecret: `${n.id}.${h32(`${n.name}b`, 40)}`,
     ...(n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
+  }
+  return btoa(JSON.stringify(doc))
+}
+
+/**
+ * A stand-in for an operator's control manifest (`controlManifest` in the same
+ * API file): anchor's fields, relay off, and no renewal fields, so conflux
+ * runs it to its expiry.
+ */
+export function fixtureControlManifest(
+  realmName: string,
+  c: { taint: string; issuedAt: string; notAfter: string },
+  deployment: Deployment
+) {
+  const doc = {
+    formatVersion: 1,
+    kind: "anchor",
+    realm: `realm1${h32(realmName, 38)}`,
+    genesis: h32("genesis", 64),
+    identity: h32(`${c.taint}seed`, 64),
+    chain: h32(`${c.taint}chain`, 180),
+    notAfter: c.notAfter,
+    issuedAt: c.issuedAt,
+    bootstrap: [`${deployment.host}:4700`, "gen2.example.gov:4700"],
+    taints: [c.taint],
+    relay: false,
+    useExit: false,
   }
   return btoa(JSON.stringify(doc))
 }

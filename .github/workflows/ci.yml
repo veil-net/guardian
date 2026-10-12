@@ -57,7 +57,7 @@ concurrency:
 
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
-  NODE_IMAGE: node:24-bookworm-slim
+  NODE_IMAGE: node:24-trixie-slim
 
 jobs:
   anchor:

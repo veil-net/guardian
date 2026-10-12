@@ -22,7 +22,7 @@
 # push it to your registry, and reference it by digest from api/ and app/.
 # See docs/fips.md.
 
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
 # ---------------------------------------------------------------------------
 # Stage 1: build OpenSSL 3.5.9 (the runtime library)
@@ -87,6 +87,15 @@ RUN ./Configure \
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN_BASE} AS node-build
 
+# The newest *Active LTS*, which is not the newest release, and the same major
+# as the stock base (node:24-*). Node's even-numbered lines enter LTS about six
+# months after they ship and the odd ones never do, so tracking "latest" would
+# put a runtime with a six-month support window under the thing that signs
+# guardian credentials. build-node-fips.sh warns when the line has moved on.
+# Bump NODE_VERSION and NODE_SHA256 together:
+#
+#   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.lts))[0].version'
+#   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
 ARG NODE_VERSION=24.21.0
 ARG NODE_SHA256=a6f54defb6fd7c84f41dba13d61e78e9b4e0961712cf61f29715c05f5ced94fc
 

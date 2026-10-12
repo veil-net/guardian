@@ -17,6 +17,10 @@ import { BadRequestException } from '@nestjs/common';
  * is what stops somebody reading it that way.
  */
 
+/** A node's id, as Postgres keeps it. */
+const NODE_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Splits `Authorization: Bearer <id>.<secret>` and checks the id in the token
  * against the id in the path.
@@ -46,7 +50,10 @@ export function parseMachineToken(
   const separator = value.indexOf('.');
   if (separator <= 0) throw malformed();
 
+  // A node id is a UUID, and anything else is malformed here rather than a
+  // query Postgres refuses with a 500.
   const id = value.slice(0, separator);
+  if (!NODE_ID.test(id)) throw malformed();
   if (id !== pathId) {
     throw new BadRequestException('The token does not name this node');
   }

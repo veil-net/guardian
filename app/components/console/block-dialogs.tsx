@@ -65,6 +65,7 @@ function BlockForm({ n }: { n: NodeView }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     const why = reason.trim()
     if (!why) return setError("Say why. The reason travels with the block to every member, for whoever lists it.")
     if (new TextEncoder().encode(why).length > REASON_BYTES)
@@ -76,7 +77,7 @@ function BlockForm({ n }: { n: NodeView }) {
         reason: why,
         notAfter: ms === null ? null : new Date(getNow() + ms).toISOString(),
       })
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${n.name} blocked · reached ${done.reached} member${done.reached === 1 ? "" : "s"} as it spread.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -147,10 +148,11 @@ export function UnblockDialog() {
   const unblock = useUnblockNode()
 
   async function lift() {
+    const asked = g.state.modal
     if (!n) return
     try {
       const done = await unblock.mutateAsync(n)
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${n.name} unblocked · reached ${done.reached} member${done.reached === 1 ? "" : "s"} as it spread.`)
     } catch (err) {
       g.flash(err instanceof Error ? err.message : String(err))

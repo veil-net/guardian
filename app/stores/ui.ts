@@ -36,6 +36,11 @@ interface UiState {
   closeNode: () => void
   openModal: (modal: Overlay) => void
   closeModal: () => void
+  /**
+   * Closes the dialog only if it is still this one: an action that finishes
+   * after its dialog was closed, or another opened, leaves whatever is open now.
+   */
+  closeModalIf: (modal: Overlay | null) => void
   dismissBanner: () => void
   reset: () => void
 }
@@ -50,6 +55,7 @@ const useUiStore = create<UiState>()((set) => ({
   closeNode: () => set({ drawer: null }),
   openModal: (modal) => set({ modal }),
   closeModal: () => set({ modal: null }),
+  closeModalIf: (modal) => set((s) => (modal !== null && s.modal === modal ? { modal: null } : s)),
   dismissBanner: () => set({ bannerDismissed: true }),
   reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false }),
 }))

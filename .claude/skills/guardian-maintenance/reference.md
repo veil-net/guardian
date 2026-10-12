@@ -33,13 +33,22 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
-`node:24-bookworm-slim`). Host-side commands (`pnpm test:e2e`,
+`node:24-trixie-slim`). Host-side commands (`pnpm test:e2e`,
 `pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`, `pnpm anchor:build`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
 go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
 `PROTOC=$(command -v protoc)` or let `scripts/protoc.mjs` fetch the pinned one),
 `openssl`, `make`, and non-interactive `sudo`. It has no `shellcheck`, so use
 the container.
+
+**On a host that is not the maintainer's** (a cloud sandbox): `actionlint` and
+`shellcheck` run from their images (`rhysd/actionlint`, `koalaman/shellcheck`);
+Docker Hub's rate limit is met with a registry mirror in `/etc/docker/daemon.json`
+(`mirror.gcr.io`); and where outbound TLS is intercepted, containers need the
+interceptor's CA: build local shadows of the Node and Playwright images with it
+(same tags for `docker run`, and passed as `--build-arg NODE_BASE=`/`DEBIAN_BASE=`
+for image builds, since BuildKit resolves a public tag remotely). Nothing of that is
+committed, and it is said in the summary.
 
 Inside `ci/run.sh`, a pnpm command that writes the lockfile needs
 `--store-dir /pnpm-store`. A change pnpm refuses to apply under
@@ -52,7 +61,7 @@ under `allowBuilds`.
 ## API (`api/`)
 
 ```bash
-N=node:24-bookworm-slim
+N=node:24-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
@@ -73,7 +82,14 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
   specs share container names, so never run them concurrently. Everything is
   named `guardian-e2e-*`. Clear leftovers by hand with
   `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
-  `docker network rm $(docker network ls -qf name=guardian-e2e)`.
+  `docker network rm $(docker network ls -qf name=guardian-e2e)`, and the
+  `guardian-e2e-collector-credentials` volume.
+- `conflux.e2e-spec.ts`'s machines need a kernel with IPv6: anchor's overlay
+  addresses are IPv6, so without it (no `/proc/sys/net/ipv6`)
+  `conflux.service` exits with "this host will not give this process a TUN
+  device: it has no IPv6" and every case fails on reachability, whatever the
+  Debian. Check `journalctl -u conflux` in a kept machine before suspecting the
+  image; where the host has no IPv6, the system suite in CI is the conflux run.
 - **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. A new
   migration is `(cd api && pnpm db:generate <what_changed>)`. Migrations are
   applied at boot by `database.module.ts` from `drizzle/`. Never edit an applied
@@ -106,7 +122,9 @@ ci/system/run.sh --sweep                                          # remove whate
 ```
 
 Sealed (`compose.system.yml`), in its own copy of the tree and under its own
-names, so it leaves this host's deployment alone. One run per host (a lock in
+names, so it leaves this host's deployment alone. Its machines run systemd, so
+the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
+CI's `system` job on the pull request is the run. One run per host (a lock in
 `/tmp/guardian-system-lock`). The report and redacted logs land in
 `system-report/` (`--artifacts`). Wall time: record it with the baseline.
 
@@ -121,7 +139,7 @@ printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guar
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
   GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-C=caddy:2.11.4-alpine   # the tag caddy/Dockerfile pins
+C=caddy:2.11.7-alpine   # the tag caddy/Dockerfile pins
 docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" $C caddy fmt --diff /etc/caddy/Caddyfile \
   | grep -E '^[-+] ' && echo FAIL           # exits 0 either way; a -/+ line is drift
 for tls in internal own acme; do
@@ -144,18 +162,19 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 
 | Pin | Lives in |
 |---|---|
-| Node base `node:24-bookworm-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `.github/actions/anchor-bins/action.yml` (`image`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, README, docs. Stays on the current LTS major. |
+| Node base `node:24-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `.github/actions/anchor-bins/action.yml` (`image`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/fips.md`. Stays on the current LTS major and Debian stable. |
+| Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), one digest for all four |
 | pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
 | NestJS | held at 11 while `context.md` names it (12 is out) |
 | FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep its Node major equal to the stock base's. Hash the tarballs yourself. |
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:`, `setup.sh` `KC_IMAGE`, `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
-| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` tag@digest, `PG_MAJOR`), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
+| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` mounted) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine reporting on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
 | Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job), this file's deployment checks |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh`, so bump `@playwright/test` |
-| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `action.yml`; `golang:<anchor go.mod>-bookworm` follows anchor |
+| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `action.yml`; `golang:<anchor go.mod>-trixie` follows anchor |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
@@ -193,6 +212,10 @@ PIN=$(gh variable get GENESIS_PIN -R veil-net/anchor)
 SHELF=$(gh release view shelf -R veil-net/anchor --json targetCommitish --jq .targetCommitish)
 gh release download shelf -R veil-net/anchor -p manifest.json -O - | jq -r .pin   # must equal $PIN
 ```
+
+Without `gh`, the shelf manifest's `pin` is the same value, and
+`ANCHOR_RELEASE_TOKEN` is whatever token reads the API (`ci/anchor-bins.mjs` reports
+the pin it fetched against).
 
 Never build against `../anchor/genesis/`. That folder is a local tree with its
 own genesis (not production), and `make release` **mints a new genesis** when its
@@ -243,6 +266,12 @@ the lock commit into `../anchor/.bin/guardian-test` and copies it into the
 gitignored `api/bin/`; CI's `anchor` job does the same in a Go container, and the
 two builds are byte-identical. A pinned `anchord` refusing a throwaway tree with
 "realm root is not the pinned genesis" is the proof the pin works.
+
+**The e2e's API runs a pinned `anchord`.** `deploy()` mints the tree with the test
+pair, then `anchor-build.mjs --pin <genesis realm id> <out>` relinks `anchord`
+pinned to that genesis (`pinnedAnchorbin`) and the API image is built from it, as
+production's is from the release pin. So the e2e needs Go on the host, and the
+anchor checkout at the lock commit.
 
 **conflux for the e2e** runs anchors under the throwaway tree too, so it embeds
 an unpinned anchor:

@@ -113,6 +113,8 @@ come first; invalidation is for what the response does not contain.
 - Read-once documents opt out of refetching: the manifest query is
   `staleTime: Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus — the
   API logs every fetch of it.
+- A mutation whose answer carries a secret — a manifest, a password — is
+  `gcTime: 0`, so the mutation cache lets go of it with the dialog.
 
 ## Stores — Zustand `create`, in `stores/`
 

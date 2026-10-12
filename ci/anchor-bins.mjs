@@ -46,6 +46,18 @@ if (!token) {
   )
 }
 
+/** The shelf is being republished: the release absent, or an asset not uploaded yet. */
+class Republishing extends Error {}
+
+/** The smallest real binary is several megabytes; a placeholder is not. */
+const MIN_BYTES = 5_000_000
+/**
+ * Seconds to wait before each try. anchor republishes the shelf by deleting
+ * the release and uploading every asset again, which takes a few minutes, and
+ * this has no source build to fall back on: the image needs the pinned pair.
+ */
+const BACKOFF = [0, 20, 40, 80, 160]
+
 async function get(path, accept = "application/vnd.github+json") {
   const res = await fetch(`${API}${path}`, {
     headers: {
@@ -55,59 +67,84 @@ async function get(path, accept = "application/vnd.github+json") {
       "User-Agent": "guardian-anchor-bins",
     },
   })
-  if (!res.ok) {
-    fail(
-      `${res.status} from ${path}` +
-        (res.status === 404 ? ` -- no such release, or this token cannot read ${REPO}` : ""),
-    )
-  }
+  // Absent while anchor republishes it -- or never readable by this token,
+  // which is said once the retries are spent.
+  if (res.status === 404) throw new Republishing(`404 from ${path}`)
+  if (!res.ok) fail(`${res.status} from ${path}`)
   return res
 }
 
-const asset = (id) => get(`/repos/${REPO}/releases/assets/${id}`, "application/octet-stream")
+/** An attached asset, once it has finished uploading. */
+async function asset(attached, name) {
+  const found = attached.get(name)
+  if (found?.state !== "uploaded") throw new Republishing(`the ${TAG} release has no uploaded ${name} yet`)
+  return get(`/repos/${REPO}/releases/assets/${found.id}`, "application/octet-stream")
+}
 
-const release = await (await get(`/repos/${REPO}/releases/tags/${TAG}`)).json()
+/** The two binaries and the manifest's pin, verified in memory; nothing written. */
+async function fetchShelf() {
+  const release = await (await get(`/repos/${REPO}/releases/tags/${TAG}`)).json()
 
-// The shelf moves with anchor's main branch and this repository's proto lock
-// moves when it is synced, so the two can differ for a while. Said, not fatal:
-// the pinned pair is what a deployment runs, and the maintenance pass is what
-// brings the lock forward.
-const lock = JSON.parse(
-  await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "api", "proto", "anchor.lock.json"), "utf8"),
-)
-if (release.target_commitish !== lock.commit) {
-  console.log(
-    `::warning::the shelf is at anchor ${release.target_commitish} and api/proto/anchor.lock.json at ` +
-      `${lock.commit}; the pinned pair is newer or older than the contract this API was generated from`,
+  // The shelf moves with anchor's main branch and this repository's proto lock
+  // moves when it is synced, so the two can differ for a while. Said, not fatal:
+  // the pinned pair is what a deployment runs, and the maintenance pass is what
+  // brings the lock forward.
+  const lock = JSON.parse(
+    await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "api", "proto", "anchor.lock.json"), "utf8"),
   )
-}
-const attached = new Map(release.assets.map((a) => [a.name, a]))
+  if (release.target_commitish !== lock.commit) {
+    console.log(
+      `::warning::the shelf is at anchor ${release.target_commitish} and api/proto/anchor.lock.json at ` +
+        `${lock.commit}; the pinned pair is newer or older than the contract this API was generated from`,
+    )
+  }
+  const attached = new Map(release.assets.map((a) => [a.name, a]))
 
-const manifestAsset = attached.get("manifest.json")
-if (!manifestAsset) fail(`${REPO}@${TAG} carries no manifest.json`)
-const manifest = JSON.parse(await (await asset(manifestAsset.id)).text())
+  const manifest = JSON.parse(await (await asset(attached, "manifest.json")).text())
 
-if (manifest.formatVersion !== FORMAT) {
-  fail(`the shelf speaks manifest format ${manifest.formatVersion} and this understands ${FORMAT}`)
-}
-if (!manifest.pin) fail("the manifest carries no genesis pin, so nothing says which realm these are for")
-// anchoradmin mints realm roots. It has no business on the shelf, and none here.
-if (manifest.binaries.some((b) => b.program === "anchoradmin" || b.name.startsWith("anchoradmin"))) {
-  fail("the manifest describes anchoradmin, which mints realm roots; refusing the whole release")
+  if (manifest.formatVersion !== FORMAT) {
+    fail(`the shelf speaks manifest format ${manifest.formatVersion} and this understands ${FORMAT}`)
+  }
+  if (!manifest.pin) fail("the manifest carries no genesis pin, so nothing says which realm these are for")
+  // anchoradmin mints realm roots. It has no business on the shelf, and none here.
+  if (manifest.binaries.some((b) => b.program === "anchoradmin" || b.name.startsWith("anchoradmin"))) {
+    fail("the manifest describes anchoradmin, which mints realm roots; refusing the whole release")
+  }
+
+  const fetched = []
+  for (const name of WANT) {
+    const entry = manifest.binaries.find((b) => b.name === name)
+    if (!entry) fail(`${name} is not in the manifest`)
+    if (!attached.has(name)) fail(`${name} is in the manifest but not attached to the release`)
+    const bytes = Buffer.from(await (await asset(attached, name)).arrayBuffer())
+    if (bytes.length !== entry.bytes) fail(`${name} is ${bytes.length} bytes; the manifest says ${entry.bytes}`)
+    const sha256 = createHash("sha256").update(bytes).digest("hex")
+    if (sha256 !== entry.sha256) fail(`${name} has digest ${sha256}; the manifest says ${entry.sha256}`)
+    if (bytes.length < MIN_BYTES) fail(`${name} is ${bytes.length} bytes, which is a placeholder and not a binary`)
+    fetched.push({ name, bytes, sha256 })
+  }
+  return { pin: manifest.pin, fetched }
 }
 
-const fetched = []
-for (const name of WANT) {
-  const entry = manifest.binaries.find((b) => b.name === name)
-  if (!entry) fail(`${name} is not in the manifest`)
-  const file = attached.get(name)
-  if (!file) fail(`${name} is in the manifest but not attached to the release`)
-  const bytes = Buffer.from(await (await asset(file.id)).arrayBuffer())
-  if (bytes.length !== entry.bytes) fail(`${name} is ${bytes.length} bytes; the manifest says ${entry.bytes}`)
-  const sha256 = createHash("sha256").update(bytes).digest("hex")
-  if (sha256 !== entry.sha256) fail(`${name} has digest ${sha256}; the manifest says ${entry.sha256}`)
-  fetched.push({ name, bytes, sha256 })
+let shelf
+for (const [i, wait] of BACKOFF.entries()) {
+  if (wait) await new Promise((resolve) => setTimeout(resolve, wait * 1000))
+  try {
+    shelf = await fetchShelf()
+    break
+  } catch (error) {
+    if (!(error instanceof Republishing)) {
+      // fetch's own failures say only "fetch failed"; the cause is the reason.
+      const cause = error.cause ? ` (${error.cause.message ?? error.cause})` : ""
+      fail(`${error.message}${cause}`)
+    }
+    if (i === BACKOFF.length - 1) {
+      fail(`${error.message} -- no such release, or this token cannot read ${REPO}, or anchor is still republishing it`)
+    }
+    console.log(`::warning::${error.message}: anchor may be republishing the shelf; trying again`)
+  }
 }
+const { pin, fetched } = shelf
 
 // All verified before any is written, and each written beside its final name and
 // renamed into place, so bin/ never holds a half-written or unverified binary.
@@ -118,5 +155,5 @@ for (const { name, bytes } of fetched) {
   await rename(part, join(DEST, name))
 }
 
-console.log(`anchor-bins: ${REPO}@${TAG}, genesis ${manifest.pin.slice(0, 16)}…, into bin/:`)
+console.log(`anchor-bins: ${REPO}@${TAG}, genesis ${pin.slice(0, 16)}…, into bin/:`)
 for (const { name, sha256 } of fetched) console.log(`  ${name}  sha256:${sha256}`)

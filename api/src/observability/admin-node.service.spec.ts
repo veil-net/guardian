@@ -188,3 +188,148 @@ describe('AdminNodeService.withPower', () => {
     ).rejects.toThrow(/not running/);
   });
 });
+
+/**
+ * `sync` after a fresh root chain: the guardian realm's admin node is signed
+ * again at once, so the fresh link to the realm above reaches the overlay;
+ * every other waits for its own renewal unless what the chain grants changed.
+ */
+describe('AdminNodeService.sync, on a fresh root chain', () => {
+  const EVERY: Grants = {
+    telemetry: true,
+    block: true,
+    taint: true,
+    subnets: true,
+  };
+  const WEEK = 7 * 86_400_000;
+
+  const setup = (options: { officeEnds?: number } = {}) => {
+    let chain = 'root-1';
+    const signed: { realm: string; under: string }[] = [];
+    const realms = {
+      adopted: jest.fn(() => Promise.resolve(true)),
+      root: jest.fn(() => Promise.resolve({ chain })),
+      grants: jest.fn(() => Promise.resolve(EVERY)),
+      grantPowersToSubRealms: jest.fn(() => Promise.resolve()),
+      // The rows as they stand now: the guardian realm's chain is the root's.
+      findAll: jest.fn(() =>
+        Promise.resolve([
+          {
+            id: 'guardian',
+            name: 'guardian',
+            parentRealmId: null,
+            chain,
+            notAfter: new Date(Date.now() + 365 * 86_400_000),
+          },
+          {
+            id: 'office',
+            name: 'office',
+            parentRealmId: 'guardian',
+            chain: 'office-1',
+            notAfter: new Date(
+              Date.now() + (options.officeEnds ?? 90 * 86_400_000),
+            ),
+          },
+        ]),
+      ),
+      issueAdminCred: jest.fn((realm: { name: string; chain: string }) => {
+        signed.push({ realm: realm.name, under: realm.chain });
+        return Promise.resolve({
+          chain: Buffer.from(`standing:${realm.name}`).toString('base64'),
+          notAfter: new Date(Date.now() + WEEK),
+        });
+      }),
+    };
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => ({ returning: () => Promise.resolve([values]) }),
+        }),
+      }),
+    };
+    const service = new AdminNodeService(
+      db as unknown as Database,
+      {} as AnchorConfig,
+      realms as unknown as RealmService,
+      {
+        genesisAddresses: jest.fn(() => Promise.resolve([])),
+      } as unknown as ConfluxNodeService,
+      { ready: () => Promise.resolve() } as unknown as GuardianService,
+      { available: () => true } as unknown as SealService,
+      new ConfigService({
+        guardian: { inBandIntervalSeconds: 30, consoleControl: true },
+      }),
+    );
+    const running = (service as unknown as { running: Map<string, unknown> })
+      .running;
+    for (const [id, parentRealmId] of [
+      ['guardian', null],
+      ['office', 'guardian'],
+    ] as const) {
+      running.set(id, {
+        // Stale on purpose: what the last round read.
+        realm: { id, name: id, parentRealmId, chain: `${id}-stale` },
+        row: {
+          id: `row-${id}`,
+          anchorId: `anchor${id}`,
+          taint: `guardian-admin-${id}`,
+          chain: 'c3RhbmRpbmc=',
+          notAfter: new Date(Date.now() + WEEK),
+        },
+        client: { setRealmCred: jest.fn(() => Promise.resolve({})) },
+        state: 'running',
+        reason: null,
+        bootstrap: [],
+        connected: true,
+      });
+    }
+
+    return {
+      service,
+      realms,
+      signed,
+      running,
+      renew: (next: string) => {
+        chain = next;
+      },
+    };
+  };
+
+  it('signs the guardian realm’s admin node again at once, under the chain just adopted', async () => {
+    const { service, signed, renew } = setup();
+
+    await service.sync();
+    expect(signed).toEqual([]);
+
+    renew('root-2');
+    await service.sync();
+    expect(signed).toEqual([{ realm: 'guardian', under: 'root-2' }]);
+
+    // Nothing new: nothing signed.
+    await service.sync();
+    expect(signed).toHaveLength(1);
+  });
+
+  it('tries the sub-realms’ re-grant again at the next round when it fails', async () => {
+    const { service, realms } = setup();
+    realms.grantPowersToSubRealms.mockRejectedValueOnce(new Error('busy'));
+
+    await service.sync();
+    await service.sync();
+
+    expect(realms.grantPowersToSubRealms).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a standing credential alone once it already reaches its sub-realm’s end', async () => {
+    // The office delegation ends within the renewal window, and the standing
+    // credential already ends with it: there is nothing longer to sign.
+    const { service, signed, running } = setup({ officeEnds: 2 * 86_400_000 });
+    const office = running.get('office') as { row: { notAfter: Date } };
+    office.row.notAfter = new Date(Date.now() + 2 * 86_400_000);
+
+    await service.sync();
+    await service.sync();
+
+    expect(signed.filter((s) => s.realm === 'office')).toEqual([]);
+  });
+});

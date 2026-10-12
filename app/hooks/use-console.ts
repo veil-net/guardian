@@ -109,6 +109,7 @@ export function useConsole() {
       closeNode: s.closeNode,
       openModal: s.openModal,
       closeModal: s.closeModal,
+      closeModalIf: s.closeModalIf,
       dismissBanner: s.dismissBanner,
     }))
   )
@@ -292,6 +293,7 @@ export function useConsole() {
     closeNode: ui.closeNode,
     openModal: ui.openModal,
     closeModal: ui.closeModal,
+    closeModalIf: ui.closeModalIf,
     dismissBanner: ui.dismissBanner,
     flash: (title: string) => toast.add({ title }),
   }

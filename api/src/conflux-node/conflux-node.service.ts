@@ -529,10 +529,16 @@ export class ConfluxNodeService {
 
     const notAfter = new Date(credential.notAfter);
 
-    await this.db
+    // Only while it is still active: a revoke that commits while this one was
+    // signing has refused it, and the chain just signed is never handed over.
+    const renewed = await this.db
       .update(nodes)
       .set({ chain: credential.chain, notAfter, lastRenewedAt: new Date() })
-      .where(eq(nodes.id, row.id));
+      .where(and(eq(nodes.id, row.id), eq(nodes.status, 'active')))
+      .returning({ id: nodes.id });
+    if (renewed.length === 0) {
+      throw await refuse('the node was revoked while it renewed');
+    }
 
     // `lastRenewedAt` is kept as well as this, deliberately: a listing wants one
     // column rather than a correlated subquery over a table that only grows, and

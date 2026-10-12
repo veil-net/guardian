@@ -115,8 +115,8 @@ Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
 
 ```bash
-ci/run.sh node:24-bookworm-slim api pnpm exec jest
-ci/run.sh node:24-bookworm-slim app pnpm lint
+ci/run.sh node:24-trixie-slim api pnpm exec jest
+ci/run.sh node:24-trixie-slim app pnpm lint
 ```
 
 The anchord pair is never committed. CI fetches anchor's pinned build from the
@@ -275,11 +275,13 @@ These are covered properly in the docs, but they surprise people:
   → [overlay.md](docs/overlay.md#what-may-talk-to-what)
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
-  distribute, so the credential window is the revocation latency and the only
-  dial on it. anchor has something faster — a block order — and guardian
-  deliberately issues no credential carrying any capability, because revocation
-  is by expiry and a stolen one could act on every machine in its realm.
-  → [compliance.md](docs/compliance.md)
+  distribute, so the credential window is the revocation latency. anchor has
+  something faster — a block order — and guardian sends it, but no machine it
+  commissions ever carries that power: a realm's admin node holds it for ten
+  minutes around the operator's action, or, with console control off, an
+  operator's conflux holds it on a fixed-term credential of a day at most. A
+  stolen machine can act on nothing.
+  → [compliance.md](docs/compliance.md#9-revocation-latency-is-a-credential-window)
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs
   credentials with ML-DSA, in Go, outside the validated OpenSSL this image links

@@ -201,9 +201,10 @@ function useSetSubnets() {
 }
 
 /**
- * A control credential for the operator's own anchor, in CLI mode:
- * `POST /realms/:id/control-credentials`. Never cached — it is shown once, in
- * the dialog that asked for it. Requires manager; block and taint, admin.
+ * A control credential for an operator, in CLI mode: a conflux manifest for an
+ * anchor guardian mints, `POST /realms/:id/control-credentials`. Never cached —
+ * it is shown once, in the dialog that asked for it. Requires manager; block
+ * and taint, admin.
  */
 function useIssueControlCredential() {
   return useMutation({
@@ -212,13 +213,14 @@ function useIssueControlCredential() {
       ...ask
     }: {
       realmId: string
-      anchorId: string
       powers: ApiControlCredential["powers"]
       hours: number
     }) =>
       read<ApiControlCredential>(
         await fetch(`${realmPath(realmId)}/control-credentials`, { method: "POST", ...jsonBody(ask) })
       ),
+    // The answer carries the identity seed: gone from the mutation cache once the dialog lets go of it.
+    gcTime: 0,
     onSettled: (_res, _error, { realmId }, _result, { client }) =>
       client.invalidateQueries({ queryKey: controlKeys.events(realmId), exact: true }),
   })

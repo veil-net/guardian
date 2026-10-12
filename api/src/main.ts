@@ -2,6 +2,7 @@ import { Logger, ValidationPipe } from '@nestjs/common';
 import { getFips } from 'node:crypto';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
@@ -27,6 +28,15 @@ async function bootstrap() {
   // no Origin. Leaving CORS disabled means a browser cannot call this API
   // directly even if a token leaked into one.
   app.enableCors({ origin: false });
+
+  // Nothing this API answers may be kept by a browser or anything between: a
+  // manifest carries a machine's identity seed and an operator's control
+  // credential its own, and the rest is operational detail. One header on every
+  // response rather than a list of routes to keep up.
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({

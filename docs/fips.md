@@ -88,7 +88,7 @@ to load.
 ## Node.js does not ship FIPS
 
 Official Node.js builds **do not include the OpenSSL FIPS module**. A stock
-`node:24-bookworm-slim` cannot do FIPS crypto no matter how it is configured.
+`node:24-trixie-slim` cannot do FIPS crypto no matter how it is configured.
 Node must be built with `--shared-openssl --openssl-is-fips` against an OpenSSL
 built with `enable-fips`.
 

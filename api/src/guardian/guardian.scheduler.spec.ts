@@ -1,0 +1,122 @@
+import type { ConfigService } from '@nestjs/config';
+
+import type { RealmService } from '../realm/realm.service';
+import { GuardianScheduler } from './guardian.scheduler';
+import type { GuardianService, RenewalOutcome } from './guardian.service';
+
+/**
+ * How the next pass is paced by what this one came to. The sub-realms are
+ * renewed first, whatever happens above; the delegation from above is asked for
+ * when it is due, sooner after a failure that could clear, and — for the first
+ * hour after it lapses — every few minutes after a refusal too, since the
+ * issuer refuses while its billing period has not rolled.
+ */
+describe('GuardianScheduler', () => {
+  const HOUR = 3_600_000;
+  const TICK = 6 * HOUR;
+
+  const setup = (options: {
+    heldFor: number;
+    outcome?: RenewalOutcome;
+    upstream?: () => Promise<RenewalOutcome>;
+  }) => {
+    const renewDelegations = jest.fn(() => Promise.resolve(2));
+    const renewDelegation = jest.fn(
+      options.upstream ?? (() => Promise.resolve(options.outcome!)),
+    );
+    const scheduler = new GuardianScheduler(
+      { renewDelegation } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegations,
+        root: jest.fn(() =>
+          Promise.resolve({ notAfter: new Date(Date.now() + options.heldFor) }),
+        ),
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+    return { scheduler, renewDelegations, renewDelegation };
+  };
+
+  it('waits for the delegation to fall due, and renews the sub-realms meanwhile', async () => {
+    const { scheduler, renewDelegations, renewDelegation } = setup({
+      heldFor: 2 * HOUR,
+    });
+
+    const next = await scheduler.tick();
+
+    expect(renewDelegations).toHaveBeenCalled();
+    expect(renewDelegation).not.toHaveBeenCalled();
+    expect(next).toBeLessThanOrEqual(2 * HOUR);
+    expect(next).toBeGreaterThan(2 * HOUR - 1000);
+  });
+
+  it('backs off from a minute after a failure that could clear', async () => {
+    const { scheduler } = setup({
+      heldFor: -10 * HOUR,
+      outcome: { renewed: false, reason: 'timeout', retryable: true },
+    });
+
+    expect(await scheduler.tick()).toBe(60_000);
+    expect(await scheduler.tick()).toBe(120_000);
+  });
+
+  it('waits as long as a 429 says, within the ordinary tick', async () => {
+    const { scheduler } = setup({
+      heldFor: -10 * HOUR,
+      outcome: {
+        renewed: false,
+        reason: '429',
+        retryable: true,
+        retryAfterMs: 90_000,
+      },
+    });
+
+    expect(await scheduler.tick()).toBe(90_000);
+  });
+
+  it('asks again every five minutes when refused in the first hour after the lapse', async () => {
+    const { scheduler } = setup({
+      heldFor: -10 * 60_000,
+      outcome: {
+        renewed: false,
+        reason: '403 Not renewable',
+        retryable: false,
+      },
+    });
+
+    expect(await scheduler.tick()).toBe(5 * 60_000);
+  });
+
+  it('leaves a refusal to the ordinary tick once that hour has passed', async () => {
+    const { scheduler } = setup({
+      heldFor: -2 * HOUR,
+      outcome: {
+        renewed: false,
+        reason: '403 Not renewable',
+        retryable: false,
+      },
+    });
+
+    expect(await scheduler.tick()).toBe(TICK);
+  });
+
+  it('asks nothing of an offline deployment', async () => {
+    const { scheduler } = setup({
+      heldFor: -10 * 60_000,
+      outcome: { renewed: false, reason: 'offline' },
+    });
+
+    expect(await scheduler.tick()).toBe(TICK);
+  });
+
+  it('renews the sub-realms even when the delegation above cannot be asked for', async () => {
+    const { scheduler, renewDelegations } = setup({
+      heldFor: -HOUR,
+      upstream: () => Promise.reject(new Error('no route')),
+    });
+
+    expect(await scheduler.tick()).toBe(TICK);
+    expect(renewDelegations).toHaveBeenCalled();
+  });
+});

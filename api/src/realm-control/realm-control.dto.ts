@@ -21,7 +21,7 @@ import {
   Validate,
 } from 'class-validator';
 
-import { ANCHOR_ID, TAINT } from '../conflux-node/conflux-node.dto';
+import { TAINT } from '../conflux-node/conflux-node.dto';
 import type { ControlEventRow } from '../database/schema';
 import type { ControlPower } from '../realm/realm.chain';
 
@@ -142,15 +142,11 @@ export interface SubnetsView {
 const CONTROL_POWERS: ControlPower[] = ['block', 'taint', 'subnets'];
 
 /**
- * A control credential for an operator's own anchor, in CLI mode: the AnchorID
- * `anchorctl keygen` printed — the key never leaves their machine — the powers
- * it is to carry, and for how long.
+ * A control credential for an operator, in CLI mode: the powers it is to carry,
+ * and for how long. Guardian mints the anchor it is for, as it does every
+ * machine's: conflux installs a manifest, identity and all, and nothing else.
  */
 export class IssueControlCredentialDto {
-  @IsString()
-  @Matches(ANCHOR_ID, { message: 'anchorId must be an AnchorID' })
-  anchorId!: string;
-
   @IsArray()
   @ArrayNotEmpty()
   @ArrayUnique()
@@ -166,23 +162,20 @@ export class IssueControlCredentialDto {
 }
 
 /**
- * What an operator needs to start their anchor in the realm and act from it:
- * `anchorctl start -identity <theirs> -root <genesis> -cred <chain, decoded>
- * -taints <taint> -peers <bootstrap>`.
+ * What an operator acts from: a fixed-term conflux manifest, answered once and
+ * kept nowhere. `sudo conflux enrol --manifest FILE`, then `conflux up`, and the
+ * orders pass through to anchorctl.
  */
 export interface ControlCredentialView {
   realmId: string;
+  /** The anchor guardian minted for it, as `conflux status` will print it. */
   anchorId: string;
   powers: ControlPower[];
   /** The compartment it is issued in, which nobody else's contains: it exchanges no data. */
   taint: string;
   notAfter: string;
-  /** The credential chain, base64; `anchorctl start -cred` takes the raw bytes. */
-  chain: string;
-  /** The genesis root, hex: `anchorctl start -root`. */
-  genesis: string;
-  /** Where to find the realm: `anchorctl start -peers`. */
-  bootstrap: string[];
+  /** The control manifest, base64 of the JSON: identity seed and chain included. */
+  manifest: string;
 }
 
 export class ListControlEventsDto {

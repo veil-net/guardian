@@ -394,8 +394,38 @@ export class RealmService {
   }
 
   /**
+   * Mints an anchor for an operator to act from, in CLI mode: an identity of its
+   * own and a credential under the realm's root, in the compartment given and
+   * carrying the powers given. Stored nowhere — `RealmControlService` hands it
+   * over once, as a control manifest.
+   */
+  async mintControlAnchor(
+    realm: RealmRow,
+    options: { taint: string; powers: Power[]; days: number },
+  ): Promise<{
+    anchorId: string;
+    identitySeed: Buffer;
+    chain: string;
+    issuedAt: Date;
+    notAfter: Date;
+  }> {
+    const identity = await this.anchor.generateIdentity();
+    const credential = await this.issueAdminCred(realm, {
+      ...options,
+      anchorId: identity.id,
+    });
+
+    return {
+      anchorId: identity.id,
+      identitySeed: Buffer.from(identity.identity),
+      ...credential,
+    };
+  }
+
+  /**
    * Signs a credential for a realm's admin node under the realm's root: its
    * standing one, or one carrying a control power for the length of an action.
+   * And for an operator's anchor in CLI mode (`mintControlAnchor`).
    *
    * Always in the node's own compartment. anchor installs a replacement only
    * if it grants the taints the running anchor started with (`ErrCredTaints`),
@@ -404,7 +434,7 @@ export class RealmService {
   async issueAdminCred(
     realm: RealmRow,
     options: { anchorId: string; taint: string; powers: Power[]; days: number },
-  ): Promise<{ chain: string; notAfter: Date }> {
+  ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
     const window = credentialWindow({ realm, days: options.days });
 
     const { chain } = await this.anchor.issueAnchorCred({
@@ -420,6 +450,7 @@ export class RealmService {
 
     return {
       chain: Buffer.from(chain).toString('base64'),
+      issuedAt: new Date(Number(window.notBefore / 1_000_000n)),
       notAfter: new Date(window.notAfterIso),
     };
   }
@@ -831,7 +862,7 @@ export class RealmService {
     }
   }
 
-  /** The genesis root this guardian's tree pins, hex: what `anchorctl start -root` takes. */
+  /** The genesis root this guardian's tree pins, hex: a manifest's `genesis`. */
   async genesis(): Promise<string> {
     return (await this.guardianRow()).genesis;
   }

@@ -11,7 +11,7 @@
 # pgcrypto is enabled here for column-level encryption of the few fields where
 # protection from a privileged OS reader is actually warranted.
 
-ARG POSTGRES_IMAGE=postgres:18.6-bookworm@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c
+ARG POSTGRES_IMAGE=postgres:18.6-trixie@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
 
 FROM ${POSTGRES_IMAGE} AS runtime
 

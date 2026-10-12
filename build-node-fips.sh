@@ -92,6 +92,25 @@ info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo
 info "target ${TAG}"
 [ -n "$PLATFORM" ] && info "platform ${PLATFORM}"
 
+# Is the pin still the newest Active LTS? Best effort and never fatal: this has
+# to work on a host with no route to nodejs.org, and it exists because a pinned
+# version rots silently -- the build keeps succeeding, and nothing else here
+# would mention that the line moved on. The policy is in node-fips/Dockerfile.
+PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" | head -1)"
+info "pinned node ${PINNED_NODE:-?}"
+if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  LATEST_LTS="$(curl -fsS --max-time 10 https://nodejs.org/dist/index.json 2>/dev/null \
+    | python3 -c 'import sys,json;print(next(r["version"] for r in json.load(sys.stdin) if r.get("lts")).lstrip("v"))' 2>/dev/null || true)"
+  if [ -z "$LATEST_LTS" ]; then
+    info "${D}could not reach nodejs.org; skipping the staleness check${N}"
+  elif [ "$LATEST_LTS" != "$PINNED_NODE" ]; then
+    warn "node-fips/Dockerfile pins ${PINNED_NODE}, but the newest Active LTS is ${LATEST_LTS}.
+    Bump NODE_VERSION and NODE_SHA256 together, and the stock base with them:
+      curl -s https://nodejs.org/dist/v${LATEST_LTS}/SHASUMS256.txt | grep 'node-v${LATEST_LTS}.tar.xz\$'
+    Building anyway."
+  fi
+fi
+
 # Checked before the hour is spent rather than after it. A build that succeeds
 # and then cannot be pushed has wasted the only expensive part of this script.
 if [ "$PUSH" -eq 1 ]; then
@@ -197,3 +216,4 @@ ${B}Done.${N} ${TAG}
   setup.sh checks for the image and pulls it if the host can; it never builds
   it, and errors if it cannot be found.
 EOF
+[ "$PUSH" -eq 1 ] || warn "${TAG} was not pushed: other hosts cannot pull it. Re-run with --push when it should go to a registry."

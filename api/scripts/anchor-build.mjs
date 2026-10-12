@@ -8,7 +8,15 @@
  * Built rather than downloaded: the `shelf` release and `make release` carry
  * only the pinned pair, and a pinned `anchord` refuses to issue under the
  * throwaway genesis every test run mints (`pinIssuing`). Traveller's
- * `scripts/anchor-build.mjs` does the same for its suites.
+ * `api/scripts/anchor-build.mjs` does the same for its suites.
+ *
+ *   node scripts/anchor-build.mjs --pin <realm id> <out>
+ *
+ * builds only an `anchord` pinned to that realm, at <out>: the e2e suite pins
+ * its API's daemon to the throwaway genesis it mints, because production runs a
+ * pinned `anchord` and the pin refuses what an unpinned one signs. Only the
+ * link differs from the unpinned build, so on a warm build cache it takes a
+ * second or two.
  *
  * Named as the release pair is (`<prog>-linux-amd64`), so `api/bin/` is an
  * `anchorbin` build context as it stands: the e2e suite builds its API image
@@ -21,7 +29,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { API_DIR, ANCHOR_REPO, readLock } from './proto-lock.mjs';
 
@@ -40,6 +48,24 @@ if (!lock || head !== lock) {
 const changed = git('status', '--porcelain', '--untracked-files=no');
 if (changed) {
   throw new Error(`the anchor checkout at ${ANCHOR_REPO} has tracked changes:\n${changed}`);
+}
+
+const pinAt = process.argv.indexOf('--pin');
+if (pinAt !== -1) {
+  const [pin, out] = process.argv.slice(pinAt + 1);
+  if (!/^realm[0-9a-z]+$/.test(pin ?? '') || !out) {
+    throw new Error('usage: anchor-build.mjs [--pin <realm id> <out>]');
+  }
+  // anchord is a module of its own in anchor's workspace, built from inside its
+  // directory with the workspace off and static, as `make dist` builds it; the
+  // pin is the variable `make release` sets, without the garbling.
+  execFileSync(
+    'go',
+    ['-C', 'cmd/anchord', 'build', '-trimpath', '-ldflags', `-X github.com/veil-net/anchor.pinnedGenesis=${pin}`, '-o', resolve(out), '.'],
+    { cwd: ANCHOR_REPO, env: { ...process.env, CGO_ENABLED: '0', GOWORK: 'off' }, stdio: 'inherit' },
+  );
+  console.log(`Built anchord pinned to ${pin} at anchor ${head} into ${resolve(out)}.`);
+  process.exit(0);
 }
 
 /**

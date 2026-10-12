@@ -54,6 +54,8 @@ interface Running {
   reason: string | null;
   /** The genesis addresses its anchor was started with. */
   bootstrap: string[];
+  /** Whether its daemon ever listened: a failed node that never did needs a fresh one. */
+  connected: boolean;
 }
 
 /**
@@ -181,6 +183,13 @@ export class AdminNodeService
     state: InBandState;
     reason: string | null;
   } {
+    // A node that failed says so first: telemetry withheld is no reason for it
+    // not to be running, and the console shows this reason for both.
+    const running = this.running.get(realm.id);
+    if (running?.state === 'failed') {
+      return { state: running.state, reason: running.reason };
+    }
+
     if (this.grants && !this.grants.grants.telemetry) {
       return {
         state: 'withheld',
@@ -190,7 +199,6 @@ export class AdminNodeService
       };
     }
 
-    const running = this.running.get(realm.id);
     if (running) return { state: running.state, reason: running.reason };
 
     // An active realm with no admin node up yet is one the next round brings
@@ -237,7 +245,7 @@ export class AdminNodeService
     if (!this.consoleControl) {
       throw new ConflictException(
         'Console control is off on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
-          'Do this with anchorctl and a control credential guardian issues.',
+          'Do this from conflux, with a control credential guardian issues.',
       );
     }
 
@@ -266,15 +274,16 @@ export class AdminNodeService
         powers: [...standing, power],
         days: CONTROL_MINUTES / (24 * 60),
       });
-      await running.client.setRealmCred(
-        Buffer.from(credential.chain, 'base64'),
-      );
-      this.logger.log(
-        `The admin node of ${running.realm.name} holds ${power} until ` +
-          credential.notAfter.toISOString(),
-      );
-
+      // Installed inside the try: an install that times out after anchord
+      // took it must still be followed by the standing one going back.
       try {
+        await running.client.setRealmCred(
+          Buffer.from(credential.chain, 'base64'),
+        );
+        this.logger.log(
+          `The admin node of ${running.realm.name} holds ${power} until ` +
+            credential.notAfter.toISOString(),
+        );
         return await fn(running.client);
       } finally {
         await running.client
@@ -315,10 +324,10 @@ export class AdminNodeService
       if (!this.sealer.available() || !(await this.realms.adopted())) return;
 
       const root = await this.realms.root();
+      let refresh: (running: Running) => boolean = () => false;
       if (this.grants?.chain !== root.chain) {
         const before = this.grants?.grants;
         const grants = await this.realms.grants();
-        this.grants = { chain: root.chain, grants };
 
         if (!grants.telemetry) {
           this.logger.warn(
@@ -330,47 +339,74 @@ export class AdminNodeService
         }
 
         // Once per root chain: sub-realms delegated before admin nodes existed
-        // withhold the powers that act on members until re-signed.
+        // withhold the powers that act on members until re-signed. The chain
+        // is recorded only once that has gone through, so a failure is tried
+        // again at the next round rather than never.
         await this.realms.grantPowersToSubRealms();
+        this.grants = { chain: root.chain, grants };
 
         // A chain that grants telemetry now and did not before, or the other
-        // way round, changes what every standing credential should carry.
-        if (before && before.telemetry !== grants.telemetry) {
-          for (const running of this.running.values()) {
-            await this.refreshStanding(running);
-          }
+        // way round, changes what every standing credential should carry. And
+        // any fresh root chain carries a fresh link to the realm above: anchor
+        // takes a fresher link from any peer's renewed credential, so the
+        // guardian realm's admin node — whose standing credential is that
+        // chain and a leaf — re-signed now spreads it at once rather than at
+        // its next renewal, up to a day later. That is why the `link`
+        // traveller returns beside the chain needs no installing here.
+        if (before) {
+          const flipped = before.telemetry !== grants.telemetry;
+          refresh = (running) =>
+            flipped || running.realm.parentRealmId === null;
         }
       }
 
+      // Read after the re-grant, so each realm's row — the chain everything
+      // for it is signed under — is the current one.
       const active = await this.realms.findAll('active');
       const wanted = new Map(active.map((realm) => [realm.id, realm]));
       const genesis = await this.nodes.genesisAddresses();
 
       for (const [realmId, running] of this.running) {
-        if (!wanted.has(realmId)) await this.retire(running);
+        if (!wanted.has(realmId)) {
+          await this.locked(realmId, () => this.retire(running));
+        }
       }
 
       for (const realm of active) {
         const running = this.running.get(realm.id);
         if (!running) {
           await this.bringUp(realm);
-        } else {
-          running.realm = realm;
-          if (running.state === 'failed') {
-            await this.startAnchor(running);
-          } else if (
-            running.state === 'running' &&
-            !sameMembers(running.bootstrap, genesis)
-          ) {
-            // anchor reads its bootstrap list at start and nowhere else, so an
-            // admin node started before the first genesis node was
-            // commissioned — a fresh deployment's always is — would otherwise
-            // never find anyone. Restarting costs its connections, and only
-            // when the genesis tier changes.
-            await this.restartAnchor(running);
-          }
-          await this.renewIfDue(running);
+          continue;
         }
+        running.realm = realm;
+        if (refresh(running)) {
+          await this.refreshStanding(running);
+        }
+        if (running.state === 'failed' && !running.connected) {
+          // Its daemon never listened, and an AnchorDaemon keeps its first
+          // start's failure: another start on it would fail the same way. A
+          // fresh one, as if the realm were new; the row is kept.
+          await this.locked(realm.id, async () => {
+            await this.stop(running).catch(() => undefined);
+            this.running.delete(realm.id);
+          });
+          await this.bringUp(realm);
+          continue;
+        }
+        if (running.state === 'failed') {
+          await this.locked(realm.id, () => this.startAnchor(running));
+        } else if (
+          running.state === 'running' &&
+          !sameMembers(running.bootstrap, genesis)
+        ) {
+          // anchor reads its bootstrap list at start and nowhere else, so an
+          // admin node started before the first genesis node was
+          // commissioned — a fresh deployment's always is — would otherwise
+          // never find anyone. Restarting costs its connections, and only
+          // when the genesis tier changes; it waits for any action in hand.
+          await this.locked(realm.id, () => this.restartAnchor(running));
+        }
+        await this.renewIfDue(running);
       }
     } catch (error) {
       this.logger.error(`Could not sync the admin nodes: ${describe(error)}`);
@@ -402,6 +438,7 @@ export class AdminNodeService
       state: 'starting',
       reason: null,
       bootstrap: [],
+      connected: false,
     };
     this.running.set(realm.id, running);
 
@@ -412,10 +449,12 @@ export class AdminNodeService
 
     try {
       await client.connect(() => {
-        // A restarted daemon hosts no anchor: start it again.
+        // A restarted daemon hosts no anchor: start it again, after any
+        // action in hand.
         running.state = 'starting';
-        void this.startAnchor(running);
+        void this.locked(realm.id, () => this.startAnchor(running));
       });
+      running.connected = true;
     } catch (error) {
       running.state = 'failed';
       running.reason = `its anchord did not start: ${describe(error)}`;
@@ -423,7 +462,7 @@ export class AdminNodeService
       return;
     }
 
-    await this.startAnchor(running);
+    await this.locked(realm.id, () => this.startAnchor(running));
   }
 
   /** Builds and starts the admin node's anchor in a daemon that is listening. */
@@ -517,6 +556,15 @@ export class AdminNodeService
   /** Re-issues the standing credential once less than `RENEW_WITHIN` of it is left. */
   private async renewIfDue(running: Running): Promise<void> {
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
+    // Clamped to a sub-realm's delegation, a standing credential can be no
+    // longer than it already is until that delegation is renewed: signing it
+    // again would only write the same date, every round.
+    if (
+      running.realm.parentRealmId !== null &&
+      running.row.notAfter.getTime() >= running.realm.notAfter.getTime()
+    ) {
+      return;
+    }
 
     await this.refreshStanding(running);
   }

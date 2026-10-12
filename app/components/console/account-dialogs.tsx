@@ -262,10 +262,11 @@ function ChangeRoleForm({ account }: { account: ApiAccount }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     if (
       await run(() => update.mutateAsync({ id: account.id, role: roleOf(role) }))
     ) {
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${account.username} is now ${role === NO_ROLE ? "without a role" : role}, from their next request.`)
     }
   }
@@ -311,8 +312,9 @@ function EnableForm({ account }: { account: ApiAccount }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     if (await run(() => update.mutateAsync({ id: account.id, enabled: !disabling }))) {
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(disabling ? `${account.username} is disabled and signed out.` : `${account.username} may sign in again.`)
     }
   }
@@ -400,9 +402,10 @@ function DeleteForm({ account }: { account: ApiAccount }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     if (!matches) return
     if (await run(() => remove.mutateAsync(account.id))) {
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${account.username} is deleted. What was done to the account stays in the activity log.`)
     }
   }

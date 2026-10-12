@@ -230,9 +230,10 @@ OTLP-to-Prometheus mapping is the identity and
 describes what an operator is looking at. A renaming processor here would make every
 one of those pages wrong for this deployment only.
 
-A note for whoever tries to count them: anchor's `docs/observability.md` says
-fifty-one, its `docs/operations.md` says fifty-six, and its metrics registry defines
-sixty-six. **Do not assert a number.**
+A note for whoever tries to count them: anchor's docs have given counts that its
+metrics registry (`metrics.go`) had already outgrown, and it keeps adding names.
+**Do not assert a number.** The node panel's history catalogue charts every one, and
+this repository's maintenance diffs the two each pass.
 
 The resource attributes a node was commissioned with — its realm and its name —
 become labels, which is what makes a fleet readable rather than a wall of

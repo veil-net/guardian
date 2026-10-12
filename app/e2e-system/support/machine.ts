@@ -75,9 +75,13 @@ export class Machine {
 
   /**
    * The operator's two commands, with the manifest written to a 0600 file only
-   * for as long as `docker cp` needs it and removed from the machine after.
+   * for as long as `docker cp` needs it and removed from the machine after. A
+   * machine's renews against the stack (`--api`); an operator's control
+   * manifest renews against nothing and is enrolled as the console says, with
+   * `up`'s flags as given.
    */
-  enrol(manifest: string): void {
+  enrol(manifest: string, opts: { api?: string | null; up?: string[] } = {}): void {
+    const api = opts.api === undefined ? BASE : opts.api
     const dir = mkdtempSync(join(tmpdir(), "manifest-"))
     const file = join(dir, "manifest.b64")
     try {
@@ -87,11 +91,11 @@ export class Machine {
       rmSync(dir, { recursive: true, force: true })
     }
     try {
-      this.must(["conflux", "enrol", "--manifest", "/tmp/manifest.b64", "--api", BASE], { timeoutMs: 120_000 })
+      this.must(["conflux", "enrol", "--manifest", "/tmp/manifest.b64", ...(api ? ["--api", api] : [])], { timeoutMs: 120_000 })
     } finally {
       this.run(["rm", "-f", "/tmp/manifest.b64"])
     }
-    this.must(["conflux", "up"], { timeoutMs: 180_000 })
+    this.must(["conflux", "up", ...(opts.up ?? [])], { timeoutMs: 180_000 })
   }
 
   /** What the anchor says about itself, once it is up. */

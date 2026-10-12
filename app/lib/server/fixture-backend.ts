@@ -27,6 +27,7 @@ import {
   CONTROL_EVENTS,
   DEPLOYMENT,
   FIXTURE_TEMPORARY_PASSWORD,
+  fixtureControlManifest,
   fixtureManifest,
   makeNode,
   NODES,
@@ -334,15 +335,13 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
-    // /realms/:id/control-credentials: a credential for an operator's own
-    // anchor. The API issues one only in CLI mode; the fixture deployment's
-    // mode is the page's to say (a test answers /guardian with control "cli"),
-    // so this one issues whatever the mode, held to the API's other rules.
+    // /realms/:id/control-credentials: an operator's control manifest. The API
+    // issues one only in CLI mode; the fixture deployment's mode is the page's
+    // to say (a test answers /guardian with control "cli"), so this one issues
+    // whatever the mode, held to the API's other rules.
     if (id && b === "control-credentials" && !nodeId && method === "POST") {
-      realmOf(id)
-      const ask = body as { anchorId?: unknown; powers?: unknown; hours?: unknown }
-      if (typeof ask.anchorId !== "string" || !/^anchor[a-z0-9]+$/.test(ask.anchorId))
-        throw new Refusal(400, "anchorId must be an AnchorID")
+      const realm = realmOf(id)
+      const ask = body as { powers?: unknown; hours?: unknown }
       const powers = ask.powers
       if (
         !Array.isArray(powers) ||
@@ -354,7 +353,11 @@ function createFixtureBackend(): FixtureBackend {
       const hours = ask.hours ?? 1
       if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24)
         throw new Refusal(400, "hours must not be greater than 24")
+      const issuedAt = new Date(getNow()).toISOString()
       const notAfter = new Date(getNow() + hours * 3_600_000).toISOString()
+      const n = controlEvents.length
+      const anchorId = `anchor${h32(`operator${n}`, 52)}`
+      const taint = `guardian-cli-${hex(`operator${n}`, 32)}`
       controlEvents.unshift({
         id: `c${controlEvents.length + 1}`,
         realm: id,
@@ -363,19 +366,17 @@ function createFixtureBackend(): FixtureBackend {
         nodeId: null,
         action: "credential-issued",
         outcome: "done",
-        details: { anchorId: ask.anchorId, powers, hours, notAfter },
+        details: { powers, hours, anchorId, notAfter },
         message: null,
         sourceAddr: "10.4.0.12",
       })
       return {
         realmId: id,
-        anchorId: ask.anchorId,
+        anchorId,
         powers,
-        taint: `guardian-cli-${hex(`${ask.anchorId}${controlEvents.length}`, 32)}`,
+        taint,
         notAfter,
-        chain: btoa(h32(`${ask.anchorId}chain`, 120)),
-        genesis: hex("genesis", 64),
-        bootstrap: [`${DEPLOYMENT.host}:4700`, "gen2.example.gov:4700"],
+        manifest: fixtureControlManifest(realm.name, { taint, issuedAt, notAfter }, DEPLOYMENT),
       }
     }
 

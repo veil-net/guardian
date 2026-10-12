@@ -9,8 +9,8 @@
 #
 # NODE_BASE mirrors api/Dockerfile: stock Node by default, FIPS opt-in.
 
-ARG NODE_BASE=node:24-bookworm-slim
-ARG PNPM_VERSION=12.10.1
+ARG NODE_BASE=node:24-trixie-slim
+ARG PNPM_VERSION=12.11.2
 
 # ---------------------------------------------------------------------------
 # Stage 1: dependencies

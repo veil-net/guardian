@@ -173,7 +173,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3">
           {g.cliControl && g.can.commission && (
             <p className="w-full text-xs/relaxed text-foreground/60">
-              Console control is off on this guardian: block, move and serve {n.name} from anchorctl, with a control
+              Console control is off on this guardian: block, move and serve {n.name} from conflux, with a control
               credential from its realm&apos;s page.
             </p>
           )}

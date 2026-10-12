@@ -130,19 +130,17 @@ export interface ApiSubnets {
   offered: string[]
 }
 
-/** `POST /realms/:id/control-credentials`: a credential for an operator's own anchor, in CLI mode. */
+/** `POST /realms/:id/control-credentials`: an operator's control credential, in CLI mode. */
 export interface ApiControlCredential {
   realmId: string
+  /** The anchor guardian minted for it, as `conflux status` prints it. */
   anchorId: string
   powers: ("block" | "taint" | "subnets")[]
   /** The compartment it is issued in, which nobody else's contains. */
   taint: string
   notAfter: string
-  /** Base64; `anchorctl start -cred` takes the raw bytes. */
-  chain: string
-  /** Hex; `anchorctl start -root`. */
-  genesis: string
-  bootstrap: string[]
+  /** The fixed-term conflux manifest, base64 of the JSON: `conflux enrol --manifest` reads it. */
+  manifest: string
 }
 
 export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"

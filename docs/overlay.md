@@ -145,6 +145,14 @@ the realm is **cut** from the genesis tree: it keeps commissioning, issuing,
 renewing and revoking everything beneath it, and two anchors in one sub-realm keep
 exchanging data. An expired credential is still ingested, with a warning.
 
+**What a renewal installs.** Traveller answers with the fresh `chain` and, beside it,
+the `link` it re-signed. Guardian adopts the chain and ignores the link, because the
+chain already carries it: anchor takes a fresher link from any peer's renewed
+credential, so the moment the chain is adopted the guardian realm's admin node is
+signed again under it, and the fresh link spreads to the overlay from there. Every
+other admin node, sub-realm delegation and machine picks the chain up at its own
+renewal.
+
 **A fresh credential for the same realm** — renewed, or re-issued for an offline
 deployment — replaces the file and is adopted at the API's next start
 (`docker compose restart api`): its chain, renewal pair, bootstrap and release
@@ -281,7 +289,7 @@ reaches it and recorded whatever it came to:
 
 | Action | Where | Who | What happens |
 |---|---|---|---|
-| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out. It needs no path to the machine and takes effect whether it is running or not |
+| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out, running or not. anchor takes a block only from a member that has met the machine, so the admin node connects first: it meets every running member as it reads them, and a machine that is off and that it has not met since it last started is refused, in anchor's words, until it is seen |
 | **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
 | **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it, and every member holds it there from then on, across restarts. Its credential and every renewal keep the set it was commissioned with — the only one anchor renews it with — so a machine rebuilt from its manifest starts there again. The sheet says where it is, and the record says how many compartments, never which |
 | **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts and forwards for every member in a compartment it shares. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
@@ -290,56 +298,56 @@ reaches it and recorded whatever it came to:
 
 **`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
 none is ever given a power that acts on members, and an operator does the same things
-with `anchorctl` and a short-lived control credential this guardian issues.
+from conflux, with a short-lived control credential this guardian issues.
 
 #### From the CLI, with console control off
 
 The console still shows what is in force — blocks, where a node was commissioned,
 telemetry — and acts on nothing: its Block, Compartments and Networks are gone, and a
 node's sheet says where to act from instead. Each realm's page has **Control from the
-CLI**, where a manager or an admin issues a credential for their own anchor:
+CLI**, where a manager or an admin issues a control credential:
 
-- **For an AnchorID they bring.** The key is made on their machine and never leaves it;
-  guardian signs a credential naming its AnchorID.
+- **A conflux manifest for an anchor guardian mints**, as it mints every machine's —
+  conflux installs a whole manifest, identity and all, and nothing else. It is answered
+  once and kept nowhere: guardian stores neither the seed nor the credential.
 - **In that realm.** Orders and blocks reach their own realm and no other, so the
   credential is the realm's own, issued from its root, clamped to its delegation.
 - **With the powers asked for, by role.** Block and Compartments are `guardian-admin`'s
   to hand out, Networks `guardian-manager`'s, as in the console. A power the delegation
   withholds is refused.
-- **For an hour, or up to a day.** Whatever it did — a block, a move, a list served —
-  stands after it lapses: members check what was signed as of when it was signed.
+- **For an hour, or up to a day, and fixed-term.** The manifest names nowhere to renew:
+  conflux runs it to its expiry and renews nothing. Whatever it did — a block, a move, a
+  list served — stands after it lapses: members check what was signed as of when it was
+  signed.
 - **In a compartment of its own** (`guardian-cli-<32 hex>`), so the operator's anchor
-  exchanges data with nothing; orders pass regardless.
+  exchanges data with nothing; orders pass regardless. **Relay off** (`"relay": false`),
+  so it carries nothing for other members.
 - **On record.** Each issue, and each refusal, is a `credential-issued` in Control
-  activity: who, for which AnchorID, which powers, until when. Never the credential.
+  activity: who, which anchor, which powers, until when. Never the manifest.
 
 With console control on, the route refuses: powers reach admin nodes only, for one action.
 
-On the operator's machine, with the values the dialog shows filled in:
+On a machine of the operator's own — one that holds no conflux credential: conflux keeps
+one per machine and `enrol` refuses a second. Never uninstall one of the realm's own
+machines to make room; that discards its identity. With the file the dialog hands over:
 
 ```console
-# anchord, with a token of its own; anchorctl talks to it over the socket.
-$ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > token
-$ anchord -socket /run/anchor/control.sock -token-file token &
-$ export ANCHOR_SOCKET=/run/anchor/control.sock ANCHORD_TOKEN=$(cat token)
-
-# The key, here; its AnchorID is what the console asks for.
-$ anchorctl keygen -out op.key
-anchor…
-
-# The credential the console issued (Download op.cred), and the genesis it shows.
-$ printf '%s' <genesis> > genesis.pub
-$ anchorctl start -identity op.key -root genesis.pub -cred op.cred \
-    -taints guardian-cli-<…> -peers <bootstrap> -dir ~/.anchor/<realm> -relay no
+$ sudo conflux enrol --manifest <realm>-control.b64 && rm <realm>-control.b64
+$ sudo conflux up --no-ipv4           # --lan-discovery no, if this network should not be searched
 
 # A block needs the realm to have seen the machine: connect first.
-$ anchorctl connect -to <AnchorID of the machine>
-$ anchorctl block -target <AnchorID> -reason 'reported lost'
-$ anchorctl unblock -target <AnchorID>
-$ anchorctl taints -peer <AnchorID> -set finance        # Compartments
-$ anchorctl subnets -peer <AnchorID> -set lan0           # Networks; -clear serves nothing
+$ sudo conflux connect -to <AnchorID of the machine>
+$ sudo conflux block -target <AnchorID> -reason 'reported lost'
+$ sudo conflux unblock -target <AnchorID>
+$ sudo conflux taints -peer <AnchorID> -set finance      # Compartments
+$ sudo conflux subnets -peer <AnchorID> -set lan0         # Networks; -clear serves nothing
+
+# Done: remove the anchor. It lapses at the time the dialog showed regardless.
+$ sudo conflux uninstall --yes
 ```
 
+The orders are anchorctl's: conflux passes every word it does not own to the anchorctl
+it embeds, over its own daemon's socket, so they need root as conflux does.
 anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
 A move or a list set from the CLI is the machine's and the realm's: guardian's record of
 where a node sits shows only what was done from the console.

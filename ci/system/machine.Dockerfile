@@ -16,7 +16,7 @@
 # turns on the ones a machine plays, with /etc/guardian-system/machine.env
 # naming its overlay address and its traffic targets. Every one binds to the
 # overlay address alone, so an answer proves the overlay carried it.
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 FROM ${DEBIAN_BASE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -36,9 +36,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY guardian-http.service guardian-echo.service guardian-dns.service guardian-traffic.service /etc/systemd/system/
 COPY guardian-traffic /usr/local/bin/guardian-traffic
 COPY conflux /usr/local/bin/conflux
-# The pinned anchord/anchorctl pair, for the operator's workstation in
-# 93-cli-control: an anchor of its own, started from the CLI.
-COPY anchord anchorctl /usr/local/bin/
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]
