@@ -19,6 +19,10 @@ const RETRY_MS = 60 * 1000;
 /** Just after a held delegation lapses, when the issuer has a fresh one. */
 const AFTER_LAPSE_MS = 60 * 1000;
 
+/** For this long after it lapses, a refusal is asked again every `REFUSED_RETRY_MS`. */
+const JUST_LAPSED_MS = 60 * 60 * 1000;
+const REFUSED_RETRY_MS = 5 * 60 * 1000;
+
 /**
  * Keeps the two kinds of delegation fresh, on a timer, unattended.
  *
@@ -43,7 +47,10 @@ const AFTER_LAPSE_MS = 60 * 1000;
  * after the held delegation lapses when the last answer renewed nothing new:
  * an issuer that renews to the end of a billing period answers with the same
  * date until that period rolls over, and waiting up to six hours past it would
- * cut the tree for no reason.
+ * cut the tree for no reason. For the same reason a refusal in the first hour
+ * after the lapse is asked again every five minutes: traveller answers 403 to
+ * every refusal, including the one it gives while that period has not yet
+ * rolled, and the roll is asynchronous.
  *
  * A timer rather than a cron dependency: one schedule needs no expression, and
  * a tick that fires late renews whatever is due by then.
@@ -143,7 +150,10 @@ export class GuardianScheduler
         );
       }
 
-      return TICK_MS;
+      const lapsedFor = Date.now() - held;
+      return lapsedFor >= 0 && lapsedFor < JUST_LAPSED_MS
+        ? REFUSED_RETRY_MS
+        : TICK_MS;
     } catch (error) {
       // Already recorded on the row by renewDelegation; this catches the reads
       // around it.
