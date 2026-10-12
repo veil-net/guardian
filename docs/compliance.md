@@ -238,7 +238,8 @@ able to report. The overlay half is not.
 (`GUARDIAN_NODE_CREDENTIAL_DAYS`); a deployment that needs faster sets it
 shorter, at the cost of more renewal traffic.
 **Shortened by** a block. A block makes a member an outsider to every other member
-of its realm within minutes, without reaching the machine, and needs a credential
+of its realm within minutes, from a member that has met the machine (the admin node
+connects first, and meets every running member as it reads them), and needs a credential
 carrying `CAPABILITY_BLOCK`. Guardian holds that power in one place per realm — its
 own admin node — and only for ten minutes around the operator's action that asked
 for it ([overlay.md](overlay.md#realm-control)); with console control off, in an
@@ -247,7 +248,11 @@ unrenewed. No node is ever issued a power, so a stolen machine carries none; a s
 control manifest can act on its realm until it lapses, which is why it is handed
 over once, kept nowhere, and lasts an hour unless asked. A block does not touch the credential: removing a
 machine for good is still refusing to renew it, and the block is what covers the
-window until it lapses.
+window until it lapses. One gap stays open: anchor takes a block only for a machine
+whose realm a member has proved by meeting it, so a machine that is off, and that the
+admin node has not met since it last started (an API restart, a new genesis node),
+cannot be blocked until it is seen. Raised with anchor, which could take the chain
+guardian holds for the machine as that proof.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 

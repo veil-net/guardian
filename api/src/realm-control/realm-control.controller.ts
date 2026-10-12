@@ -37,6 +37,9 @@ import { RealmControlService } from './realm-control.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
+/** 2262-01-01: before anchor's int64 nanoseconds run out. */
+const LATEST_BLOCK_END = Date.UTC(2262, 0, 1);
+
 /**
  * Realm control: what operators do to a realm's nodes through its admin node,
  * and the record of it.
@@ -74,6 +77,12 @@ export class RealmControlController {
     const notAfter = body.notAfter ? new Date(body.notAfter) : null;
     if (notAfter && notAfter.getTime() <= Date.now()) {
       throw new BadRequestException('notAfter has already passed');
+    }
+    // anchor carries the end in int64 nanoseconds, which run out in 2262.
+    if (notAfter && notAfter.getTime() >= LATEST_BLOCK_END) {
+      throw new BadRequestException(
+        'notAfter is further off than a block can end; leave it empty for a block that lasts until it is lifted',
+      );
     }
 
     return this.control.block(

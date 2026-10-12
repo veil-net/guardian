@@ -54,7 +54,7 @@ describe('RealmControlService', () => {
   const ACTOR = { subject: 'sub-1', username: 'rhea', sourceAddr: '10.0.0.9' };
 
   const setup = (
-    client: Record<string, jest.Mock>,
+    orders: Record<string, jest.Mock>,
     options: {
       running?: boolean;
       status?: string;
@@ -62,6 +62,12 @@ describe('RealmControlService', () => {
       grants?: Partial<Record<string, boolean>>;
     } = {},
   ) => {
+    // Every block connects first: a connection is what proves the target's
+    // realm to anchor.
+    const client = {
+      connectPeer: jest.fn(() => Promise.resolve({})),
+      ...orders,
+    };
     const mintControlAnchor = jest.fn(() =>
       Promise.resolve({
         anchorId: 'anchoroperator',
@@ -145,12 +151,19 @@ describe('RealmControlService', () => {
       } as unknown as ControlEventsService,
     );
 
-    return { service, withPower, recorded, recordTaintMove, mintControlAnchor };
+    return {
+      service,
+      withPower,
+      recorded,
+      recordTaintMove,
+      mintControlAnchor,
+      client,
+    };
   };
 
   it('blocks through the admin node holding block, and records how far it reached', async () => {
     const blockPeer = jest.fn(() => Promise.resolve({ reached: 14 }));
-    const { service, withPower, recorded } = setup({ blockPeer });
+    const { service, withPower, recorded, client } = setup({ blockPeer });
     const until = new Date('2030-01-01T00:00:00Z');
 
     const answer = await service.block(
@@ -160,6 +173,11 @@ describe('RealmControlService', () => {
       ACTOR,
     );
 
+    // Connected first, before the power is lent, then blocked under it.
+    expect(client.connectPeer).toHaveBeenCalledWith('anchordb', 10_000);
+    expect(client.connectPeer.mock.invocationCallOrder[0]).toBeLessThan(
+      withPower.mock.invocationCallOrder[0],
+    );
     expect(withPower).toHaveBeenCalledWith(
       'realm-1',
       'block',
@@ -517,6 +535,55 @@ describe('RealmControlService', () => {
     expect(recorded).toEqual([
       expect.objectContaining({ outcome: 'refused', message: words }),
     ]);
+  });
+
+  it('records which networks were served and how many compartments each was bound to, never which', async () => {
+    const setPeerSubnets = jest.fn(() =>
+      Promise.resolve({
+        subnets: {
+          entries: ['lan0@finance+ops', 'lan1'],
+          by: 'anchoradmin',
+          atUnixNanos: 1_700_000_000_000_000_000n,
+          withheld: ['lan1'],
+          offered: ['lan0@finance+ops'],
+        },
+      }),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await service.setSubnets(
+      'realm-1',
+      'node-1',
+      ['lan0@finance+ops', 'lan1'],
+      ACTOR,
+    );
+
+    expect(recorded[0].details).toEqual({
+      subnets: ['lan0 (2 compartments)', 'lan1'],
+      offered: ['lan0 (2 compartments)'],
+      withheld: ['lan1'],
+    });
+    expect(JSON.stringify(recorded)).not.toMatch(/finance|ops/);
+  });
+
+  it('keeps a bound compartment out of anchor’s words too, when it refuses', async () => {
+    const words =
+      'setting subnets: entry "lan9@finance" names no interface here';
+    const setPeerSubnets = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error(words), {
+          code: status.INVALID_ARGUMENT,
+          details: words,
+          metadata: new Metadata(),
+        }),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await expect(
+      service.setSubnets('realm-1', 'node-1', ['lan9@finance'], ACTOR),
+    ).rejects.toThrow(BadRequestException);
+    expect(JSON.stringify(recorded)).not.toContain('finance');
   });
 
   describe('control credentials, in CLI mode', () => {

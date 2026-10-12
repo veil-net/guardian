@@ -55,9 +55,14 @@ export class RealmControlService {
   /**
    * Blocks a node: every member of its realm treats it as an outsider until
    * `notAfter`, or until it is unblocked. A block is the realm's, not the
-   * node's — it needs no connection to the machine, and takes effect whether
-   * the machine is running or not. A revoked node may be blocked: that is how
-   * its remaining window is closed.
+   * node's — every member holds it, whether the machine is running or not, and
+   * a revoked node may be blocked: that is how its remaining window is closed.
+   *
+   * anchor takes one only from a member that has proved which realm the
+   * machine is in, by meeting it. The admin node meets every running member
+   * as it reads them and is asked to connect first here; a machine that is off
+   * and that it has not met since it last started is refused in anchor's
+   * words until it is seen.
    */
   async block(
     realmId: string,
@@ -73,8 +78,16 @@ export class RealmControlService {
 
     const { reached } = await this.act(
       { realmId, nodeId: node.id, action: 'blocked', details, actor },
-      () =>
-        this.adminNodes.withPower(realmId, 'block', (client) =>
+      async () => {
+        // Best effort, and before the power is lent: a connection is what
+        // proves the machine's realm to anchor. A machine that is off answers
+        // nothing, and the block then says why in anchor's words.
+        await this.adminNodes
+          .adminNodeFor(realmId)
+          ?.connectPeer(node.anchorId, CONNECT_MS)
+          .catch(() => undefined);
+
+        return this.adminNodes.withPower(realmId, 'block', (client) =>
           client.blockPeer(
             node.anchorId,
             {
@@ -85,7 +98,8 @@ export class RealmControlService {
             },
             SPREAD_MS,
           ),
-        ),
+        );
+      },
       (answer) => ({ reached: answer.reached }),
     );
 
@@ -140,7 +154,11 @@ export class RealmControlService {
     }
 
     const [{ blocks }, rows] = await Promise.all([
-      client.listBlocks(),
+      // A daemon that went down under it is a 503 like any other order's,
+      // not a 500.
+      client.listBlocks().catch((error: unknown) => {
+        throw controlError(error);
+      }),
       this.nodes.findAll(realmId),
     ]);
     const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
@@ -252,7 +270,7 @@ export class RealmControlService {
         realmId,
         nodeId: node.id,
         action: 'subnets-set',
-        details: { subnets },
+        details: { subnets: subnets.map(unbound) },
         actor,
       },
       () =>
@@ -260,8 +278,8 @@ export class RealmControlService {
           client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
         ),
       (answer) => ({
-        offered: answer.subnets?.offered ?? [],
-        withheld: answer.subnets?.withheld ?? [],
+        offered: (answer.subnets?.offered ?? []).map(unbound),
+        withheld: (answer.subnets?.withheld ?? []).map(unbound),
       }),
     );
 
@@ -423,7 +441,10 @@ export class RealmControlService {
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
-        message: mapped instanceof Error ? mapped.message : String(mapped),
+        // anchor's words, less any compartment a Subnets entry was bound to.
+        message: scrubBindings(
+          mapped instanceof Error ? mapped.message : String(mapped),
+        ),
       });
       throw mapped;
     }
@@ -455,6 +476,13 @@ const SPREAD_MS = 60_000;
  */
 const ORDER_MS = 30_000;
 
+/**
+ * How long the connection a block wants first is given: long enough to reach a
+ * running machine through a relay, short enough that one that is off costs the
+ * operator little before anchor says why it cannot be blocked yet.
+ */
+const CONNECT_MS = 10_000;
+
 function toCompartmentsView(
   nodeId: string,
   { commissioned, moved }: NodeCompartments,
@@ -480,4 +508,21 @@ function toBlockView(block: BlockedPeer, node: NodeRow | undefined): BlockView {
 
 function nanosToIso(nanos: bigint): string {
   return new Date(Number(nanos / 1_000_000n)).toISOString();
+}
+
+/**
+ * A Subnets entry as the record keeps it: the network, and how many
+ * compartments it was bound to, never which. The record names no compartment
+ * (schema.ts), and `lan0@finance+ops` would name two.
+ */
+function unbound(entry: string): string {
+  const at = entry.indexOf('@');
+  if (at < 0) return entry;
+  const bound = entry.slice(at + 1).split('+').length;
+  return `${entry.slice(0, at)} (${bound} compartment${bound === 1 ? '' : 's'})`;
+}
+
+/** The same, inside anchor's words about an entry. */
+function scrubBindings(message: string): string {
+  return message.replace(/@[^\s,;:'")\]]+/g, '@…');
 }
