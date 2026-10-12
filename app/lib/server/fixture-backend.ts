@@ -7,6 +7,8 @@
 import type {
   ApiAccount,
   ApiAccountEvent,
+  ApiBlock,
+  ApiControlEvent,
   ApiNode,
   ApiRealm,
   ApiRealmTelemetry,
@@ -18,6 +20,9 @@ import type {
 import {
   ACCOUNT_EVENTS,
   ACCOUNTS,
+  adminNodeOf,
+  BLOCKS,
+  CONTROL_EVENTS,
   DEPLOYMENT,
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureManifest,
@@ -143,6 +148,13 @@ class Refusal extends Error {
   }
 }
 
+/** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
+function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> {
+  const out: Partial<T> = { ...record }
+  delete out.realm
+  return out as Omit<T, "realm">
+}
+
 export type FixtureBackend = (method: string, path: string, query: URLSearchParams, body: unknown) => { status: number; body: unknown }
 
 function createFixtureBackend(): FixtureBackend {
@@ -152,6 +164,21 @@ function createFixtureBackend(): FixtureBackend {
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
   const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
+  // The blocks each realm's admin node holds, and the record of who did what.
+  let blocks: (ApiBlock & { realm: string })[] = BLOCKS.map((b) => {
+    const node = nodes.find((n) => n.name === b.node && n.realmId === b.realm)!
+    return {
+      realm: b.realm,
+      anchorId: node.anchorId,
+      nodeId: node.id,
+      nodeName: node.name,
+      issuer: adminNodeOf(b.realm),
+      since: b.since,
+      until: b.until,
+      reason: b.reason,
+    }
+  })
+  const controlEvents: (ApiControlEvent & { realm: string })[] = CONTROL_EVENTS.map((e) => ({ ...e, details: { ...e.details } }))
   const me = accounts.find((a) => a.self)!
 
   const realmOf = (id: string) => {
@@ -255,6 +282,21 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // /realms/:id/blocks: what the realm's admin node holds in force.
+    if (id && b === "blocks" && !nodeId && method === "GET") {
+      realmOf(id)
+      return blocks.filter((x) => x.realm === id).map(withoutRealm)
+    }
+
+    // /realms/:id/control-events: the realm's record, newest first.
+    if (id && b === "control-events" && !nodeId && method === "GET") {
+      realmOf(id)
+      return controlEvents
+        .filter((e) => e.realm === id)
+        .slice(0, Number(query.get("limit") ?? 100))
+        .map(withoutRealm)
+    }
+
     // /realms/:id/telemetry/hour
     if (id && b === "renewals" && !nodeId && method === "GET") {
       realmOf(id)
@@ -326,6 +368,45 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      if (c === "block") {
+        // Held to the API's rules: a reason, at most 256 bytes as anchor carries
+        // it, and an unblock of something not blocked is refused.
+        if (node.realmId !== id) throw new Refusal(404, "Node not found")
+        const reached = Math.max(0, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        const record = (action: ApiControlEvent["action"], details: Record<string, unknown>) =>
+          controlEvents.unshift({
+            id: `c${controlEvents.length + 1}`,
+            realm: id,
+            at: stamp(),
+            actor: SESSION.username,
+            nodeId: node.id,
+            action,
+            outcome: "done",
+            details,
+            message: null,
+            sourceAddr: "10.4.0.12",
+          })
+        if (method === "POST") {
+          const input = body as { reason?: string; notAfter?: string | null }
+          const reason = (input.reason ?? "").trim()
+          if (!reason) throw new Refusal(400, "reason must be longer than or equal to 1 characters")
+          if (new TextEncoder().encode(reason).length > 256) throw new Refusal(400, "reason must be at most 256 bytes of UTF-8")
+          const until = input.notAfter ?? null
+          blocks = [
+            ...blocks.filter((x) => x.anchorId !== node.anchorId),
+            { realm: id, anchorId: node.anchorId, nodeId: node.id, nodeName: node.name, issuer: adminNodeOf(id), since: stamp(), until, reason },
+          ]
+          record("blocked", { reason, notAfter: until, reached })
+          return { nodeId: node.id, anchorId: node.anchorId, reason, until, reached }
+        }
+        if (method === "DELETE") {
+          if (!blocks.some((x) => x.anchorId === node.anchorId))
+            throw new Refusal(409, `anchor: the block was refused: ${node.name} is not blocked`)
+          blocks = blocks.filter((x) => x.anchorId !== node.anchorId)
+          record("unblocked", { reached })
+          return { nodeId: node.id, reached }
+        }
+      }
       if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))
       if (c === "metrics" && method === "GET") {
         return fixtureHistory(asConflux(node), query.get("range") ?? "1h", DEPLOYMENT.metricsStore)

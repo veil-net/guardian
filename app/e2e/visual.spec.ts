@@ -12,6 +12,7 @@ test.describe("screens @visual", () => {
     ["dashboard", "/dashboard"],
     ["realms", "/realms"],
     ["realm-office", "/realms/office"],
+    ["realm-field", "/realms/field"],
     ["nodes", "/nodes"],
     ["renewals", "/renewals"],
     ["telemetry", "/telemetry"],
@@ -64,6 +65,16 @@ test.describe("screens @visual", () => {
     await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
     await settle(page)
     await expect(page).toHaveScreenshot("manifest.png")
+  })
+
+  test("block", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
+    const block = dialog(page, "Block ws-ops-02?")
+    await block.getByLabel("Reason").fill("Laptop left in a taxi")
+    await settle(page)
+    await expect(block).toHaveScreenshot("block.png")
   })
 
   test("revoke", async ({ page }) => {

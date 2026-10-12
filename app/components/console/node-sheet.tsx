@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDownIcon, DownloadIcon } from "lucide-react"
+import { BanIcon, ChevronDownIcon, DownloadIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -67,9 +67,10 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           <SheetTitle className="text-lg font-semibold">{n.name}</SheetTitle>
           <RoleBadge role={n.role} />
           <Badge variant={n.revoked ? "secondary" : d < 0 ? "destructive" : "outline"}>
-            <StatusDot tone={n.dotTone} />
+            <StatusDot tone={n.revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok"} />
             {statusLabel}
           </Badge>
+          {n.block && <Badge variant="destructive">blocked</Badge>}
         </div>
         <SheetDescription>
           {n.desc || (n.genesis ? "Genesis node in the guardian realm." : `Member of ${n.realmName}.`)}
@@ -105,6 +106,15 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
               k: "Exports",
               v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "nothing over OTLP",
             },
+            ...(n.block
+              ? [
+                  {
+                    k: "Blocked",
+                    v: `${ftime(n.block.since)} · ${n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “${n.block.reason}”`,
+                    wide: true,
+                  },
+                ]
+              : []),
             { k: "AnchorID", v: n.anchor, wide: true },
           ].map((x) => (
             <div key={x.k} className={cn("flex min-w-0 items-baseline gap-2.5", x.wide && "sm:col-span-2")}>
@@ -149,15 +159,32 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         ))}
       </Tabs>
 
-      {g.can.commission && !n.revoked && (
+      {((g.can.commission && !n.revoked) || g.can.realm) && (
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3">
-          <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", node: n, reissue: true })}>
-            <DownloadIcon />
-            Download manifest again
-          </Button>
-          <Button variant="destructive" className="ml-auto" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
-            Revoke
-          </Button>
+          {g.can.commission && !n.revoked && (
+            <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", node: n, reissue: true })}>
+              <DownloadIcon />
+              Download manifest again
+            </Button>
+          )}
+          <div className="ml-auto flex flex-wrap gap-2">
+            {g.can.realm &&
+              (n.block ? (
+                <Button variant="outline" onClick={() => g.openModal({ kind: "unblock", nodeId: n.id })}>
+                  Unblock
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => g.openModal({ kind: "block", nodeId: n.id })}>
+                  <BanIcon />
+                  Block
+                </Button>
+              ))}
+            {g.can.commission && !n.revoked && (
+              <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
+                Revoke
+              </Button>
+            )}
+          </div>
         </SheetFooter>
       )}
     </>

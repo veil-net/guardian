@@ -276,6 +276,16 @@ with less is re-signed once at boot. The guardian realm grants what its own dele
 from above does: traveller delegates every power, and a credential handed over for an
 offline deployment carries what its minter chose — Settings says which.
 
+**In the console**, each is an action on a machine, taken by the person whose tier
+reaches it and recorded whatever it came to:
+
+| Action | Where | Who | What happens |
+|---|---|---|---|
+| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out. It needs no path to the machine and takes effect whether it is running or not |
+| **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
+| **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
+| **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |
+
 **`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
 none is ever given a power that acts on members, and an operator does the same things
 with `anchorctl` and a short-lived control credential this guardian issues.

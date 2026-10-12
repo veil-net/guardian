@@ -35,6 +35,22 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
   })
 
+  test("blocking and unblocking", async ({ page, expectAccessible }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
+    const form = dialog(page, "Block gateway-1?")
+    await form.getByRole("button", { name: "Block gateway-1" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+
+    await page.goto("/realms/field")
+    await page.getByRole("button", { name: "Unblock" }).click()
+    await expect(dialog(page, "Unblock rugged-05?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
   test("creating an account and its temporary password", async ({ page, expectAccessible }) => {
     await page.goto("/accounts")
     await page.getByRole("button", { name: "Create account" }).click()

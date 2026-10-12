@@ -81,6 +81,45 @@ export interface ApiAccountEvent {
   sourceAddr: string | null
 }
 
+/** `GET /realms/:id/blocks`: one block in force, as the realm's admin node holds it. */
+export interface ApiBlock {
+  anchorId: string
+  /** The node it is, when this guardian commissioned it. */
+  nodeId: string | null
+  nodeName: string | null
+  /** The member that signed it: the realm's admin node, or an operator's CLI anchor. */
+  issuer: string
+  since: string
+  /** Null: until it is unblocked. */
+  until: string | null
+  reason: string
+}
+
+/** `POST /realms/:id/nodes/:id/block`: what blocking it did. */
+export interface ApiBlocked {
+  nodeId: string
+  anchorId: string
+  reason: string
+  until: string | null
+  /** How many members it reached as it spread; the rest are handed it when next heard from. */
+  reached: number
+}
+
+export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"
+
+/** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
+export interface ApiControlEvent {
+  id: string
+  at: string
+  actor: string
+  nodeId: string | null
+  action: ApiControlAction
+  outcome: "done" | "refused" | "failed"
+  details: Record<string, unknown>
+  message: string | null
+  sourceAddr: string | null
+}
+
 export interface CreateAccountBody {
   username: string
   firstName: string

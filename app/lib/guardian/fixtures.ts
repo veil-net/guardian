@@ -10,7 +10,7 @@
  * a guardian with no realm credential, a stopped signer, a failing upstream,
  * no metrics store, a tier1 chain, a brokered sign-in, a lower role.
  */
-import type { ApiAccount, ApiAccountEvent } from "./api-types"
+import type { ApiAccount, ApiAccountEvent, ApiControlEvent } from "./api-types"
 import { DAY, FIXTURE_NOW, h32, ms, p2, seeded, daysLeft, uptime } from "./format"
 import type {
   ConfluxNode,
@@ -225,6 +225,34 @@ export const ACCOUNT_EVENTS: ApiAccountEvent[] = [
   { id: "e2", at: "2026-09-18T07:02:00Z", actor: "r.okafor", action: "disabled", target: "j.wren", details: {}, sourceAddr: "10.4.0.12" },
   { id: "e3", at: "2026-07-14T08:30:00Z", actor: "r.okafor", action: "created", target: "s.ibarra", details: { role: "guardian-auditor" }, sourceAddr: "10.4.0.12" },
   { id: "e4", at: "2026-07-02T16:05:00Z", actor: "r.okafor", action: "role-changed", target: "m.hale", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.17" },
+]
+
+/** The AnchorID of a realm's admin node, as the fixtures name it. */
+export const adminNodeOf = (realm: string) => `anchor1${h32(`admin-${realm}`, 38)}`
+
+/**
+ * The blocks in force, by realm: rugged-05, reported lost, was revoked and
+ * blocked at once, so it is shut out of field now rather than when its
+ * credential lapses.
+ */
+export const BLOCKS: { realm: string; node: string; since: string; until: string | null; reason: string }[] = [
+  { realm: "field", node: "rugged-05", since: "2026-09-10T13:22:30Z", until: null, reason: "Revoked rugged-05" },
+]
+
+/** What operators did to machines through the console, newest first. */
+export const CONTROL_EVENTS: (ApiControlEvent & { realm: string })[] = [
+  {
+    id: "c1",
+    realm: "field",
+    at: "2026-09-10T13:22:30Z",
+    actor: "r.okafor",
+    nodeId: "n-rugged-05",
+    action: "blocked",
+    outcome: "done",
+    details: { reason: "Revoked rugged-05", notAfter: null, reached: 4 },
+    message: null,
+    sourceAddr: "10.4.0.12",
+  },
 ]
 
 /** What the fixture backend answers as a new temporary password, so screenshots stay still. */

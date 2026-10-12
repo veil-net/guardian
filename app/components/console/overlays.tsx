@@ -8,6 +8,7 @@ import {
   ResetPasswordDialog,
   TemporaryPasswordDialog,
 } from "@/components/console/account-dialogs"
+import { BlockDialog, UnblockDialog } from "@/components/console/block-dialogs"
 import { CommissionDialog } from "@/components/console/commission-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
@@ -25,6 +26,8 @@ export function ConsoleOverlays() {
       <RenameRealmDialog />
       <ArchiveRealmDialog />
       <RevokeDialog />
+      <BlockDialog />
+      <UnblockDialog />
       <NewAccountDialog />
       <TemporaryPasswordDialog />
       <ChangeRoleDialog />
