@@ -579,9 +579,32 @@ export const nodes = pgTable(
      * rarely. What is up and what is not comes from telemetry.
      */
     lastRenewedAt: timestamp('last_renewed_at', { withTimezone: true }),
+
+    /**
+     * Where an admin last moved this node with a Taints order, sealed:
+     * `{gen, taints}`, the generation anchor granted and the compartments named.
+     * Null for a node nobody has moved.
+     *
+     * **Beside `taints`, never in place of it.** A credential commits to the
+     * compartments it was issued with, and anchor refuses a renewal carrying any
+     * others (`ErrCredTaints`), so renewals and manifests keep issuing the
+     * commissioned set and the move lives on the machine as a grant it wrote
+     * down and published to the realm. This is guardian's copy of that grant,
+     * for the console to say where the node is; the machine and its realm are
+     * what enforce it. Sealed for the reason `taints` is.
+     */
+    taintGrant: jsonb('taint_grant').$type<Sealed>(),
+
+    /** When the move above was made, and by whom (Keycloak `sub`). */
+    taintsMovedAt: timestamp('taints_moved_at', { withTimezone: true }),
+    taintsMovedBy: text('taints_moved_by'),
   },
   (table) => [
     check('nodes_status_valid', sql`${table.status} IN ('active', 'revoked')`),
+    check(
+      'nodes_taint_move_consistent',
+      sql`(${table.taintGrant} IS NULL) = (${table.taintsMovedAt} IS NULL)`,
+    ),
     check(
       'nodes_revocation_consistent',
       sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
@@ -853,9 +876,9 @@ export type ControlOutcome = 'done' | 'refused' | 'failed';
  * own `message` says which and why.
  *
  * **No taint names.** A node's compartments are sealed where they are stored
- * (`nodes.taints`), so `details` holds a move's generation and how many
- * compartments it named, never the names. A block's reason and a subnets list
- * are kept as given.
+ * (`nodes.taints`, `nodes.taint_grant`), so `details` holds a move's
+ * generation and how many compartments it named, never the names. A block's
+ * reason and a subnets list are kept as given.
  *
  * Grows forever, like `node_renewals` and `account_events`, and for the same
  * reason: shipping and expiring audit records are the deployer's

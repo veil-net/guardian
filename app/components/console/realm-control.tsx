@@ -77,6 +77,16 @@ function detailOf(e: ApiControlEvent) {
   const d = e.details
   if (e.action === "blocked") return `“${String(d.reason ?? "")}” · reached ${String(d.reached ?? 0)}`
   if (e.action === "unblocked") return `reached ${String(d.reached ?? 0)}`
+  // Never the names: a move is recorded by how many and at what generation.
+  if (e.action === "taints-moved") {
+    const count = Number(d.count ?? 0)
+    return count ? `${count} compartment${count === 1 ? "" : "s"} · generation ${String(d.gen)}` : `default compartment · generation ${String(d.gen)}`
+  }
+  if (e.action === "subnets-set") {
+    const offered = (d.offered as string[] | undefined) ?? []
+    const withheld = (d.withheld as string[] | undefined) ?? []
+    return `serves ${offered.join(", ") || "nothing"}${withheld.length ? ` · withheld ${withheld.join(", ")}` : ""}`
+  }
   return ""
 }
 

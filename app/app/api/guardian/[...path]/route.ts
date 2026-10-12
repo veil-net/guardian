@@ -77,4 +77,4 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   })
 }
 
-export { forward as GET, forward as POST, forward as PATCH, forward as DELETE }
+export { forward as GET, forward as POST, forward as PUT, forward as PATCH, forward as DELETE }

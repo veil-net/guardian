@@ -2,25 +2,34 @@
 
 import { queryOptions, useMutation, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiBlock, ApiBlocked, ApiControlEvent } from "@/lib/guardian/api-types"
+import type { ApiBlock, ApiBlocked, ApiCompartments, ApiControlEvent, ApiSubnets } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
 import { ApiError, jsonBody, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
+
+const enc = encodeURIComponent
+const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
 
 /**
  * Realm control: what operators do to a realm's nodes through its admin node,
  * and the record of it.
  *
- *     ["realms", realmId, "blocks"]           the blocks in force there, by AnchorID
- *     ["realms", realmId, "control-events"]   what operators did there, newest first
+ *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
+ *     ["realms", realmId, "control-events"]            what operators did there, newest first
+ *     ["realms", realmId, "nodes", nodeId, "taints"]   where a node sits, for an admin
+ *     ["realms", realmId, "nodes", nodeId, "subnets"]  what a node serves, as it says
  */
 const controlKeys = {
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
+  taints: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "taints"] as const,
+  subnets: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "subnets"] as const,
 }
 
-const enc = encodeURIComponent
-const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
+type NodeRef = Pick<ConfluxNode, "id" | "realm">
+const nodePath = (node: NodeRef) => `${realmPath(node.realm)}/nodes/${enc(node.id)}`
+
 
 interface RealmBlocks {
   realmId: string
@@ -85,7 +94,7 @@ function useBlockNode() {
   return useMutation({
     mutationFn: async ({ node, reason, notAfter }: { node: ConfluxNode; reason: string; notAfter: string | null }) =>
       read<ApiBlocked>(
-        await fetch(`${realmPath(node.realm)}/nodes/${enc(node.id)}/block`, {
+        await fetch(`${nodePath(node)}/block`, {
           method: "POST",
           ...jsonBody({ reason, notAfter }),
         })
@@ -104,7 +113,7 @@ function useUnblockNode() {
   return useMutation({
     mutationFn: async (node: Pick<ConfluxNode, "id" | "realm">) =>
       read<{ nodeId: string; reached: number }>(
-        await fetch(`${realmPath(node.realm)}/nodes/${enc(node.id)}/block`, { method: "DELETE" })
+        await fetch(`${nodePath(node)}/block`, { method: "DELETE" })
       ),
     onSettled: (_res, _error, node, _result, { client }) =>
       Promise.all([
@@ -124,4 +133,74 @@ function useControlEvents(realmId: string, enabled: boolean) {
   })
 }
 
-export { controlKeys, useBlockNode, useControlEvents, useRealmBlocks, useUnblockNode }
+/**
+ * `GET /realms/:id/nodes/:id/taints`: where a node sits — commissioned, and
+ * where an admin last moved it. From guardian's record, so asking is cheap.
+ * Requires admin.
+ */
+function useNodeCompartments(node: NodeRef | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: controlKeys.taints(node?.realm ?? "", node?.id ?? ""),
+    queryFn: async () => read<ApiCompartments>(await fetch(`${nodePath(node!)}/taints`)),
+    enabled: enabled && !!node,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
+ * Moves a node to other compartments: a Taints order from its realm's admin
+ * node. `PUT /realms/:id/nodes/:id/taints`. Requires admin.
+ */
+function useMoveTaints() {
+  return useMutation({
+    mutationFn: async ({ node, taints }: { node: NodeRef; taints: string[] }) =>
+      read<ApiCompartments>(await fetch(`${nodePath(node)}/taints`, { method: "PUT", ...jsonBody({ taints }) })),
+    onSuccess: (moved, { node }, _result, { client }) => client.setQueryData(controlKeys.taints(node.realm, node.id), moved),
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+  })
+}
+
+/**
+ * `GET /realms/:id/nodes/:id/subnets`: what a node serves, asked of the
+ * machine through its realm's admin node every time — the machine has the last
+ * word. Never polled, and a failure is said rather than retried: each ask is
+ * an order. Requires manager.
+ */
+function useNodeSubnets(node: NodeRef | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: controlKeys.subnets(node?.realm ?? "", node?.id ?? ""),
+    queryFn: async () => read<ApiSubnets>(await fetch(`${nodePath(node!)}/subnets`)),
+    enabled: enabled && !!node,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+}
+
+/**
+ * Overwrites what a node serves, whole: a Subnets order from its realm's admin
+ * node. `PUT /realms/:id/nodes/:id/subnets`. Requires manager.
+ */
+function useSetSubnets() {
+  return useMutation({
+    mutationFn: async ({ node, subnets }: { node: NodeRef; subnets: string[] }) =>
+      read<ApiSubnets>(await fetch(`${nodePath(node)}/subnets`, { method: "PUT", ...jsonBody({ subnets }) })),
+    onSuccess: (served, { node }, _result, { client }) => client.setQueryData(controlKeys.subnets(node.realm, node.id), served),
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+  })
+}
+
+export {
+  controlKeys,
+  useBlockNode,
+  useControlEvents,
+  useMoveTaints,
+  useNodeCompartments,
+  useNodeSubnets,
+  useRealmBlocks,
+  useSetSubnets,
+  useUnblockNode,
+}

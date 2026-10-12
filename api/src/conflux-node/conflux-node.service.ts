@@ -35,6 +35,12 @@ import {
   renewalUrl,
 } from './conflux-node.manifest';
 
+/** Where a node sits: see `ConfluxNodeService.compartmentsOf`. */
+export interface NodeCompartments {
+  commissioned: string[];
+  moved: { taints: string[]; gen: string; at: Date; by: string } | null;
+}
+
 /** A node, plus the one-time material, as commissioning returns it. */
 export interface CommissionedNode {
   node: NodeRow;
@@ -652,13 +658,12 @@ export class ConfluxNodeService {
    * until it lapses — so the configured window is the revocation latency and the
    * only dial on it.
    *
-   * anchor does have something faster: a stop order makes an anchor a realm-wide
-   * target that every member enforces. It is not used here, and deliberately —
-   * it needs a credential issued with `CapAdmin`, which nothing this guardian
-   * issues carries, and it **cannot be taken back**: no member may cancel
-   * another's order and the lifetime is signed in, so a mistyped id is unwelcome
-   * for the full term with no remedy. An operator who needs one can issue it
-   * themselves with the realm root they hold.
+   * The faster thing is a block, and it is a separate act: the realm's admin
+   * node publishes it and every member shuts the machine out within minutes,
+   * and it can be lifted (`RealmControlService.block`). Revoking does not block
+   * by itself, because a revocation is final and a block is an admin's call
+   * that a manager revoking a machine may not make; the console offers both at
+   * once to whoever holds both.
    */
   async revoke(
     realmId: string,
@@ -682,6 +687,66 @@ export class ConfluxNodeService {
       `Revoked ${row.anchorId}; its credential stops verifying at ` +
         `${row.notAfter.toISOString()} and will not be renewed`,
     );
+
+    return row;
+  }
+
+  // --- compartments --------------------------------------------------------
+
+  /**
+   * Where a node sits: the compartments it was commissioned into — the set
+   * its manifest and every renewal carry, empty for the realm's default — and
+   * where an admin last moved it, if anybody has. Unsealed, so the caller is an
+   * admin's route.
+   */
+  compartmentsOf(node: NodeRow): NodeCompartments {
+    const moved = node.taintGrant
+      ? (JSON.parse(this.sealer.open(node.taintGrant).toString('utf8')) as {
+          gen: string;
+          taints: string[];
+        })
+      : null;
+
+    return {
+      commissioned: this.taintsOf(node),
+      moved:
+        moved && node.taintsMovedAt
+          ? {
+              taints: moved.taints,
+              gen: moved.gen,
+              at: node.taintsMovedAt,
+              by: node.taintsMovedBy ?? '',
+            }
+          : null,
+    };
+  }
+
+  /**
+   * Writes down where a Taints order moved a node: the generation anchor
+   * granted and the compartments named, sealed.
+   *
+   * Never `taints`: renewals and manifests go on carrying the commissioned
+   * set, which is the only one the node's credential may be renewed with. The
+   * machine holds the move as a grant of its own, from its directory, across
+   * restarts; this is so the console can say where it is.
+   */
+  async recordTaintMove(
+    node: NodeRow,
+    move: { gen: bigint; taints: string[]; by: string },
+  ): Promise<NodeRow> {
+    const [row] = await this.db
+      .update(nodes)
+      .set({
+        taintGrant: this.sealer.seal(
+          Buffer.from(
+            JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
+          ),
+        ),
+        taintsMovedAt: new Date(),
+        taintsMovedBy: move.by,
+      })
+      .where(eq(nodes.id, node.id))
+      .returning();
 
     return row;
   }

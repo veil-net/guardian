@@ -1,11 +1,16 @@
 import {
+  ConflictException,
   HttpException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+import type { Subnets } from '../anchor/gen/anchor/v1/common';
 import type { BlockedPeer } from '../anchor/gen/anchor/v1/node';
-import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import {
+  ConfluxNodeService,
+  type NodeCompartments,
+} from '../conflux-node/conflux-node.service';
 import type { ControlAction, NodeRow } from '../database/schema';
 import { AdminNodeService } from '../observability/admin-node.service';
 import { RealmService } from '../realm/realm.service';
@@ -14,7 +19,12 @@ import {
   ControlEventsService,
   type ControlActor,
 } from './control-events.service';
-import type { BlockView, BlockedView } from './realm-control.dto';
+import type {
+  BlockView,
+  BlockedView,
+  CompartmentsView,
+  SubnetsView,
+} from './realm-control.dto';
 
 /**
  * What an operator does to a node, through its realm's admin node.
@@ -129,6 +139,120 @@ export class RealmControlService {
     return blocks.map((block) => toBlockView(block, byAnchor.get(block.peer)));
   }
 
+  /**
+   * Where a node sits: the compartments it was commissioned into, and where an
+   * admin last moved it. From this guardian's record, so it needs no power and
+   * no answer from the machine.
+   */
+  async compartments(
+    realmId: string,
+    nodeId: string,
+  ): Promise<CompartmentsView> {
+    const node = await this.node(realmId, nodeId);
+
+    return toCompartmentsView(node.id, this.nodes.compartmentsOf(node));
+  }
+
+  /**
+   * Moves a node to other compartments: a Taints order from the realm's admin
+   * node, holding taint for the length of it. The node writes the grant down,
+   * moves to it and publishes it, so every member holds it to the new set —
+   * and it exchanges data with those its new set allows from then on, across
+   * restarts. Empty is the realm's default compartment.
+   *
+   * Its credential is untouched, and renewals go on carrying the set it was
+   * commissioned with, which is the only one anchor will renew it with. A
+   * machine rebuilt from its manifest starts in that set again, and is moved
+   * again from here.
+   */
+  async moveTaints(
+    realmId: string,
+    nodeId: string,
+    taints: string[],
+    actor: ControlActor,
+  ): Promise<CompartmentsView> {
+    const node = await this.inService(realmId, nodeId, 'moved');
+
+    const { gen } = await this.act(
+      {
+        realmId,
+        node,
+        action: 'taints-moved',
+        // Never the names: they are sealed where they are kept.
+        details: { count: taints.length },
+        actor,
+      },
+      () =>
+        this.adminNodes.withPower(realmId, 'taint', (client) =>
+          client.setPeerTaints(node.anchorId, taints, ORDER_MS),
+        ),
+      (answer) => ({ gen: answer.gen.toString() }),
+    );
+
+    const row = await this.nodes.recordTaintMove(node, {
+      gen,
+      taints,
+      by: actor.subject,
+    });
+
+    return toCompartmentsView(row.id, this.nodes.compartmentsOf(row));
+  }
+
+  /**
+   * What a node serves to its realm, as the node says: a Subnets order that
+   * reads, from the realm's admin node holding subnets for the length of it.
+   * Asked of the machine every time, because the machine has the last word —
+   * `conflux up --subnet` there replaces what was set here.
+   */
+  async subnets(realmId: string, nodeId: string): Promise<SubnetsView> {
+    const node = await this.inService(realmId, nodeId, 'asked what it serves');
+
+    try {
+      const { subnets } = await this.adminNodes.withPower(
+        realmId,
+        'subnets',
+        (client) => client.readPeerSubnets(node.anchorId, ORDER_MS),
+      );
+
+      return this.toSubnetsView(realmId, node, subnets);
+    } catch (error) {
+      throw controlError(error);
+    }
+  }
+
+  /**
+   * Overwrites what a node serves to its realm, whole: a Subnets order. The
+   * node writes the list down and serves it in place of its own from then on,
+   * across restarts, and starts forwarding if it was not. anchor refuses an
+   * entry the machine is not on, and the operator is told in its words.
+   */
+  async setSubnets(
+    realmId: string,
+    nodeId: string,
+    subnets: string[],
+    actor: ControlActor,
+  ): Promise<SubnetsView> {
+    const node = await this.inService(
+      realmId,
+      nodeId,
+      'given networks to serve',
+    );
+
+    const answer = await this.act(
+      { realmId, node, action: 'subnets-set', details: { subnets }, actor },
+      () =>
+        this.adminNodes.withPower(realmId, 'subnets', (client) =>
+          client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
+        ),
+      (answer) => ({
+        offered: answer.subnets?.offered ?? [],
+        withheld: answer.subnets?.withheld ?? [],
+      }),
+    );
+
+    return this.toSubnetsView(realmId, node, answer.subnets);
+  }
+
   /** The node, in its realm, whatever its status. */
   private async node(realmId: string, nodeId: string): Promise<NodeRow> {
     await this.realms.findOne(realmId);
@@ -137,9 +261,51 @@ export class RealmControlService {
   }
 
   /**
+   * A node still in service. A revoked one keeps its credential until its
+   * window runs out, and the thing to do with it is block it, not rearrange it.
+   */
+  private async inService(
+    realmId: string,
+    nodeId: string,
+    what: string,
+  ): Promise<NodeRow> {
+    const node = await this.node(realmId, nodeId);
+    if (node.status === 'revoked') {
+      throw new ConflictException(
+        `${node.name} is revoked and is not ${what}; block it to shut it out now.`,
+      );
+    }
+
+    return node;
+  }
+
+  private toSubnetsView(
+    realmId: string,
+    node: NodeRow,
+    subnets: Subnets | undefined,
+  ): SubnetsView {
+    const by = subnets?.by || null;
+
+    return {
+      nodeId: node.id,
+      entries: subnets?.entries ?? [],
+      source: !by
+        ? 'machine'
+        : by === this.adminNodes.anchorIdOf(realmId)
+          ? 'console'
+          : 'cli',
+      by,
+      at: by && subnets?.atUnixNanos ? nanosToIso(subnets.atUnixNanos) : null,
+      withheld: subnets?.withheld ?? [],
+      offered: subnets?.offered ?? [],
+    };
+  }
+
+  /**
    * Runs one action and records it: `done` with what anchor answered, or
    * `refused` (a rule held, 4xx) or `failed` (5xx) with anchor's own words —
-   * and answers the operator in those words too.
+   * and answers the operator in those words too. `summarise` is what the
+   * record keeps of anchor's answer; the caller gets the answer whole.
    */
   private async act<A, R extends Record<string, unknown>>(
     entry: {
@@ -151,7 +317,7 @@ export class RealmControlService {
     },
     run: () => Promise<A>,
     summarise: (answer: A) => R,
-  ): Promise<R> {
+  ): Promise<A> {
     let answer: A;
     try {
       answer = await run();
@@ -171,17 +337,16 @@ export class RealmControlService {
       throw mapped;
     }
 
-    const summary = summarise(answer);
     await this.events.record({
       actor: entry.actor,
       realmId: entry.realmId,
       nodeId: entry.node.id,
       action: entry.action,
       outcome: 'done',
-      details: { ...entry.details, ...summary },
+      details: { ...entry.details, ...summarise(answer) },
     });
 
-    return summary;
+    return answer;
   }
 }
 
@@ -191,6 +356,24 @@ export class RealmControlService {
  * it to any member it could not reach when that member is next heard from.
  */
 const SPREAD_MS = 60_000;
+
+/**
+ * How long a Taints or Subnets order is given. It goes by the path there is to
+ * the machine, as an order does, and is answered once the machine has done it
+ * or refused; a machine that is off is unreachable, said as such.
+ */
+const ORDER_MS = 30_000;
+
+function toCompartmentsView(
+  nodeId: string,
+  { commissioned, moved }: NodeCompartments,
+): CompartmentsView {
+  return {
+    nodeId,
+    commissioned,
+    moved: moved ? { ...moved, at: moved.at.toISOString() } : null,
+  };
+}
 
 function toBlockView(block: BlockedPeer, node: NodeRow | undefined): BlockView {
   return {

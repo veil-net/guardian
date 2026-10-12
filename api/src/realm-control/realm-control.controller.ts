@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -22,9 +23,13 @@ import {
 import {
   BlockNodeDto,
   ListControlEventsDto,
+  MoveTaintsDto,
+  SetSubnetsDto,
   type BlockView,
   type BlockedView,
+  type CompartmentsView,
   type ControlEventView,
+  type SubnetsView,
 } from './realm-control.dto';
 import { RealmControlService } from './realm-control.service';
 
@@ -86,6 +91,63 @@ export class RealmControlController {
     @Req() request: Request,
   ): Promise<{ nodeId: string; reached: number }> {
     return this.control.unblock(realmId, id, actorOf(user, request));
+  }
+
+  /**
+   * Where a node sits: commissioned, and moved. Admin, as moving it is — the
+   * compartment map says which machines can reach which, and is sealed for it.
+   */
+  @Get('nodes/:id/taints')
+  @Roles(GuardianRole.Admin)
+  compartments(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+  ): Promise<CompartmentsView> {
+    return this.control.compartments(realmId, id);
+  }
+
+  @Put('nodes/:id/taints')
+  @Roles(GuardianRole.Admin)
+  moveTaints(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @Body() body: MoveTaintsDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<CompartmentsView> {
+    return this.control.moveTaints(
+      realmId,
+      id,
+      body.taints,
+      actorOf(user, request),
+    );
+  }
+
+  /** What a node serves to its realm, asked of the node. */
+  @Get('nodes/:id/subnets')
+  @Roles(GuardianRole.Manager)
+  subnets(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+  ): Promise<SubnetsView> {
+    return this.control.subnets(realmId, id);
+  }
+
+  @Put('nodes/:id/subnets')
+  @Roles(GuardianRole.Manager)
+  setSubnets(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @Body() body: SetSubnetsDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<SubnetsView> {
+    return this.control.setSubnets(
+      realmId,
+      id,
+      body.subnets,
+      actorOf(user, request),
+    );
   }
 
   /**

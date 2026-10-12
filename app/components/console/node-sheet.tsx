@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { BanIcon, ChevronDownIcon, DownloadIcon } from "lucide-react"
+import { BanIcon, ChevronDownIcon, DownloadIcon, LayersIcon, NetworkIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -11,6 +11,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Meter, StatusDot } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
 import { MetricsTab } from "@/components/console/node-telemetry/metrics-tab"
+import { currentTaints, describeTaints } from "@/components/console/node-control-dialogs"
+import { useNodeCompartments } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useNode } from "@/hooks/use-nodes"
 import { fdate, ftime } from "@/lib/guardian/format"
@@ -58,6 +60,14 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         : "Renews itself on a timer against this guardian. Clamped to its sub-realm’s delegation, never to this guardian’s."
 
   const renewals = g.renewals.filter((r) => r.nodeId === n.id).slice(0, 6)
+  // Sealed, and an admin's to read: where it sits says which machines can reach which.
+  const compartments = useNodeCompartments(n, g.can.realm)
+  const c = compartments.data
+  const taints = c
+    ? `${describeTaints(currentTaints(c))}${c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}`
+    : n.taints === null
+      ? "sealed · set at commissioning"
+      : n.taints.join(", ") || "—"
   const tab = g.can.audit ? g.state.drawerTab : "metrics"
 
   return (
@@ -100,7 +110,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             { k: "Realm", v: n.realmName },
             { k: "Overlay address", v: n.address ?? "allocated on first renewal" },
             { k: "Public address", v: n.publicAddr ?? "— (refused for members)" },
-            { k: "Taints", v: n.taints === null ? "sealed · set at commissioning" : n.taints.join(", ") || "—" },
+            { k: "Taints", v: taints },
             { k: "Commissioned", v: `${ftime(n.issuedAt)} · ${n.issuedBy}` },
             {
               k: "Exports",
@@ -168,6 +178,18 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             </Button>
           )}
           <div className="ml-auto flex flex-wrap gap-2">
+            {g.can.commission && !n.revoked && (
+              <Button variant="outline" onClick={() => g.openModal({ kind: "subnets", nodeId: n.id })}>
+                <NetworkIcon />
+                Networks
+              </Button>
+            )}
+            {g.can.realm && !n.revoked && (
+              <Button variant="outline" onClick={() => g.openModal({ kind: "taints", nodeId: n.id })}>
+                <LayersIcon />
+                Compartments
+              </Button>
+            )}
             {g.can.realm &&
               (n.block ? (
                 <Button variant="outline" onClick={() => g.openModal({ kind: "unblock", nodeId: n.id })}>

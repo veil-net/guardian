@@ -1,4 +1,4 @@
-import { dialog, expect, nodeSheet, sidebar, test } from "./fixtures"
+import { dialog, expect, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -48,6 +48,27 @@ test.describe("overlays @a11y", () => {
     await page.goto("/realms/field")
     await page.getByRole("button", { name: "Unblock" }).click()
     await expect(dialog(page, "Unblock rugged-05?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("moving compartments and setting networks", async ({ page, expectAccessible }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    const sheet = nodeSheet(page, "gateway-1")
+    await sheet.getByRole("button", { name: "Compartments" }).click()
+    const move = dialog(page, "Compartments of gateway-1")
+    await move.getByLabel("Taints").fill("has space")
+    await move.getByRole("button", { name: "Move gateway-1" }).click()
+    await expect(move.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+
+    await sheet.getByRole("button", { name: "Networks" }).click()
+    const serve = dialog(page, "Networks gateway-1 serves")
+    expectRefusal(page, 409)
+    await serve.getByLabel("Serve").fill("10.99.0.0/24")
+    await serve.getByRole("button", { name: "Serve these" }).click()
+    await expect(serve.getByRole("alert")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 

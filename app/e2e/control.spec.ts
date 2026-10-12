@@ -1,8 +1,9 @@
-import { dialog, expect, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 /**
- * Realm control in the console: an admin blocks and unblocks a machine through
- * its realm's admin node, the realm says what is in force, and every action is
+ * Realm control in the console: an admin blocks and unblocks a machine and
+ * moves it between compartments, a manager changes what it serves, all through
+ * its realm's admin node; the realm says what is in force, and every action is
  * on record. The fixture backend holds each to the API's rules.
  */
 
@@ -92,4 +93,88 @@ test("every action is on record, newest first, for auditors", async ({ page }) =
 
   await expect(activity.locator("tbody tr").first()).toContainText("r.okafor unblocked rugged-05")
   await expect(activity.locator("tbody tr").first()).toContainText("done")
+})
+
+test("an admin moves a node to other compartments, and the sheet says where it sits", async ({ page }) => {
+  await page.goto("/nodes")
+  await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+  const sheet = nodeSheet(page, "ws-ops-02")
+  await expect(sheet).toContainText("office · as commissioned")
+  await sheet.getByRole("button", { name: "Compartments" }).click()
+
+  const form = dialog(page, "Compartments of ws-ops-02")
+  await expect(form.getByLabel("Taints")).toHaveValue("office")
+  await form.getByLabel("Taints").fill("finance, has space")
+  await form.getByRole("button", { name: "Move ws-ops-02" }).click()
+  await expect(form.getByRole("alert")).toContainText("Taint “has space” has a character conflux will not carry")
+
+  await form.getByLabel("Taints").fill("finance")
+  await form.getByRole("button", { name: "Move ws-ops-02" }).click()
+  await expect(toast(page, /ws-ops-02 moved to finance/)).toBeVisible()
+  await expect(form).toBeHidden()
+  await expect(sheet).toContainText(/finance · moved/)
+
+  // Back again: the commissioned set is a click away, and going back is a move like any other.
+  await sheet.getByRole("button", { name: "Compartments" }).click()
+  const again = dialog(page, "Compartments of ws-ops-02")
+  await expect(again).toContainText("generation 1")
+  await again.getByRole("button", { name: "Use the commissioned set" }).click()
+  await expect(again.getByLabel("Taints")).toHaveValue("office")
+  await again.getByRole("button", { name: "Move ws-ops-02" }).click()
+  await expect(toast(page, /ws-ops-02 moved to office/)).toBeVisible()
+  await expect(sheet).toContainText(/office · moved/)
+  await page.keyboard.press("Escape")
+
+  // On record by how many and at what generation, never by name.
+  await page.goto("/realms/office")
+  const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
+  await expect(activity.locator("tbody tr").first()).toContainText("r.okafor moved the compartments of ws-ops-02")
+  await expect(activity.locator("tbody tr").first()).toContainText("1 compartment · generation 2")
+  await expect(activity).not.toContainText("finance")
+})
+
+test("a gateway is given networks to serve, and anchor's refusal is shown as it is", async ({ page }) => {
+  await page.goto("/nodes")
+  await page.getByRole("button", { name: "Open gateway-1" }).click()
+  const sheet = nodeSheet(page, "gateway-1")
+  await sheet.getByRole("button", { name: "Networks" }).click()
+
+  const form = dialog(page, "Networks gateway-1 serves")
+  await expect(form).toContainText("192.168.20.0/24")
+  await expect(form).toContainText("its own configuration")
+  // A network the machine is not on: the whole list is refused, in anchor's words.
+  expectRefusal(page, 409)
+  await form.getByLabel("Serve").fill("192.168.20.0/24, 10.99.0.0/24")
+  await form.getByRole("button", { name: "Serve these" }).click()
+  await expect(form.getByRole("alert")).toContainText("not attached to that network: 10.99.0.0/24")
+
+  await form.getByLabel("Serve").fill("eth1")
+  await form.getByRole("button", { name: "Serve these" }).click()
+  await expect(toast(page, "gateway-1 serves 192.168.20.0/24 to office.")).toBeVisible()
+  await expect(form).toBeHidden()
+
+  // Asked of the machine again on opening: the list is this console's now.
+  await sheet.getByRole("button", { name: "Networks" }).click()
+  const again = dialog(page, "Networks gateway-1 serves")
+  await expect(again).toContainText("this console")
+  await expect(again.getByLabel("Serve")).toHaveValue("eth1")
+  await again.getByLabel("Serve").fill("")
+  await expect(again.getByRole("button", { name: "Serve nothing" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+
+  await page.goto("/realms/office")
+  const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
+  await expect(activity.locator("tbody tr").first()).toContainText("r.okafor set the networks served by gateway-1")
+  await expect(activity.locator("tbody tr").first()).toContainText("serves 192.168.20.0/24")
+})
+
+test("a revoked node is neither moved nor given networks: it is blocked or left to lapse", async ({ page }) => {
+  await page.goto("/nodes")
+  await page.getByRole("tablist", { name: "Filter nodes" }).getByRole("tab", { name: /^Revoked/ }).click()
+  await page.getByRole("button", { name: "Open rugged-05" }).click()
+  const sheet = nodeSheet(page, "rugged-05")
+  await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
+  await expect(sheet.getByRole("button", { name: "Compartments" })).toHaveCount(0)
+  await expect(sheet.getByRole("button", { name: "Networks" })).toHaveCount(0)
 })

@@ -77,6 +77,27 @@ test.describe("screens @visual", () => {
     await expect(block).toHaveScreenshot("block.png")
   })
 
+  test("compartments", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Compartments" }).click()
+    const move = dialog(page, "Compartments of ws-ops-02")
+    await move.getByLabel("Taints").fill("office, finance")
+    await settle(page)
+    await expect(move).toHaveScreenshot("compartments.png")
+  })
+
+  test("networks", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Networks" }).click()
+    const serve = dialog(page, "Networks gateway-1 serves")
+    await expect(serve.getByLabel("Serve")).toHaveValue("192.168.20.0/24")
+    await serve.getByLabel("Serve").fill("eth1, lan0@finance")
+    await settle(page)
+    await expect(serve).toHaveScreenshot("networks.png")
+  })
+
   test("revoke", async ({ page }) => {
     await page.goto("/nodes")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()

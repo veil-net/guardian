@@ -67,7 +67,7 @@ test("refuses what the API would refuse, with the reason", async ({ page }) => {
   await name.fill("gateway-9")
   await form.getByLabel("Taints").fill("office, has space")
   await submit.click()
-  await expect(error).toContainText("Taint “has space” has a character conflux will not carry.")
+  await expect(error).toContainText("Taint “has space” has a character conflux will not carry")
 
   await form.getByLabel("Taints").fill("office")
   await form.getByLabel(/Overlay address/).fill("10.30.0.9")

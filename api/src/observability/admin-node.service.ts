@@ -162,6 +162,11 @@ export class AdminNodeService
     return running?.state === 'running' ? running.client : null;
   }
 
+  /** A realm's admin node's AnchorID, which signs what it does for the console. */
+  anchorIdOf(realmId: string): string | null {
+    return this.running.get(realmId)?.row.anchorId ?? null;
+  }
+
   /** Where in-band telemetry stands for a realm, and why when it is not up. */
   stateOf(realm: Pick<RealmRow, 'id' | 'status'>): {
     state: InBandState;

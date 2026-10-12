@@ -1,6 +1,18 @@
 import AxeBuilder from "@axe-core/playwright"
 import { test as base, expect, type Locator, type Page } from "@playwright/test"
 
+/** The refusals a test provokes on purpose, by page. */
+const provoked = new WeakMap<Page, number[]>()
+
+/**
+ * A refusal the test provokes on purpose — anchor turning down an order, say,
+ * which only the machine can decide. The browser logs every failed request as
+ * a console error, and this one is not a fault.
+ */
+export function expectRefusal(page: Page, status: number) {
+  provoked.set(page, [...(provoked.get(page) ?? []), status])
+}
+
 /**
  * Every test fails on a console error or an uncaught exception — a hydration
  * mismatch, a missing key, a thrown handler — even if what it asserted passed.
@@ -9,7 +21,9 @@ export const test = base.extend<{ expectAccessible: (scope?: string) => Promise<
   page: async ({ page }, use) => {
     const errors: string[] = []
     page.on("console", (m) => {
-      if (m.type() === "error") errors.push(`console.error: ${m.text()}`)
+      if (m.type() !== "error") return
+      const refused = (provoked.get(page) ?? []).some((status) => m.text().includes(`status of ${status} `))
+      if (!refused) errors.push(`console.error: ${m.text()}`)
     })
     page.on("pageerror", (e) => errors.push(`uncaught: ${e.message}`))
     await use(page)

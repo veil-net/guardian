@@ -34,7 +34,7 @@ const NAME = /^[A-Za-z0-9 _-]+$/;
  * complaint arrives from conflux at import, about a value chosen at
  * commissioning.
  */
-const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
+export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>

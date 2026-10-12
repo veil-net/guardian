@@ -1,9 +1,14 @@
 import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
   IsISO8601,
   IsInt,
   IsOptional,
   IsString,
+  Length,
+  Matches,
   Max,
   Min,
   MinLength,
@@ -14,6 +19,7 @@ import {
   Validate,
 } from 'class-validator';
 
+import { TAINT } from '../conflux-node/conflux-node.dto';
 import type { ControlEventRow } from '../database/schema';
 
 /** anchor carries a block's reason as at most 256 bytes of UTF-8. */
@@ -69,6 +75,65 @@ export interface BlockedView {
   until: string | null;
   /** How many members it reached as it spread; the rest are handed it when next heard from. */
   reached: number;
+}
+
+/**
+ * Moving a node to other compartments. The whole set, held to commissioning's
+ * rules: at most 32, each a label conflux will carry. Empty is the realm's
+ * default compartment, which every untainted node shares.
+ */
+export class MoveTaintsDto {
+  @IsArray()
+  @ArrayMaxSize(32)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
+  taints!: string[];
+}
+
+/**
+ * What a node serves to its realm, whole: interface names, private networks the
+ * machine is on, or `*` for every one, each optionally bound to some of the
+ * node's compartments as `ENTRY@a+b`. Empty serves nothing. anchor holds each
+ * entry to the machine's host and refuses the list, in its own words, if one
+ * does not resolve there.
+ */
+export class SetSubnetsDto {
+  @IsArray()
+  @ArrayMaxSize(64)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Length(1, 256, { each: true })
+  subnets!: string[];
+}
+
+/** Where a node sits, for an admin. */
+export interface CompartmentsView {
+  nodeId: string;
+  /** What it was commissioned into and renews with. Empty: the realm's default compartment. */
+  commissioned: string[];
+  /** Where an admin last moved it, which is where it is. Null: never moved. */
+  moved: { taints: string[]; gen: string; at: string; by: string } | null;
+}
+
+/** What a node serves to its realm, as the node itself says. */
+export interface SubnetsView {
+  nodeId: string;
+  /** The list as it was named. */
+  entries: string[];
+  /**
+   * Whose list it is: the one the machine was configured with, one this
+   * console set, or one an operator's anchor set with the CLI.
+   */
+  source: 'machine' | 'console' | 'cli';
+  /** The member whose order wrote it, and when. Null for the machine's own. */
+  by: string | null;
+  at: string | null;
+  /** Entries that match nothing on the machine now, not offered until they do. */
+  withheld: string[];
+  /** The networks offered now. */
+  offered: string[];
 }
 
 export class ListControlEventsDto {

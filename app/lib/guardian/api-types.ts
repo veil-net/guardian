@@ -105,6 +105,31 @@ export interface ApiBlocked {
   reached: number
 }
 
+/** `GET`/`PUT /realms/:id/nodes/:id/taints`: where a node sits, for an admin. */
+export interface ApiCompartments {
+  nodeId: string
+  /** What it was commissioned into and renews with. Empty: the realm's default compartment. */
+  commissioned: string[]
+  /** Where an admin last moved it, which is where it is. Null: never moved. */
+  moved: { taints: string[]; gen: string; at: string; by: string } | null
+}
+
+/** `GET`/`PUT /realms/:id/nodes/:id/subnets`: what a node serves to its realm, as it says. */
+export interface ApiSubnets {
+  nodeId: string
+  /** The list as it was named: interface names, private networks, `*`. */
+  entries: string[]
+  /** Whose list: the machine's own configuration, this console, or an operator's CLI. */
+  source: "machine" | "console" | "cli"
+  /** The member whose order wrote it, and when. Null for the machine's own. */
+  by: string | null
+  at: string | null
+  /** Entries matching nothing on the machine now, not offered until they do. */
+  withheld: string[]
+  /** The networks offered now. */
+  offered: string[]
+}
+
 export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */

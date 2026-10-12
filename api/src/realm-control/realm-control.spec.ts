@@ -1,4 +1,8 @@
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
 
@@ -50,9 +54,27 @@ describe('RealmControlService', () => {
 
   const setup = (
     client: Record<string, jest.Mock>,
-    options: { running?: boolean } = {},
+    options: { running?: boolean; status?: string } = {},
   ) => {
     const recorded: ControlEntry[] = [];
+    const node = { ...NODE, status: options.status ?? NODE.status };
+    const recordTaintMove = jest.fn(
+      (row: typeof NODE, move: { gen: bigint; taints: string[] }) =>
+        Promise.resolve({ ...row, moved: move }),
+    );
+    const compartmentsOf = jest.fn(
+      (row: { moved?: { gen: bigint; taints: string[] } }) => ({
+        commissioned: [],
+        moved: row.moved
+          ? {
+              taints: row.moved.taints,
+              gen: row.moved.gen.toString(),
+              at: new Date('2030-01-01T00:00:00Z'),
+              by: 'sub-1',
+            }
+          : null,
+      }),
+    );
     const withPower = jest.fn(
       (_realm: string, _power: string, fn: (c: unknown) => Promise<unknown>) =>
         options.running === false
@@ -68,8 +90,10 @@ describe('RealmControlService', () => {
         findOne: jest.fn(() => Promise.resolve({ id: 'realm-1' })),
       } as unknown as RealmService,
       {
-        findOne: jest.fn(() => Promise.resolve(NODE)),
-        findAll: jest.fn(() => Promise.resolve([NODE])),
+        findOne: jest.fn(() => Promise.resolve(node)),
+        findAll: jest.fn(() => Promise.resolve([node])),
+        compartmentsOf,
+        recordTaintMove,
       } as unknown as ConfluxNodeService,
       {
         withPower,
@@ -80,6 +104,7 @@ describe('RealmControlService', () => {
           state: 'failed',
           reason: 'its anchor did not start',
         })),
+        anchorIdOf: jest.fn(() => 'anchoradmin'),
       } as unknown as AdminNodeService,
       {
         record: jest.fn((entry: ControlEntry) => {
@@ -89,7 +114,7 @@ describe('RealmControlService', () => {
       } as unknown as ControlEventsService,
     );
 
-    return { service, withPower, recorded };
+    return { service, withPower, recorded, recordTaintMove };
   };
 
   it('blocks through the admin node holding block, and records how far it reached', async () => {
@@ -264,6 +289,204 @@ describe('RealmControlService', () => {
       /its anchor did not start/,
     );
   });
+
+  it('moves a node through the admin node holding taint, and keeps the move, never the names in the record', async () => {
+    const setPeerTaints = jest.fn(() => Promise.resolve({ gen: 4n }));
+    const { service, withPower, recorded, recordTaintMove } = setup({
+      setPeerTaints,
+    });
+
+    const answer = await service.moveTaints(
+      'realm-1',
+      'node-1',
+      ['finance'],
+      ACTOR,
+    );
+
+    expect(withPower).toHaveBeenCalledWith(
+      'realm-1',
+      'taint',
+      expect.any(Function),
+    );
+    expect(setPeerTaints).toHaveBeenCalledWith('anchordb', ['finance'], 30_000);
+    expect(recordTaintMove).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1' }),
+      { gen: 4n, taints: ['finance'], by: 'sub-1' },
+    );
+    expect(answer).toEqual({
+      nodeId: 'node-1',
+      commissioned: [],
+      moved: {
+        taints: ['finance'],
+        gen: '4',
+        at: '2030-01-01T00:00:00.000Z',
+        by: 'sub-1',
+      },
+    });
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        action: 'taints-moved',
+        outcome: 'done',
+        details: { count: 1, gen: '4' },
+      }),
+    ]);
+    expect(JSON.stringify(recorded)).not.toContain('finance');
+  });
+
+  it('keeps nothing when anchor refuses a move, and records the refusal', async () => {
+    const words = 'db is at generation 5, past the grant at 4';
+    const setPeerTaints = jest.fn(() =>
+      Promise.reject(
+        refusal(status.FAILED_PRECONDITION, words, Reason.REASON_ORDER_REFUSED),
+      ),
+    );
+    const { service, recorded, recordTaintMove } = setup({ setPeerTaints });
+
+    await expect(
+      service.moveTaints('realm-1', 'node-1', [], ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(recordTaintMove).not.toHaveBeenCalled();
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        action: 'taints-moved',
+        outcome: 'refused',
+        message: words,
+        details: { count: 0 },
+      }),
+    ]);
+  });
+
+  it('neither moves nor rearranges a revoked node, and sends nothing', async () => {
+    const setPeerTaints = jest.fn();
+    const setPeerSubnets = jest.fn();
+    const { service, withPower, recorded } = setup(
+      { setPeerTaints, setPeerSubnets },
+      { status: 'revoked' },
+    );
+
+    await expect(
+      service.moveTaints('realm-1', 'node-1', [], ACTOR),
+    ).rejects.toThrow(/db is revoked and is not moved; block it/);
+    await expect(
+      service.setSubnets('realm-1', 'node-1', [], ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(withPower).not.toHaveBeenCalled();
+    expect(recorded).toEqual([]);
+  });
+
+  it('reads what a node serves, and whose list it is', async () => {
+    const readPeerSubnets = jest
+      .fn()
+      .mockResolvedValueOnce({
+        subnets: {
+          entries: ['lan0'],
+          by: 'anchoradmin',
+          atUnixNanos: 1_700_000_000_000_000_000n,
+          withheld: [],
+          offered: ['192.168.77.0/24'],
+        },
+      })
+      .mockResolvedValueOnce({
+        subnets: {
+          entries: ['eth1'],
+          by: '',
+          atUnixNanos: 0n,
+          withheld: ['eth1'],
+          offered: [],
+        },
+      })
+      .mockResolvedValueOnce({
+        subnets: {
+          entries: ['all'],
+          by: 'anchorcli',
+          atUnixNanos: 1_700_000_000_000_000_000n,
+          withheld: [],
+          offered: [],
+        },
+      });
+    const { service, withPower } = setup({ readPeerSubnets });
+
+    expect(await service.subnets('realm-1', 'node-1')).toEqual({
+      nodeId: 'node-1',
+      entries: ['lan0'],
+      source: 'console',
+      by: 'anchoradmin',
+      at: '2023-11-14T22:13:20.000Z',
+      withheld: [],
+      offered: ['192.168.77.0/24'],
+    });
+    expect(withPower).toHaveBeenCalledWith(
+      'realm-1',
+      'subnets',
+      expect.any(Function),
+    );
+    expect(readPeerSubnets).toHaveBeenCalledWith('anchordb', 30_000);
+    expect(await service.subnets('realm-1', 'node-1')).toEqual(
+      expect.objectContaining({ source: 'machine', by: null, at: null }),
+    );
+    expect(await service.subnets('realm-1', 'node-1')).toEqual(
+      expect.objectContaining({ source: 'cli', by: 'anchorcli' }),
+    );
+  });
+
+  it('sets what a node serves, and records the list and what came of it', async () => {
+    const setPeerSubnets = jest.fn(() =>
+      Promise.resolve({
+        subnets: {
+          entries: ['lan0'],
+          by: 'anchoradmin',
+          atUnixNanos: 1_700_000_000_000_000_000n,
+          withheld: [],
+          offered: ['192.168.77.0/24'],
+        },
+      }),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    expect(
+      await service.setSubnets('realm-1', 'node-1', ['lan0'], ACTOR),
+    ).toEqual(
+      expect.objectContaining({
+        entries: ['lan0'],
+        source: 'console',
+        offered: ['192.168.77.0/24'],
+      }),
+    );
+    expect(setPeerSubnets).toHaveBeenCalledWith('anchordb', ['lan0'], 30_000);
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        action: 'subnets-set',
+        outcome: 'done',
+        details: {
+          subnets: ['lan0'],
+          offered: ['192.168.77.0/24'],
+          withheld: [],
+        },
+      }),
+    ]);
+  });
+
+  it('answers 400 with anchor’s words for a list it will not take', async () => {
+    const words =
+      'setting subnets: entry "8.8.8.0/24" is not a private network';
+    const setPeerSubnets = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error(words), {
+          code: status.INVALID_ARGUMENT,
+          details: words,
+          metadata: new Metadata(),
+        }),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await expect(
+      service.setSubnets('realm-1', 'node-1', ['8.8.8.0/24'], ACTOR),
+    ).rejects.toThrow(BadRequestException);
+    expect(recorded).toEqual([
+      expect.objectContaining({ outcome: 'refused', message: words }),
+    ]);
+  });
 });
 
 describe('RealmControlController roles', () => {
@@ -279,5 +502,12 @@ describe('RealmControlController roles', () => {
     expect(roles('controlEvents')).toEqual([GuardianRole.Auditor]);
     expect(roles('block')).toEqual([GuardianRole.Admin]);
     expect(roles('unblock')).toEqual([GuardianRole.Admin]);
+  });
+
+  it('keeps compartments an admin’s and networks served a manager’s', () => {
+    expect(roles('compartments')).toEqual([GuardianRole.Admin]);
+    expect(roles('moveTaints')).toEqual([GuardianRole.Admin]);
+    expect(roles('subnets')).toEqual([GuardianRole.Manager]);
+    expect(roles('setSubnets')).toEqual([GuardianRole.Manager]);
   });
 });

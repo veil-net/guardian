@@ -9,6 +9,7 @@ import {
   TemporaryPasswordDialog,
 } from "@/components/console/account-dialogs"
 import { BlockDialog, UnblockDialog } from "@/components/console/block-dialogs"
+import { CompartmentsDialog, NetworksDialog } from "@/components/console/node-control-dialogs"
 import { CommissionDialog } from "@/components/console/commission-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
@@ -28,6 +29,8 @@ export function ConsoleOverlays() {
       <RevokeDialog />
       <BlockDialog />
       <UnblockDialog />
+      <CompartmentsDialog />
+      <NetworksDialog />
       <NewAccountDialog />
       <TemporaryPasswordDialog />
       <ChangeRoleDialog />
