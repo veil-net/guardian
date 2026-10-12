@@ -90,6 +90,8 @@ function useCommissionNode() {
       )
       return { node: nodeFromApi(res.node), manifest: res.manifest }
     },
+    // The answer carries the identity seed: gone from the mutation cache once the dialog lets go of it.
+    gcTime: 0,
     onSuccess: ({ node }, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
     // It joins its realm's telemetry, which only the API can say.

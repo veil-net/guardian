@@ -55,6 +55,7 @@ function NewRealmForm() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     const name = f.name.trim().toLowerCase()
     const cidr = f.cidr.trim()
     const m = cidr.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/)
@@ -66,7 +67,7 @@ function NewRealmForm() {
 
     try {
       const realm = await mint.mutateAsync({ name, cidr, description: f.desc.trim() || undefined })
-      g.closeModal()
+      g.closeModalIf(asked)
       router.push(`/realms/${encodeURIComponent(realm.id)}`)
       g.flash(`Minted ${name} · one signature against the pinned genesis.`)
     } catch (err) {
@@ -148,13 +149,14 @@ function RenameForm({ realmId, name: initialName, desc: initialDesc }: { realmId
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     const nm = name.trim()
     if (!DISPLAY_NAME.test(nm)) return setError("Letters, numbers, spaces, hyphens and underscores; up to 64.")
     if (g.realms.some((x) => x.id !== realmId && x.name.toLowerCase() === nm.toLowerCase()))
       return setError(`An active realm is already called ${nm}.`)
     try {
       await rename.mutateAsync({ realmId, name: nm, description: desc.trim() })
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash("Renamed. Its realm ID and range are unchanged.")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -204,10 +206,11 @@ export function ArchiveRealmDialog() {
   const archiveRealm = useArchiveRealm()
 
   async function archive() {
+    const asked = g.state.modal
     if (!realm) return
     try {
       await archiveRealm.mutateAsync(realm.id)
-      g.closeModal()
+      g.closeModalIf(asked)
       router.push("/realms")
       g.flash(`${realm.name} archived.`)
     } catch (err) {

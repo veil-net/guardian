@@ -69,6 +69,13 @@ export function ControlCredentialDialog() {
   const shown = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
   const [issued, setIssued] = React.useState<ApiControlCredential | null>(null)
+  // The dialog open now. A credential that lands after its dialog was closed,
+  // or reopened for another realm, is dropped: it lapses unused, and is never
+  // shown under a name it was not issued for.
+  const open = React.useRef(mine)
+  React.useEffect(() => {
+    open.current = mine
+  }, [mine])
 
   return (
     <Dialog
@@ -84,7 +91,12 @@ export function ControlCredentialDialog() {
           (issued ? (
             <Issued c={issued} realmName={realm.name} />
           ) : (
-            <Ask key={realm.id} realmId={realm.id} realmName={realm.name} onIssued={setIssued} />
+            <Ask
+              key={realm.id}
+              realmId={realm.id}
+              realmName={realm.name}
+              onIssued={(c) => open.current === mine && setIssued(c)}
+            />
           ))}
       </DialogContent>
     </Dialog>

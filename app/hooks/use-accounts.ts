@@ -57,6 +57,8 @@ function useCreateAccount() {
   return useMutation({
     mutationFn: async (body: CreateAccountBody) =>
       read<ApiCreatedAccount>(await fetch("/api/guardian/accounts", { method: "POST", ...jsonBody(body) })),
+    // The answer carries the password: gone from the mutation cache once the dialog lets go of it.
+    gcTime: 0,
     onSuccess: ({ account }, _body, _result, { client }) => {
       putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
       void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
@@ -81,6 +83,7 @@ function useResetAccountPassword() {
   return useMutation({
     mutationFn: async (id: string) =>
       read<{ temporaryPassword: string }>(await fetch(`/api/guardian/accounts/${enc(id)}/password`, { method: "POST" })),
+    gcTime: 0,
     onSettled: (_data, _error, _id, _result, { client }) => {
       // Keycloak now asks for a new password at sign-in, which only it can say.
       void client.invalidateQueries({ queryKey: accountKeys.accounts, exact: true })

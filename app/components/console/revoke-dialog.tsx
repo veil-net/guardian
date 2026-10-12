@@ -49,6 +49,7 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     if (!matches) return
     try {
       await revoke.mutateAsync(n)
@@ -56,17 +57,17 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
       return setError(err instanceof Error ? err.message : String(err))
     }
     if (!alsoBlock) {
-      g.closeModal()
+      g.closeModalIf(asked)
       return g.flash(`${n.name} revoked · collector credential removed · next renewal will be refused.`)
     }
     try {
       const done = await block.mutateAsync({ node: n, reason: `Revoked ${n.name}`, notAfter: null })
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${n.name} revoked and blocked · reached ${done.reached} member${done.reached === 1 ? "" : "s"}.`)
     } catch (err) {
       // Revoked either way, so the dialog has nothing left to do: say so, and
       // why the block did not go out. Block is still in its sheet.
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${n.name} revoked, but not blocked: ${err instanceof Error ? err.message : String(err)}`)
     }
   }

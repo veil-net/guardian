@@ -83,12 +83,13 @@ function CompartmentsForm({ n, c }: { n: NodeView; c: ApiCompartments }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     const taints = splitList(typed)
     const problem = taintsProblem(taints)
     if (problem) return setError(problem)
     try {
       await move.mutateAsync({ node: n, taints })
-      g.closeModal()
+      g.closeModalIf(asked)
       g.flash(`${n.name} moved to ${describeTaints(taints)} · every member of ${n.realmName} holds it there as the move spreads.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -218,12 +219,13 @@ function NetworksForm({ n, s }: { n: NodeView; s: ApiSubnets }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     const subnets = splitList(typed)
     if (subnets.length > 64) return setError("A machine serves at most 64 entries.")
     if (new Set(subnets).size !== subnets.length) return setError("An entry is named twice.")
     try {
       const done = await set.mutateAsync({ node: n, subnets })
-      g.closeModal()
+      g.closeModalIf(asked)
       const offered = done.offered.length ? done.offered.join(", ") : "nothing"
       g.flash(`${n.name} serves ${offered} to ${n.realmName}.`)
     } catch (err) {

@@ -219,6 +219,8 @@ function useIssueControlCredential() {
       read<ApiControlCredential>(
         await fetch(`${realmPath(realmId)}/control-credentials`, { method: "POST", ...jsonBody(ask) })
       ),
+    // The answer carries the identity seed: gone from the mutation cache once the dialog lets go of it.
+    gcTime: 0,
     onSettled: (_res, _error, { realmId }, _result, { client }) =>
       client.invalidateQueries({ queryKey: controlKeys.events(realmId), exact: true }),
   })

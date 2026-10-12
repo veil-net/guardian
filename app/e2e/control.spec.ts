@@ -7,6 +7,17 @@ import { cliMode, dialog, expect, expectRefusal, nodeSheet, tableRows, test, toa
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
 
+/** Holds the API's answers on `url` until the test lets them through. */
+async function holdAnswers(page: Page, url: string) {
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  await page.route(url, async (route) => {
+    await held
+    await route.continue()
+  })
+  return release
+}
+
 /**
  * Realm control in the console: an admin blocks and unblocks a machine and
  * moves it between compartments, a manager changes what it serves, all through
@@ -85,6 +96,26 @@ test("blocking a genesis node says what it is", async ({ page }) => {
   await page.getByRole("button", { name: "Open genesis-2" }).click()
   await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block", exact: true }).click()
   await expect(dialog(page, "Block genesis-2?")).toContainText("genesis-2 is a genesis node")
+})
+
+test("an action that lands after its dialog was closed leaves whatever is open now", async ({ page }) => {
+  const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes/*/block")
+  await page.goto("/nodes")
+  await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+  const sheet = nodeSheet(page, "ws-ops-02")
+  await sheet.getByRole("button", { name: "Block", exact: true }).click()
+  const form = dialog(page, "Block ws-ops-02?")
+  await form.getByLabel("Reason").fill("Laptop left in a taxi")
+  await form.getByRole("button", { name: "Block ws-ops-02" }).click()
+  await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
+  await sheet.getByRole("button", { name: "Revoke" }).click()
+  const revoke = dialog(page, "Revoke ws-ops-02?")
+  await expect(revoke).toBeVisible()
+  release()
+  await expect(toast(page, /ws-ops-02 blocked/)).toBeVisible()
+  await expect(revoke).toBeVisible()
 })
 
 test("every action is on record, newest first, for auditors", async ({ page }) => {
@@ -253,5 +284,27 @@ test.describe("with console control off", () => {
     await expect(activity.locator("tbody tr").first()).toContainText("r.okafor issued a control credential")
     await expect(activity.locator("tbody tr").first()).toContainText("block for ")
     await expect(activity.locator("tbody tr").first()).toContainText("· 4 h")
+  })
+
+  test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
+    const release = await holdAnswers(page, "**/api/guardian/realms/*/control-credentials")
+    await page.goto("/realms/office")
+    const issue = card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" })
+    await issue.click()
+    const form = dialog(page, "Control credential for office")
+    await form.getByRole("checkbox", { name: "Block" }).check()
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(form.getByRole("button", { name: "Signing…" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(form).toBeHidden()
+
+    // Opened again before the first answer lands: it asks afresh, and the late
+    // answer is dropped rather than shown here.
+    await issue.click()
+    await expect(form.getByRole("checkbox", { name: "Block" })).not.toBeChecked()
+    release()
+    await expect(card(page, "Control activity").locator("tbody tr").first()).toContainText("issued a control credential")
+    await expect(form).toBeVisible()
+    await expect(dialog(page, "Your credential for office")).toHaveCount(0)
   })
 })
