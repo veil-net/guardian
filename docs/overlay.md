@@ -145,6 +145,14 @@ the realm is **cut** from the genesis tree: it keeps commissioning, issuing,
 renewing and revoking everything beneath it, and two anchors in one sub-realm keep
 exchanging data. An expired credential is still ingested, with a warning.
 
+**What a renewal installs.** Traveller answers with the fresh `chain` and, beside it,
+the `link` it re-signed. Guardian adopts the chain and ignores the link, because the
+chain already carries it: anchor takes a fresher link from any peer's renewed
+credential, so the moment the chain is adopted the guardian realm's admin node is
+signed again under it, and the fresh link spreads to the overlay from there. Every
+other admin node, sub-realm delegation and machine picks the chain up at its own
+renewal.
+
 **A fresh credential for the same realm** — renewed, or re-issued for an offline
 deployment — replaces the file and is adopted at the API's next start
 (`docker compose restart api`): its chain, renewal pair, bootstrap and release

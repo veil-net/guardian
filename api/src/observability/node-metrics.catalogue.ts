@@ -530,6 +530,17 @@ export const CATALOGUE: ChartSpec[] = [
     ['served', gauge('anchor_routes_served')],
     ['accepted', gauge('anchor_routes_accepted')],
   ),
+  // Of the routes accepted, those in the stack's table now: all of them but
+  // members' images past thirty-two, which are installed while something uses
+  // them (anchor's internal/netstack demand.go).
+  pair(
+    'routes-installed',
+    'Routing & host',
+    'Routes installed',
+    'count',
+    ['accepted', gauge('anchor_routes_accepted')],
+    ['installed', gauge('anchor_routes_installed')],
+  ),
   one(
     'route-groups',
     'Routing & host',

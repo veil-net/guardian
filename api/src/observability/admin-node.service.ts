@@ -334,10 +334,19 @@ export class AdminNodeService
         await this.realms.grantPowersToSubRealms();
 
         // A chain that grants telemetry now and did not before, or the other
-        // way round, changes what every standing credential should carry.
-        if (before && before.telemetry !== grants.telemetry) {
+        // way round, changes what every standing credential should carry. And
+        // any fresh root chain carries a fresh link to the realm above: anchor
+        // takes a fresher link from any peer's renewed credential, so the
+        // guardian realm's admin node — whose standing credential is that
+        // chain and a leaf — re-signed now spreads it at once rather than at
+        // its next renewal, up to a day later. That is why the `link`
+        // traveller returns beside the chain needs no installing here.
+        if (before) {
+          const flipped = before.telemetry !== grants.telemetry;
           for (const running of this.running.values()) {
-            await this.refreshStanding(running);
+            if (flipped || running.realm.parentRealmId === null) {
+              await this.refreshStanding(running);
+            }
           }
         }
       }
