@@ -258,8 +258,11 @@ without `--force`: a run fills in what is missing, re-derives what follows from
 the settings — a certificate that no longer names the address, the rendered
 realm, the derived block — and leaves the rest byte for byte as it was.
 `--force` regenerates every secret and the PKI and rebuilds `secrets/.env` from
-`.env.example`; on a deployment that has run, that strands the databases on the
-passwords they were created with, so it is for starting over.
+`.env.example`, keeping the settings it replaces as `secrets/.env.<time>.bak`; on
+a deployment that has run, that strands the databases on the passwords they were
+created with, so it is for starting over. Either way `secrets/.env` is written
+beside itself and renamed into place, so an interrupted run leaves the old file or
+the new one, never half of either.
 
 Then commission the genesis tier and carve up sub-realms:
 [overlay.md](overlay.md#the-operator-flow-end-to-end).

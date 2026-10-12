@@ -89,7 +89,9 @@ Options:
   --no-start           Populate ./secrets/ only; do not build and start the stack.
   --force              Overwrite what setup put in ./secrets/: regenerate every
                        secret and the PKI, and rebuild secrets/.env from
-                       .env.example. The realm credential is never touched.
+                       .env.example, keeping the one it replaces beside it as
+                       secrets/.env.<time>.bak. The realm credential is never
+                       touched.
                        DESTRUCTIVE on a deployment that has run: the databases
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
@@ -171,6 +173,16 @@ done
 if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
   die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
 fi
+
+# A pair carried in on removable media or out of an archive often arrives
+# without its execute bit, and the probe below would then report a refusal to
+# run as an anchorctl that is not the lockdown build.
+for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
+  if [ ! -x "${ROOT}/bin/${binary}" ]; then
+    chmod 0755 "${ROOT}/bin/${binary}" || die "bin/${binary} is not executable, and could not be made so"
+    info "made bin/${binary} executable"
+  fi
+done
 
 # And anchorctl must be the *locked* build. Asked, not read off its help, as
 # anchor's own scripts/client-is-locked.sh asks: the lockdown build answers
@@ -685,8 +697,8 @@ chmod 700 "$SECRETS"
 # which explain each one and are as much use here -- under a header saying what
 # this file is now. Never rewritten after that without --force.
 if [ "$SOURCE" = "$TEMPLATE" ]; then
-  python3 - "$TEMPLATE" "$CONFIG" <<'WRITECONF'
-import datetime, os, sys
+  BACKUP="$(python3 - "$TEMPLATE" "$CONFIG" <<'WRITECONF'
+import datetime, os, sys, tempfile
 
 src, dst = sys.argv[1:3]
 lines = open(src, encoding="utf-8").read().splitlines()
@@ -702,12 +714,32 @@ header = [
     "# setting, edit it here and run ./setup.sh again.",
 ]
 
+# Only --force gets here with a settings file already in place, and what it
+# replaces is somebody's configuration: kept, under a name of its own, beside it.
+# A hard link costs nothing and keeps the old contents once the new file is
+# swapped in over the name.
 if os.path.exists(dst):
-    os.unlink(dst)
-fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write("\n".join(header + lines[body:]) + "\n")
+    stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+    backup, n = f"{dst}.{stamp}.bak", 0
+    while os.path.exists(backup):
+        n += 1
+        backup = f"{dst}.{stamp}-{n}.bak"
+    os.link(dst, backup)
+    print(os.path.basename(backup))
+
+# Written beside it and renamed over it, so an interrupted run leaves the old
+# file or the new one and never half of either. mkstemp opens it 0600.
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".env.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(header + lines[body:]) + "\n")
+    os.replace(tmp, dst)
+except BaseException:
+    os.unlink(tmp)
+    raise
 WRITECONF
+)" || die "could not write secrets/.env"
+  [ -z "$BACKUP" ] || info "kept the settings it replaces as secrets/${BACKUP}"
   info "wrote secrets/.env from .env.example"
 else
   skip "secrets/.env (exists)"
@@ -729,7 +761,7 @@ DERIVED=(
 
 rc=0
 python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
-import sys
+import os, sys, tempfile
 
 path, pairs = sys.argv[1], sys.argv[2:]
 MARK = "# --- derived by setup.sh "
@@ -761,7 +793,15 @@ lines = kept + ["", MARK + "-" * (79 - len(MARK)), "#", NOTE, *pairs]
 new = "\n".join(lines) + "\n"
 if new == old:
     sys.exit(10)
-open(path, "w", encoding="utf-8").write(new)
+# Beside it and renamed over it, as the first write is: never half a file.
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".env.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    os.replace(tmp, path)
+except BaseException:
+    os.unlink(tmp)
+    raise
 DERIVE
 case "$rc" in
   0)  info "derived the URLs, OTLP endpoint and node uid into secrets/.env" ;;
