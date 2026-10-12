@@ -1,4 +1,4 @@
-import { dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
+import { cliMode, dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
 
 /**
  * What the console looks like, page by page and overlay by overlay, in every
@@ -12,6 +12,7 @@ test.describe("screens @visual", () => {
     ["dashboard", "/dashboard"],
     ["realms", "/realms"],
     ["realm-office", "/realms/office"],
+    ["realm-field", "/realms/field"],
     ["nodes", "/nodes"],
     ["renewals", "/renewals"],
     ["telemetry", "/telemetry"],
@@ -64,6 +65,56 @@ test.describe("screens @visual", () => {
     await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
     await settle(page)
     await expect(page).toHaveScreenshot("manifest.png")
+  })
+
+  test("block", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
+    const block = dialog(page, "Block ws-ops-02?")
+    await block.getByLabel("Reason").fill("Laptop left in a taxi")
+    await settle(page)
+    await expect(block).toHaveScreenshot("block.png")
+  })
+
+  test("compartments", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Compartments" }).click()
+    const move = dialog(page, "Compartments of ws-ops-02")
+    await move.getByLabel("Taints").fill("office, finance")
+    await settle(page)
+    await expect(move).toHaveScreenshot("compartments.png")
+  })
+
+  test("networks", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Networks" }).click()
+    const serve = dialog(page, "Networks gateway-1 serves")
+    await expect(serve.getByLabel("Serve")).toHaveValue("192.168.20.0/24")
+    await serve.getByLabel("Serve").fill("eth1, lan0@finance")
+    await settle(page)
+    await expect(serve).toHaveScreenshot("networks.png")
+  })
+
+  test("control credential", async ({ page }) => {
+    await cliMode(page)
+    await page.goto("/realms/office")
+    const cli = page.locator("[data-slot=card]").filter({ has: page.getByText("Control from the CLI", { exact: true }) })
+    await settle(page)
+    await expect(cli).toHaveScreenshot("control-from-cli.png")
+    await cli.getByRole("button", { name: "Issue a control credential" }).click()
+    const form = dialog(page, "Control credential for office")
+    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
+    await form.getByRole("checkbox", { name: "Block" }).check()
+    await settle(page)
+    await expect(form).toHaveScreenshot("control-credential.png")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    const shown = dialog(page, "Your credential for office")
+    await expect(shown).toBeVisible()
+    await settle(page)
+    await expect(shown).toHaveScreenshot("control-credential-issued.png")
   })
 
   test("revoke", async ({ page }) => {

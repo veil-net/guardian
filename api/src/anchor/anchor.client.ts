@@ -45,8 +45,8 @@ import {
  * `-allow-observability=false` and is never asked to host an anchor, so a stub
  * for any of them would be a stub for something that would answer
  * `FAILED_PRECONDITION` or `UNIMPLEMENTED`, and a method that exists is a method
- * somebody eventually calls. The observers, which do host anchors, have a client
- * of their own (`observability/observer.client.ts`) with Lifecycle and Node and
+ * somebody eventually calls. The admin nodes, which do host anchors, have a client
+ * of their own (`observability/admin-node.client.ts`) with Lifecycle and Node and
  * no Credentials. `RenewRealmLink` and `DeriveAnchorId` are left out for the
  * same reason: a sub-realm's delegation is renewed by re-issuing it
  * whole (see `RealmService.renewDelegations`), and nothing here derives an

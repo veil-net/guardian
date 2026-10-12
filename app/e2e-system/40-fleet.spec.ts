@@ -13,7 +13,7 @@ import { load, save } from "./support/state"
  * machine, `conflux enrol`, `conflux up`:
  *
  *   guardian realm   genesis-1, genesis-2     public addresses on the `outside` network
- *   office           web (HTTP)  db (TCP echo)  client (sends traffic)
+ *   office           web (HTTP)  db (TCP echo; a router, for 55-control)  client (sends traffic)
  *                    finance (HTTP, compartment `finance`: same realm, never reachable)
  *   lab              lab-1 (DNS)  lab-2 (asks lab-1; exports no flow records)
  *
@@ -29,13 +29,15 @@ interface Planned {
   publicAddr?: string
   taints?: string
   flows?: false
+  /** Started able to forward, so it can be told to serve a network. */
+  router?: true
 }
 
 const FLEET: Planned[] = [
   { name: "genesis-1", realm: "root", publicAddr: "genesis-1:4700" },
   { name: "genesis-2", realm: "root", publicAddr: "genesis-2:4700" },
   { name: "web", realm: "office" },
-  { name: "db", realm: "office" },
+  { name: "db", realm: "office", router: true },
   { name: "client", realm: "office" },
   { name: "finance", realm: "office", taints: "finance" },
   { name: "lab-1", realm: "lab" },
@@ -101,7 +103,7 @@ test("a manager commissions every machine in the console, and each one comes up"
     expect(seen.interval, "the suite's 5 s export interval").toBe(5_000_000_000)
     expect(seen.flows).toBe(m.flows !== false)
 
-    const machine = await new Machine(m.name).start()
+    const machine = await new Machine(m.name).start({ forwarding: m.router })
     machine.enrol(manifest)
     await shown.getByRole("button", { name: "I have stored it" }).click()
     await expect(shown).toBeHidden()

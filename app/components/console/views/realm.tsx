@@ -11,6 +11,8 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { RequireCredential } from "@/components/console/first-run"
+import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
+import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
   FactList,
   Meter,
@@ -146,13 +148,16 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                         <TableRow
                           key={n.id}
                           {...open}
-                          className={cn(open.className, "hover:bg-muted", n.revoked && "opacity-60")}
+                          className={cn(open.className, "hover:bg-muted", n.revoked && "text-muted-foreground")}
                         >
                           <TableCell className={cn(cell, "py-2.5")}>
                             <div className="flex min-w-0 items-center gap-2.5">
                               <StatusDot tone={n.dotTone} />
                               <div className="min-w-0">
-                                <div className="truncate font-medium">{n.name}</div>
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate font-medium">{n.name}</span>
+                                  {n.block && <Badge variant="destructive">blocked</Badge>}
+                                </div>
                                 <div className="truncate font-mono text-xs text-muted-foreground">{n.anchorShort}</div>
                               </div>
                             </div>
@@ -201,6 +206,8 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
               />
             </div>
           </Card>
+          <BlocksCard r={r} />
+          {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
           <Note>
             {r.isRoot
               ? "Nodes here relay for and collect from everything beneath, and are in the bootstrap list of every manifest. They can exchange data only with each other — and nothing else is in this realm, so they carry no user data."
@@ -208,6 +215,8 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
           </Note>
         </div>
       </div>
+
+      {g.can.audit && <ControlActivity r={r} />}
     </Page>
   )
 }

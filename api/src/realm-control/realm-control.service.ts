@@ -1,0 +1,481 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+
+import type { Subnets } from '../anchor/gen/anchor/v1/common';
+import type { BlockedPeer } from '../anchor/gen/anchor/v1/node';
+import {
+  ConfluxNodeService,
+  type NodeCompartments,
+} from '../conflux-node/conflux-node.service';
+import type { ControlAction, NodeRow } from '../database/schema';
+import { GuardianRole } from '../auth/roles';
+import { AdminNodeService } from '../observability/admin-node.service';
+import type { ControlPower } from '../realm/realm.chain';
+import { RealmService } from '../realm/realm.service';
+import { controlError } from './control.errors';
+import {
+  ControlEventsService,
+  type ControlActor,
+} from './control-events.service';
+import type {
+  BlockView,
+  BlockedView,
+  CompartmentsView,
+  ControlCredentialView,
+  SubnetsView,
+} from './realm-control.dto';
+
+/**
+ * What an operator does to a node, through its realm's admin node.
+ *
+ * Every action takes the same road: find the node in its realm, give the
+ * realm's admin node the one power the action needs for the length of it
+ * (`AdminNodeService.withPower`), send the order or publish the entry, and
+ * record what happened — refusals and failures included — before answering.
+ */
+@Injectable()
+export class RealmControlService {
+  constructor(
+    private readonly realms: RealmService,
+    private readonly nodes: ConfluxNodeService,
+    private readonly adminNodes: AdminNodeService,
+    private readonly events: ControlEventsService,
+  ) {}
+
+  /**
+   * Blocks a node: every member of its realm treats it as an outsider until
+   * `notAfter`, or until it is unblocked. A block is the realm's, not the
+   * node's — it needs no connection to the machine, and takes effect whether
+   * the machine is running or not. A revoked node may be blocked: that is how
+   * its remaining window is closed.
+   */
+  async block(
+    realmId: string,
+    nodeId: string,
+    options: { reason: string; notAfter: Date | null },
+    actor: ControlActor,
+  ): Promise<BlockedView> {
+    const node = await this.node(realmId, nodeId);
+    const details = {
+      reason: options.reason,
+      notAfter: options.notAfter?.toISOString() ?? null,
+    };
+
+    const { reached } = await this.act(
+      { realmId, nodeId: node.id, action: 'blocked', details, actor },
+      () =>
+        this.adminNodes.withPower(realmId, 'block', (client) =>
+          client.blockPeer(
+            node.anchorId,
+            {
+              reason: options.reason,
+              notAfterUnixNanos: options.notAfter
+                ? BigInt(options.notAfter.getTime()) * 1_000_000n
+                : 0n,
+            },
+            SPREAD_MS,
+          ),
+        ),
+      (answer) => ({ reached: answer.reached }),
+    );
+
+    return {
+      nodeId: node.id,
+      anchorId: node.anchorId,
+      reason: options.reason,
+      until: details.notAfter,
+      reached,
+    };
+  }
+
+  /** Lifts a block, whoever issued it. The node is a member again as the unblock spreads. */
+  async unblock(
+    realmId: string,
+    nodeId: string,
+    actor: ControlActor,
+  ): Promise<{ nodeId: string; reached: number }> {
+    const node = await this.node(realmId, nodeId);
+
+    const { reached } = await this.act(
+      { realmId, nodeId: node.id, action: 'unblocked', details: {}, actor },
+      () =>
+        this.adminNodes.withPower(realmId, 'block', (client) =>
+          client.unblockPeer(node.anchorId, SPREAD_MS),
+        ),
+      (answer) => ({ reached: answer.reached }),
+    );
+
+    return { nodeId: node.id, reached };
+  }
+
+  /**
+   * Every block in force in a realm, as the realm's admin node holds them,
+   * matched to this guardian's nodes. Reading needs no power. A block of an
+   * anchor this guardian did not commission — one issued with the CLI, of a
+   * member nobody here knows — is listed with no node.
+   */
+  async blocks(realmId: string): Promise<BlockView[]> {
+    await this.realms.findOne(realmId);
+
+    const client = this.adminNodes.adminNodeFor(realmId);
+    if (!client) {
+      const { reason } = this.adminNodes.stateOf({
+        id: realmId,
+        status: 'active',
+      });
+      throw new ServiceUnavailableException(
+        `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
+          'so the blocks it holds cannot be read.',
+      );
+    }
+
+    const [{ blocks }, rows] = await Promise.all([
+      client.listBlocks(),
+      this.nodes.findAll(realmId),
+    ]);
+    const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
+
+    return blocks.map((block) => toBlockView(block, byAnchor.get(block.peer)));
+  }
+
+  /**
+   * Where a node sits: the compartments it was commissioned into, and where an
+   * admin last moved it. From this guardian's record, so it needs no power and
+   * no answer from the machine.
+   */
+  async compartments(
+    realmId: string,
+    nodeId: string,
+  ): Promise<CompartmentsView> {
+    const node = await this.node(realmId, nodeId);
+
+    return toCompartmentsView(node.id, this.nodes.compartmentsOf(node));
+  }
+
+  /**
+   * Moves a node to other compartments: a Taints order from the realm's admin
+   * node, holding taint for the length of it. The node writes the grant down,
+   * moves to it and publishes it, so every member holds it to the new set —
+   * and it exchanges data with those its new set allows from then on, across
+   * restarts. Empty is the realm's default compartment.
+   *
+   * Its credential is untouched, and renewals go on carrying the set it was
+   * commissioned with, which is the only one anchor will renew it with. A
+   * machine rebuilt from its manifest starts in that set again, and is moved
+   * again from here.
+   */
+  async moveTaints(
+    realmId: string,
+    nodeId: string,
+    taints: string[],
+    actor: ControlActor,
+  ): Promise<CompartmentsView> {
+    const node = await this.inService(realmId, nodeId, 'moved');
+
+    const { gen } = await this.act(
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'taints-moved',
+        // Never the names: they are sealed where they are kept.
+        details: { count: taints.length },
+        actor,
+      },
+      () =>
+        this.adminNodes.withPower(realmId, 'taint', (client) =>
+          client.setPeerTaints(node.anchorId, taints, ORDER_MS),
+        ),
+      (answer) => ({ gen: answer.gen.toString() }),
+    );
+
+    const row = await this.nodes.recordTaintMove(node, {
+      gen,
+      taints,
+      by: actor.subject,
+    });
+
+    return toCompartmentsView(row.id, this.nodes.compartmentsOf(row));
+  }
+
+  /**
+   * What a node serves to its realm, as the node says: a Subnets order that
+   * reads, from the realm's admin node holding subnets for the length of it.
+   * Asked of the machine every time, because the machine has the last word —
+   * `conflux up --subnet` there replaces what was set here.
+   */
+  async subnets(realmId: string, nodeId: string): Promise<SubnetsView> {
+    const node = await this.inService(realmId, nodeId, 'asked what it serves');
+
+    try {
+      const { subnets } = await this.adminNodes.withPower(
+        realmId,
+        'subnets',
+        (client) => client.readPeerSubnets(node.anchorId, ORDER_MS),
+      );
+
+      return this.toSubnetsView(realmId, node, subnets);
+    } catch (error) {
+      throw controlError(error);
+    }
+  }
+
+  /**
+   * Overwrites what a node serves to its realm, whole: a Subnets order. The
+   * node writes the list down and serves it in place of its own from then on,
+   * across restarts, and starts forwarding if it was not. anchor refuses an
+   * entry the machine is not on, and the operator is told in its words.
+   */
+  async setSubnets(
+    realmId: string,
+    nodeId: string,
+    subnets: string[],
+    actor: ControlActor,
+  ): Promise<SubnetsView> {
+    const node = await this.inService(
+      realmId,
+      nodeId,
+      'given networks to serve',
+    );
+
+    const answer = await this.act(
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'subnets-set',
+        details: { subnets },
+        actor,
+      },
+      () =>
+        this.adminNodes.withPower(realmId, 'subnets', (client) =>
+          client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
+        ),
+      (answer) => ({
+        offered: answer.subnets?.offered ?? [],
+        withheld: answer.subnets?.withheld ?? [],
+      }),
+    );
+
+    return this.toSubnetsView(realmId, node, answer.subnets);
+  }
+
+  /**
+   * A control credential for an operator's own anchor, in CLI mode: issued for
+   * the AnchorID they bring — the key stays on their machine — in this realm,
+   * since an order reaches its own realm and no other, carrying only the powers
+   * asked for, for at most a day.
+   *
+   * Only when console control is off: with it on, a power reaches an admin
+   * node for one action and nothing else. Block and taint are an admin's, as
+   * they are in the console; subnets a manager's. It is issued in a
+   * compartment of its own, so the anchor exchanges data with nothing — orders
+   * pass regardless. Recorded, refusals included; never the chain.
+   */
+  async issueCredential(
+    realmId: string,
+    request: { anchorId: string; powers: ControlPower[]; hours?: number },
+    actor: ControlActor,
+    roles: GuardianRole[],
+  ): Promise<ControlCredentialView> {
+    const realm = await this.realms.findActive(realmId);
+    const hours = request.hours ?? 1;
+    const powers = [...request.powers];
+    const details = { anchorId: request.anchorId, powers, hours };
+
+    let notAfter = '';
+    const issued = await this.act(
+      { realmId, nodeId: null, action: 'credential-issued', details, actor },
+      async () => {
+        if (this.adminNodes.consoleActs) {
+          throw new ConflictException(
+            'Console control is on on this guardian: do this in the console. ' +
+              'Control credentials are issued only with GUARDIAN_CONSOLE_CONTROL=off.',
+          );
+        }
+        const adminOnly = powers.filter((p) => p !== 'subnets');
+        if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
+          throw new ForbiddenException(
+            `${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'are' : 'is'} guardian-admin's to hand out.`,
+          );
+        }
+        const grants = await this.realms.grants();
+        const withheld = powers.filter((p) => !grants[p]);
+        if (withheld.length) {
+          throw new ConflictException(
+            `The delegation this guardian holds does not grant ${withheld.join(' or ')}.`,
+          );
+        }
+
+        const taint = `guardian-cli-${randomBytes(16).toString('hex')}`;
+        const [credential, genesis, bootstrap] = await Promise.all([
+          this.realms.issueAdminCred(realm, {
+            anchorId: request.anchorId,
+            taint,
+            powers,
+            days: hours / 24,
+          }),
+          this.realms.genesis(),
+          this.nodes.bootstrap(),
+        ]);
+        notAfter = credential.notAfter.toISOString();
+
+        return { ...credential, taint, genesis, bootstrap };
+      },
+      () => ({ notAfter }),
+    );
+
+    return {
+      realmId,
+      anchorId: request.anchorId,
+      powers,
+      taint: issued.taint,
+      notAfter,
+      chain: issued.chain,
+      genesis: issued.genesis,
+      bootstrap: issued.bootstrap,
+    };
+  }
+
+  /** The node, in its realm, whatever its status. */
+  private async node(realmId: string, nodeId: string): Promise<NodeRow> {
+    await this.realms.findOne(realmId);
+
+    return this.nodes.findOne(realmId, nodeId);
+  }
+
+  /**
+   * A node still in service. A revoked one keeps its credential until its
+   * window runs out, and the thing to do with it is block it, not rearrange it.
+   */
+  private async inService(
+    realmId: string,
+    nodeId: string,
+    what: string,
+  ): Promise<NodeRow> {
+    const node = await this.node(realmId, nodeId);
+    if (node.status === 'revoked') {
+      throw new ConflictException(
+        `${node.name} is revoked and is not ${what}; block it to shut it out now.`,
+      );
+    }
+
+    return node;
+  }
+
+  private toSubnetsView(
+    realmId: string,
+    node: NodeRow,
+    subnets: Subnets | undefined,
+  ): SubnetsView {
+    const by = subnets?.by || null;
+
+    return {
+      nodeId: node.id,
+      entries: subnets?.entries ?? [],
+      source: !by
+        ? 'machine'
+        : by === this.adminNodes.anchorIdOf(realmId)
+          ? 'console'
+          : 'cli',
+      by,
+      at: by && subnets?.atUnixNanos ? nanosToIso(subnets.atUnixNanos) : null,
+      withheld: subnets?.withheld ?? [],
+      offered: subnets?.offered ?? [],
+    };
+  }
+
+  /**
+   * Runs one action and records it: `done` with what anchor answered, or
+   * `refused` (a rule held, 4xx) or `failed` (5xx) with anchor's own words —
+   * and answers the operator in those words too. `summarise` is what the
+   * record keeps of anchor's answer; the caller gets the answer whole.
+   */
+  private async act<A, R extends Record<string, unknown>>(
+    entry: {
+      realmId: string;
+      /** The node acted on; null for a control credential, which names none. */
+      nodeId: string | null;
+      action: ControlAction;
+      details: Record<string, unknown>;
+      actor: ControlActor;
+    },
+    run: () => Promise<A>,
+    summarise: (answer: A) => R,
+  ): Promise<A> {
+    let answer: A;
+    try {
+      answer = await run();
+    } catch (error) {
+      const mapped = controlError(error);
+      const refused =
+        mapped instanceof HttpException && mapped.getStatus() < 500;
+      await this.events.record({
+        actor: entry.actor,
+        realmId: entry.realmId,
+        nodeId: entry.nodeId,
+        action: entry.action,
+        outcome: refused ? 'refused' : 'failed',
+        details: entry.details,
+        message: mapped instanceof Error ? mapped.message : String(mapped),
+      });
+      throw mapped;
+    }
+
+    await this.events.record({
+      actor: entry.actor,
+      realmId: entry.realmId,
+      nodeId: entry.nodeId,
+      action: entry.action,
+      outcome: 'done',
+      details: { ...entry.details, ...summarise(answer) },
+    });
+
+    return answer;
+  }
+}
+
+/**
+ * How long a block or an unblock is given to spread. anchor answers once the
+ * entry has gone down its spreading tree, a hop at most per level, and hands
+ * it to any member it could not reach when that member is next heard from.
+ */
+const SPREAD_MS = 60_000;
+
+/**
+ * How long a Taints or Subnets order is given. It goes by the path there is to
+ * the machine, as an order does, and is answered once the machine has done it
+ * or refused; a machine that is off is unreachable, said as such.
+ */
+const ORDER_MS = 30_000;
+
+function toCompartmentsView(
+  nodeId: string,
+  { commissioned, moved }: NodeCompartments,
+): CompartmentsView {
+  return {
+    nodeId,
+    commissioned,
+    moved: moved ? { ...moved, at: moved.at.toISOString() } : null,
+  };
+}
+
+function toBlockView(block: BlockedPeer, node: NodeRow | undefined): BlockView {
+  return {
+    anchorId: block.peer,
+    nodeId: node?.id ?? null,
+    nodeName: node?.name ?? null,
+    issuer: block.issuer,
+    since: nanosToIso(block.sinceUnixNanos),
+    until: block.notAfterUnixNanos ? nanosToIso(block.notAfterUnixNanos) : null,
+    reason: block.reason,
+  };
+}
+
+function nanosToIso(nanos: bigint): string {
+  return new Date(Number(nanos / 1_000_000n)).toISOString();
+}

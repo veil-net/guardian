@@ -1,0 +1,406 @@
+import { status as grpcStatus, type ServiceError } from '@grpc/grpc-js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { AnchorClient } from '../anchor/anchor.client';
+import { type AnchorConfig, loadAnchorConfig } from '../anchor/anchor.config';
+import { AnchorDaemon } from '../anchor/anchor.daemon';
+import { anchorReason } from '../anchor/anchor.errors';
+import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
+import { Config } from '../anchor/gen/anchor/v1/lifecycle';
+import { AdminNodeClient } from './admin-node.client';
+
+/**
+ * In-band telemetry and control, against real daemons: a member, and an admin
+ * node that orders telemetry from it and acts on it.
+ *
+ * This is the mechanism the admin nodes rest on, proved with nothing of
+ * guardian around it:
+ *
+ *  - an order from an anchor whose chain grants `CAPABILITY_TELEMETRY` is
+ *    answered across compartments, and refused when the realm was delegated
+ *    without the power;
+ *  - a power that acts on members is held only while a credential carrying it
+ *    is installed: an admin node on its standing credential is refused, the
+ *    same node acts once a credential carrying the power is swapped in, and
+ *    what it did — a block, a taint move — stands after the standing one is
+ *    put back;
+ *  - a member moved to other compartments still takes a renewal that grants
+ *    the ones it was issued, and refuses one that grants the moved set — which
+ *    is why guardian never writes a move into `nodes.taints`.
+ *
+ * Unpinned test pair, as every suite here (see anchor.client.spec.ts).
+ */
+jest.setTimeout(120_000);
+
+const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
+const inline = (value: Uint8Array) => ({
+  source: { $case: 'inline' as const, inline: Buffer.from(value) },
+});
+const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
+
+const EVERY_POWER = [
+  Capability.CAPABILITY_TELEMETRY,
+  Capability.CAPABILITY_BLOCK,
+  Capability.CAPABILITY_TAINT,
+  Capability.CAPABILITY_SUBNETS,
+];
+
+describe('AdminNodeClient against real anchord', () => {
+  const dirs: string[] = [];
+  const daemons: AnchorDaemon[] = [];
+  const clients: AdminNodeClient[] = [];
+  let signer: AnchorClient;
+
+  const daemonConfig = (allowCredentials: boolean): AnchorConfig => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-adm-'));
+    dirs.push(runtimeDir);
+
+    return {
+      ...loadAnchorConfig({}),
+      binary: BINARY,
+      runtimeDir,
+      credentialsDir: join(runtimeDir, 'creds'),
+      socketPath: join(runtimeDir, 'd.sock'),
+      tokenFile: join(runtimeDir, 'token'),
+      pidFile: join(runtimeDir, 'anchord.pid'),
+      allowCredentials,
+    };
+  };
+
+  /** A daemon hosting no Credentials service, and a Lifecycle/Node client. */
+  const hostDaemon = async () => {
+    const config = daemonConfig(false);
+    const daemon = new AnchorDaemon(config);
+    const client = new AdminNodeClient(daemon, config);
+    daemons.push(daemon);
+    clients.push(client);
+    await client.connect(() => undefined);
+
+    return client;
+  };
+
+  beforeAll(async () => {
+    const config = daemonConfig(true);
+    const daemon = new AnchorDaemon(config);
+    daemons.push(daemon);
+    signer = new AnchorClient(daemon, config);
+    await signer.ready();
+  });
+
+  afterAll(async () => {
+    for (const client of clients) client.close();
+    for (const daemon of daemons) await daemon.onApplicationShutdown();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /**
+   * A genesis, a realm delegated from it with `caps`, a member, and an admin
+   * node in a compartment of its own holding only telemetry — both started,
+   * the admin node bootstrapping from the member. The member keeps a
+   * directory, as conflux's anchors do, so it can be moved and re-routed.
+   */
+  const realmWith = async (
+    caps: Capability[],
+    options: { adminBootstrap?: 'member' | 'none' } = {},
+  ) => {
+    const genesis = await signer.generateRealmRoot();
+    const sub = await signer.generateRealmRoot();
+    const now = Date.now();
+
+    const { chain: delegation } = await signer.issueRealmCred({
+      root: inline(genesis.seed),
+      rootPassphrase: undefined,
+      parentChain: Buffer.alloc(0),
+      subjectPublicKey: sub.publicKey,
+      pathLen: 0,
+      notBeforeUnixNanos: nanos(now),
+      notAfterUnixNanos: nanos(now + 86_400_000),
+      caps,
+    });
+
+    /** A credential under the realm for an identity, as `issueAdminCred` signs. */
+    const credFor = async (
+      id: string,
+      memberCaps: Capability[],
+      taints: string[],
+      lifetimeMs = 86_400_000,
+    ) => {
+      const { chain } = await signer.issueAnchorCred({
+        root: inline(sub.seed),
+        rootPassphrase: undefined,
+        parentChain: Buffer.from(delegation),
+        member: id,
+        notBeforeUnixNanos: nanos(Date.now()),
+        notAfterUnixNanos: nanos(Date.now() + lifetimeMs),
+        caps: memberCaps,
+        taints,
+      });
+
+      return Buffer.from(chain);
+    };
+
+    const admit = async (memberCaps: Capability[], taints: string[]) => {
+      const identity = await signer.generateIdentity();
+      const chain = await credFor(identity.id, memberCaps, taints);
+
+      return { identity, chain, taints };
+    };
+
+    const configOf = (
+      who: Awaited<ReturnType<typeof admit>>,
+      bootstrap: string[],
+    ) =>
+      Config.fromPartial({
+        identity: inline(who.identity.identity),
+        realmRoot: inline(genesis.publicKey),
+        realmCred: inline(who.chain),
+        listenPort: 0,
+        bootstrap,
+        taints: who.taints,
+        // Inside the daemon's credentials directory, as guardian's admin nodes
+        // and conflux's anchors keep theirs: a member without one refuses to
+        // be moved or re-routed.
+        dir: 'state',
+        // Two anchors on one host would otherwise find each other by LAN
+        // discovery, bootstrap list or not.
+        lanDiscovery: Tristate.TRISTATE_NO,
+      });
+
+    const start = async (
+      who: Awaited<ReturnType<typeof admit>>,
+      bootstrap: string[],
+    ) => {
+      const client = await hostDaemon();
+      const started = await client.start(configOf(who, bootstrap));
+
+      return { client, started };
+    };
+
+    const asMember = await admit([], []);
+    const member = await start(asMember, []);
+    const port = member.started.listenAddrs[0].split(':').at(-1);
+    const memberAddr = `127.0.0.1:${port}`;
+    const asAdmin = await admit(
+      [Capability.CAPABILITY_TELEMETRY],
+      [`guardian-admin-${Date.now().toString(16)}`],
+    );
+    const admin = await start(
+      asAdmin,
+      options.adminBootstrap === 'none' ? [] : [memberAddr],
+    );
+
+    /** A fresh anchor in the admin node's daemon, as `AdminNodeService` does. */
+    const restartAdmin = async (bootstrap: string[]) => {
+      await admin.client.stop();
+      await admin.client.start(configOf(asAdmin, bootstrap));
+    };
+
+    /**
+     * Swaps a credential carrying `power` into the admin node, as
+     * `AdminNodeService.withPower` does — the standing powers and the one
+     * asked for, in the node's own compartment, ten minutes long — and the
+     * standing one back.
+     */
+    const holding = (power: Capability) =>
+      credFor(
+        admin.started.id,
+        [Capability.CAPABILITY_TELEMETRY, power],
+        asAdmin.taints,
+        10 * 60_000,
+      ).then((chain) => admin.client.setRealmCred(chain));
+    const standing = () => admin.client.setRealmCred(asAdmin.chain);
+
+    /** A renewal for the member, granting `taints`. */
+    const renewMember = async (taints: string[]) =>
+      member.client.setRealmCred(await credFor(member.started.id, [], taints));
+
+    return {
+      member,
+      admin,
+      memberAddr,
+      restartAdmin,
+      holding,
+      standing,
+      renewMember,
+    };
+  };
+
+  /** Orders telemetry until the admin node has a path, or the budget runs out. */
+  const order = async (admin: AdminNodeClient, peer: string) => {
+    let last: unknown;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        return await admin.collectTelemetry(peer, 5_000);
+      } catch (error) {
+        last = error;
+        if (
+          anchorReason(error as ServiceError) !==
+          Reason.REASON_ORDER_UNREACHABLE
+        ) {
+          throw error;
+        }
+        await admin.connectPeer(peer, 5_000).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+    throw last;
+  };
+
+  const refusal = <T>(call: Promise<T>) =>
+    call.then(
+      () => null,
+      (error: ServiceError) => error,
+    );
+
+  it('is answered by a member of its realm, across compartments', async () => {
+    const { member, admin } = await realmWith([
+      Capability.CAPABILITY_TELEMETRY,
+    ]);
+
+    const answer = await order(admin.client, member.started.id);
+
+    // The member's own report: its id, a live uptime, the admin node's
+    // connection among its own. Different compartments, and the answer still
+    // comes back -- taints gate data, not orders.
+    expect(answer.peer).toBe(member.started.id);
+    expect(answer.uptimeNanos).toBeGreaterThan(0n);
+    expect(answer.connections).toBeGreaterThanOrEqual(1);
+    expect(answer.mtu).toBeGreaterThan(0);
+  });
+
+  /**
+   * anchor reads its bootstrap list at start and nowhere else, so an admin
+   * node started before the first genesis node existed finds nobody until its
+   * anchor is started again — which is what `AdminNodeService` does when the
+   * genesis tier changes, in the same daemon, with no restart of the process.
+   */
+  it('takes a new bootstrap list by starting a fresh anchor', async () => {
+    const { member, admin, memberAddr, restartAdmin } = await realmWith(
+      [Capability.CAPABILITY_TELEMETRY],
+      { adminBootstrap: 'none' },
+    );
+
+    const lonely = await refusal(
+      admin.client.collectTelemetry(member.started.id, 2_000),
+    );
+    expect(anchorReason(lonely!)).toBe(Reason.REASON_ORDER_UNREACHABLE);
+
+    await restartAdmin([memberAddr]);
+    const answer = await order(admin.client, member.started.id);
+
+    expect(answer.peer).toBe(member.started.id);
+  });
+
+  it('is refused when the realm was delegated without the power', async () => {
+    const { member, admin } = await realmWith([]);
+
+    // The power is intersected down the chain, so a credential carrying it
+    // under a delegation that withheld it holds nothing -- and the asker
+    // refuses itself before anything is signed.
+    const refused = await refusal(order(admin.client, member.started.id));
+
+    expect(refused?.code).toBe(grpcStatus.PERMISSION_DENIED);
+    expect(anchorReason(refused!)).toBe(Reason.REASON_ORDER_REFUSED);
+  });
+
+  it('blocks a member only while it holds block, and the block stands', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    // The admin node has met the member: telemetry proved which realm it is
+    // in, which is what a block is checked against before it is signed.
+    await order(admin.client, peer);
+
+    const unpowered = await refusal(
+      admin.client.blockPeer(
+        peer,
+        { reason: 'test', notAfterUnixNanos: 0n },
+        10_000,
+      ),
+    );
+    expect(anchorReason(unpowered!)).toBe(Reason.REASON_BLOCK_REFUSED);
+
+    await holding(Capability.CAPABILITY_BLOCK);
+    await admin.client.blockPeer(
+      peer,
+      { reason: 'lost in transit', notAfterUnixNanos: 0n },
+      30_000,
+    );
+    await standing();
+
+    // Signed while the power was held, so it stands with the standing
+    // credential back in place: members check it as of when it was signed.
+    const { blocks } = await admin.client.listBlocks();
+    expect(blocks).toEqual([
+      expect.objectContaining({
+        peer,
+        issuer: admin.started.id,
+        reason: 'lost in transit',
+        notAfterUnixNanos: 0n,
+      }),
+    ]);
+
+    // Lifting it is a power too.
+    const unliftable = await refusal(admin.client.unblockPeer(peer, 10_000));
+    expect(anchorReason(unliftable!)).toBe(Reason.REASON_BLOCK_REFUSED);
+
+    await holding(Capability.CAPABILITY_BLOCK);
+    await admin.client.unblockPeer(peer, 30_000);
+    await standing();
+
+    expect((await admin.client.listBlocks()).blocks).toEqual([]);
+  });
+
+  it('moves a member, which still renews into the compartments it was issued', async () => {
+    const { member, admin, holding, standing, renewMember } =
+      await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+
+    const unpowered = await refusal(
+      admin.client.setPeerTaints(peer, ['moved'], 10_000),
+    );
+    expect(anchorReason(unpowered!)).toBe(Reason.REASON_ORDER_REFUSED);
+
+    await holding(Capability.CAPABILITY_TAINT);
+    const { gen } = await admin.client.setPeerTaints(peer, ['moved'], 30_000);
+    const read = await admin.client.readPeerTaints(peer, 10_000);
+    await standing();
+
+    expect(gen).toBe(1n);
+    expect(read.gen).toBe(1n);
+    expect(read.tags).toHaveLength(1);
+
+    // A renewal is held to the set the member's credential granted, not to
+    // the one it was moved to: the commissioned set renews, the moved one is
+    // refused.
+    await expect(renewMember([])).resolves.toBeDefined();
+    const moved = await refusal(renewMember(['moved']));
+    expect(anchorReason(moved!)).toBe(Reason.REASON_CRED_TAINTS);
+  });
+
+  it('overwrites what a member serves only while it holds subnets', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+
+    const unpowered = await refusal(
+      admin.client.setPeerSubnets(peer, [], 10_000),
+    );
+    expect(anchorReason(unpowered!)).toBe(Reason.REASON_ORDER_REFUSED);
+
+    await holding(Capability.CAPABILITY_SUBNETS);
+    await admin.client.setPeerSubnets(peer, [], 30_000);
+    const { subnets } = await admin.client.readPeerSubnets(peer, 10_000);
+    await standing();
+
+    // Empty serves nothing, and the list is the order's now: it names the
+    // admin node as the member that wrote it.
+    expect(subnets?.entries).toEqual([]);
+    expect(subnets?.offered).toEqual([]);
+    expect(subnets?.by).toBe(admin.started.id);
+    expect(subnets?.atUnixNanos).toBeGreaterThan(0n);
+  });
+});

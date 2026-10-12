@@ -13,6 +13,7 @@ import type { GuardianConfig } from '../config/guardian.config';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { guardian, type GuardianRow } from '../database/schema';
+import type { Grants } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import {
   parseGuardianCredential,
@@ -52,6 +53,17 @@ export interface GuardianStatus {
   lastRenewalAt?: string | null;
   lastRenewalError?: string | null;
   issuedAt?: string;
+  /**
+   * Where operators block, move and route nodes: through the console, or with
+   * the CLI (`GUARDIAN_CONSOLE_CONTROL`).
+   */
+  control?: 'console' | 'cli';
+  /**
+   * Which powers this guardian's own delegation grants, and so which any
+   * credential it issues can carry. Null when the chain could not be read just
+   * now — the signer is restarting — rather than a status route that fails.
+   */
+  powers?: Grants | null;
 }
 
 /** What one renewal attempt came to, for the scheduler to pace the next. */
@@ -202,6 +214,10 @@ export class GuardianService implements OnApplicationBootstrap {
         createdBy: 'setup.sh',
       });
 
+      // The guardian realm's admin node, with the realm, as every sub-realm's
+      // is: telemetry from the genesis tier, and control over it.
+      await this.realms.admitAdminNode(tx, root, verified.grants);
+
       return { row: inserted, realm: root };
     });
 
@@ -350,6 +366,14 @@ export class GuardianService implements OnApplicationBootstrap {
       lastRenewalAt: found.lastRenewalAt?.toISOString() ?? null,
       lastRenewalError: found.lastRenewalError,
       issuedAt: found.issuedAt.toISOString(),
+      control: this.config.getOrThrow<GuardianConfig['consoleControl']>(
+        'guardian.consoleControl',
+      )
+        ? 'console'
+        : 'cli',
+      // Verified once per chain and kept (`RealmService.grants`), so this is a
+      // signature at the first status after a boot or a renewal, and none after.
+      powers: await this.realms.grants().catch(() => null),
     };
   }
 
@@ -364,8 +388,8 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on
    * one running anchor so it spreads by gossip — is **deliberately ignored**:
-   * the signing daemon hosts no anchor, the observers' credentials are re-issued
-   * from the realm's chain daily (see `ObserverService`), and a sub-realm's stored
+   * the signing daemon hosts no anchor, the admin nodes' credentials are re-issued
+   * from the realm's chain daily (see `AdminNodeService`), and a sub-realm's stored
    * chain is re-signed from the fresh one, so each node leaves its next
    * renewal with the fresher link inside its new chain.
    *

@@ -9,7 +9,7 @@ import { ApiError, read, retryUnlessAnswered, type ById } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 
 /**
- * What each node in an overlay realm reports: in-band from the realm's observer
+ * What each node in an overlay realm reports: in-band from the realm's admin node
  * when it has a fresh answer, from Prometheus otherwise, joined by the API.
  *
  *     ["realms", realmId, "telemetry"]    that realm's nodes, by node id
@@ -55,7 +55,7 @@ function combineTelemetry(results: UseQueryResult<RealmTelemetry>[]) {
   return {
     data: Object.assign({}, ...results.map((r) => r.data?.byNode ?? {})) as ById<NodeTelemetry>,
     store,
-    /** Each realm's observer, by realm id. */
+    /** Each realm's admin node, by realm id. */
     inBand: Object.fromEntries(results.flatMap((r) => (r.data ? [[r.data.realmId, r.data.inBand]] : []))) as ById<{
       state: InBandState
       reason: string | null

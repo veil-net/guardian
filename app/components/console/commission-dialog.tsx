@@ -20,13 +20,12 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
+import { splitList, taintsProblem } from "@/lib/guardian/taints"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
 
 const NAME = /^[A-Za-z0-9 _-]{1,64}$/
-/** Printable ASCII without a space or a comma — what conflux will carry in a taint. */
-const TAINT = /^[\x21-\x2b\x2d-\x7e]{1,64}$/
 
 const toInt = (ip: string) => ip.split(".").reduce((a, o) => a * 256 + Number(o), 0)
 
@@ -52,12 +51,19 @@ export function CommissionDialog() {
 
 function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const g = useConsole()
-  const initial = g.realmById(overlay.realmId)
+  // The compartment offered is the realm's own, named for it — none in the
+  // guardian realm, whose nodes carry no data — and it follows the realm picked
+  // until the operator writes their own.
+  const offered = (realmId: string) => {
+    const r = g.realmById(realmId)
+    return r && r.depth > 0 ? r.name : ""
+  }
+  const [ownTaints, setOwnTaints] = React.useState(false)
   const [f, setF] = React.useState({
     realm: overlay.realmId,
     name: "",
     pub: "",
-    taints: initial && initial.depth > 0 ? initial.name : "",
+    taints: offered(overlay.realmId),
     addr: "",
     desc: "",
   })
@@ -69,7 +75,8 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const commission = useCommissionNode()
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const v = e.target.value
-    setF((s) => ({ ...s, [k]: v }))
+    if (k === "taints") setOwnTaints(true)
+    setF((s) => ({ ...s, [k]: v, ...(k === "realm" && !ownTaints ? { taints: offered(v) } : {}) }))
     setError("")
   }
 
@@ -84,14 +91,14 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     e.preventDefault()
     const name = f.name.trim()
     const addr = f.addr.trim() || nextAddr
-    const taints = f.taints.split(",").map((x) => x.trim()).filter(Boolean)
-    const badTaint = taints.find((t) => !TAINT.test(t))
+    const taints = splitList(f.taints)
+    const badTaints = taintsProblem(taints)
     const sameRealm = g.nodes.filter((n) => n.realm === cr.id && n.status === "active")
 
     if (g.signerDown) return setError("The signer has stopped, so nothing can be signed. Restart the api container first.")
     if (!name) return setError("Give the node a name.")
     if (!NAME.test(name)) return setError("Names take letters, numbers, spaces, hyphens and underscores — up to 64.")
-    if (!genesis && badTaint) return setError(`Taint “${badTaint}” has a character conflux will not carry. Printable ASCII, no spaces.`)
+    if (!genesis && badTaints) return setError(badTaints)
     if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return setError(`${f.addr.trim()} is not inside ${cr.name}’s range ${cr.cidr}.`)
     if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return setError(`An active node in this realm is already called ${name}.`)
     if (genesis && !f.pub.trim()) return setError("A genesis node needs the public address it will listen on.")

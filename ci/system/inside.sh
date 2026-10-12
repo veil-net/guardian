@@ -113,6 +113,8 @@ fi
 mkdir -p "${WORK}/machine"
 cp "${ROOT}"/ci/system/machine/* "${WORK}/machine/"
 install -m 0755 "$CONFLUX" "${WORK}/machine/conflux"
+install -m 0755 "${BIN}/anchord-linux-amd64" "${WORK}/machine/anchord"
+install -m 0755 "${BIN}/anchorctl-linux-amd64" "${WORK}/machine/anchorctl"
 docker build -q -f "${ROOT}/ci/system/machine.Dockerfile" -t "${RUN}/machine:run" "${WORK}/machine" >/dev/null
 
 say "Can this host run the machines?"

@@ -11,7 +11,7 @@ import { useNodeInBand } from "@/hooks/use-node-metrics"
 import { ago } from "@/lib/guardian/format"
 
 /**
- * A node's metrics: what it says now, as gauges from the observer's last
+ * A node's metrics: what it says now, as gauges from the admin node's last
  * in-band answer, then what it exported over OTLP, as line charts over a range.
  */
 export function MetricsTab({ n }: { n: NodeView }) {
@@ -46,7 +46,7 @@ export function MetricsTab({ n }: { n: NodeView }) {
   )
 }
 
-/** The observer's last answer, or why there is none. */
+/** The admin node's last answer, or why there is none. */
 function Now({ n }: { n: NodeView }) {
   const g = useConsole()
   const q = useNodeInBand(n.realm, n.id, { enabled: !n.revoked, poll: g.live })
@@ -61,12 +61,12 @@ function Now({ n }: { n: NodeView }) {
     return (
       <Note>
         {inBand.state === "withheld" || inBand.state === "failed"
-          ? `No observer in this realm: ${inBand.reason ?? inBand.state}.`
+          ? `No admin node in this realm: ${inBand.reason ?? inBand.state}.`
           : failure
-            ? `Not answered yet — the observer's last order: ${failure}.`
+            ? `Not answered yet — the admin node's last order: ${failure}.`
             : t.silent && t.why === "never reported"
               ? "Nothing received yet. It reports once conflux up is running."
-              : "Not asked yet: the realm's observer asks every node on a short timer."}
+              : "Not asked yet: the realm's admin node asks every node on a short timer."}
       </Note>
     )
   }
@@ -74,7 +74,7 @@ function Now({ n }: { n: NodeView }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-xs text-foreground/60">
-        In-band · answered {ago(answer.at)} to this guardian&apos;s observer.
+        In-band · answered {ago(answer.at)} to this guardian&apos;s admin node.
         {failure && askedAt ? ` The last order, ${ago(askedAt)}: ${failure}.` : ""}
         {answer.truncated ? " The answer was trimmed to fit one frame; some samples are missing." : ""}
       </p>

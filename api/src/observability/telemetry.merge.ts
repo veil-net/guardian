@@ -16,7 +16,7 @@ export interface NodeTelemetryView extends NodeTelemetry {
   /** How long the node's anchor has been up. In-band only: OTLP carries none. */
   uptimeSeconds: number | null;
 
-  /** The last time the observer asked, and why it failed if it did. */
+  /** The last time the admin node asked, and why it failed if it did. */
   inBand: { askedAt: string | null; failure: string | null };
 
   /**

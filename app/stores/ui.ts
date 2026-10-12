@@ -10,6 +10,8 @@ type Overlay =
   | { kind: "rename-realm"; realmId: string }
   | { kind: "archive-realm"; realmId: string }
   | { kind: "revoke"; nodeId: string }
+  | { kind: "block" | "unblock" | "taints" | "subnets"; nodeId: string }
+  | { kind: "control-credential"; realmId: string }
   | { kind: "new-account" }
   /**
    * A temporary password, held only while this dialog is open: answered once

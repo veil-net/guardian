@@ -18,12 +18,12 @@ import { join } from 'node:path';
  * path touches the overlay, so joining it would add a listener, a bootstrap
  * dependency and a presence in the operator's own realm for nothing.
  *
- * **The observers are the exception, and they are other daemons.** In-band
- * telemetry needs an anchor in each realm holding `CAPABILITY_TELEMETRY`, so
- * guardian runs one more `anchord` per realm from a config derived from this
- * one (`observerDaemonConfig`): Credentials off, an anchor started in it, and
+ * **The admin nodes are the exception, and they are other daemons.** In-band
+ * telemetry and control need an anchor in each realm that can be given a power,
+ * so guardian runs one more `anchord` per realm from a config derived from this
+ * one (`adminNodeDaemonConfig`): Credentials off, an anchor started in it, and
  * outbound UDP to this guardian's genesis nodes. The signer stays a signer.
- * See `observability/observer.service.ts` and docs/observability.md.
+ * See `observability/admin-node.service.ts` and docs/observability.md.
  *
  * **Why a daemon at all, rather than shelling out to `anchorctl`.** There is no
  * argv-only mode to prefer: every `anchorctl` credential subcommand takes
@@ -39,7 +39,7 @@ export interface AnchorConfig {
 
   /**
    * What its log lines are prefixed with. `anchord` for the signer; an
-   * observer names its realm, so one of several daemons can be told apart.
+   * admin node names its realm, so one of several daemons can be told apart.
    */
   name?: string;
 

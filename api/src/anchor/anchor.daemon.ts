@@ -31,10 +31,10 @@ type Anchord = ChildProcessByStdio<null, Readable, Readable>;
  *
  * **The signer never hosts one.** `Lifecycle.Start` is never called on it, so
  * there is no anchor to re-create after a crash — a restarted signer comes back
- * able to sign, which is the whole of what guardian asks of it. An observer's
+ * able to sign, which is the whole of what guardian asks of it. An admin node's
  * daemon is another instance of this class, and does host one: its client
  * subscribes to `started$` and starts the anchor again after every restart
- * (see `ObserverClient.connect`). See `anchor.config.ts` for why the signer is
+ * (see `AdminNodeClient.connect`). See `anchor.config.ts` for why the signer is
  * not a member of the realm it issues into.
  */
 @Injectable()
@@ -133,7 +133,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         this.config.socketPath,
         '-token-file',
         this.config.tokenFile,
-        // Credentials as configured -- on for the signer, off for an observer,
+        // Credentials as configured -- on for the signer, off for an admin node,
         // which signs nothing -- and observability off, both stated rather
         // than defaulted. Observability is the one interface that tells a
         // daemon to dial an arbitrary network address and ship it this realm's

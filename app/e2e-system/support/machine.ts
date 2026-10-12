@@ -15,7 +15,7 @@ export interface AnchorStatus {
 /**
  * One machine: a container running systemd and conflux, on the run's `outside`
  * network under its own name -- which is how genesis nodes' public addresses
- * (`genesis-1:4700`) resolve, for the other machines and for the observers.
+ * (`genesis-1:4700`) resolve, for the other machines and for the admin nodes.
  *
  * NET_ADMIN and /dev/net/tun because the anchor runs a real TUN; systemd
  * because a restart is a reboot and conflux must come back by itself.
@@ -27,14 +27,21 @@ export class Machine {
     this.container = `${RUN}-m-${name}`
   }
 
-  /** Starts it, trusting the stack's CA unless told not to, as an operator would install it. */
-  async start(opts: { trustCa?: boolean } = {}): Promise<this> {
+  /**
+   * Starts it, trusting the stack's CA unless told not to, as an operator would
+   * install it. `forwarding` is a machine that may be told to serve networks:
+   * anchor turns forwarding on for a router, and a container's /proc/sys is
+   * read-only, so it is on from the start -- anchor leaves a sysctl that
+   * already reads what it wants alone.
+   */
+  async start(opts: { trustCa?: boolean; forwarding?: boolean } = {}): Promise<this> {
     docker(["rm", "-f", this.container])
     must([
       "run", "-d", "--name", this.container, "--hostname", this.name,
       "--label", `guardian-system.run=${RUN}`, "--label", `guardian-system.machine=${this.name}`,
       "--network", NETWORK, "--network-alias", this.name,
       "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
+      ...(opts.forwarding ? ["--sysctl", "net.ipv4.ip_forward=1", "--sysctl", "net.ipv6.conf.all.forwarding=1"] : []),
       "--tmpfs", "/run:exec", "--tmpfs", "/run/lock",
       "--volume", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--cgroupns", "host",
       MACHINE_IMAGE,

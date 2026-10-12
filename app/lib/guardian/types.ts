@@ -23,6 +23,12 @@ export type Profile = "us-dod" | "au-ism" | "uk-mod"
 export type MetricsStore = "ok" | "down" | "none"
 
 /** What `GET /guardian` and the deployment say about this stack. */
+/** anchor's powers over the members of a realm, as guardian names them. */
+export type Power = "telemetry" | "block" | "taint" | "subnets"
+
+/** Which powers a delegation grants. */
+export type Powers = Record<Power, boolean>
+
 export interface Deployment {
   name: string
   /** The console's host, from `appUrl`. */
@@ -69,6 +75,10 @@ export interface Deployment {
   tls: "internal" | "own" | "acme"
   /** `NODE_BASE`: the Node image the API and the console run on. */
   nodeBase: string
+  /** `GUARDIAN_CONSOLE_CONTROL`: whether operators act on nodes from the console or with the CLI. */
+  control: "console" | "cli"
+  /** What this guardian's own delegation grants; null when it could not be read. */
+  powers: Powers | null
 }
 
 /** The signed-in person, as the token says. */
@@ -132,7 +142,7 @@ export interface RenewalRecord {
 
 export type Reachability = "direct" | "cone NAT" | "symmetric NAT" | "unknown"
 
-/** Where a realm's observer stands. */
+/** Where a realm's admin node stands. */
 export type InBandState = "running" | "starting" | "withheld" | "failed" | "off"
 
 /** The seven gauges a node reports, or why it reports nothing. */
@@ -140,12 +150,12 @@ export type NodeTelemetry =
   | {
       silent: true
       why: "revoked" | "export off" | "never reported" | "not heard from"
-      /** Why the observer's last order went unanswered, when it was asked. */
+      /** Why the admin node's last order went unanswered, when it was asked. */
       detail?: string
     }
   | {
       silent: false
-      /** The realm's observer asked it in-band, or its OTLP export said so. */
+      /** The realm's admin node asked it in-band, or its OTLP export said so. */
       source: "in-band" | "otlp"
       last: string
       /** In-band only: OTLP carries no uptime. */

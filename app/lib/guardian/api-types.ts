@@ -4,6 +4,8 @@
  * Keycloak realm.
  */
 
+import type { Powers } from "./types"
+
 export interface ApiGuardian {
   adopted: boolean
   guardianId?: string | null
@@ -22,6 +24,10 @@ export interface ApiGuardian {
   lastRenewalAt?: string | null
   lastRenewalError?: string | null
   issuedAt?: string
+  /** Where operators block, move and route nodes: the console, or the CLI. */
+  control?: "console" | "cli"
+  /** Which powers this guardian's own delegation grants. Null when the chain could not be read just now. */
+  powers?: Powers | null
 }
 
 /** `GET /auth/me`: who the API reads the current token as. */
@@ -72,6 +78,85 @@ export interface ApiAccountEvent {
   action: ApiAccountAction
   target: string
   details: { role?: string | null; from?: string | null; to?: string | null }
+  sourceAddr: string | null
+}
+
+/** `GET /realms/:id/blocks`: one block in force, as the realm's admin node holds it. */
+export interface ApiBlock {
+  anchorId: string
+  /** The node it is, when this guardian commissioned it. */
+  nodeId: string | null
+  nodeName: string | null
+  /** The member that signed it: the realm's admin node, or an operator's CLI anchor. */
+  issuer: string
+  since: string
+  /** Null: until it is unblocked. */
+  until: string | null
+  reason: string
+}
+
+/** `POST /realms/:id/nodes/:id/block`: what blocking it did. */
+export interface ApiBlocked {
+  nodeId: string
+  anchorId: string
+  reason: string
+  until: string | null
+  /** How many members it reached as it spread; the rest are handed it when next heard from. */
+  reached: number
+}
+
+/** `GET`/`PUT /realms/:id/nodes/:id/taints`: where a node sits, for an admin. */
+export interface ApiCompartments {
+  nodeId: string
+  /** What it was commissioned into and renews with. Empty: the realm's default compartment. */
+  commissioned: string[]
+  /** Where an admin last moved it, which is where it is. Null: never moved. */
+  moved: { taints: string[]; gen: string; at: string; by: string } | null
+}
+
+/** `GET`/`PUT /realms/:id/nodes/:id/subnets`: what a node serves to its realm, as it says. */
+export interface ApiSubnets {
+  nodeId: string
+  /** The list as it was named: interface names, private networks, `*`. */
+  entries: string[]
+  /** Whose list: the machine's own configuration, this console, or an operator's CLI. */
+  source: "machine" | "console" | "cli"
+  /** The member whose order wrote it, and when. Null for the machine's own. */
+  by: string | null
+  at: string | null
+  /** Entries matching nothing on the machine now, not offered until they do. */
+  withheld: string[]
+  /** The networks offered now. */
+  offered: string[]
+}
+
+/** `POST /realms/:id/control-credentials`: a credential for an operator's own anchor, in CLI mode. */
+export interface ApiControlCredential {
+  realmId: string
+  anchorId: string
+  powers: ("block" | "taint" | "subnets")[]
+  /** The compartment it is issued in, which nobody else's contains. */
+  taint: string
+  notAfter: string
+  /** Base64; `anchorctl start -cred` takes the raw bytes. */
+  chain: string
+  /** Hex; `anchorctl start -root`. */
+  genesis: string
+  bootstrap: string[]
+}
+
+export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"
+
+/** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
+export interface ApiControlEvent {
+  id: string
+  at: string
+  actor: string
+  nodeId: string | null
+  action: ApiControlAction
+  outcome: "done" | "refused" | "failed"
+  details: Record<string, unknown>
+  message: string | null
   sourceAddr: string | null
 }
 
@@ -150,17 +235,17 @@ export interface ApiTelemetry {
   overlayMtuBytes: number | null
   routesServed: number | null
   relayCircuits: number | null
-  /** Which path the figures came from: the realm's observer, the node's OTLP export, or neither. */
+  /** Which path the figures came from: the realm's admin node, the node's OTLP export, or neither. */
   source: "in-band" | "otlp" | null
   /** In-band only. */
   uptimeSeconds: number | null
-  /** The observer's last attempt, and why it failed if it did. */
+  /** The admin node's last attempt, and why it failed if it did. */
   inBand: { askedAt: string | null; failure: string | null }
   /** When the node's own OTLP export was last sampled, whichever source the figures came from. */
   otlpLastSeen: string | null
 }
 
-/** Where the realm's observer stands: see the API's `InBandState`. */
+/** Where the realm's admin node stands: see the API's `InBandState`. */
 export type ApiInBandState = "running" | "starting" | "withheld" | "failed" | "off"
 
 export interface ApiRealmTelemetry {
@@ -189,7 +274,7 @@ export interface ApiInBandSample {
   observations: { count: number; sum: number; min: number; max: number } | null
 }
 
-/** `GET /realms/:id/nodes/:id/in-band`: the observer's last answer, whole. */
+/** `GET /realms/:id/nodes/:id/in-band`: the admin node's last answer, whole. */
 export interface ApiNodeInBand {
   inBand: { state: ApiInBandState; reason: string | null }
   askedAt: string | null

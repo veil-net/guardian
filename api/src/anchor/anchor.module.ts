@@ -19,8 +19,8 @@ import { AnchorDaemon } from './anchor.daemon';
     AnchorDaemon,
     AnchorClient,
   ],
-  // The config too: each observer's daemon is derived from it (see
-  // `observerDaemonConfig`).
+  // The config too: each admin node's daemon is derived from it (see
+  // `adminNodeDaemonConfig`).
   exports: [AnchorClient, AnchorDaemon, ANCHOR_CONFIG],
 })
 export class AnchorModule {}

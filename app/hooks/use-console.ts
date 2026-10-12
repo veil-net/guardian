@@ -14,6 +14,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
+import { useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
 import { useMe } from "@/hooks/use-me"
@@ -25,6 +26,7 @@ import { REFUSED_BY_HOUR, RENEWED_BY_HOUR } from "@/lib/guardian/fixtures"
 import { ago, barPct, daysLeft, fdate, getNow, h32, p2, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
+import type { ApiBlock } from "@/lib/guardian/api-types"
 import type { ConfluxNode, NodeTelemetry, OverlayRealm, RenewalRecord, Role } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
@@ -40,6 +42,8 @@ export interface NodeView extends ConfluxNode {
   /** The public address for a genesis node, the overlay address for a member. */
   addrShown: string | null
   revoked: boolean
+  /** The block in force on it, if its realm's admin node holds one. */
+  block: ApiBlock | null
   days: number
   dotTone: Tone
   credTone: Tone
@@ -124,6 +128,7 @@ export function useConsole() {
   const nodesQ = useRealmNodes(activeIds)
   const renewalsQ = useRenewals(activeIds, rank >= 1)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
+  const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
 
   const deployment = deploymentFrom(
     guardian.data ?? { adopted: false },
@@ -158,6 +163,7 @@ export function useConsole() {
     const revoked = n.status === "revoked"
     const genesis = isGenesis(n)
     const realm = realmById(n.realm)
+    const block = blocksQ.byAnchor[n.anchor] ?? null
     return {
       ...n,
       realmName: realm ? realm.name : n.realm,
@@ -166,8 +172,9 @@ export function useConsole() {
       anchorShort: short(n.anchor),
       addrShown: genesis ? n.publicAddr : n.address,
       revoked,
+      block,
       days: d,
-      dotTone: revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok",
+      dotTone: block ? "bad" : revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok",
       credTone: revoked ? "muted" : toneForDays(d),
       credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
       pct: revoked ? 0 : barPct(d, credDays, 2),
@@ -194,7 +201,7 @@ export function useConsole() {
     }
   }
 
-  /** What a node reports now: in-band from its realm's observer, or as Prometheus last said. */
+  /** What a node reports now: in-band from its realm's admin node, or as Prometheus last said. */
   const telemetryOf = (n: ConfluxNode): NodeTelemetry =>
     telemetryQ.data[n.id] ??
     (n.status === "revoked"
@@ -220,11 +227,20 @@ export function useConsole() {
     noRole: role === null,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
+    // GUARDIAN_CONSOLE_CONTROL=off: the console shows what is in force and acts
+    // on nothing; operators act from the CLI with a control credential.
+    cliControl: deployment.control === "cli",
     upstreamFailing: deployment.upstream === "failing",
     upstreamOffline: deployment.upstream === "offline",
     cut: deployment.cut,
     store: deployment.metricsStore,
-    /** Where a realm's observer stands, once its telemetry has been asked for. */
+    /** The blocks in force in a realm, and why they cannot be read when they cannot. */
+    blocksOf: (realmId: string) => ({
+      blocks: blocksQ.byRealm[realmId] ?? [],
+      unreadable: blocksQ.unreadableIn(realmId),
+      pending: blocksQ.pending,
+    }),
+    /** Where a realm's admin node stands, once its telemetry has been asked for. */
     inBandOf: (realmId: string) => telemetryQ.inBand[realmId] ?? { state: "off" as const, reason: null },
     realms,
     archived,
@@ -265,6 +281,7 @@ export function useConsole() {
         nodesQ.error ??
         renewalsQ.error ??
         telemetryQ.error ??
+        blocksQ.error ??
         // Only a 401: the session ended. Any other failure to ask is no reason
         // to take a working console away.
         (me.error instanceof ApiError && me.error.status === 401 ? me.error : null),

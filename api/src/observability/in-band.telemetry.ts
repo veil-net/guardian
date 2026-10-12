@@ -15,8 +15,8 @@ import {
 import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { GuardianService } from '../guardian/guardian.service';
-import type { ObserverClient } from './observer.client';
-import { ObserverService } from './observer.service';
+import type { AdminNodeClient } from './admin-node.client';
+import { AdminNodeService } from './admin-node.service';
 
 /** What a member said about itself, the last time it was asked and answered. */
 export interface InBandReading {
@@ -90,7 +90,7 @@ export interface InBandReport {
  * `GUARDIAN_INBAND_INTERVAL_SECONDS`, 30 by default -- and the routes read
  * what came back.
  *
- * An order goes on a connection the observer holds or along a relayed route,
+ * An order goes on a connection the admin node holds or along a relayed route,
  * and dials nothing. A member it has no route to answers
  * `REASON_ORDER_UNREACHABLE`, and is asked to connect so the next tick finds a
  * path.
@@ -111,7 +111,7 @@ export class InBandTelemetry
   private readonly tickMs: number;
 
   constructor(
-    private readonly observers: ObserverService,
+    private readonly adminNodes: AdminNodeService,
     private readonly nodes: ConfluxNodeService,
     private readonly guardian: GuardianService,
     config: ConfigService,
@@ -156,13 +156,12 @@ export class InBandTelemetry
   }
 
   /**
-   * One round: bring the observers in line with the realms, then ask every
-   * active node in every observed realm. Never throws.
+   * One round: ask every active node in every realm whose admin node can
+   * order telemetry. `AdminNodeService` keeps the admin nodes in line with the
+   * realms on its own. Never throws.
    */
   async tick(): Promise<void> {
-    await this.observers.sync();
-
-    for (const { realm, client } of this.observers.observing()) {
+    for (const { realm, client } of this.adminNodes.observing()) {
       try {
         const nodes = await this.nodes.findAll(realm.id, 'active');
         await inBatches(nodes, CONCURRENCY, (node) =>
@@ -183,7 +182,7 @@ export class InBandTelemetry
   }
 
   private async ask(
-    client: ObserverClient,
+    client: AdminNodeClient,
     nodeId: string,
     anchorId: string,
   ): Promise<void> {
@@ -329,7 +328,7 @@ export function answerOf(
 function failureOf(reason: Reason | null, error: unknown): string {
   switch (reason) {
     case Reason.REASON_ORDER_UNREACHABLE:
-      return 'no path to it from the observer';
+      return 'no path to it from the admin node';
     case Reason.REASON_ORDER_TIMEOUT:
       return 'it did not answer in time';
     case Reason.REASON_ORDER_REFUSED:

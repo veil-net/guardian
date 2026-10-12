@@ -9,6 +9,9 @@
 # by run.sh before it is copied into this build's context: a pinned build, so it
 # accepts exactly the production-chained tree the suite's credential belongs to.
 #
+# nftables because a machine told to serve a network is a router, and anchor
+# sets the host up to forward with nft (anchor's internal/hostsetup).
+#
 # The services (guardian-*.service) are installed and left disabled; the suite
 # turns on the ones a machine plays, with /etc/guardian-system/machine.env
 # naming its overlay address and its traffic targets. Every one binds to the
@@ -18,7 +21,7 @@ FROM ${DEBIAN_BASE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus ca-certificates iproute2 iputils-ping \
-        busybox curl socat dnsmasq-base dnsutils \
+        busybox curl socat dnsmasq-base dnsutils nftables \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /lib/systemd/system/multi-user.target.wants/* \
              /etc/systemd/system/*.wants/* \
@@ -33,6 +36,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY guardian-http.service guardian-echo.service guardian-dns.service guardian-traffic.service /etc/systemd/system/
 COPY guardian-traffic /usr/local/bin/guardian-traffic
 COPY conflux /usr/local/bin/conflux
+# The pinned anchord/anchorctl pair, for the operator's workstation in
+# 93-cli-control: an anchor of its own, started from the CLI.
+COPY anchord anchorctl /usr/local/bin/
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]

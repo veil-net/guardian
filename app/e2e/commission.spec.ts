@@ -9,6 +9,18 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole("button", { name: "Commission node" }).click()
 })
 
+test("the compartment offered follows the realm picked, until the operator writes one", async ({ page }) => {
+  const form = dialog(page, "Commission a node")
+  const taints = form.getByLabel("Taints")
+  await expect(taints).toHaveValue("office")
+  await form.getByLabel("Realm").selectOption("field")
+  await expect(taints).toHaveValue("field")
+
+  await taints.fill("ops")
+  await form.getByLabel("Realm").selectOption("lab")
+  await expect(taints).toHaveValue("ops")
+})
+
 test("commissions a member, hands over its manifest once, and lists it", async ({ page }) => {
   const form = dialog(page, "Commission a node")
   await expect(form.getByLabel("Realm")).toHaveValue("office")
@@ -67,7 +79,7 @@ test("refuses what the API would refuse, with the reason", async ({ page }) => {
   await name.fill("gateway-9")
   await form.getByLabel("Taints").fill("office, has space")
   await submit.click()
-  await expect(error).toContainText("Taint “has space” has a character conflux will not carry.")
+  await expect(error).toContainText("Taint “has space” has a character conflux will not carry")
 
   await form.getByLabel("Taints").fill("office")
   await form.getByLabel(/Overlay address/).fill("10.30.0.9")

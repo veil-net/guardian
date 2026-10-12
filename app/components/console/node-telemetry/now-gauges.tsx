@@ -120,7 +120,7 @@ function gaugesOf(samples: ApiInBandSample[], all: ApiInBandSample[]): { now: Ga
 }
 
 /**
- * The node now, as its realm's observer last heard it: every sample as a gauge
+ * The node now, as its realm's admin node last heard it: every sample as a gauge
  * tile, grouped by what it measures — what holds now first, then what has
  * counted up since the anchor started.
  */

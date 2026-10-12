@@ -61,15 +61,16 @@ place it costs the most.
 
 anchor enforces all of this per frame, in
 [`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go).
-Three permissions, and two powers an order needs on top:
+Three permissions, and the powers an order needs on top:
 
 | | Rule |
 |---|---|
 | **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
 | **Relay** — carry a circuit | same realm, or I am anywhere above it, and never across a lapsed delegation |
 | **Data** — an end-to-end session | **same realm and nothing else** |
-| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own observer ([observability.md](observability.md)) |
-| **Block** — make a member an outsider to every other | same realm, as an order — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian never issues |
+| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own admin node ([observability.md](observability.md)) |
+| **Block** — make a member an outsider to every other | same realm — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian gives its admin node in that realm for one operator's action ([Realm control](#realm-control)) |
+| **Taint**, **Subnets** — move a member's compartments, or change what it serves | same realm, as an order — **and** a credential carrying `CAPABILITY_TAINT` or `CAPABILITY_SUBNETS`, held the same way |
 
 Three consequences run through the whole design:
 
@@ -238,16 +239,110 @@ list to distribute, so the credential window is the revocation latency and the o
 dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 90 by default and at most 90, a bound
 that is guardian's own: anchor signs any lifetime.
 
-anchor does have something faster. `anchorctl block` makes a member an outsider to
-every other member of its realm, within minutes rather than within a window. Guardian
-does not use it and issues no credential carrying `CAPABILITY_BLOCK`, `CAPABILITY_TAINT`
-or `CAPABILITY_SUBNETS`: revocation is by expiry and lifetimes are not bounded, so one
-stolen credential carrying a power that acts on other members could act on every
-machine in its realm for as long as it was signed. Nodes are issued no power at all.
-Sub-realm delegations grant `CAPABILITY_TELEMETRY` and nothing else — withholding every
-other power from the whole subtree — for the one credential beneath that carries it:
-guardian's own observer in that realm, which reads members' reports and changes
-nothing.
+anchor does have something faster: a block makes a member an outsider to every other
+member of its realm within minutes rather than within a window. See
+[Realm control](#realm-control) for how guardian holds that power.
+
+### Realm control
+
+anchor gives the members of a realm four powers over each other, each a capability a
+credential must carry: `telemetry` reads a member's own report; `block` makes a
+member an outsider to every other, and lifts that again; `taint` moves a member to
+other compartments while it runs; `subnets` changes which networks it forwards for the
+realm. An order is same-realm only, so whoever holds one acts on one realm and no
+other.
+
+**Every realm has an admin node** — guardian's own anchor in that realm, made with the
+realm and run in the api container ([observability.md](observability.md)) — and it is
+the only holder of any of them:
+
+- **Telemetry is standing.** Its week-long credential, renewed daily, carries it and
+  nothing else.
+- **The others are held for one action.** `AdminNodeService.withPower` mints a
+  credential carrying the one power an action needs, ten minutes long and in the
+  node's own compartment, installs it, acts, and puts the standing credential back
+  whether the action worked or not. anchor reads the power from the credential
+  installed at the moment it signs, and members check a block or a taint record as of
+  when it was signed, so what was done stands after the power is gone.
+- **Nodes are issued no power at all.** Revocation is by expiry and lifetimes are not
+  bounded, so a node credential carrying a power that acts on other members would let
+  whoever stole the machine act on every machine in its realm for as long as it was
+  signed. A power held by the admin node lapses ten minutes after the action at the
+  latest.
+
+**Sub-realms are delegated every power**, so their admin nodes can be given them; what
+a delegation leaves out is withheld from the whole subtree, and a delegation stored
+with less is re-signed once at boot. The guardian realm grants what its own delegation
+from above does: traveller delegates every power, and a credential handed over for an
+offline deployment carries what its minter chose — Settings says which.
+
+**In the console**, each is an action on a machine, taken by the person whose tier
+reaches it and recorded whatever it came to:
+
+| Action | Where | Who | What happens |
+|---|---|---|---|
+| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out. It needs no path to the machine and takes effect whether it is running or not |
+| **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
+| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it, and every member holds it there from then on, across restarts. Its credential and every renewal keep the set it was commissioned with — the only one anchor renews it with — so a machine rebuilt from its manifest starts there again. The sheet says where it is, and the record says how many compartments, never which |
+| **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts and forwards for every member in a compartment it shares. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
+| **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
+| **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |
+
+**`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
+none is ever given a power that acts on members, and an operator does the same things
+with `anchorctl` and a short-lived control credential this guardian issues.
+
+#### From the CLI, with console control off
+
+The console still shows what is in force — blocks, where a node was commissioned,
+telemetry — and acts on nothing: its Block, Compartments and Networks are gone, and a
+node's sheet says where to act from instead. Each realm's page has **Control from the
+CLI**, where a manager or an admin issues a credential for their own anchor:
+
+- **For an AnchorID they bring.** The key is made on their machine and never leaves it;
+  guardian signs a credential naming its AnchorID.
+- **In that realm.** Orders and blocks reach their own realm and no other, so the
+  credential is the realm's own, issued from its root, clamped to its delegation.
+- **With the powers asked for, by role.** Block and Compartments are `guardian-admin`'s
+  to hand out, Networks `guardian-manager`'s, as in the console. A power the delegation
+  withholds is refused.
+- **For an hour, or up to a day.** Whatever it did — a block, a move, a list served —
+  stands after it lapses: members check what was signed as of when it was signed.
+- **In a compartment of its own** (`guardian-cli-<32 hex>`), so the operator's anchor
+  exchanges data with nothing; orders pass regardless.
+- **On record.** Each issue, and each refusal, is a `credential-issued` in Control
+  activity: who, for which AnchorID, which powers, until when. Never the credential.
+
+With console control on, the route refuses: powers reach admin nodes only, for one action.
+
+On the operator's machine, with the values the dialog shows filled in:
+
+```console
+# anchord, with a token of its own; anchorctl talks to it over the socket.
+$ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > token
+$ anchord -socket /run/anchor/control.sock -token-file token &
+$ export ANCHOR_SOCKET=/run/anchor/control.sock ANCHORD_TOKEN=$(cat token)
+
+# The key, here; its AnchorID is what the console asks for.
+$ anchorctl keygen -out op.key
+anchor…
+
+# The credential the console issued (Download op.cred), and the genesis it shows.
+$ printf '%s' <genesis> > genesis.pub
+$ anchorctl start -identity op.key -root genesis.pub -cred op.cred \
+    -taints guardian-cli-<…> -peers <bootstrap> -dir ~/.anchor/<realm> -relay no
+
+# A block needs the realm to have seen the machine: connect first.
+$ anchorctl connect -to <AnchorID of the machine>
+$ anchorctl block -target <AnchorID> -reason 'reported lost'
+$ anchorctl unblock -target <AnchorID>
+$ anchorctl taints -peer <AnchorID> -set finance        # Compartments
+$ anchorctl subnets -peer <AnchorID> -set lan0           # Networks; -clear serves nothing
+```
+
+anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
+A move or a list set from the CLI is the machine's and the realm's: guardian's record of
+where a node sits shows only what was done from the console.
 
 ---
 
@@ -318,12 +413,12 @@ sub-realm.** `MayExchangeData` allows nothing else.
 | API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge` |
 | OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
-| Observers, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
+| Admin nodes, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
 
 **Genesis-node UDP listeners are not this deployment's.** They are on the operator's
 own machines, wherever those are; guardian records a `publicAddr` for each and hands
 it out as the bootstrap list. It does not carry that traffic and opens no port for
-it. Its observers reach the overlay through those same genesis nodes, outbound.
+it. Its admin nodes reach the overlay through those same genesis nodes, outbound.
 
 ---
 

@@ -1,0 +1,200 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Put,
+  Query,
+  Req,
+} from '@nestjs/common';
+import type { Request } from 'express';
+
+import { CurrentUser, Roles } from '../auth/decorators';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { RealmService } from '../realm/realm.service';
+import {
+  ControlEventsService,
+  type ControlActor,
+} from './control-events.service';
+import {
+  BlockNodeDto,
+  IssueControlCredentialDto,
+  ListControlEventsDto,
+  MoveTaintsDto,
+  SetSubnetsDto,
+  type BlockView,
+  type BlockedView,
+  type CompartmentsView,
+  type ControlCredentialView,
+  type ControlEventView,
+  type SubnetsView,
+} from './realm-control.dto';
+import { RealmControlService } from './realm-control.service';
+
+const uuid = new ParseUUIDPipe({ version: '4' });
+
+/**
+ * Realm control: what operators do to a realm's nodes through its admin node,
+ * and the record of it.
+ *
+ * Who may do what follows what an action can reach. A block shuts a machine out
+ * of its realm and a taint move changes which machines it may talk to, so both
+ * are an admin's; changing what a router serves is a manager's, beside
+ * commissioning and revoking. Reading what is in force is anybody's, and the
+ * record of who did it is an auditor's, as the other records are.
+ */
+@Controller('realms/:realmId')
+export class RealmControlController {
+  constructor(
+    private readonly realms: RealmService,
+    private readonly control: RealmControlService,
+    private readonly events: ControlEventsService,
+  ) {}
+
+  /** Every block in force in the realm, matched to its nodes. */
+  @Get('blocks')
+  @Roles(GuardianRole.User)
+  blocks(@Param('realmId', uuid) realmId: string): Promise<BlockView[]> {
+    return this.control.blocks(realmId);
+  }
+
+  @Post('nodes/:id/block')
+  @Roles(GuardianRole.Admin)
+  block(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @Body() body: BlockNodeDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<BlockedView> {
+    const notAfter = body.notAfter ? new Date(body.notAfter) : null;
+    if (notAfter && notAfter.getTime() <= Date.now()) {
+      throw new BadRequestException('notAfter has already passed');
+    }
+
+    return this.control.block(
+      realmId,
+      id,
+      { reason: body.reason, notAfter },
+      actorOf(user, request),
+    );
+  }
+
+  @Delete('nodes/:id/block')
+  @Roles(GuardianRole.Admin)
+  unblock(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<{ nodeId: string; reached: number }> {
+    return this.control.unblock(realmId, id, actorOf(user, request));
+  }
+
+  /**
+   * Where a node sits: commissioned, and moved. Admin, as moving it is — the
+   * compartment map says which machines can reach which, and is sealed for it.
+   */
+  @Get('nodes/:id/taints')
+  @Roles(GuardianRole.Admin)
+  compartments(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+  ): Promise<CompartmentsView> {
+    return this.control.compartments(realmId, id);
+  }
+
+  @Put('nodes/:id/taints')
+  @Roles(GuardianRole.Admin)
+  moveTaints(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @Body() body: MoveTaintsDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<CompartmentsView> {
+    return this.control.moveTaints(
+      realmId,
+      id,
+      body.taints,
+      actorOf(user, request),
+    );
+  }
+
+  /** What a node serves to its realm, asked of the node. */
+  @Get('nodes/:id/subnets')
+  @Roles(GuardianRole.Manager)
+  subnets(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+  ): Promise<SubnetsView> {
+    return this.control.subnets(realmId, id);
+  }
+
+  @Put('nodes/:id/subnets')
+  @Roles(GuardianRole.Manager)
+  setSubnets(
+    @Param('realmId', uuid) realmId: string,
+    @Param('id', uuid) id: string,
+    @Body() body: SetSubnetsDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<SubnetsView> {
+    return this.control.setSubnets(
+      realmId,
+      id,
+      body.subnets,
+      actorOf(user, request),
+    );
+  }
+
+  /**
+   * A control credential for an operator's own anchor, in CLI mode. A
+   * manager's route, since subnets is a manager's; block and taint are an
+   * admin's, which the service holds it to — a conjunction the route cannot
+   * say.
+   */
+  @Post('control-credentials')
+  @Roles(GuardianRole.Manager)
+  issueCredential(
+    @Param('realmId', uuid) realmId: string,
+    @Body() body: IssueControlCredentialDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<ControlCredentialView> {
+    return this.control.issueCredential(
+      realmId,
+      body,
+      actorOf(user, request),
+      user.roles,
+    );
+  }
+
+  /**
+   * Every action taken in a realm, newest first — refusals included. Auditor,
+   * as the other records are: who acted on which machine, and from where.
+   */
+  @Get('control-events')
+  @Roles(GuardianRole.Auditor)
+  async controlEvents(
+    @Param('realmId', uuid) realmId: string,
+    @Query() query: ListControlEventsDto,
+  ): Promise<ControlEventView[]> {
+    await this.realms.findOne(realmId);
+
+    return this.events.list(realmId, query.limit);
+  }
+}
+
+/** Who asked, as accounts records it: `sub`, the username, and the address the API saw. */
+function actorOf(user: GuardianPrincipal, request: Request): ControlActor {
+  return {
+    subject: user.subject,
+    username: user.username ?? null,
+    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
+  };
+}

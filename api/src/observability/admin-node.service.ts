@@ -1,0 +1,663 @@
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnApplicationShutdown,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { eq } from 'drizzle-orm';
+import { join } from 'node:path';
+
+import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
+import { AnchorDaemon } from '../anchor/anchor.daemon';
+import { anchorReason, isServiceError } from '../anchor/anchor.errors';
+import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
+import { Config } from '../anchor/gen/anchor/v1/lifecycle';
+import type { GuardianConfig } from '../config/guardian.config';
+import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { SealService } from '../crypto/seal.service';
+import { DRIZZLE, type Database } from '../database/database.module';
+import { observers, type ObserverRow, type RealmRow } from '../database/schema';
+import { GuardianService } from '../guardian/guardian.service';
+import { inline, type ControlPower, type Grants } from '../realm/realm.chain';
+import {
+  ADMIN_NODE_DAYS,
+  RealmService,
+  standingPowers,
+} from '../realm/realm.service';
+import { AdminNodeClient } from './admin-node.client';
+
+/**
+ * Where in-band telemetry stands for a realm, as the console reads it.
+ *
+ * - `running`: the realm's admin node is up and ordering reports.
+ * - `starting`: it is being brought up; the first reports follow.
+ * - `withheld`: this guardian's own delegation does not grant
+ *   `CAPABILITY_TELEMETRY`, so no credential it issues can carry it. The admin
+ *   node still runs, for control, on a credential carrying no power.
+ * - `failed`: the admin node could not be started; `reason` says why, and the
+ *   next round tries again.
+ * - `off`: nothing to run — no realm credential, or no sealing key.
+ */
+export type InBandState =
+  'running' | 'starting' | 'withheld' | 'failed' | 'off';
+
+interface Running {
+  realm: RealmRow;
+  row: ObserverRow;
+  daemon: AnchorDaemon;
+  client: AdminNodeClient;
+  state: 'starting' | 'running' | 'failed';
+  reason: string | null;
+  /** The genesis addresses its anchor was started with. */
+  bootstrap: string[];
+}
+
+/**
+ * The admin nodes: one anchor of guardian's own in every realm, through which
+ * the console reads the fleet in-band and acts on it.
+ *
+ * **One per realm, because an order is same-realm only.** anchor refuses an
+ * order between realms in either direction, so the guardian realm's admin node
+ * cannot ask or act on a sub-realm's nodes and the other way round. And one
+ * `anchord` hosts one anchor, so each admin node is a daemon of its own: a
+ * second `AnchorDaemon`, under `/var/lib/anchor/o/`, started with
+ * `-allow-credentials=false` so it signs nothing.
+ *
+ * **Made with its realm, and long-lived.** `RealmService` admits a realm's
+ * admin node in the transaction that creates the realm; this service starts
+ * every one when the API boots, keeps it running, and brings one up for a
+ * realm that has none (a realm from before admin nodes existed).
+ *
+ * **What it holds.** Between actions, its standing credential: a week long,
+ * renewed daily into the running anchor with `SetRealmCred`, carrying
+ * telemetry when the delegation grants it and no power otherwise. For an
+ * operator's action, `withPower` mints a credential carrying the one power the
+ * action needs, ten minutes long, installs it, acts, and puts the standing one
+ * back. anchor reads an order's power from whichever credential is installed
+ * at the moment it signs (`block.go`), and what a member checks later — a
+ * block, a taint record — it checks as of when it was signed.
+ *
+ * **What an admin node is not.** It is not a node: it has no manifest, no
+ * address, no renewal bearer, and it is in no bootstrap list. It runs in a
+ * compartment of its own (`observers.taint`) that no member's taints contain,
+ * so it exchanges no data with anything — taints gate data, not orders. It has
+ * no TUN device, relays for nobody, maps no port and probes no LAN: it dials
+ * this guardian's own genesis nodes, outbound, and asks.
+ */
+@Injectable()
+export class AdminNodeService
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
+  private readonly logger = new Logger(AdminNodeService.name);
+
+  private readonly running = new Map<string, Running>();
+
+  /** What the guardian realm's delegation grants, by its chain. */
+  private grants: { chain: string; grants: Grants } | null = null;
+
+  /** Serialises `sync`, which the loop and a restart may both call. */
+  private syncing: Promise<void> = Promise.resolve();
+
+  /**
+   * One queue per realm, so a credential is installed by one thing at a time:
+   * an action's power and its putting back, or the daily renewal.
+   */
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  private timer?: NodeJS.Timeout;
+  private stopping = false;
+
+  /** How often the admin nodes are brought in line with the realms. */
+  private readonly tickMs: number;
+
+  /** Whether an operator may act through them (`GUARDIAN_CONSOLE_CONTROL`). */
+  private readonly consoleControl: boolean;
+
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    @Inject(ANCHOR_CONFIG) private readonly base: AnchorConfig,
+    private readonly realms: RealmService,
+    private readonly nodes: ConfluxNodeService,
+    private readonly guardian: GuardianService,
+    private readonly sealer: SealService,
+    config: ConfigService,
+  ) {
+    this.tickMs =
+      config.getOrThrow<GuardianConfig['inBandIntervalSeconds']>(
+        'guardian.inBandIntervalSeconds',
+      ) * 1000;
+    this.consoleControl = config.getOrThrow<GuardianConfig['consoleControl']>(
+      'guardian.consoleControl',
+    );
+  }
+
+  /**
+   * Starts every realm's admin node as soon as the guardian is ready, and
+   * keeps them in line with the realms from then on — on its own, not as a
+   * side effect of the telemetry rounds.
+   */
+  onApplicationBootstrap(): void {
+    void this.guardian.ready().then(
+      () => this.loop(),
+      () => undefined,
+    );
+  }
+
+  private async loop(): Promise<void> {
+    if (this.stopping) return;
+    await this.sync();
+    if (this.stopping) return;
+    this.timer = setTimeout(() => void this.loop(), this.tickMs);
+    this.timer.unref();
+  }
+
+  /** The admin node running in a realm, if one is. */
+  adminNodeFor(realmId: string): AdminNodeClient | null {
+    const running = this.running.get(realmId);
+
+    return running?.state === 'running' ? running.client : null;
+  }
+
+  /**
+   * Whether the console acts on members (GUARDIAN_CONSOLE_CONTROL=on). Off,
+   * no admin node is ever given a power, and operators act from the CLI with
+   * a control credential instead.
+   */
+  get consoleActs(): boolean {
+    return this.consoleControl;
+  }
+
+  /** A realm's admin node's AnchorID, which signs what it does for the console. */
+  anchorIdOf(realmId: string): string | null {
+    return this.running.get(realmId)?.row.anchorId ?? null;
+  }
+
+  /** Where in-band telemetry stands for a realm, and why when it is not up. */
+  stateOf(realm: Pick<RealmRow, 'id' | 'status'>): {
+    state: InBandState;
+    reason: string | null;
+  } {
+    if (this.grants && !this.grants.grants.telemetry) {
+      return {
+        state: 'withheld',
+        reason:
+          "this guardian's own delegation does not grant telemetry, so no " +
+          'credential it issues can carry it',
+      };
+    }
+
+    const running = this.running.get(realm.id);
+    if (running) return { state: running.state, reason: running.reason };
+
+    // An active realm with no admin node up yet is one the next round brings
+    // up — a realm minted a moment ago, or the first round since boot.
+    return realm.status === 'active'
+      ? {
+          state: 'starting',
+          reason: `its admin node is brought up within ${this.tickMs / 1000} s`,
+        }
+      : { state: 'off', reason: null };
+  }
+
+  /**
+   * Every realm whose admin node can order telemetry, for the poller: running,
+   * and holding a credential that carries it.
+   */
+  observing(): { realm: RealmRow; client: AdminNodeClient }[] {
+    if (!this.grants?.grants.telemetry) return [];
+
+    return [...this.running.values()]
+      .filter((r) => r.state === 'running')
+      .map((r) => ({ realm: r.realm, client: r.client }));
+  }
+
+  /**
+   * Runs `fn` against a realm's admin node while it holds `power`, and only
+   * then.
+   *
+   * The credential is minted for this call — the standing one's powers and
+   * `power`, in the node's own compartment, ten minutes long — installed, and
+   * replaced by the standing one again once `fn` settles, whether it worked
+   * or not. A failure to put it back is logged, and the power lapses with the
+   * credential regardless.
+   *
+   * Refused, before anything is signed, when console control is off, when the
+   * delegation withholds the power, and when the realm's admin node is not
+   * running.
+   */
+  async withPower<T>(
+    realmId: string,
+    power: ControlPower,
+    fn: (client: AdminNodeClient) => Promise<T>,
+  ): Promise<T> {
+    if (!this.consoleControl) {
+      throw new ConflictException(
+        'Console control is off on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
+          'Do this with anchorctl and a control credential guardian issues.',
+      );
+    }
+
+    const grants = await this.realms.grants();
+    if (!grants[power]) {
+      throw new ConflictException(
+        `This guardian's delegation does not grant ${power}, so no credential ` +
+          'it issues can carry it. A realm credential whose delegation grants ' +
+          'it enables this.',
+      );
+    }
+
+    const running = this.running.get(realmId);
+    if (running?.state !== 'running') {
+      const reason = running?.reason ?? 'it has not been brought up yet';
+      throw new ServiceUnavailableException(
+        `The admin node of this realm is not running: ${reason}.`,
+      );
+    }
+
+    return this.locked(realmId, async () => {
+      const standing = standingPowers(grants);
+      const credential = await this.realms.issueAdminCred(running.realm, {
+        anchorId: running.row.anchorId,
+        taint: running.row.taint,
+        powers: [...standing, power],
+        days: CONTROL_MINUTES / (24 * 60),
+      });
+      await running.client.setRealmCred(
+        Buffer.from(credential.chain, 'base64'),
+      );
+      this.logger.log(
+        `The admin node of ${running.realm.name} holds ${power} until ` +
+          credential.notAfter.toISOString(),
+      );
+
+      try {
+        return await fn(running.client);
+      } finally {
+        await running.client
+          .setRealmCred(Buffer.from(running.row.chain, 'base64'))
+          .then(
+            () =>
+              this.logger.log(
+                `The admin node of ${running.realm.name} is back on its standing credential`,
+              ),
+            (error) =>
+              this.logger.error(
+                `Could not put the standing credential back on the admin node ` +
+                  `of ${running.realm.name}: ${describe(error)}. Its ${power} ` +
+                  `lapses at ${credential.notAfter.toISOString()} regardless.`,
+              ),
+          );
+      }
+    });
+  }
+
+  /**
+   * Brings the admin nodes in line with the realms: one for every active
+   * realm, none for an archived one, every standing credential well inside its
+   * window and carrying what the delegation grants. Never throws; what fails is
+   * recorded per realm and tried again next time.
+   */
+  sync(): Promise<void> {
+    this.syncing = this.syncing.then(() => this.reconcile());
+
+    return this.syncing;
+  }
+
+  private async reconcile(): Promise<void> {
+    if (this.stopping) return;
+
+    try {
+      await this.guardian.ready();
+      if (!this.sealer.available() || !(await this.realms.adopted())) return;
+
+      const root = await this.realms.root();
+      if (this.grants?.chain !== root.chain) {
+        const before = this.grants?.grants;
+        const grants = await this.realms.grants();
+        this.grants = { chain: root.chain, grants };
+
+        if (!grants.telemetry) {
+          this.logger.warn(
+            "This guardian's delegation does not grant CAPABILITY_TELEMETRY: " +
+              'the console reads the fleet over OTLP only, and the admin nodes ' +
+              'run for control alone. A credential whose delegation grants it ' +
+              'enables in-band telemetry.',
+          );
+        }
+
+        // Once per root chain: sub-realms delegated before admin nodes existed
+        // withhold the powers that act on members until re-signed.
+        await this.realms.grantPowersToSubRealms();
+
+        // A chain that grants telemetry now and did not before, or the other
+        // way round, changes what every standing credential should carry.
+        if (before && before.telemetry !== grants.telemetry) {
+          for (const running of this.running.values()) {
+            await this.refreshStanding(running);
+          }
+        }
+      }
+
+      const active = await this.realms.findAll('active');
+      const wanted = new Map(active.map((realm) => [realm.id, realm]));
+      const genesis = await this.nodes.genesisAddresses();
+
+      for (const [realmId, running] of this.running) {
+        if (!wanted.has(realmId)) await this.retire(running);
+      }
+
+      for (const realm of active) {
+        const running = this.running.get(realm.id);
+        if (!running) {
+          await this.bringUp(realm);
+        } else {
+          running.realm = realm;
+          if (running.state === 'failed') {
+            await this.startAnchor(running);
+          } else if (
+            running.state === 'running' &&
+            !sameMembers(running.bootstrap, genesis)
+          ) {
+            // anchor reads its bootstrap list at start and nowhere else, so an
+            // admin node started before the first genesis node was
+            // commissioned — a fresh deployment's always is — would otherwise
+            // never find anyone. Restarting costs its connections, and only
+            // when the genesis tier changes.
+            await this.restartAnchor(running);
+          }
+          await this.renewIfDue(running);
+        }
+      }
+    } catch (error) {
+      this.logger.error(`Could not sync the admin nodes: ${describe(error)}`);
+    }
+  }
+
+  // --- one admin node --------------------------------------------------------
+
+  private async bringUp(realm: RealmRow): Promise<void> {
+    let row: ObserverRow;
+    let fresh: boolean;
+    try {
+      ({ row, fresh } = await this.rowFor(realm));
+    } catch (error) {
+      this.logger.error(
+        `Could not admit an admin node to ${realm.name}: ${describe(error)}`,
+      );
+      return;
+    }
+
+    const config = adminNodeDaemonConfig(this.base, realm);
+    const daemon = new AnchorDaemon(config);
+    const client = new AdminNodeClient(daemon, config);
+    const running: Running = {
+      realm,
+      row,
+      daemon,
+      client,
+      state: 'starting',
+      reason: null,
+      bootstrap: [],
+    };
+    this.running.set(realm.id, running);
+
+    // Signed again at every boot, so a standing credential carries what the
+    // delegation grants now rather than when the row was written. One
+    // signature per realm per boot; a row admitted a moment ago is current.
+    if (!fresh) await this.refreshStanding(running);
+
+    try {
+      await client.connect(() => {
+        // A restarted daemon hosts no anchor: start it again.
+        running.state = 'starting';
+        void this.startAnchor(running);
+      });
+    } catch (error) {
+      running.state = 'failed';
+      running.reason = `its anchord did not start: ${describe(error)}`;
+      this.logger.error(`Admin node of ${realm.name}: ${running.reason}`);
+      return;
+    }
+
+    await this.startAnchor(running);
+  }
+
+  /** Builds and starts the admin node's anchor in a daemon that is listening. */
+  private async startAnchor(running: Running): Promise<void> {
+    try {
+      const guardianRow = await this.guardian.row();
+      const bootstrap = await this.nodes.genesisAddresses();
+      running.bootstrap = bootstrap;
+
+      const started = await running.client.start(
+        Config.fromPartial({
+          identity: inline(this.sealer.open(running.row.identitySeed)),
+          realmRoot: inline(Buffer.from(guardianRow.genesis, 'hex')),
+          realmCred: inline(Buffer.from(running.row.chain, 'base64')),
+          listenPort: 0,
+          bootstrap,
+          taints: [running.row.taint],
+          // Its own files, inside the daemon's credentials directory on the
+          // anchor volume: the realm's knowledge — the blocks in force — and
+          // the realm links it adopted, held across a restart of the API.
+          dir: STATE_DIR,
+          // Userspace, and passive: no TUN device, so nothing on this host is
+          // routed through it and it needs no capability of the container's;
+          // no relaying for others, no port mapping requests to the host's
+          // gateway, no multicast probing of the container network.
+          enableTun: false,
+          relay: Tristate.TRISTATE_NO,
+          portMapping: Tristate.TRISTATE_NO,
+          lanDiscovery: Tristate.TRISTATE_NO,
+          learnRoutes: Tristate.TRISTATE_NO,
+        }),
+      );
+
+      running.state = 'running';
+      running.reason = bootstrap.length
+        ? null
+        : 'no genesis node is commissioned yet, so it has nothing to dial';
+      this.logger.log(
+        `Admin node ${started.id.slice(0, 16)}… is up in ${running.realm.name}`,
+      );
+    } catch (error) {
+      // Already running is success: a restart raced a start.
+      if (
+        isServiceError(error) &&
+        anchorReason(error) === Reason.REASON_ALREADY_RUNNING
+      ) {
+        running.state = 'running';
+        running.reason = null;
+        return;
+      }
+
+      running.state = 'failed';
+      running.reason = `its anchor did not start: ${describe(error)}`;
+      this.logger.error(
+        `Admin node of ${running.realm.name}: ${running.reason}`,
+      );
+    }
+  }
+
+  /** Starts a fresh anchor in the same daemon, with the current bootstrap list. */
+  private async restartAnchor(running: Running): Promise<void> {
+    this.logger.log(
+      `The genesis tier changed; restarting the admin node of ${running.realm.name}`,
+    );
+    running.state = 'starting';
+    await running.client.stop().catch(() => undefined);
+    await this.startAnchor(running);
+  }
+
+  /**
+   * The realm's admin node row, and whether it was admitted just now. A realm
+   * created before admin nodes existed has none, and is given one here, as
+   * `RealmService` gives every new realm.
+   */
+  private async rowFor(
+    realm: RealmRow,
+  ): Promise<{ row: ObserverRow; fresh: boolean }> {
+    const [existing] = await this.db
+      .select()
+      .from(observers)
+      .where(eq(observers.realmId, realm.id))
+      .limit(1);
+    if (existing) return { row: existing, fresh: false };
+
+    const grants = this.grants?.grants ?? (await this.realms.grants());
+    const row = await this.realms.admitAdminNode(this.db, realm, grants);
+
+    return { row, fresh: true };
+  }
+
+  /** Re-issues the standing credential once less than `RENEW_WITHIN` of it is left. */
+  private async renewIfDue(running: Running): Promise<void> {
+    if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
+
+    await this.refreshStanding(running);
+  }
+
+  /**
+   * Signs the standing credential again — a week, carrying what the
+   * delegation grants — stores it, and installs it into the running anchor
+   * without a restart. Queued behind any action holding a power, so it never
+   * replaces a control credential mid-action.
+   */
+  private async refreshStanding(running: Running): Promise<void> {
+    await this.locked(running.realm.id, async () => {
+      try {
+        const grants = this.grants?.grants ?? (await this.realms.grants());
+        const credential = await this.realms.issueAdminCred(running.realm, {
+          anchorId: running.row.anchorId,
+          taint: running.row.taint,
+          powers: standingPowers(grants),
+          days: ADMIN_NODE_DAYS,
+        });
+        const [row] = await this.db
+          .update(observers)
+          .set({
+            chain: credential.chain,
+            notAfter: credential.notAfter,
+            updatedAt: new Date(),
+          })
+          .where(eq(observers.id, running.row.id))
+          .returning();
+        running.row = row;
+
+        if (running.state === 'running') {
+          await running.client.setRealmCred(Buffer.from(row.chain, 'base64'));
+        }
+      } catch (error) {
+        this.logger.error(
+          `Could not renew the admin node of ${running.realm.name}: ${describe(error)}`,
+        );
+      }
+    });
+  }
+
+  /** Runs `fn` after everything already queued for the realm, and settles with it. */
+  private locked<T>(realmId: string, fn: () => Promise<T>): Promise<T> {
+    const before = this.locks.get(realmId) ?? Promise.resolve();
+    const next = before.then(fn, fn);
+    this.locks.set(
+      realmId,
+      next.catch(() => undefined),
+    );
+
+    return next;
+  }
+
+  /** Stops a realm's admin node and forgets it: the realm was archived. */
+  private async retire(running: Running): Promise<void> {
+    await this.stop(running);
+    this.running.delete(running.realm.id);
+    this.locks.delete(running.realm.id);
+    await this.db.delete(observers).where(eq(observers.id, running.row.id));
+    this.logger.log(`Retired the admin node of ${running.realm.name}`);
+  }
+
+  private async stop(running: Running): Promise<void> {
+    running.client.close();
+    await running.daemon.onApplicationShutdown();
+  }
+
+  private async stopAll(): Promise<void> {
+    for (const running of this.running.values()) await this.stop(running);
+    this.running.clear();
+  }
+
+  async onApplicationShutdown(): Promise<void> {
+    this.stopping = true;
+    if (this.timer) clearTimeout(this.timer);
+    await this.syncing.catch(() => undefined);
+    await this.stopAll();
+  }
+}
+
+/** Renewed once less than this is left. */
+const RENEW_WITHIN_MS = 6 * 86_400_000;
+
+/**
+ * How long a credential carrying a control power lasts. It is replaced as soon
+ * as the action settles; this is the bound if it never is.
+ */
+const CONTROL_MINUTES = 10;
+
+/** The admin node's own files, relative to its daemon's credentials directory. */
+const STATE_DIR = 'state';
+
+/**
+ * Each admin node's daemon: its own runtime directory under the signer's,
+ * named for its realm, with Credentials off.
+ *
+ * The directory is cut from the realm's id rather than its name, which an
+ * operator can change and which would have to be escaped; twelve hex
+ * characters keep the socket path well inside `sun_path`. It is still `o/`,
+ * where the observers it replaced kept theirs, so an upgraded deployment finds
+ * its files where they were.
+ */
+export function adminNodeDaemonConfig(
+  base: AnchorConfig,
+  realm: Pick<RealmRow, 'id' | 'name'>,
+): AnchorConfig {
+  const runtimeDir = join(
+    base.runtimeDir,
+    'o',
+    realm.id.replace(/-/g, '').slice(0, 12),
+  );
+  const socketPath = join(runtimeDir, 'anchord.sock');
+
+  if (socketPath.length > MAX_SOCKET_PATH) {
+    throw new Error(
+      `An admin node's socket would be ${socketPath.length} bytes and the ` +
+        `platform limit is ${MAX_SOCKET_PATH}: ${socketPath}`,
+    );
+  }
+
+  return {
+    ...base,
+    name: `admin node ${realm.name}`,
+    runtimeDir,
+    credentialsDir: join(runtimeDir, 'creds'),
+    socketPath,
+    tokenFile: join(runtimeDir, 'token'),
+    pidFile: join(runtimeDir, 'anchord.pid'),
+    allowCredentials: false,
+  };
+}
+
+/** Linux's `sun_path`, less the NUL, as `loadAnchorConfig` checks. */
+const MAX_SOCKET_PATH = 104;
+
+/** Whether two address lists hold the same addresses, in any order. */
+function sameMembers(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -7,6 +7,7 @@ const ROUTES = [
   { path: "/realms", heading: "Realms", title: "Realms · Guardian" },
   { path: "/realms/g", heading: "Guardian realm", title: "Overlay realm · Guardian" },
   { path: "/realms/office", heading: "office", title: "Overlay realm · Guardian" },
+  { path: "/realms/field", heading: "field", title: "Overlay realm · Guardian" },
   { path: "/realms/nope", heading: "Overlay realm not found", title: "Overlay realm · Guardian" },
   { path: "/nodes", heading: "Nodes", title: "Nodes · Guardian" },
   { path: "/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },

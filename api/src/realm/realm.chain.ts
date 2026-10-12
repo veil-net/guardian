@@ -1,7 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { AnchorClient } from '../anchor/anchor.client';
-import { CredentialLink_Kind } from '../anchor/gen/anchor/v1/credentials';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../anchor/gen/anchor/v1/credentials';
 
 /** A `Secret` carrying its material rather than a path the daemon would open. */
 export const inline = (value: Buffer) => ({
@@ -9,6 +12,34 @@ export const inline = (value: Buffer) => ({
 });
 
 export const toNanos = (at: Date): bigint => BigInt(at.getTime()) * 1_000_000n;
+
+/**
+ * anchor's powers over the members of a realm, by the name guardian uses for
+ * each: `telemetry` reads a member's own report; `block`, `taint` and `subnets`
+ * act on it.
+ */
+export type Power = 'telemetry' | 'block' | 'taint' | 'subnets';
+
+/** The powers that act on another member, which an operator asks for. */
+export type ControlPower = Exclude<Power, 'telemetry'>;
+
+export const POWERS: readonly Power[] = [
+  'telemetry',
+  'block',
+  'taint',
+  'subnets',
+];
+
+/** Each power as a credential request names it. */
+export const CAPABILITY: Record<Power, Capability> = {
+  telemetry: Capability.CAPABILITY_TELEMETRY,
+  block: Capability.CAPABILITY_BLOCK,
+  taint: Capability.CAPABILITY_TAINT,
+  subnets: Capability.CAPABILITY_SUBNETS,
+};
+
+/** Which powers a chain grants. */
+export type Grants = Record<Power, boolean>;
 
 /** What a verified chain says about the realm at the end of it. */
 export interface VerifiedChain {
@@ -19,12 +50,11 @@ export interface VerifiedChain {
   pathLen: number;
 
   /**
-   * Whether every delegation in the chain grants `CAPABILITY_TELEMETRY`, which
-   * is what an anchor this realm admits needs to order telemetry from the
-   * others: a power is intersected down the chain, so one link withholding it
-   * withholds it from everything beneath.
+   * Which powers every delegation in the chain grants, and so which an anchor
+   * this realm admits can be given: a power is intersected down the chain, so
+   * one link withholding it withholds it from everything beneath.
    */
-  grantsTelemetry: boolean;
+  grants: Grants;
 }
 
 /**
@@ -123,18 +153,33 @@ export class RealmChainVerifier {
     return {
       realmPath: read.realmPath,
       pathLen: last.pathLen,
-      grantsTelemetry: delegations.every((link) =>
-        grants(link.caps, TELEMETRY),
-      ),
+      grants: grantsOf(delegations.map((link) => link.caps)),
     };
   }
 }
 
-/** anchor's capability bits, as `CredentialLink.caps` carries them. */
-const TELEMETRY = 1n << 16n;
+/**
+ * anchor's capability bits, as `CredentialLink.caps` carries them
+ * (`internal/realm/cred.go`). The low sixteen are reserved, and `ALL` is every
+ * power, including those a later build defines.
+ */
+const BIT: Record<Power, bigint> = {
+  telemetry: 1n << 16n,
+  subnets: 1n << 17n,
+  block: 1n << 18n,
+  taint: 1n << 19n,
+};
 const ALL = 1n << 63n;
 
-/** Whether a link's caps include `bit`: named, or every power. */
-function grants(caps: bigint, bit: bigint): boolean {
-  return (caps & ALL) !== 0n || (caps & bit) !== 0n;
+/** What a chain grants: each power that every one of its delegations grants. */
+export function grantsOf(links: bigint[]): Grants {
+  const every = (bit: bigint) =>
+    links.every((caps) => (caps & ALL) !== 0n || (caps & bit) !== 0n);
+
+  return {
+    telemetry: every(BIT.telemetry),
+    block: every(BIT.block),
+    taint: every(BIT.taint),
+    subnets: every(BIT.subnets),
+  };
 }

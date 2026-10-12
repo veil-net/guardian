@@ -22,35 +22,50 @@ tabulated before anything is configured.
 | History | none: a snapshot of now | Prometheus, 90 days as shipped |
 | Used here | **yes**: the console's "now" | **yes**: history, and the fallback |
 
-### In-band, through guardian's own observers
+### In-band, through each realm's admin node
 
 **A telemetry order reaches only the asker's own realm** — ancestors are refused as
 surely as strangers — so the asker has to be a member of each realm it reads. And one
-`anchord` hosts one anchor. Guardian therefore runs **an observer per realm** inside
+`anchord` hosts one anchor. Guardian therefore runs **an admin node per realm** inside
 the api container: a second `anchord` per realm under `/var/lib/anchor/o/`, started
 with `-allow-credentials=false` so it signs nothing, holding an anchor credential
-guardian issued itself under that realm's root with `CAPABILITY_TELEMETRY` and nothing
-else (`api/src/observability/observer.service.ts`).
+guardian issued itself under that realm's root
+(`api/src/observability/admin-node.service.ts`). It was called the observer until it
+was given control as well; it is the same anchor, and kept its identity.
 
+- **It is made with its realm.** `RealmService` admits a realm's admin node in the
+  transaction that creates the realm — the guardian realm's at adoption — and the API
+  starts every one when it boots and keeps it running. A realm from before admin nodes
+  existed is given one at the next boot.
 - **It is nobody's machine.** It has no manifest, no address, no renewal bearer and no
   collector credential, it is in no bootstrap list, and it lives in its own
   `observers` table rather than among the nodes.
 - **It carries no data.** It runs under one taint of its own,
-  `guardian-observer-<random>`, which no member's taints contain — so it exchanges
-  no data with anything. Orders pass regardless: taints gate peer-to-peer data, not
-  control traffic.
+  `guardian-admin-<random>` (`guardian-observer-<random>` for one admitted as an
+  observer), which no member's taints contain — so it exchanges no data with anything.
+  Orders pass regardless: taints gate peer-to-peer data, not control traffic.
 - **It is passive.** No TUN device, no relaying for others, no port-mapping requests,
   no LAN discovery. It dials **this guardian's own genesis nodes**, outbound UDP from
   the api container, and nobody else's — so it adds no dependency on the issuer's
-  network, and **no port is published** for it.
-- **Its credential is short.** A week, renewed daily into the running anchor with
-  `SetRealmCred`, so a deployment that stops renewing it loses its observers within
-  days rather than leaving a capability-bearing credential alive for months.
+  network, and **no port is published** for it. It keeps a directory of its own inside
+  its daemon's credentials directory, so the realm's knowledge it holds — the blocks
+  in force — outlives a restart of the API.
+- **Its standing credential is short, and reads.** A week, renewed daily into the
+  running anchor with `SetRealmCred`, carrying `CAPABILITY_TELEMETRY` and nothing
+  else, so a deployment that stops renewing it loses its admin nodes within days
+  rather than leaving a capability-bearing credential alive for months.
+- **A power that acts is held for one action.** For an operator's block, taint move
+  or subnets change, `AdminNodeService.withPower` mints a credential carrying that one
+  power as well, ten minutes long and in the node's own compartment, installs it,
+  acts, and puts the standing credential back — whether the action worked or not.
+  anchor reads an order's power from the credential installed at the moment it signs,
+  and members check a block or a taint record as of when it was signed, so what was
+  done stands once the power is gone. See [overlay.md](overlay.md#realm-control).
 
-A poller asks every active node in every observed realm every 30 seconds (10-second
-order lifetime, eight at a time) and keeps the last answer per node; the routes read
-those answers and never fan out per request. A member with no path yet answers
-`unreachable`, and the observer is asked to connect so the next round finds one. An
+A poller asks every active node in every realm every 30 seconds (10-second order
+lifetime, eight at a time) and keeps the last answer per node; the routes read those
+answers and never fan out per request. A member with no path yet answers
+`unreachable`, and the admin node is asked to connect so the next round finds one. An
 answer counts as now for three rounds; after that the node's figures come from OTLP.
 
 The round is `GUARDIAN_INBAND_INTERVAL_SECONDS` (5–300, default 30), and a node's
@@ -64,11 +79,12 @@ fleet. The system suite runs both at 5, with Prometheus scraping every 5 seconds
 chain, so the guardian realm can grant telemetry only if its own delegation does —
 traveller delegates every power; a credential handed over for an offline deployment
 carries what its minter chose — and a sub-realm only if its delegation does.
-Sub-realms are delegated with `CAPABILITY_TELEMETRY` and nothing else, and a
-delegation stored before observers existed is re-signed once at boot (same root, same
-`pathLen`). Members are still issued with no power at all. If the guardian's own
-delegation withholds telemetry, no observer starts and the console says so; the fleet
-is then read over OTLP only.
+Sub-realms are delegated every power — telemetry, block, taint and subnets — so each
+realm's admin node can be given them, and a delegation stored with less is re-signed
+once at boot (same root, same `pathLen`). Members are still issued with no power at
+all. If the guardian's own delegation withholds telemetry, the admin nodes run on a
+credential carrying no power, the console says telemetry is withheld, and the fleet is
+read over OTLP only.
 
 **It works below a cut.** A tree cut above the guardian realm goes on ordering within
 each realm "as if the guardian were the root" (anchor's `docs/hierarchy.md`), so an
@@ -109,7 +125,7 @@ The true, narrower claim:
 
 > A genesis node carries a sub-realm's traffic without being able to read it or send
 > any. What the operator learns about a sub-realm is what its nodes report about
-> themselves: in-band, through the observer guardian runs in that realm, and over OTLP,
+> themselves: in-band, through the admin node guardian runs in that realm, and over OTLP,
 > whatever those nodes are configured to export — both of which the operator set up,
 > because the operator commissioned them.
 >
@@ -280,7 +296,7 @@ no record, and stops tracking new flows past 200,000 at once.
 
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
-API is the only thing that queries it, and the only thing that asks the observers,
+API is the only thing that queries it, and the only thing that asks the admin nodes,
 over these routes — `guardian-user`, which through the composites is every role and is
 the tier they are for, except flows:
 
@@ -288,7 +304,7 @@ the tier they are for, except flows:
 GET /realms/:realmId/telemetry                every active node, and what it reports
 GET /realms/:realmId/telemetry/hour           the realm's last hour, summed across nodes
 GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
-GET /realms/:realmId/nodes/:id/in-band        the observer's last answer, whole
+GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
 GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
 ```
@@ -316,7 +332,7 @@ mean opposite things.
 90 seconds) wins, because it is the node's own report of now; otherwise the node's
 OTLP export, as Prometheus last sampled it. Each node says which it came from
 (`source`), when its export was last seen regardless (`otlpLastSeen`, so neither path
-can hide the other going quiet), and why the observer's last order failed if it did.
+can hide the other going quiet), and why the admin node's last order failed if it did.
 
 **"No store configured" and "the store is down" are different answers**, and
 neither fails the route any more: the response says `prometheus: ok | down | none`

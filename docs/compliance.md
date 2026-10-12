@@ -66,7 +66,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
-| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, which only guardian's own observers hold | `anchor/internal/realm/policy.go` |
+| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a block, taint or subnets order the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's own anchor holds them, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) for the AnchorID they bring — and no node holds one | `anchor/internal/realm/policy.go`, `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
@@ -75,7 +75,7 @@ a `setup.sh` run, and a realm re-import.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events` | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events` | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipped off-host | `docker-compose.yml` (`pgaudit` volume) |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
@@ -193,7 +193,7 @@ authentication rests on. That is a worse position on every axis but this one.
 release rather than a local fork; the key material it signs with is sealed at
 rest with AES-256-GCM **through** the validated provider; the signing daemon is
 spawned with `-allow-observability=false` and never hosts an anchor, so its surface
-is a `0600` Unix socket behind a token regenerated on every spawn. The observers'
+is a `0600` Unix socket behind a token regenerated on every spawn. The admin nodes'
 daemons do host one each, and are spawned with `-allow-credentials=false` as well:
 they hold no key but their own identity, and sign nothing.
 **Evidence for the package:** the pinned `anchord` and `anchorctl` digests, the
@@ -237,15 +237,14 @@ able to report. The overlay half is not.
 **Contained by:** the window is the only dial and it is configuration
 (`GUARDIAN_NODE_CREDENTIAL_DAYS`); a deployment that needs faster sets it
 shorter, at the cost of more renewal traffic.
-**Not closed by** anchor's block orders, deliberately. `anchorctl block` makes a
-member an outsider to every other member of its realm within minutes, and needs a
-credential carrying `CAPABILITY_BLOCK`. Guardian issues no node a capability, and
-delegates sub-realms only `CAPABILITY_TELEMETRY`, which it uses for one holder: its
-own observer in each realm, on a week-long credential renewed daily. Telemetry reads
-a member's own report and changes nothing on it; the powers that act on other
-members — block, taint, subnets — are granted to nothing, because one stolen
-credential carrying one could act on every machine in its realm for as long as it
-was signed.
+**Shortened by** a block. A block makes a member an outsider to every other member
+of its realm within minutes, without reaching the machine, and needs a credential
+carrying `CAPABILITY_BLOCK`. Guardian holds that power in one place per realm — its
+own admin node — and only for ten minutes around the operator's action that asked
+for it ([overlay.md](overlay.md#realm-control)); no node is ever issued a power, so a
+stolen machine carries none. A block does not touch the credential: removing a
+machine for good is still refusing to renew it, and the block is what covers the
+window until it lapses.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 

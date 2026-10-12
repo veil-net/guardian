@@ -176,7 +176,7 @@ conclusion.
 - The signing daemon hosts **no anchor**: spawned with
   `-allow-observability=false`, never `Start`ed, so it binds no network port,
   joins no realm and has no peers. Its whole surface is a `0600` Unix socket
-  behind a token regenerated on every spawn. The observers are other `anchord`
+  behind a token regenerated on every spawn. The admin nodes are other `anchord`
   processes, spawned with `-allow-credentials=false` too: they host an anchor and
   hold no key but their own identity.
 - Its binaries are **root-owned and not writable by the uid that supervises

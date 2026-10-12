@@ -281,11 +281,15 @@ services:
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
-      # How often the observers ask every node, and how often nodes export over
-      # OTLP (written into each manifest). Both quicker only for the system
+      # How often the admin nodes ask every node, and how often nodes export
+      # over OTLP (written into each manifest). Both quicker only for the system
       # suite; see docs/observability.md.
       GUARDIAN_INBAND_INTERVAL_SECONDS: "${GUARDIAN_INBAND_INTERVAL_SECONDS:-30}"
       GUARDIAN_METRIC_INTERVAL_SECONDS: "${GUARDIAN_METRIC_INTERVAL_SECONDS:-60}"
+      # Whether operators block, move and route nodes from the console, through
+      # each realm's admin node; off, they do it with anchorctl. See
+      # docs/overlay.md.
+      GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
 
       # Seals what this deployment holds at rest: a realm root seed, and every
       # node's identity seed, renewal secret and collector secret. Without it

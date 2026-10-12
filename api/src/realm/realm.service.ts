@@ -10,14 +10,31 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 
+import { randomBytes } from 'node:crypto';
+
 import { AnchorClient } from '../anchor/anchor.client';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
+import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { nodes, realms, type RealmRow } from '../database/schema';
+import {
+  nodes,
+  observers,
+  realms,
+  type ObserverRow,
+  type RealmRow,
+} from '../database/schema';
 import type { GuardianCredential } from '../guardian/guardian.credential';
-import { Capability } from '../anchor/gen/anchor/v1/credentials';
-import { RealmChainVerifier, inline, toNanos } from './realm.chain';
+import {
+  CAPABILITY,
+  POWERS,
+  RealmChainVerifier,
+  inline,
+  toNanos,
+  type Grants,
+  type Power,
+} from './realm.chain';
 
 /**
  * Realms: the operator's own subtree of the anchor realm tree.
@@ -46,6 +63,9 @@ import { RealmChainVerifier, inline, toNanos } from './realm.chain';
 @Injectable()
 export class RealmService {
   private readonly logger = new Logger(RealmService.name);
+
+  /** What the guardian realm's chain grants, kept for as long as the chain is. */
+  private granted?: { chain: string; grants: Grants };
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -140,7 +160,7 @@ export class RealmService {
    */
   async verifyCredential(
     credential: GuardianCredential,
-  ): Promise<{ realmId: string; pathLen: number }> {
+  ): Promise<{ realmId: string; pathLen: number; grants: Grants }> {
     const verified = await this.verifyOwn({
       chain: credential.chain,
       rootSeed: Buffer.from(credential.key, 'hex'),
@@ -293,38 +313,187 @@ export class RealmService {
     // tree pins. A delegation this guardian just signed and cannot then verify
     // is one no node beneath it will accept either, and finding that out now
     // costs one signature rather than a fleet that will not come up.
-    await this.verifier.verify({
+    const verified = await this.verifier.verify({
       chain: Buffer.from(chain),
       rootSeed: child.seed,
       genesis: guardianRow.genesis,
     });
 
     try {
-      const [row] = await this.db
-        .insert(realms)
-        .values({
-          parentRealmId: parent.id,
-          depth: parent.depth + 1,
-          name: options.name,
-          description: options.description,
-          realmId: child.realmId,
-          rootPublicKey: child.publicKey.toString('hex'),
-          rootSeed: this.sealer.seal(child.seed),
-          chain: Buffer.from(chain).toString('base64'),
-          notAfter,
-          pathLen: parent.pathLen - 1,
-          cidr: options.cidr,
-          createdBy: options.createdBy,
-        })
-        .returning();
+      // The realm and its admin node arrive together or not at all, so every
+      // realm has the node guardian runs telemetry and control through from
+      // the moment it exists.
+      return await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(realms)
+          .values({
+            parentRealmId: parent.id,
+            depth: parent.depth + 1,
+            name: options.name,
+            description: options.description,
+            realmId: child.realmId,
+            rootPublicKey: child.publicKey.toString('hex'),
+            rootSeed: this.sealer.seal(child.seed),
+            chain: Buffer.from(chain).toString('base64'),
+            notAfter,
+            pathLen: parent.pathLen - 1,
+            cidr: options.cidr,
+            createdBy: options.createdBy,
+          })
+          .returning();
 
-      return row;
+        await this.admitAdminNode(tx, row, verified.grants);
+
+        return row;
+      });
     } catch (error) {
       throw this.translate(error, options.name, options.cidr);
     }
   }
 
+  // --- admin nodes -----------------------------------------------------------
+
+  /**
+   * Admits a realm's admin node: an identity of its own, sealed; a compartment
+   * no member's taints contain, so it exchanges data with nothing; and its
+   * standing credential, carrying telemetry when the chain grants it and no
+   * power otherwise. `AdminNodeService` runs it from this row.
+   *
+   * Here rather than in `AdminNodeService` because realms are created here, in
+   * a transaction the row joins, and that service already depends on this one.
+   */
+  async admitAdminNode(
+    tx: Pick<Database, 'insert'>,
+    realm: RealmRow,
+    grants: Grants,
+  ): Promise<ObserverRow> {
+    const identity = await this.anchor.generateIdentity();
+    const taint = `guardian-admin-${randomBytes(16).toString('hex')}`;
+    const credential = await this.issueAdminCred(realm, {
+      anchorId: identity.id,
+      taint,
+      powers: standingPowers(grants),
+      days: ADMIN_NODE_DAYS,
+    });
+
+    const [row] = await tx
+      .insert(observers)
+      .values({
+        realmId: realm.id,
+        anchorId: identity.id,
+        identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+        taint,
+        chain: credential.chain,
+        notAfter: credential.notAfter,
+      })
+      .returning();
+
+    this.logger.log(`Admitted the admin node of ${realm.name}`);
+
+    return row;
+  }
+
+  /**
+   * Signs a credential for a realm's admin node under the realm's root: its
+   * standing one, or one carrying a control power for the length of an action.
+   *
+   * Always in the node's own compartment. anchor installs a replacement only
+   * if it grants the taints the running anchor started with (`ErrCredTaints`),
+   * so a credential in any other would be refused by the node it is for.
+   */
+  async issueAdminCred(
+    realm: RealmRow,
+    options: { anchorId: string; taint: string; powers: Power[]; days: number },
+  ): Promise<{ chain: string; notAfter: Date }> {
+    const window = credentialWindow({ realm, days: options.days });
+
+    const { chain } = await this.anchor.issueAnchorCred({
+      root: inline(this.rootSeed(realm)),
+      rootPassphrase: undefined,
+      parentChain: Buffer.from(realm.chain, 'base64'),
+      member: options.anchorId,
+      notBeforeUnixNanos: window.notBefore,
+      notAfterUnixNanos: window.notAfter,
+      caps: options.powers.map((power) => CAPABILITY[power]),
+      taints: [options.taint],
+    });
+
+    return {
+      chain: Buffer.from(chain).toString('base64'),
+      notAfter: new Date(window.notAfterIso),
+    };
+  }
+
   // --- renewal -------------------------------------------------------------
+
+  /**
+   * What the guardian realm's own chain grants: which powers the delegation
+   * from above passes down, without which no credential this guardian issues
+   * can carry them — its admin nodes' included. Traveller delegates every
+   * power; a credential handed over for an offline deployment carries whatever
+   * its minter chose.
+   *
+   * Verified once per chain and kept: a verification is a signature, and the
+   * answer changes only when the chain does.
+   */
+  async grants(): Promise<Grants> {
+    const root = await this.root();
+    if (this.granted?.chain === root.chain) return this.granted.grants;
+
+    const guardianRow = await this.guardianRow();
+    const verified = await this.verifier.verify({
+      chain: Buffer.from(root.chain, 'base64'),
+      rootSeed: this.rootSeed(root),
+      genesis: guardianRow.genesis,
+    });
+    this.granted = { chain: root.chain, grants: verified.grants };
+
+    return verified.grants;
+  }
+
+  /**
+   * Re-signs every sub-realm delegation once any of them grants less than it
+   * could.
+   *
+   * Sub-realms were delegated with telemetry alone until admin nodes needed
+   * the powers that act on members, and a delegation stored before that
+   * withholds them from its whole subtree until it is replaced. "Could" is
+   * what the guardian realm's own chain grants: a power withheld above is
+   * withheld below whatever this signs, and asking for it would re-sign every
+   * sub-realm at every boot. Same roots, same pathLen, a fresh window: the
+   * realm and everything in it are untouched, and its nodes pick the new chain
+   * up at their next renewal like any other. Returns how many were re-signed.
+   */
+  async grantPowersToSubRealms(): Promise<number> {
+    const above = await this.grants();
+    const wanted = POWERS.filter(
+      (power) => above[power] && SUB_REALM_CAPS.includes(CAPABILITY[power]),
+    );
+
+    const guardianRow = await this.guardianRow();
+    const children = (await this.findAll('active')).filter(
+      (realm) => realm.parentRealmId !== null,
+    );
+
+    for (const child of children) {
+      const verified = await this.verifier.verify({
+        chain: Buffer.from(child.chain, 'base64'),
+        rootSeed: this.rootSeed(child),
+        genesis: guardianRow.genesis,
+      });
+      const missing = wanted.filter((power) => !verified.grants[power]);
+      if (missing.length === 0) continue;
+
+      this.logger.log(
+        `Sub-realm ${child.name} was delegated without ${missing.join(', ')}; ` +
+          're-signing every sub-realm delegation with it.',
+      );
+
+      return this.renewDelegations({ all: true });
+    }
+
+    return 0;
+  }
 
   /**
    * Re-signs the sub-realm delegations that are coming up, and returns how many.
@@ -345,59 +514,6 @@ export class RealmService {
    * lapses — a cut subtree with nothing in a log connecting it to the renewal
    * that caused it.
    */
-  /**
-   * What the guardian realm's own chain says about telemetry: whether the
-   * delegation from above grants `CAPABILITY_TELEMETRY`, without which no
-   * credential this guardian issues can carry it — its observers' included.
-   * Traveller delegates every power; a credential handed over for an offline
-   * deployment carries whatever its minter chose.
-   */
-  async grantsTelemetry(): Promise<boolean> {
-    const root = await this.root();
-    const guardianRow = await this.guardianRow();
-    const verified = await this.verifier.verify({
-      chain: Buffer.from(root.chain, 'base64'),
-      rootSeed: this.rootSeed(root),
-      genesis: guardianRow.genesis,
-    });
-
-    return verified.grantsTelemetry;
-  }
-
-  /**
-   * Re-signs every sub-realm delegation that does not grant telemetry yet.
-   *
-   * Sub-realms were delegated with no power at all until observers needed one,
-   * and a delegation stored before that withholds telemetry from its whole
-   * subtree until it is replaced. Same roots, same pathLen, a fresh window: the
-   * realm and everything in it are untouched, and its nodes pick the new chain
-   * up at their next renewal like any other. Returns how many were re-signed.
-   */
-  async grantTelemetryToSubRealms(): Promise<number> {
-    const guardianRow = await this.guardianRow();
-    const children = (await this.findAll('active')).filter(
-      (realm) => realm.parentRealmId !== null,
-    );
-
-    for (const child of children) {
-      const verified = await this.verifier.verify({
-        chain: Buffer.from(child.chain, 'base64'),
-        rootSeed: this.rootSeed(child),
-        genesis: guardianRow.genesis,
-      });
-      if (verified.grantsTelemetry) continue;
-
-      this.logger.log(
-        `Sub-realm ${child.name} was delegated without telemetry; re-signing ` +
-          'every sub-realm delegation with it.',
-      );
-
-      return this.renewDelegations({ all: true });
-    }
-
-    return 0;
-  }
-
   async renewDelegations(options: { all?: boolean } = {}): Promise<number> {
     const parent = await this.root();
     const guardianRow = await this.guardianRow();
@@ -559,7 +675,7 @@ export class RealmService {
     rootSeed: Buffer;
     genesis: string;
     realmId: string | null;
-  }): Promise<{ realmId: string; pathLen: number }> {
+  }): Promise<{ realmId: string; pathLen: number; grants: Grants }> {
     const verified = await this.verifier.verify({
       chain: Buffer.from(options.chain, 'base64'),
       rootSeed: options.rootSeed,
@@ -579,7 +695,7 @@ export class RealmService {
       );
     }
 
-    return { realmId, pathLen: verified.pathLen };
+    return { realmId, pathLen: verified.pathLen, grants: verified.grants };
   }
 
   /** Renaming. The range is not editable: nodes already hold addresses from it. */
@@ -715,6 +831,11 @@ export class RealmService {
     }
   }
 
+  /** The genesis root this guardian's tree pins, hex: what `anchorctl start -root` takes. */
+  async genesis(): Promise<string> {
+    return (await this.guardianRow()).genesis;
+  }
+
   private async guardianRow(): Promise<{ genesis: string }> {
     const result = await this.db.execute<{ genesis: string }>(
       sql`SELECT genesis FROM guardian LIMIT 1`,
@@ -764,21 +885,35 @@ const TIER_PATH_LEN: Record<string, number> = {
 };
 
 /**
- * The powers a sub-realm may grant its members: telemetry, and nothing else.
+ * The powers a sub-realm may grant its members: all four.
  *
  * What a delegation leaves out is withheld from the whole subtree, so this is
- * the ceiling on every credential beneath. Telemetry is in it for one holder:
- * the observer guardian runs in each realm (see `ObserverService`), which
- * orders a report from every member — and an order is same-realm only, so the
- * guardian realm's observer cannot ask a sub-realm's nodes. Nodes themselves
- * are still issued with no power at all (see `issueNodeCredential`).
+ * the ceiling on every credential beneath, and every power is in it for one
+ * holder: the admin node guardian runs in each realm (see `AdminNodeService`).
+ * It orders telemetry from every member on its standing credential, and it is
+ * given `block`, `taint` or `subnets` for the length of one operator's action.
+ * An order is same-realm only, so the guardian realm's admin node cannot act
+ * on a sub-realm's nodes: each realm needs its own, and its own ceiling.
  *
- * Nothing else, and deliberately: `CAPABILITY_BLOCK`, `CAPABILITY_TAINT` and
- * `CAPABILITY_SUBNETS` act on other members, and a sub-realm root that could
- * grant them is one stolen sealed seed away from a credential that could.
- * Telemetry reads; it changes nothing on the member asked.
+ * The ceiling is not who holds a power. Nodes are still issued with none (see
+ * `issueNodeCredential`), and an admin node holds a power that acts on members
+ * for at most ten minutes after an action. The root seed that could sign more
+ * is sealed here, as it always was.
  */
-const SUB_REALM_CAPS: Capability[] = [Capability.CAPABILITY_TELEMETRY];
+const SUB_REALM_CAPS: Capability[] = [
+  Capability.CAPABILITY_TELEMETRY,
+  Capability.CAPABILITY_BLOCK,
+  Capability.CAPABILITY_TAINT,
+  Capability.CAPABILITY_SUBNETS,
+];
+
+/** An admin node's standing credential: renewed daily, so a week is ample. */
+export const ADMIN_NODE_DAYS = 7;
+
+/** What an admin node holds between actions: telemetry, when it is granted. */
+export function standingPowers(grants: Grants): Power[] {
+  return grants.telemetry ? ['telemetry'] : [];
+}
 
 const UNIQUE_VIOLATION = '23505';
 const INVALID_TEXT_REPRESENTATION = '22P02';

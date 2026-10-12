@@ -36,6 +36,20 @@
       "when": 1791529960491,
       "tag": "0004_account_events",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1791779780903,
+      "tag": "0005_control_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1791783748159,
+      "tag": "0006_taint_grants",
+      "breakpoints": true
     }
   ]
 }

@@ -7,10 +7,14 @@
 import type {
   ApiAccount,
   ApiAccountEvent,
+  ApiBlock,
+  ApiCompartments,
+  ApiControlEvent,
   ApiNode,
   ApiRealm,
   ApiRealmTelemetry,
   ApiRenewal,
+  ApiSubnets,
   ApiTelemetry,
   CommissionBody,
   CreateAccountBody,
@@ -18,6 +22,9 @@ import type {
 import {
   ACCOUNT_EVENTS,
   ACCOUNTS,
+  adminNodeOf,
+  BLOCKS,
+  CONTROL_EVENTS,
   DEPLOYMENT,
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureManifest,
@@ -30,6 +37,7 @@ import {
   uptimeFor,
 } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
+import { taintsProblem } from "@/lib/guardian/taints"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
@@ -143,7 +151,44 @@ class Refusal extends Error {
   }
 }
 
+/** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
+function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> {
+  const out: Partial<T> = { ...record }
+  delete out.realm
+  return out as Omit<T, "realm">
+}
+
 export type FixtureBackend = (method: string, path: string, query: URLSearchParams, body: unknown) => { status: number; body: unknown }
+
+/** `length` lower-case hex characters, stable for a seed: what the API prints a key or a taint as. */
+const hex = (seed: string, length: number) =>
+  Array.from(h32(seed, length / 2), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("")
+
+/**
+ * A Subnets order as a fixture machine carries it out, by anchor's rules: an
+ * entry resolves against the private networks the host is on — a network by
+ * its exact prefix, an interface by name, `*` for every one — and one that does
+ * not is the whole list refused, in anchor's words. A gateway's site LAN is on
+ * `eth1`; no other fixture machine is on a network it could serve.
+ */
+function serve(name: string, entries: string[], lan: string | null, taints: string[]) {
+  const refused = (why: string) => new Refusal(409, `setting subnets: ${name} refused the order: ${why}`)
+  const offered: string[] = []
+  for (const entry of entries) {
+    const [spec, bound] = entry.split("@")
+    if (spec === "*") {
+      if (!lan) throw refused("hostnet: not attached to that network: this host is on no private network")
+      offered.push(lan)
+    } else if (spec.includes("/")) {
+      if (spec !== lan) throw refused(`hostnet: not attached to that network: ${spec}`)
+      offered.push(spec)
+    } else if (spec === "eth1" && lan) offered.push(lan)
+    else throw refused(`hostnet: not attached to that network: ${spec} has no private network`)
+    const outside = bound?.split("+").find((t) => !taints.includes(t))
+    if (outside !== undefined) throw refused(`anchor: entry "${entry}" is bound to ${outside}, and the anchor is not in it`)
+  }
+  return { offered: [...new Set(offered)], withheld: [] }
+}
 
 function createFixtureBackend(): FixtureBackend {
   let realms = REALMS.map(toApiRealm)
@@ -152,6 +197,40 @@ function createFixtureBackend(): FixtureBackend {
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
   const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
+  // The blocks each realm's admin node holds, and the record of who did what.
+  let blocks: (ApiBlock & { realm: string })[] = BLOCKS.map((b) => {
+    const node = nodes.find((n) => n.name === b.node && n.realmId === b.realm)!
+    return {
+      realm: b.realm,
+      anchorId: node.anchorId,
+      nodeId: node.id,
+      nodeName: node.name,
+      issuer: adminNodeOf(b.realm),
+      since: b.since,
+      until: b.until,
+      reason: b.reason,
+    }
+  })
+  const controlEvents: (ApiControlEvent & { realm: string })[] = CONTROL_EVENTS.map((e) => ({ ...e, details: { ...e.details } }))
+  // Where each node was commissioned — sealed in the API, so never on the node
+  // — and where an admin has moved it since.
+  const commissioned: Record<string, string[]> = Object.fromEntries(NODES.map((n) => [n.id, n.taints ?? []]))
+  const moves: Record<string, NonNullable<ApiCompartments["moved"]>> = {}
+  // What each node serves, as the machine would say. gateway-1 was started
+  // with `conflux up --subnet 192.168.20.0/24`, its site LAN on eth1.
+  const lans: Record<string, string> = { "n-gateway-1": "192.168.20.0/24" }
+  const served: Record<string, Omit<ApiSubnets, "nodeId">> = {
+    "n-gateway-1": { entries: ["192.168.20.0/24"], source: "machine", by: null, at: null, withheld: [], offered: ["192.168.20.0/24"] },
+  }
+  const compartmentsOf = (nodeId: string): ApiCompartments => ({
+    nodeId,
+    commissioned: commissioned[nodeId] ?? [],
+    moved: moves[nodeId] ?? null,
+  })
+  const servedBy = (nodeId: string): ApiSubnets => ({
+    nodeId,
+    ...(served[nodeId] ?? { entries: [], source: "machine", by: null, at: null, withheld: [], offered: [] }),
+  })
   const me = accounts.find((a) => a.self)!
 
   const realmOf = (id: string) => {
@@ -181,6 +260,8 @@ function createFixtureBackend(): FixtureBackend {
         severedAt: DEPLOYMENT.severedAt,
         lastRenewalAt: DEPLOYMENT.lastRenewalAt,
         lastRenewalError: DEPLOYMENT.lastRenewalError,
+        control: DEPLOYMENT.control,
+        powers: DEPLOYMENT.powers,
       }
     }
 
@@ -253,6 +334,66 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // /realms/:id/control-credentials: a credential for an operator's own
+    // anchor. The API issues one only in CLI mode; the fixture deployment's
+    // mode is the page's to say (a test answers /guardian with control "cli"),
+    // so this one issues whatever the mode, held to the API's other rules.
+    if (id && b === "control-credentials" && !nodeId && method === "POST") {
+      realmOf(id)
+      const ask = body as { anchorId?: unknown; powers?: unknown; hours?: unknown }
+      if (typeof ask.anchorId !== "string" || !/^anchor[a-z0-9]+$/.test(ask.anchorId))
+        throw new Refusal(400, "anchorId must be an AnchorID")
+      const powers = ask.powers
+      if (
+        !Array.isArray(powers) ||
+        !powers.length ||
+        new Set(powers).size !== powers.length ||
+        powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
+      )
+        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
+      const hours = ask.hours ?? 1
+      if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24)
+        throw new Refusal(400, "hours must not be greater than 24")
+      const notAfter = new Date(getNow() + hours * 3_600_000).toISOString()
+      controlEvents.unshift({
+        id: `c${controlEvents.length + 1}`,
+        realm: id,
+        at: stamp(),
+        actor: SESSION.username,
+        nodeId: null,
+        action: "credential-issued",
+        outcome: "done",
+        details: { anchorId: ask.anchorId, powers, hours, notAfter },
+        message: null,
+        sourceAddr: "10.4.0.12",
+      })
+      return {
+        realmId: id,
+        anchorId: ask.anchorId,
+        powers,
+        taint: `guardian-cli-${hex(`${ask.anchorId}${controlEvents.length}`, 32)}`,
+        notAfter,
+        chain: btoa(h32(`${ask.anchorId}chain`, 120)),
+        genesis: hex("genesis", 64),
+        bootstrap: [`${DEPLOYMENT.host}:4700`, "gen2.example.gov:4700"],
+      }
+    }
+
+    // /realms/:id/blocks: what the realm's admin node holds in force.
+    if (id && b === "blocks" && !nodeId && method === "GET") {
+      realmOf(id)
+      return blocks.filter((x) => x.realm === id).map(withoutRealm)
+    }
+
+    // /realms/:id/control-events: the realm's record, newest first.
+    if (id && b === "control-events" && !nodeId && method === "GET") {
+      realmOf(id)
+      return controlEvents
+        .filter((e) => e.realm === id)
+        .slice(0, Number(query.get("limit") ?? 100))
+        .map(withoutRealm)
+    }
+
     // /realms/:id/telemetry/hour
     if (id && b === "renewals" && !nodeId && method === "GET") {
       realmOf(id)
@@ -310,6 +451,7 @@ function createFixtureBackend(): FixtureBackend {
         }
         const node = toApiNode(made, realms)
         nodes = [...nodes, node]
+        commissioned[node.id] = input.taints ?? []
         return { node, manifest: fixtureManifest(made, DEPLOYMENT, realm.cidr), renewalUrl: `${DEPLOYMENT.apiUrl}/nodes/${node.id}/credential` }
       }
     }
@@ -324,6 +466,78 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      const record = (action: ApiControlEvent["action"], details: Record<string, unknown>) =>
+        controlEvents.unshift({
+          id: `c${controlEvents.length + 1}`,
+          realm: id,
+          at: stamp(),
+          actor: SESSION.username,
+          nodeId: node.id,
+          action,
+          outcome: "done",
+          details,
+          message: null,
+          sourceAddr: "10.4.0.12",
+        })
+      if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
+      // Moving and serving are for a machine in service: a revoked one is blocked.
+      const inService = (what: string) => {
+        if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and is not ${what}; block it to shut it out now.`)
+      }
+      if (c === "taints" && method === "GET") return compartmentsOf(node.id)
+      if (c === "taints" && method === "PUT") {
+        inService("moved")
+        const taints = (body as { taints?: unknown }).taints
+        if (!Array.isArray(taints) || taints.some((t) => typeof t !== "string"))
+          throw new Refusal(400, "taints must be an array of strings")
+        const problem = taintsProblem(taints as string[])
+        if (problem) throw new Refusal(400, problem)
+        const gen = String(Number(moves[node.id]?.gen ?? 0) + 1)
+        moves[node.id] = { taints: taints as string[], gen, at: stamp(), by: SESSION.username }
+        record("taints-moved", { count: taints.length, gen })
+        return compartmentsOf(node.id)
+      }
+      if (c === "subnets" && method === "GET") {
+        inService("asked what it serves")
+        return servedBy(node.id)
+      }
+      if (c === "subnets" && method === "PUT") {
+        inService("given networks to serve")
+        const entries = (body as { subnets?: unknown }).subnets
+        if (!Array.isArray(entries) || entries.some((e) => typeof e !== "string" || !e || e.length > 256))
+          throw new Refusal(400, "each value in subnets must be a string of 1 to 256 characters")
+        if (entries.length > 64) throw new Refusal(400, "subnets must contain no more than 64 elements")
+        if (new Set(entries).size !== entries.length) throw new Refusal(400, "All subnets's elements must be unique")
+        const { offered, withheld } = serve(node.name, entries as string[], lans[node.id] ?? null, moves[node.id]?.taints ?? commissioned[node.id] ?? [])
+        served[node.id] = { entries: entries as string[], source: "console", by: adminNodeOf(id), at: stamp(), withheld, offered }
+        record("subnets-set", { subnets: entries, offered, withheld })
+        return servedBy(node.id)
+      }
+      if (c === "block") {
+        // Held to the API's rules: a reason, at most 256 bytes as anchor carries
+        // it, and an unblock of something not blocked is refused.
+        const reached = Math.max(0, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        if (method === "POST") {
+          const input = body as { reason?: string; notAfter?: string | null }
+          const reason = (input.reason ?? "").trim()
+          if (!reason) throw new Refusal(400, "reason must be longer than or equal to 1 characters")
+          if (new TextEncoder().encode(reason).length > 256) throw new Refusal(400, "reason must be at most 256 bytes of UTF-8")
+          const until = input.notAfter ?? null
+          blocks = [
+            ...blocks.filter((x) => x.anchorId !== node.anchorId),
+            { realm: id, anchorId: node.anchorId, nodeId: node.id, nodeName: node.name, issuer: adminNodeOf(id), since: stamp(), until, reason },
+          ]
+          record("blocked", { reason, notAfter: until, reached })
+          return { nodeId: node.id, anchorId: node.anchorId, reason, until, reached }
+        }
+        if (method === "DELETE") {
+          if (!blocks.some((x) => x.anchorId === node.anchorId))
+            throw new Refusal(409, `anchor: the block was refused: ${node.name} is not blocked`)
+          blocks = blocks.filter((x) => x.anchorId !== node.anchorId)
+          record("unblocked", { reached })
+          return { nodeId: node.id, reached }
+        }
+      }
       if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))
       if (c === "metrics" && method === "GET") {
         return fixtureHistory(asConflux(node), query.get("range") ?? "1h", DEPLOYMENT.metricsStore)

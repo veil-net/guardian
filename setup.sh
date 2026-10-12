@@ -368,6 +368,13 @@ check_seconds() {
 check_seconds GUARDIAN_INBAND_INTERVAL_SECONDS 5 300
 check_seconds GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600
 
+# Console control, optional and on unless turned off. The API refuses anything
+# else at boot, as it does a bad interval.
+case "${CONF[GUARDIAN_CONSOLE_CONTROL]:-on}" in
+  on | off) ;;
+  *) problem "GUARDIAN_CONSOLE_CONTROL=${CONF[GUARDIAN_CONSOLE_CONTROL]} must be on or off" ;;
+esac
+
 # What this stack's images and TLS volumes are called. Both default to
 # `guardian`, and are set only to run a second stack on the same host -- the
 # system suite does (ci/system/) -- because neither is scoped by the compose
