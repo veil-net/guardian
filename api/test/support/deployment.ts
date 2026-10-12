@@ -102,7 +102,7 @@ const API_IMAGE = image('api');
 const COLLECTOR_IMAGE = image('collector');
 const PROMETHEUS_IMAGE = image('prometheus');
 
-const NODE_BASE = process.env.NODE_BASE ?? 'node:24-bookworm-slim';
+const NODE_BASE = process.env.NODE_BASE ?? 'node:24-trixie-slim';
 
 /**
  * The unpinned `anchord` and lockdown `anchorctl` every suite mints with, named

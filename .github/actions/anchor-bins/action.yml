@@ -36,7 +36,7 @@ inputs:
   image:
     description: The image the fetcher runs in.
     required: false
-    default: node:24-bookworm-slim
+    default: node:24-trixie-slim
 
 runs:
   using: composite
@@ -96,7 +96,7 @@ runs:
         docker run --rm --user "$(id -u):$(id -g)" \
           --env GOMODCACHE=/go-cache/mod --env GOCACHE=/go-cache/build \
           --volume "$GITHUB_WORKSPACE/.ci/anchor:/anchor" --volume "$cache:/go-cache" \
-          "golang:${go}-bookworm" \
+          "golang:${go}-trixie" \
           make -C /anchor dist DIST=.bin/guardian-test DIST_TARGETS=linux/amd64
         install -m 0755 .ci/anchor/.bin/guardian-test/anchord-linux-amd64 \
           .ci/anchor/.bin/guardian-test/anchorctl-linux-amd64 api/bin/

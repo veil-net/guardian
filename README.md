@@ -115,8 +115,8 @@ Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
 
 ```bash
-ci/run.sh node:24-bookworm-slim api pnpm exec jest
-ci/run.sh node:24-bookworm-slim app pnpm lint
+ci/run.sh node:24-trixie-slim api pnpm exec jest
+ci/run.sh node:24-trixie-slim app pnpm lint
 ```
 
 The anchord pair is never committed. CI fetches anchor's pinned build from the

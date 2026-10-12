@@ -54,7 +54,7 @@ export const DEPLOYMENT: Deployment = {
   otlpEndpoint: "guardian.example.gov:443",
   bindAddr: "0.0.0.0",
   tls: "internal",
-  nodeBase: "node:24-bookworm-slim",
+  nodeBase: "node:24-trixie-slim",
   control: "console",
   powers: { telemetry: true, block: true, taint: true, subnets: true },
 }

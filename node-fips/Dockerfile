@@ -22,7 +22,7 @@
 # push it to your registry, and reference it by digest from api/ and app/.
 # See docs/fips.md.
 
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
 # ---------------------------------------------------------------------------
 # Stage 1: build OpenSSL 3.5.9 (the runtime library)

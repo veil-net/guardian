@@ -75,7 +75,7 @@ export function liveConfig(): LiveConfig {
     otlpEndpoint: process.env.GUARDIAN_OTLP_ENDPOINT?.trim() ?? "",
     bindAddr: process.env.GUARDIAN_BIND_ADDR?.trim() || "0.0.0.0",
     tls: tls === "own" || tls === "acme" ? tls : "internal",
-    nodeBase: process.env.NODE_BASE?.trim() || "node:24-bookworm-slim",
+    nodeBase: process.env.NODE_BASE?.trim() || "node:24-trixie-slim",
   }
   return cached
 }

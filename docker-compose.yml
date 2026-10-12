@@ -208,7 +208,7 @@ services:
       additional_contexts:
         anchorbin: ./bin
       args:
-        NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
+        NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging
@@ -411,7 +411,7 @@ services:
     build:
       context: ./app
       args:
-        NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
+        NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/app:0.1.0
     <<: *hardening
     logging: *logging
@@ -447,7 +447,7 @@ services:
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
       GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
-      NODE_BASE: "${NODE_BASE:-node:24-bookworm-slim}"
+      NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
       OIDC_CLIENT_ID: guardian-app
       OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak_app_client_secret
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt

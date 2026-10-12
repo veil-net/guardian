@@ -17,7 +17,7 @@
 # names it, and it can be passed here directly:
 #   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.21.0 api
 
-ARG NODE_BASE=node:24-bookworm-slim
+ARG NODE_BASE=node:24-trixie-slim
 ARG PNPM_VERSION=12.11.2
 
 # ---------------------------------------------------------------------------
