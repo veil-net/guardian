@@ -32,6 +32,9 @@ const echoesFrom = (from: Machine, to: string) =>
 /** client's TCP echo to db's overlay address, as 50-dataplane proves it first. */
 const echoes = () => echoesFrom(client, `${node("db").address!}:5432`)
 
+/** A set of compartments as the console says it. */
+const described = (taints: string[]) => (taints.length ? taints.join(", ") : "the realm’s default compartment")
+
 const openNode = async (page: Page, name: string) => {
   await page.goto("/nodes")
   await page.getByRole("button", { name: `Open ${name}` }).click()
@@ -101,8 +104,11 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   expect(financeEchoes(), "finance, in its own compartment, cannot reach db before the move").toBe(false)
 
   const admin = await as("sysadmin")
+  const taints = `/realms/${realms.office}/nodes/${node("db").id}/taints`
+  // Wherever the manager put it at commissioning: the console offers the realm's name.
+  const { commissioned } = (await call(admin, "GET", taints)).body as { commissioned: string[] }
   const db = await openNode(admin, "db")
-  await expect(db).toContainText("the realm’s default compartment · as commissioned")
+  await expect(db).toContainText(`${described(commissioned)} · as commissioned`)
   await db.getByRole("button", { name: "Compartments" }).click()
   const dialog = admin.getByRole("dialog", { name: "Compartments of db" })
   await dialog.getByLabel("Taints").fill("finance")
@@ -122,9 +128,8 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   expect(echoes(), "client is still cut off after db renews").toBe(false)
   expect(financeEchoes(), "finance still reaches db after it renews").toBe(true)
 
-  const taints = `/realms/${realms.office}/nodes/${node("db").id}/taints`
   expect((await call(admin, "GET", taints)).body).toEqual(
-    expect.objectContaining({ commissioned: [], moved: expect.objectContaining({ taints: ["finance"] }) })
+    expect.objectContaining({ commissioned, moved: expect.objectContaining({ taints: ["finance"] }) })
   )
   // On record by how many, never which; and a manager neither reads nor moves compartments.
   const aud = await as("aud")
@@ -136,15 +141,19 @@ test("an admin moves db into another compartment, and the overlay follows it thr
 })
 
 test("moving db back puts it where it was commissioned, and client reaches it again", async ({ as }) => {
+  const { realms } = load()
   const admin = await as("sysadmin")
+  const { commissioned } = (await call(admin, "GET", `/realms/${realms.office}/nodes/${node("db").id}/taints`)).body as {
+    commissioned: string[]
+  }
   const db = await openNode(admin, "db")
   await db.getByRole("button", { name: "Compartments" }).click()
   const dialog = admin.getByRole("dialog", { name: "Compartments of db" })
   await dialog.getByRole("button", { name: "Use the commissioned set" }).click()
-  await expect(dialog.getByLabel("Taints")).toHaveValue("")
+  await expect(dialog.getByLabel("Taints")).toHaveValue(commissioned.join(", "))
   await dialog.getByRole("button", { name: "Move db" }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(db).toContainText(/the realm’s default compartment · moved/)
+  await expect(db).toContainText(`${described(commissioned)} · moved`)
 
   await eventually("client reaches db again", echoes, 60_000, 2_000)
   expect(echoesFrom(new Machine("finance"), `${node("db").address!}:5432`), "finance is shut out again").toBe(false)
