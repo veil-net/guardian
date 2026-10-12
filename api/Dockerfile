@@ -44,6 +44,10 @@ ARG PNPM_VERSION=12.10.1
 # ---------------------------------------------------------------------------
 FROM ${NODE_BASE} AS anchorbins
 
+# root for this stage, whatever the base ends on: the FIPS base ends on
+# `USER node`, which cannot chmod what COPY wrote.
+USER root
+
 COPY --from=anchorbin anchord-linux-amd64   /out/anchord
 COPY --from=anchorbin anchorctl-linux-amd64 /out/anchorctl
 
@@ -101,6 +105,9 @@ RUN pnpm prune --prod
 # ---------------------------------------------------------------------------
 FROM ${NODE_BASE} AS runtime
 
+# root until the image is assembled, for the mkdirs below; `USER node` at the
+# end. The FIPS base ends on `USER node`, which cannot create /var/lib/anchor.
+USER root
 WORKDIR /srv/app
 
 COPY --from=build --chown=node:node /srv/app/node_modules ./node_modules
