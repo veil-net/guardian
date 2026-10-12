@@ -4,6 +4,7 @@ import {
   blocker,
   deploy,
   renewalAnswer,
+  withSigner,
   type Deployment,
 } from './support/deployment';
 import {
@@ -338,6 +339,34 @@ describe('Guardian (e2e)', () => {
       // given, by minting a throwaway anchor under it — not parsed out of the
       // document, and not derived from `tier`.
       expect(status.pathLen).toBe(1);
+    });
+
+    it('signs with an anchord pinned to the genesis it descends from, which signs under no other', async () => {
+      // Everything else here is the API signing under the pin. This is the pin
+      // refusing: the binary the image was built with, asked to issue under a
+      // root of another tree, as production's refuses one.
+      const refused = await withSigner(deployment.pinnedAnchord, async (c) => {
+        const stranger = await c.generateRealmRoot();
+        const member = await c.generateIdentity();
+        const now = BigInt(Date.now()) * 1_000_000n;
+        return c
+          .issueAnchorCred({
+            root: { source: { $case: 'inline', inline: stranger.seed } },
+            rootPassphrase: undefined,
+            parentChain: Buffer.alloc(0),
+            member: member.id,
+            notBeforeUnixNanos: now,
+            notAfterUnixNanos: now + 3_600_000_000_000n,
+            caps: [],
+            taints: [],
+          })
+          .then(
+            () => null,
+            (error: Error) => error,
+          );
+      });
+
+      expect(refused?.message).toMatch(/pinned to a different genesis/);
     });
 
     it('returns no key material of any kind', async () => {

@@ -7,7 +7,7 @@ does and why is in [docs/architecture.md](../docs/architecture.md) and
 [docs/overlay.md](../docs/overlay.md).
 
 Run commands the way CI does, in a container, from the repository root:
-`ci/run.sh node:24-bookworm-slim api <command>`. Host-side commands need
+`ci/run.sh node:24-trixie-slim api <command>`. Host-side commands need
 `pnpm install --frozen-lockfile` here first.
 
 ## The anchor binaries
@@ -18,6 +18,7 @@ Two pairs, never committed:
 |---|---|---|
 | pinned `anchord` and lockdown `anchorctl` | `../bin/` | the image a deployment runs; from anchor's `make release` or its `shelf` release ([docs/deployment.md](../docs/deployment.md)) |
 | the same pair, **unpinned** | `bin/` | every test suite, which mints a throwaway genesis a pinned `anchord` refuses. `pnpm anchor:build`, from the anchor checkout beside this repository at the commit `proto/anchor.lock.json` names |
+| `anchord` pinned to a test run's genesis | the e2e's own scratch directory | the API image `pnpm test:e2e` deploys, so it signs under a pin as production's does: `node scripts/anchor-build.mjs --pin <realm id> <out>`, relinked from the same checkout, which needs Go on the host |
 
 ## Tests
 

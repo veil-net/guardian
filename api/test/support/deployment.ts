@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -55,9 +56,12 @@ import type { GuardianCredential } from '../../src/guardian/guardian.credential'
  * a genesis it was actually given, and the `pathLen` it enforces is one anchor
  * put there.
  *
- * The API image is built from that pair under its own tag, as is every other
- * image here, so nothing this suite builds ever takes a tag the deployment
- * runs.
+ * The API image is built under its own tag, as is every other image here, so
+ * nothing this suite builds ever takes a tag the deployment runs -- with the
+ * test pair's lockdown `anchorctl` and an `anchord` relinked **pinned to the
+ * genesis minted for the run** (`anchor-build.mjs --pin`), so the API signs
+ * under the pin as production's does, and a pinned daemon's refusals are this
+ * suite's to see.
  *
  * Everything created here is named `guardian-e2e-*` and labelled `guardian-e2e`,
  * and `sweep()` removes anything wearing either. A run killed half way through
@@ -101,11 +105,36 @@ const PROMETHEUS_IMAGE = image('prometheus');
 const NODE_BASE = process.env.NODE_BASE ?? 'node:24-bookworm-slim';
 
 /**
- * The unpinned `anchord` and lockdown `anchorctl` every suite runs, named as
- * the release pair is so the directory is an `anchorbin` build context as it
- * stands. A pinned `anchord` refuses the throwaway genesis minted below.
+ * The unpinned `anchord` and lockdown `anchorctl` every suite mints with, named
+ * as the release pair is. A pinned `anchord` refuses to sign under any genesis
+ * but its own, so the tree below is minted with this one, and the API's is
+ * relinked pinned to it (`pinnedAnchorbin`).
  */
 export const TEST_BIN = join(ROOT, 'api', 'bin');
+
+/**
+ * An `anchorbin` build context for the API image: the test pair's lockdown
+ * `anchorctl`, and an `anchord` pinned to `genesis` -- the realm ID of the
+ * tree's genesis root -- built from the same anchor commit as the test pair.
+ */
+export function pinnedAnchorbin(genesis: string, dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  execFileSync(
+    'node',
+    [
+      join(ROOT, 'api', 'scripts', 'anchor-build.mjs'),
+      '--pin',
+      genesis,
+      join(dir, 'anchord-linux-amd64'),
+    ],
+    { stdio: ['ignore', 'ignore', 'inherit'] },
+  );
+  copyFileSync(
+    join(TEST_BIN, 'anchorctl-linux-amd64'),
+    join(dir, 'anchorctl-linux-amd64'),
+  );
+  return dir;
+}
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -306,119 +335,134 @@ export interface Tree {
 export async function mintTree(
   options: { pathLen?: number } = {},
 ): Promise<Tree> {
-  const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-e2e-anchor-'));
+  return withSigner(join(TEST_BIN, 'anchord-linux-amd64'), (client) =>
+    mint(client, options.pathLen ?? 1),
+  );
+}
 
+/**
+ * A signing `anchord` from `binary`, on the host, for the length of `fn`: up,
+ * handed to it, and stopped and swept away whatever it does.
+ */
+export async function withSigner<T>(
+  binary: string,
+  fn: (client: AnchorClient) => Promise<T>,
+): Promise<T> {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-e2e-anchor-'));
   const config: AnchorConfig = {
     ...loadAnchorConfig({}),
-    binary: join(TEST_BIN, 'anchord-linux-amd64'),
+    binary,
     runtimeDir,
     credentialsDir: join(runtimeDir, 'creds'),
     socketPath: join(runtimeDir, 'd.sock'),
     tokenFile: join(runtimeDir, 'token'),
     pidFile: join(runtimeDir, 'anchord.pid'),
   };
-
   const daemon = new AnchorDaemon(config);
   const client = new AnchorClient(daemon, config);
-  const pathLen = options.pathLen ?? 1;
+
+  try {
+    await client.ready();
+    return await fn(client);
+  } finally {
+    client.onModuleDestroy();
+    await daemon.onApplicationShutdown();
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+}
+
+async function mint(client: AnchorClient, pathLen: number): Promise<Tree> {
   const day = 86_400_000;
   const now = Date.now();
   const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 
-  try {
-    await client.ready();
+  const genesis = await client.generateRealmRoot();
+  const realm = await client.generateRealmRoot();
+  const other = await client.generateRealmRoot();
 
-    const genesis = await client.generateRealmRoot();
-    const realm = await client.generateRealmRoot();
-    const other = await client.generateRealmRoot();
-
-    const delegate = async (
-      subject: Buffer,
-      from: number,
-      until: number,
-    ): Promise<Delegation> => {
-      const { chain } = await client.issueRealmCred({
-        root: { source: { $case: 'inline', inline: genesis.seed } },
-        rootPassphrase: undefined,
-        parentChain: Buffer.alloc(0),
-        subjectPublicKey: subject,
-        pathLen,
-        notBeforeUnixNanos: nanos(from),
-        notAfterUnixNanos: nanos(until),
-        // Every power, as traveller delegates a guardian: what this guardian
-        // may grant beneath it, its observers' telemetry included.
-        caps: [Capability.CAPABILITY_ALL],
-      });
-
-      return {
-        chain: Buffer.from(chain).toString('base64'),
-        notAfter: new Date(until).toISOString(),
-      };
-    };
-
-    const credentialFor = (
-      root: typeof realm,
-      delegation: Delegation,
-      issuedAt: number,
-      online: boolean,
-    ): GuardianCredential => ({
-      formatVersion: 1,
-      kind: 'realm',
-      guardianId: GUARDIAN_ID,
-      guardianName: 'E2E',
-      // tier2 is the pathLen the delegation above actually carries. The two
-      // agree here on purpose; the signature is what decides.
-      tier: pathLen >= 1 ? 'tier2' : 'tier1',
-      realmId: root.realmId,
-      genesis: genesis.publicKey.toString('hex'),
-      parent: genesis.realmId,
-      pub: root.publicKey.toString('hex'),
-      key: root.seed.toString('hex'),
-      chain: delegation.chain,
-      notAfter: delegation.notAfter,
-      severedAt: null,
-      bootstrap: ['traveller-bootstrap.e2e:4700'],
-      renewal: online
-        ? {
-            url: RENEWAL_URL,
-            token: `${GUARDIAN_ID}.${randomBytes(24).toString('base64url')}`,
-          }
-        : null,
-      release: { manifestUrl: '', pin: genesis.realmId, binaries: [] },
-      issuedAt: new Date(issuedAt).toISOString(),
+  const delegate = async (
+    subject: Buffer,
+    from: number,
+    until: number,
+  ): Promise<Delegation> => {
+    const { chain } = await client.issueRealmCred({
+      root: { source: { $case: 'inline', inline: genesis.seed } },
+      rootPassphrase: undefined,
+      parentChain: Buffer.alloc(0),
+      subjectPublicKey: subject,
+      pathLen,
+      notBeforeUnixNanos: nanos(from),
+      notAfterUnixNanos: nanos(until),
+      // Every power, as traveller delegates a guardian: what this guardian
+      // may grant beneath it, its observers' telemetry included.
+      caps: [Capability.CAPABILITY_ALL],
     });
 
     return {
-      credential: credentialFor(
-        realm,
-        await delegate(realm.publicKey, now, now + 7 * day),
-        now - 4 * 3_600_000,
-        true,
-      ),
-      renewed: await delegate(realm.publicKey, now, now + 120 * day),
-      expired: credentialFor(
-        realm,
-        await delegate(realm.publicKey, now - 30 * day, now - day),
-        now - 3 * 3_600_000,
-        true,
-      ),
-      fresh: credentialFor(
-        realm,
-        await delegate(realm.publicKey, now, now + 365 * day),
-        now - 2 * 3_600_000,
-        false,
-      ),
-      otherRealm: credentialFor(
-        other,
-        await delegate(other.publicKey, now, now + 90 * day),
-        now - 3_600_000,
-        true,
-      ),
+      chain: Buffer.from(chain).toString('base64'),
+      notAfter: new Date(until).toISOString(),
     };
-  } finally {
-    await daemon.onApplicationShutdown();
-    rmSync(runtimeDir, { recursive: true, force: true });
-  }
+  };
+
+  const credentialFor = (
+    root: typeof realm,
+    delegation: Delegation,
+    issuedAt: number,
+    online: boolean,
+  ): GuardianCredential => ({
+    formatVersion: 1,
+    kind: 'realm',
+    guardianId: GUARDIAN_ID,
+    guardianName: 'E2E',
+    // tier2 is the pathLen the delegation above actually carries. The two
+    // agree here on purpose; the signature is what decides.
+    tier: pathLen >= 1 ? 'tier2' : 'tier1',
+    realmId: root.realmId,
+    genesis: genesis.publicKey.toString('hex'),
+    parent: genesis.realmId,
+    pub: root.publicKey.toString('hex'),
+    key: root.seed.toString('hex'),
+    chain: delegation.chain,
+    notAfter: delegation.notAfter,
+    severedAt: null,
+    bootstrap: ['traveller-bootstrap.e2e:4700'],
+    renewal: online
+      ? {
+          url: RENEWAL_URL,
+          token: `${GUARDIAN_ID}.${randomBytes(24).toString('base64url')}`,
+        }
+      : null,
+    release: { manifestUrl: '', pin: genesis.realmId, binaries: [] },
+    issuedAt: new Date(issuedAt).toISOString(),
+  });
+
+  return {
+    credential: credentialFor(
+      realm,
+      await delegate(realm.publicKey, now, now + 7 * day),
+      now - 4 * 3_600_000,
+      true,
+    ),
+    renewed: await delegate(realm.publicKey, now, now + 120 * day),
+    expired: credentialFor(
+      realm,
+      await delegate(realm.publicKey, now - 30 * day, now - day),
+      now - 3 * 3_600_000,
+      true,
+    ),
+    fresh: credentialFor(
+      realm,
+      await delegate(realm.publicKey, now, now + 365 * day),
+      now - 2 * 3_600_000,
+      false,
+    ),
+    otherRealm: credentialFor(
+      other,
+      await delegate(other.publicKey, now, now + 90 * day),
+      now - 3_600_000,
+      true,
+    ),
+  };
 }
 
 /**
@@ -603,6 +647,8 @@ export interface Deployment {
   otlpEndpoint: string;
   /** The private network, for a test that wants to put a machine on it. */
   network: string;
+  /** The `anchord` the API image was built with, pinned to the tree's genesis. */
+  pinnedAnchord: string;
   /** Runs kcadm inside the deployment's own Keycloak. */
   kcadm(...args: string[]): string;
   /**
@@ -645,15 +691,18 @@ export async function deploy(): Promise<Deployment> {
     // deployment is, so a suite that silently ran whatever happened to be on
     // the machine would pass just as happily against last week's tree. Docker's
     // layer cache makes an unchanged one cheap.
+    //
+    // The tree first: the API's anchord is pinned to its genesis.
+    const tree = await mintTree();
     docker(
       'build',
       '-q',
       '--build-arg',
       `NODE_BASE=${NODE_BASE}`,
-      // The named context compose declares, here the unpinned test pair: the
-      // throwaway genesis this run mints is refused by a pinned anchord.
+      // The named context compose declares: anchord pinned to this run's
+      // genesis, as a deployment's is pinned to production's.
       '--build-context',
-      `anchorbin=${TEST_BIN}`,
+      `anchorbin=${pinnedAnchorbin(tree.credential.release.pin!, join(work, 'anchorbin'))}`,
       '-t',
       API_IMAGE,
       join(ROOT, 'api'),
@@ -802,8 +851,6 @@ export async function deploy(): Promise<Deployment> {
       return true;
     });
 
-    // --- the realm credential ----------------------------------------------
-    const tree = await mintTree();
     const credentialFile = join(work, 'credential');
     writeFileSync(credentialFile, encodeCredential(tree.credential));
 
@@ -1096,6 +1143,7 @@ export async function deploy(): Promise<Deployment> {
       realmId: tree.credential.realmId!,
       otlpEndpoint: 'collector:4317',
       network: NETWORK,
+      pinnedAnchord: join(work, 'anchorbin', 'anchord-linux-amd64'),
       restartApi: async (credential?: GuardianCredential) => {
         // Rewritten in place, so the single-file bind mount keeps its inode.
         if (credential)
