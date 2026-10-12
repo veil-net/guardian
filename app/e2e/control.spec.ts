@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+
 import type { Page } from "@playwright/test"
 
 import { cliMode, dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
@@ -205,14 +207,11 @@ test.describe("with console control off", () => {
     await expect(card(page, "Blocks").getByRole("button", { name: "Unblock" })).toHaveCount(0)
   })
 
-  test("an admin issues a control credential for their own anchor, and is shown how to use it", async ({ page }) => {
+  test("an admin issues a control credential, and is handed a conflux manifest and how to use it", async ({ page }) => {
     await page.goto("/realms/office")
     await card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" }).click()
 
     const form = dialog(page, "Control credential for office")
-    await form.getByRole("button", { name: "Issue credential" }).click()
-    await expect(form.getByRole("alert")).toContainText("Give your anchor’s AnchorID")
-    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
     await form.getByRole("button", { name: "Issue credential" }).click()
     await expect(form.getByRole("alert")).toContainText("Choose what it may do")
     await form.getByRole("checkbox", { name: "Block" }).check()
@@ -220,18 +219,33 @@ test.describe("with console control off", () => {
     await form.getByRole("button", { name: "Issue credential" }).click()
 
     const shown = dialog(page, "Your credential for office")
-    await expect(shown).toContainText("anchoroperator1")
+    await expect(shown).toContainText("Shown once.")
+    await expect(shown).toContainText(/Anchor\s*anchor[a-z0-9]{52}/)
     await expect(shown).toContainText(/guardian-cli-[0-9a-f]{32} · its own/)
-    await expect(shown).toContainText("anchorctl start -identity op.key -root genesis.pub -cred op.cred -taints guardian-cli-")
-    await expect(shown).toContainText("-peers guardian.example.gov:4700,gen2.example.gov:4700")
-    await expect(shown).toContainText("anchorctl block -target")
-    await expect(shown).not.toContainText("anchorctl subnets")
+    await expect(shown).toContainText("sudo conflux enrol --manifest office-control.b64 && rm office-control.b64")
+    await expect(shown).toContainText("sudo conflux up --no-ipv4")
+    await expect(shown).toContainText("sudo conflux connect -to")
+    await expect(shown).toContainText("sudo conflux block -target")
+    await expect(shown).toContainText("sudo conflux uninstall --yes")
+    await expect(shown).not.toContainText("conflux subnets")
+    await expect(shown).not.toContainText("anchorctl")
+
+    // The file is what conflux enrol reads: anchor's fields in a compartment of
+    // its own, relaying for nobody, and nothing to renew with — it lapses.
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      shown.getByRole("button", { name: "Download op.cred" }).click(),
+      shown.getByRole("button", { name: "Download office-control.b64" }).click(),
     ])
-    expect(download.suggestedFilename()).toBe("op.cred")
-    await shown.getByRole("button", { name: "Done" }).click()
+    expect(download.suggestedFilename()).toBe("office-control.b64")
+    const doc = JSON.parse(Buffer.from(await readFile((await download.path())!, "utf8"), "base64").toString()) as Record<
+      string,
+      unknown
+    >
+    expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", relay: false, useExit: false })
+    expect(doc.taints).toEqual([expect.stringMatching(/^guardian-cli-[0-9a-f]{32}$/)])
+    for (const field of ["renewalUrl", "renewalAuth", "renewalSecret", "ipv4", "export"]) expect(doc).not.toHaveProperty(field)
+
+    await shown.getByRole("button", { name: "I have stored it" }).click()
     await expect(shown).toBeHidden()
 
     // On record, by whom and for which anchor; never the credential itself.

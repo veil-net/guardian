@@ -1,7 +1,6 @@
 "use client"
 
-import * as React from "react"
-import { DownloadIcon, KeyRoundIcon } from "lucide-react"
+import { KeyRoundIcon } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -14,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { CodeBlock } from "@/components/console/code-block"
+import { ManifestFile } from "@/components/console/manifest-file"
 import { Eyebrow } from "@/components/console/primitives"
 import { useLatest } from "@/hooks/use-latest"
 import { useNodeManifest } from "@/hooks/use-nodes"
@@ -46,7 +46,6 @@ function renewalUrlOf(blob: string): string | null {
 
 function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
   const g = useConsole()
-  const [copied, setCopied] = React.useState(false)
   const n = overlay.node
   // Straight after commissioning the manifest came back with the node; later it is fetched once.
   const fetched = useNodeManifest(n, overlay.manifest === undefined)
@@ -56,25 +55,6 @@ function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
   const file = `${n.name}.b64`
   const realm = g.realmById(n.realm)
   const genesis = realm?.depth === 0
-
-  function download() {
-    const url = URL.createObjectURL(new Blob([blob], { type: "text/plain" }))
-    const a = document.createElement("a")
-    a.href = url
-    a.download = file
-    a.click()
-    URL.revokeObjectURL(url)
-    g.flash(`${file} downloaded.`)
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(blob)
-      setCopied(true)
-    } catch {
-      g.flash("The browser refused clipboard access. Download the file instead.")
-    }
-  }
 
   return (
     <>
@@ -96,23 +76,11 @@ function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
           </AlertDescription>
         </Alert>
 
-        <div
-          aria-label="Manifest preview"
-          data-sensitive
-          className="max-h-20 overflow-hidden bg-muted px-3 py-2.5 font-mono text-xs/relaxed break-all text-foreground/60 mask-b-from-50%"
-        >
-          {blob ? blob.slice(0, 520) : fetched.isError ? fetched.error.message : "Fetching the manifest…"}
-        </div>
-
-        <div className="flex gap-2">
-          <Button onClick={download} disabled={!blob}>
-            <DownloadIcon />
-            Download {file}
-          </Button>
-          <Button variant="outline" onClick={copy} disabled={!blob}>
-            {copied ? "Copied" : "Copy"}
-          </Button>
-        </div>
+        <ManifestFile
+          blob={blob}
+          file={file}
+          pending={fetched.isError ? fetched.error.message : "Fetching the manifest…"}
+        />
 
         <section className="flex flex-col gap-2">
           <Eyebrow>Then, on the machine</Eyebrow>

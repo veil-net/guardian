@@ -153,10 +153,10 @@ export class RealmControlController {
   }
 
   /**
-   * A control credential for an operator's own anchor, in CLI mode. A
-   * manager's route, since subnets is a manager's; block and taint are an
-   * admin's, which the service holds it to — a conjunction the route cannot
-   * say.
+   * A control credential for an operator, in CLI mode: a conflux manifest,
+   * answered once. A manager's route, since subnets is a manager's; block and
+   * taint are an admin's, which the service holds it to — a conjunction the
+   * route cannot say.
    */
   @Post('control-credentials')
   @Roles(GuardianRole.Manager)

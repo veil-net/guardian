@@ -49,6 +49,9 @@ the overlay is its **admin nodes**, one per realm, which dial out to those genes
 nodes, carry no data and relay for nobody: they exist to ask each member how it is,
 and to act on one when an operator asks — a block, a move to other compartments, a
 change to the networks it serves — holding the power that needs for ten minutes.
+With `GUARDIAN_CONSOLE_CONTROL=off` they act on nobody, and an operator acts from
+conflux on a machine of their own instead, with a fixed-term control manifest this
+API mints and hands over once.
 See [overlay.md](overlay.md) and [observability.md](observability.md).
 
 ## Component choices, and what they were chosen against

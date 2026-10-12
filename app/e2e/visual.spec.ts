@@ -106,7 +106,6 @@ test.describe("screens @visual", () => {
     await expect(cli).toHaveScreenshot("control-from-cli.png")
     await cli.getByRole("button", { name: "Issue a control credential" }).click()
     const form = dialog(page, "Control credential for office")
-    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
     await form.getByRole("checkbox", { name: "Block" }).check()
     await settle(page)
     await expect(form).toHaveScreenshot("control-credential.png")

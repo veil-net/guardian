@@ -237,7 +237,7 @@ export class AdminNodeService
     if (!this.consoleControl) {
       throw new ConflictException(
         'Console control is off on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
-          'Do this with anchorctl and a control credential guardian issues.',
+          'Do this from conflux, with a control credential guardian issues.',
       );
     }
 

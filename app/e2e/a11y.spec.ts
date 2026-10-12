@@ -81,7 +81,6 @@ test.describe("overlays @a11y", () => {
     await expect(form.getByRole("alert")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
 
-    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
     await form.getByRole("checkbox", { name: "Networks" }).check()
     await form.getByRole("button", { name: "Issue credential" }).click()
     await expect(dialog(page, "Your credential for office")).toBeVisible()

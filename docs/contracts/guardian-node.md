@@ -47,13 +47,13 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 |---|---|---|
 | `identity` | yes | the **inline raw seed**, hex, never a path. Decomposed to a file it fails as `identity: file is corrupt` |
 | `genesis` | yes | hex, the genesis public key every anchor in the tree pins |
-| `realm` | yes | the node's realm, as anchor names it |
+| `realm` | yes | the node's realm, as guardian names it: its realm ID. anchor's own `mint-anchor` writes the issuing realm's public key here instead; neither anchor nor conflux reads the field, which takes the realm from the chain |
 | `chain` | yes | base64. conflux rewrites this in place on renewal |
 | `notAfter`, `issuedAt` | yes | `2006-01-02T15:04:05.000Z`; conflux parses RFC 3339 |
 | `renewalUrl` | **yes, always** | see §2 |
 | `renewalAuth` | yes | `"node-secret"`; see §3 |
 | `renewalSecret` | yes | the bearer; see §3 |
-| `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it |
+| `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it as the issuer gave them (traveller's may be `anchorId@host:port`, which conflux and anchor also take) |
 | `telemetrySecret` | yes | hex, one value for the whole tree, forever; see §6 |
 | `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
 | `ipv4` | no | see §4 |
@@ -61,7 +61,7 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 
 ---
 
-## 2. `renewalUrl` is mandatory, and the reason is not tidiness
+## 2. `renewalUrl` is mandatory on a machine's manifest, and the reason is not tidiness
 
 ```
 https://<guardian host>/nodes/<nodeId>/credential
@@ -73,7 +73,8 @@ lapse at the end of its first window, and refuses one that names `renewalAuth` b
 URL at import. There is no default route to fall back on.
 
 Guardian asserts the field is present in a test. It is not a default and it is not
-conditional.
+conditional. The one document guardian writes without it is an operator's control
+manifest (§8), which is meant to lapse.
 
 **This field is where `apiBaseUrl` comes from.** `conflux enrol` reads the origin out
 of it — scheme, host and port — and writes that into `conflux.json`, so the ordinary
@@ -304,7 +305,7 @@ than with a code path that remembers, and re-adopting a fresh realm credential l
 alone.
 
 **Current anchor and conflux read no such field.** In-band telemetry is gated by
-`CAPABILITY_TELEMETRY` now, which guardian grants no node: its own observer in each
+`CAPABILITY_TELEMETRY` now, which guardian grants no node: its own admin node in each
 realm orders every member's report, and nothing on the node is configured for it.
 The fleet also reports over the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
 nothing on a node; it stays because guardian's design names one secret per tree.
@@ -313,7 +314,7 @@ nothing on a node; it stays because guardian's design names one secret per tree.
 
 ## 7. What guardian must never do
 
-- **Omit `renewalUrl`.** §2.
+- **Omit `renewalUrl` from a machine's manifest.** §2.
 - **Clamp a node credential to guardian's own delegation from us.** A member node's
   `notAfter` is `min(the configured window, the sub-realm delegation)`, a genesis node's
   is the configured window, and nothing else. Clamping
@@ -324,7 +325,40 @@ nothing on a node; it stays because guardian's design names one secret per tree.
 - **Require conflux to read a new field.** §1.
 - **Return the identity seed, the renewal secret or the collector secret in any
   response body** other than the manifest: the commissioning response and
-  `GET /realms/:id/nodes/:id/manifest`.
+  `GET /realms/:id/nodes/:id/manifest`. An operator's control manifest (§8) carries a
+  seed of its own, minted for it, in the one response that issues it.
+- **Issue a machine's manifest carrying a power.** Powers go to guardian's admin nodes
+  and to an operator's control manifest, never to a node.
+
+---
+
+## 8. An operator's control manifest
+
+With `GUARDIAN_CONSOLE_CONTROL=off`, `POST /realms/:id/control-credentials` answers
+with a second kind of document, for an operator to act on a realm's machines from
+conflux on a machine of their own. It is the same envelope, read by the same
+`conflux enrol`, and conflux needs nothing new for it: it is a **fixed-term** manifest,
+the kind conflux already installs and runs to its expiry.
+
+| Field | |
+|---|---|
+| `formatVersion`, `kind` | `1`, `"anchor"` |
+| `identity` | a seed guardian minted for this one issue, hex. Stored nowhere: the response is the only copy |
+| `genesis`, `realm`, `bootstrap` | as a machine's |
+| `chain` | base64: a credential under the realm's own root carrying the powers asked for — `CAPABILITY_BLOCK`, `_TAINT`, `_SUBNETS` — for an hour, or up to a day |
+| `notAfter`, `issuedAt` | the credential's window |
+| `taints` | `["guardian-cli-<32 hex>"]`, a compartment nobody else's contains: it exchanges data with nothing, and orders pass regardless |
+| `relay` | `false`, anchor's own field: it carries nothing for other members |
+| `useExit` | `false` |
+| `renewalUrl`, `renewalAuth`, `renewalSecret` | **absent, all three.** conflux reads that as fixed-term (`internal/enrol/auth.go`) and renews nothing |
+| `ipv4`, `export`, `listenPort`, `telemetrySecret`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
+
+The operator installs it on a machine holding no conflux credential — `conflux enrol`
+refuses a second — and sends anchorctl's orders through conflux, which passes every word
+it does not own to the anchorctl it embeds: `conflux connect`, `block`, `unblock`,
+`taints`, `subnets`. `conflux uninstall --yes` removes it when they are done.
+
+---
 
 ## What conflux must never do
 

@@ -1,8 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { DownloadIcon, KeyRoundIcon } from "lucide-react"
+import { KeyRoundIcon } from "lucide-react"
 
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -16,10 +17,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSet, FieldLegend } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { CodeBlock } from "@/components/console/code-block"
-import { PanelHeader } from "@/components/console/primitives"
+import { ManifestFile } from "@/components/console/manifest-file"
+import { Eyebrow, PanelHeader } from "@/components/console/primitives"
 import { useIssueControlCredential } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -30,19 +31,16 @@ type Power = ApiControlCredential["powers"][number]
 
 /** Each power as the console names it, and who may hand it out: block and taint an admin, subnets a manager. */
 const POWERS: { power: Power; label: string; what: string; admin: boolean }[] = [
-  { power: "block", label: "Block", what: "anchorctl block and unblock", admin: true },
-  { power: "taint", label: "Compartments", what: "anchorctl taints", admin: true },
-  { power: "subnets", label: "Networks", what: "anchorctl subnets", admin: false },
+  { power: "block", label: "Block", what: "conflux block and unblock", admin: true },
+  { power: "taint", label: "Compartments", what: "conflux taints", admin: true },
+  { power: "subnets", label: "Networks", what: "conflux subnets", admin: false },
 ]
 
 const HOURS = [1, 4, 8, 24] as const
 
-/** anchor's AnchorID, as `anchorctl keygen` prints it. */
-const ANCHOR_ID = /^anchor[a-z0-9]+$/
-
 /**
- * In CLI mode, where a realm's machines are acted on from: an operator's own
- * anchor, with a credential this guardian issues for it.
+ * In CLI mode, where a realm's machines are acted on from: conflux, on an
+ * operator's own machine, with a credential this guardian issues for it.
  */
 export function ControlCredentialCard({ r }: { r: RealmView }) {
   const g = useConsole()
@@ -51,7 +49,7 @@ export function ControlCredentialCard({ r }: { r: RealmView }) {
       <PanelHeader title="Control from the CLI" meta="console control is off" />
       <div className="space-y-3 p-4 text-xs/relaxed text-muted-foreground">
         <p>
-          This guardian&apos;s console acts on no machine. Block, move and serve from anchorctl, on your own anchor,
+          This guardian&apos;s console acts on no machine. Block, move and serve from conflux, on a machine of your own,
           with a credential for {r.name} that lasts a day at most.
         </p>
         <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
@@ -63,7 +61,7 @@ export function ControlCredentialCard({ r }: { r: RealmView }) {
   )
 }
 
-/** Asks for a control credential, then hands it over once: the file, and the commands to use it. */
+/** Asks for a control credential, then hands it over once: the manifest, and the commands to use it. */
 export function ControlCredentialDialog() {
   const g = useConsole()
   const modal = g.state.modal
@@ -81,7 +79,7 @@ export function ControlCredentialDialog() {
         setIssued(null)
       }}
     >
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
         {realm &&
           (issued ? (
             <Issued c={issued} realmName={realm.name} />
@@ -103,7 +101,6 @@ function Ask({
   onIssued: (c: ApiControlCredential) => void
 }) {
   const g = useConsole()
-  const [anchorId, setAnchorId] = React.useState("")
   const [powers, setPowers] = React.useState<Power[]>([])
   const [hours, setHours] = React.useState<(typeof HOURS)[number]>(1)
   const [error, setError] = React.useState("")
@@ -111,11 +108,9 @@ function Ask({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const id = anchorId.trim()
-    if (!ANCHOR_ID.test(id)) return setError("Give your anchor’s AnchorID, as anchorctl keygen printed it: anchor…")
     if (!powers.length) return setError("Choose what it may do.")
     try {
-      onIssued(await issue.mutateAsync({ realmId, anchorId: id, powers, hours }))
+      onIssued(await issue.mutateAsync({ realmId, powers, hours }))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -126,26 +121,11 @@ function Ask({
       <DialogHeader>
         <DialogTitle>Control credential for {realmName}</DialogTitle>
         <DialogDescription>
-          For your own anchor. Make its key on your machine with anchorctl keygen, which prints its AnchorID; the key
-          never leaves it.
+          An anchor of its own in {realmName}, for you to act from: a conflux manifest, shown once, in a compartment
+          nobody else&apos;s contains.
         </DialogDescription>
       </DialogHeader>
       <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="cc-anchor">Your anchor’s AnchorID</FieldLabel>
-          <Input
-            id="cc-anchor"
-            className="font-mono"
-            value={anchorId}
-            onChange={(e) => {
-              setAnchorId(e.target.value)
-              setError("")
-            }}
-            placeholder="anchor…"
-            autoComplete="off"
-            autoFocus
-          />
-        </Field>
         <FieldSet>
           <FieldLegend variant="label">What it may do</FieldLegend>
           {POWERS.map((p) => {
@@ -181,7 +161,7 @@ function Ask({
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          <FieldDescription>Long enough for the job. Whatever it did stands after it lapses.</FieldDescription>
+          <FieldDescription>Long enough for the job. Nothing renews it, and whatever it did stands after it lapses.</FieldDescription>
         </Field>
         {error && <FieldError>{error}</FieldError>}
       </FieldGroup>
@@ -195,72 +175,78 @@ function Ask({
   )
 }
 
-/** The credential, once: op.cred to download, and the commands with this realm's values in them. */
+/** The credential, once: the manifest to download, and the conflux commands with this realm's values in them. */
 function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }) {
-  const g = useConsole()
   const target = "<AnchorID of the machine>"
-
-  function download() {
-    const bytes = Uint8Array.from(atob(c.chain), (ch) => ch.charCodeAt(0))
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }))
-    const a = document.createElement("a")
-    a.href = url
-    a.download = "op.cred"
-    a.click()
-    URL.revokeObjectURL(url)
-    g.flash("op.cred downloaded.")
-  }
+  const file = `${realmName}-control.b64`
 
   const orders = [
     ...(c.powers.includes("block")
-      ? [`anchorctl block -target ${target} -reason 'why'`, `anchorctl unblock -target ${target}`]
+      ? [`sudo conflux block -target ${target} -reason 'why'`, `sudo conflux unblock -target ${target}`]
       : []),
-    ...(c.powers.includes("taint") ? [`anchorctl taints -peer ${target} -set a,b`] : []),
-    ...(c.powers.includes("subnets") ? [`anchorctl subnets -peer ${target} -set lan0`] : []),
+    ...(c.powers.includes("taint") ? [`sudo conflux taints -peer ${target} -set a,b`] : []),
+    ...(c.powers.includes("subnets") ? [`sudo conflux subnets -peer ${target} -set lan0`] : []),
   ]
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>Your credential for {realmName}</DialogTitle>
-        <DialogDescription>Shown once. Store op.cred beside your key; it is only good with it.</DialogDescription>
+        <DialogDescription>A conflux manifest for an anchor of its own · until {ftime(c.notAfter)}.</DialogDescription>
       </DialogHeader>
-      <dl className="grid gap-1.5 bg-muted p-3 text-xs">
-        {[
-          { k: "Anchor", v: c.anchorId },
-          { k: "May", v: POWERS.filter((p) => c.powers.includes(p.power)).map((p) => p.label).join(", ") },
-          { k: "Compartment", v: `${c.taint} · its own, so it exchanges no data` },
-          { k: "Until", v: ftime(c.notAfter) },
-        ].map((x) => (
-          <div key={x.k} className="flex gap-2.5">
-            <dt className="w-24 shrink-0 text-foreground/60">{x.k}</dt>
-            <dd className="min-w-0 font-mono wrap-anywhere">{x.v}</dd>
-          </div>
-        ))}
-      </dl>
-      {/* min-w-0: the start line is wider than the dialog, and scrolls inside
-          its block rather than widening the dialog's one column. */}
-      <div className="min-w-0 space-y-2">
-        <p className="text-xs/relaxed text-muted-foreground">
-          With anchord running on your machine: start your anchor in {realmName}, connect to the machine — a block
-          needs the realm to have seen it — and act.
-        </p>
-        <CodeBlock
-          prompt
-          lines={[
-            `printf '%s' ${c.genesis} > genesis.pub`,
-            `anchorctl start -identity op.key -root genesis.pub -cred op.cred -taints ${c.taint} -peers ${c.bootstrap.join(",")} -dir ~/.anchor/${realmName} -relay no`,
-            `anchorctl connect -to ${target}`,
-            ...orders,
-          ]}
-        />
+
+      {/* min-w-0: the command lines are wider than the dialog, and scroll inside
+          their block rather than widening the dialog's one column. */}
+      <div className="-mx-4 flex min-w-0 flex-col gap-4 overflow-y-auto px-4">
+        <Alert className="bg-muted">
+          <KeyRoundIcon className="text-destructive" />
+          <AlertDescription className="text-foreground">
+            <b className="font-semibold">Shown once.</b> It carries the identity seed and a credential that can act on
+            {` ${realmName}`}&apos;s machines — anyone holding it can, until it lapses. Guardian keeps no copy.
+          </AlertDescription>
+        </Alert>
+
+        <dl className="grid gap-1.5 bg-muted p-3 text-xs">
+          {[
+            { k: "Anchor", v: c.anchorId },
+            { k: "May", v: POWERS.filter((p) => c.powers.includes(p.power)).map((p) => p.label).join(", ") },
+            { k: "Compartment", v: `${c.taint} · its own, so it exchanges no data` },
+            { k: "Until", v: ftime(c.notAfter) },
+          ].map((x) => (
+            <div key={x.k} className="flex gap-2.5">
+              <dt className="w-24 shrink-0 text-foreground/60">{x.k}</dt>
+              <dd className="min-w-0 font-mono wrap-anywhere">{x.v}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <ManifestFile blob={c.manifest} file={file} />
+
+        <section className="flex min-w-0 flex-col gap-2">
+          <Eyebrow>Then, on a machine of your own</Eyebrow>
+          <p className="text-xs/relaxed text-muted-foreground">
+            One that holds no conflux credential: conflux keeps one per machine, and enrol refuses a second. Never
+            uninstall one of {realmName}&apos;s own machines to make room — that discards its identity.
+          </p>
+          <CodeBlock
+            prompt
+            lines={[
+              `sudo conflux enrol --manifest ${file} && rm ${file}`,
+              "sudo conflux up --no-ipv4",
+              `sudo conflux connect -to ${target}`,
+              ...orders,
+              "sudo conflux uninstall --yes",
+            ]}
+          />
+          <p className="text-xs/relaxed text-muted-foreground">
+            Connect first: a block needs the realm to have seen the machine. Uninstall when you are done; it removes
+            this anchor, which lapses at {ftime(c.notAfter)} regardless.
+          </p>
+        </section>
       </div>
+
       <DialogFooter>
-        <Button variant="outline" onClick={download}>
-          <DownloadIcon />
-          Download op.cred
-        </Button>
-        <DialogClose render={<Button />}>Done</DialogClose>
+        <DialogClose render={<Button />}>I have stored it</DialogClose>
       </DialogFooter>
     </>
   )

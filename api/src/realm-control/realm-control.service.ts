@@ -10,6 +10,10 @@ import { randomBytes } from 'node:crypto';
 import type { Subnets } from '../anchor/gen/anchor/v1/common';
 import type { BlockedPeer } from '../anchor/gen/anchor/v1/node';
 import {
+  controlManifest,
+  encodeManifest,
+} from '../conflux-node/conflux-node.manifest';
+import {
   ConfluxNodeService,
   type NodeCompartments,
 } from '../conflux-node/conflux-node.service';
@@ -265,29 +269,31 @@ export class RealmControlService {
   }
 
   /**
-   * A control credential for an operator's own anchor, in CLI mode: issued for
-   * the AnchorID they bring — the key stays on their machine — in this realm,
-   * since an order reaches its own realm and no other, carrying only the powers
-   * asked for, for at most a day.
+   * A control credential for an operator, in CLI mode: a fixed-term conflux
+   * manifest for an anchor minted here, in this realm — an order reaches its
+   * own realm and no other — carrying only the powers asked for, for at most a
+   * day. The operator installs it with `conflux enrol` on a machine of their
+   * own and sends orders from it; with no renewal fields it lapses, and nothing
+   * renews it.
    *
    * Only when console control is off: with it on, a power reaches an admin
    * node for one action and nothing else. Block and taint are an admin's, as
    * they are in the console; subnets a manager's. It is issued in a
    * compartment of its own, so the anchor exchanges data with nothing — orders
-   * pass regardless. Recorded, refusals included; never the chain.
+   * pass regardless. Answered once and kept nowhere: the record names the
+   * anchor, never its seed, the manifest or the chain.
    */
   async issueCredential(
     realmId: string,
-    request: { anchorId: string; powers: ControlPower[]; hours?: number },
+    request: { powers: ControlPower[]; hours?: number },
     actor: ControlActor,
     roles: GuardianRole[],
   ): Promise<ControlCredentialView> {
     const realm = await this.realms.findActive(realmId);
     const hours = request.hours ?? 1;
     const powers = [...request.powers];
-    const details = { anchorId: request.anchorId, powers, hours };
+    const details = { powers, hours };
 
-    let notAfter = '';
     const issued = await this.act(
       { realmId, nodeId: null, action: 'credential-issued', details, actor },
       async () => {
@@ -312,9 +318,8 @@ export class RealmControlService {
         }
 
         const taint = `guardian-cli-${randomBytes(16).toString('hex')}`;
-        const [credential, genesis, bootstrap] = await Promise.all([
-          this.realms.issueAdminCred(realm, {
-            anchorId: request.anchorId,
+        const [minted, genesis, bootstrap] = await Promise.all([
+          this.realms.mintControlAnchor(realm, {
             taint,
             powers,
             days: hours / 24,
@@ -322,23 +327,20 @@ export class RealmControlService {
           this.realms.genesis(),
           this.nodes.bootstrap(),
         ]);
-        notAfter = credential.notAfter.toISOString();
 
-        return { ...credential, taint, genesis, bootstrap };
+        return {
+          anchorId: minted.anchorId,
+          taint,
+          notAfter: minted.notAfter.toISOString(),
+          manifest: encodeManifest(
+            controlManifest({ ...minted, realm, genesis, bootstrap, taint }),
+          ),
+        };
       },
-      () => ({ notAfter }),
+      (issued) => ({ anchorId: issued.anchorId, notAfter: issued.notAfter }),
     );
 
-    return {
-      realmId,
-      anchorId: request.anchorId,
-      powers,
-      taint: issued.taint,
-      notAfter,
-      chain: issued.chain,
-      genesis: issued.genesis,
-      bootstrap: issued.bootstrap,
-    };
+    return { realmId, powers, ...issued };
   }
 
   /** The node, in its realm, whatever its status. */

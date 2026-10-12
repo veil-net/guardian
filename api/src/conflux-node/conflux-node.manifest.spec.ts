@@ -1,0 +1,111 @@
+import type { NodeRow, RealmRow } from '../database/schema';
+import {
+  buildManifest,
+  controlManifest,
+  encodeManifest,
+} from './conflux-node.manifest';
+
+/**
+ * The two documents conflux installs, against `docs/contracts/guardian-node.md`:
+ * a machine's renews against this guardian, and an operator's control manifest
+ * renews against nothing.
+ */
+describe('manifests', () => {
+  const realm = { realmId: 'realm9', cidr: '10.20.0.0/24' } as RealmRow;
+  const seed = Buffer.alloc(32, 1);
+  const node = {
+    id: '6f1c2a5e-0000-4000-8000-000000000001',
+    role: 'member',
+    chain: 'Y2hhaW4=',
+    address: '10.20.0.7',
+    publicAddr: null,
+    issuedAt: new Date('2030-01-01T00:00:00Z'),
+    lastRenewedAt: null,
+    notAfter: new Date('2030-04-01T00:00:00Z'),
+  } as unknown as NodeRow;
+  const inputs = {
+    node,
+    realm,
+    genesis: 'ab'.repeat(32),
+    telemetrySecret: 'cd'.repeat(32),
+    identitySeed: seed,
+    renewalSecret: `${node.id}.secret`,
+    taints: ['finance'],
+    bootstrap: ['genesis-1:4700'],
+    apiUrl: 'https://guardian.example.gov/',
+    exportConfig: null,
+  };
+
+  it('gives a machine everything it renews with, and its address in the realm', () => {
+    expect(buildManifest(inputs)).toEqual({
+      formatVersion: 1,
+      kind: 'anchor',
+      realm: 'realm9',
+      genesis: 'ab'.repeat(32),
+      identity: '01'.repeat(32),
+      chain: 'Y2hhaW4=',
+      notAfter: '2030-04-01T00:00:00.000Z',
+      issuedAt: '2030-01-01T00:00:00.000Z',
+      bootstrap: ['genesis-1:4700'],
+      taints: ['finance'],
+      telemetrySecret: 'cd'.repeat(32),
+      renewalUrl: `https://guardian.example.gov/nodes/${node.id}/credential`,
+      renewalAuth: 'node-secret',
+      renewalSecret: `${node.id}.secret`,
+      useExit: false,
+      ipv4: '10.20.0.7/24',
+    });
+  });
+
+  it('dates a renewed chain from its renewal, and binds a genesis node to its port', () => {
+    const renewed = buildManifest({
+      ...inputs,
+      node: {
+        ...node,
+        role: 'genesis',
+        publicAddr: 'gen1.example.gov:4700',
+        lastRenewedAt: new Date('2030-02-01T00:00:00Z'),
+      },
+      exportConfig: { enabled: true },
+    });
+
+    expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
+    expect(renewed.listenPort).toBe(4700);
+    expect(renewed.export).toEqual({ enabled: true });
+  });
+
+  it('gives an operator a fixed-term document in a compartment of its own, relaying for nobody', () => {
+    const manifest = controlManifest({
+      realm,
+      genesis: 'ab'.repeat(32),
+      identitySeed: seed,
+      chain: 'Y2hhaW4=',
+      issuedAt: new Date('2030-01-01T00:00:00Z'),
+      notAfter: new Date('2030-01-01T01:00:00Z'),
+      bootstrap: ['genesis-1:4700'],
+      taint: 'guardian-cli-00ff',
+    });
+
+    expect(manifest).toEqual({
+      formatVersion: 1,
+      kind: 'anchor',
+      realm: 'realm9',
+      genesis: 'ab'.repeat(32),
+      identity: '01'.repeat(32),
+      chain: 'Y2hhaW4=',
+      notAfter: '2030-01-01T01:00:00.000Z',
+      issuedAt: '2030-01-01T00:00:00.000Z',
+      bootstrap: ['genesis-1:4700'],
+      taints: ['guardian-cli-00ff'],
+      relay: false,
+      useExit: false,
+    });
+    // conflux reads a document naming none of the three as fixed-term.
+    for (const field of ['renewalUrl', 'renewalAuth', 'renewalSecret']) {
+      expect(manifest).not.toHaveProperty(field);
+    }
+    expect(
+      JSON.parse(Buffer.from(encodeManifest(manifest), 'base64').toString()),
+    ).toEqual(manifest);
+  });
+});

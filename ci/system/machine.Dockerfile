@@ -36,9 +36,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY guardian-http.service guardian-echo.service guardian-dns.service guardian-traffic.service /etc/systemd/system/
 COPY guardian-traffic /usr/local/bin/guardian-traffic
 COPY conflux /usr/local/bin/conflux
-# The pinned anchord/anchorctl pair, for the operator's workstation in
-# 93-cli-control: an anchor of its own, started from the CLI.
-COPY anchord anchorctl /usr/local/bin/
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]

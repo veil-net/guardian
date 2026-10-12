@@ -80,10 +80,12 @@ forks, and no paid tier anywhere.
     standing credential is put back. Admin blocks and moves taints, manager
     changes subnets, every action is in `control_events`.
     `GUARDIAN_CONSOLE_CONTROL=off` gives no admin node a power that acts;
-    instead `POST realms/:id/control-credentials` issues a credential of up to
-    a day for an operator's own AnchorID (refused while the console acts), in a
-    `guardian-cli-<hex>` compartment, and `93-cli-control` proves it with
-    anchorctl on a workstation machine.
+    instead operators act from conflux: `POST realms/:id/control-credentials`
+    (refused while the console acts) mints an anchor and answers, once, with a
+    fixed-term conflux manifest of up to a day — no renewal fields, relay off,
+    in a `guardian-cli-<hex>` compartment, its seed stored nowhere — and
+    `93-cli-control` proves it with `conflux enrol`, `up` and `block` on an
+    operator's machine.
   - The node window is guardian's own choice (ninety days).
 - **Telemetry:** one telemetry secret per tree, generated once at ingestion and
   never again. Each node gets its own collector credential, distinct from its
