@@ -99,7 +99,7 @@ test("an admin issues a control credential for the operator's own anchor, and th
     admin.waitForResponse((r) => r.url().endsWith("/control-credentials") && r.request().method() === "POST"),
     form.getByRole("button", { name: "Issue credential" }).click(),
   ])
-  expect(answered.status()).toBe(200)
+  expect(answered.status(), "issued: 201 Created").toBe(201)
   const issued = (await answered.json()) as { taint: string; genesis: string; bootstrap: string[]; powers: string[] }
   expect(issued.powers).toEqual(["block"])
   const shown = admin.getByRole("dialog", { name: "Your credential for office" })
@@ -169,7 +169,7 @@ test("the issue is on record, and a manager is held to the networks", async ({ a
   const ask = (powers: string[]) =>
     call(mgr, "POST", `/realms/${realms.office}/control-credentials`, { anchorId: node("db").anchorId, powers })
   expect((await ask(["block"])).status, "block is an admin's").toBe(403)
-  expect((await ask(["subnets"])).status, "networks are a manager's").toBe(200)
+  expect((await ask(["subnets"])).status, "networks are a manager's").toBe(201)
 
   operator.remove()
 })
