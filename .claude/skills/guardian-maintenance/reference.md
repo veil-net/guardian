@@ -82,7 +82,14 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
   specs share container names, so never run them concurrently. Everything is
   named `guardian-e2e-*`. Clear leftovers by hand with
   `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
-  `docker network rm $(docker network ls -qf name=guardian-e2e)`.
+  `docker network rm $(docker network ls -qf name=guardian-e2e)`, and the
+  `guardian-e2e-collector-credentials` volume.
+- `conflux.e2e-spec.ts`'s machines need a kernel with IPv6: anchor's overlay
+  addresses are IPv6, so without it (no `/proc/sys/net/ipv6`)
+  `conflux.service` exits with "this host will not give this process a TUN
+  device: it has no IPv6" and every case fails on reachability, whatever the
+  Debian. Check `journalctl -u conflux` in a kept machine before suspecting the
+  image; where the host has no IPv6, the system suite in CI is the conflux run.
 - **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. A new
   migration is `(cd api && pnpm db:generate <what_changed>)`. Migrations are
   applied at boot by `database.module.ts` from `drizzle/`. Never edit an applied
