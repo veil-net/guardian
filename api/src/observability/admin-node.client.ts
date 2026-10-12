@@ -66,17 +66,19 @@ export class AdminNodeClient {
   async connect(onRestart: () => void): Promise<void> {
     await this.daemon.ensureStarted();
     this.open();
-    await waitForReady(
-      this.channel!,
-      this.config.startTimeoutMs,
-      this.config.socketPath,
-    );
-
+    // Before the wait, so a restart while it waits rebuilds the channel and
+    // starts the node again too.
+    this.restarts?.unsubscribe();
     this.restarts = this.daemon.started$.subscribe(() => {
       this.channel?.close();
       this.open();
       onRestart();
     });
+    await waitForReady(
+      () => this.channel!,
+      this.config.startTimeoutMs,
+      this.config.socketPath,
+    );
   }
 
   close(): void {

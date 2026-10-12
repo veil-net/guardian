@@ -16,8 +16,8 @@
  *
  * Mirrors traveller's `api/scripts/proto-lock.mjs`, with one difference:
  * guardian copies only what it speaks. The signer uses the Credentials service
- * (`anchor.client.ts`) and the observers Lifecycle and Node
- * (`observability/observer.client.ts`), so the copy is those three files and
+ * (`anchor.client.ts`) and the admin nodes Lifecycle and Node
+ * (`observability/admin-node.client.ts`), so the copy is those three files and
  * whatever they import, worked out from the files rather than listed by hand,
  * so a new import upstream is picked up by the next sync.
  */
