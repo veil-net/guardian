@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { RequireCredential } from "@/components/console/first-run"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
+import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
   FactList,
   Meter,
@@ -206,6 +207,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             </div>
           </Card>
           <BlocksCard r={r} />
+          {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
           <Note>
             {r.isRoot
               ? "Nodes here relay for and collect from everything beneath, and are in the bootstrap list of every manifest. They can exchange data only with each other — and nothing else is in this realm, so they carry no user data."

@@ -831,6 +831,11 @@ export class RealmService {
     }
   }
 
+  /** The genesis root this guardian's tree pins, hex: what `anchorctl start -root` takes. */
+  async genesis(): Promise<string> {
+    return (await this.guardianRow()).genesis;
+  }
+
   private async guardianRow(): Promise<{ genesis: string }> {
     const result = await this.db.execute<{ genesis: string }>(
       sql`SELECT genesis FROM guardian LIMIT 1`,

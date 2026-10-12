@@ -1,9 +1,11 @@
 import {
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 
 import type { Subnets } from '../anchor/gen/anchor/v1/common';
 import type { BlockedPeer } from '../anchor/gen/anchor/v1/node';
@@ -12,7 +14,9 @@ import {
   type NodeCompartments,
 } from '../conflux-node/conflux-node.service';
 import type { ControlAction, NodeRow } from '../database/schema';
+import { GuardianRole } from '../auth/roles';
 import { AdminNodeService } from '../observability/admin-node.service';
+import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { controlError } from './control.errors';
 import {
@@ -23,6 +27,7 @@ import type {
   BlockView,
   BlockedView,
   CompartmentsView,
+  ControlCredentialView,
   SubnetsView,
 } from './realm-control.dto';
 
@@ -63,7 +68,7 @@ export class RealmControlService {
     };
 
     const { reached } = await this.act(
-      { realmId, node, action: 'blocked', details, actor },
+      { realmId, nodeId: node.id, action: 'blocked', details, actor },
       () =>
         this.adminNodes.withPower(realmId, 'block', (client) =>
           client.blockPeer(
@@ -98,7 +103,7 @@ export class RealmControlService {
     const node = await this.node(realmId, nodeId);
 
     const { reached } = await this.act(
-      { realmId, node, action: 'unblocked', details: {}, actor },
+      { realmId, nodeId: node.id, action: 'unblocked', details: {}, actor },
       () =>
         this.adminNodes.withPower(realmId, 'block', (client) =>
           client.unblockPeer(node.anchorId, SPREAD_MS),
@@ -176,7 +181,7 @@ export class RealmControlService {
     const { gen } = await this.act(
       {
         realmId,
-        node,
+        nodeId: node.id,
         action: 'taints-moved',
         // Never the names: they are sealed where they are kept.
         details: { count: taints.length },
@@ -239,7 +244,13 @@ export class RealmControlService {
     );
 
     const answer = await this.act(
-      { realmId, node, action: 'subnets-set', details: { subnets }, actor },
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'subnets-set',
+        details: { subnets },
+        actor,
+      },
       () =>
         this.adminNodes.withPower(realmId, 'subnets', (client) =>
           client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
@@ -251,6 +262,83 @@ export class RealmControlService {
     );
 
     return this.toSubnetsView(realmId, node, answer.subnets);
+  }
+
+  /**
+   * A control credential for an operator's own anchor, in CLI mode: issued for
+   * the AnchorID they bring — the key stays on their machine — in this realm,
+   * since an order reaches its own realm and no other, carrying only the powers
+   * asked for, for at most a day.
+   *
+   * Only when console control is off: with it on, a power reaches an admin
+   * node for one action and nothing else. Block and taint are an admin's, as
+   * they are in the console; subnets a manager's. It is issued in a
+   * compartment of its own, so the anchor exchanges data with nothing — orders
+   * pass regardless. Recorded, refusals included; never the chain.
+   */
+  async issueCredential(
+    realmId: string,
+    request: { anchorId: string; powers: ControlPower[]; hours?: number },
+    actor: ControlActor,
+    roles: GuardianRole[],
+  ): Promise<ControlCredentialView> {
+    const realm = await this.realms.findActive(realmId);
+    const hours = request.hours ?? 1;
+    const powers = [...request.powers];
+    const details = { anchorId: request.anchorId, powers, hours };
+
+    let notAfter = '';
+    const issued = await this.act(
+      { realmId, nodeId: null, action: 'credential-issued', details, actor },
+      async () => {
+        if (this.adminNodes.consoleActs) {
+          throw new ConflictException(
+            'Console control is on on this guardian: do this in the console. ' +
+              'Control credentials are issued only with GUARDIAN_CONSOLE_CONTROL=off.',
+          );
+        }
+        const adminOnly = powers.filter((p) => p !== 'subnets');
+        if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
+          throw new ForbiddenException(
+            `${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'are' : 'is'} guardian-admin's to hand out.`,
+          );
+        }
+        const grants = await this.realms.grants();
+        const withheld = powers.filter((p) => !grants[p]);
+        if (withheld.length) {
+          throw new ConflictException(
+            `The delegation this guardian holds does not grant ${withheld.join(' or ')}.`,
+          );
+        }
+
+        const taint = `guardian-cli-${randomBytes(16).toString('hex')}`;
+        const [credential, genesis, bootstrap] = await Promise.all([
+          this.realms.issueAdminCred(realm, {
+            anchorId: request.anchorId,
+            taint,
+            powers,
+            days: hours / 24,
+          }),
+          this.realms.genesis(),
+          this.nodes.bootstrap(),
+        ]);
+        notAfter = credential.notAfter.toISOString();
+
+        return { ...credential, taint, genesis, bootstrap };
+      },
+      () => ({ notAfter }),
+    );
+
+    return {
+      realmId,
+      anchorId: request.anchorId,
+      powers,
+      taint: issued.taint,
+      notAfter,
+      chain: issued.chain,
+      genesis: issued.genesis,
+      bootstrap: issued.bootstrap,
+    };
   }
 
   /** The node, in its realm, whatever its status. */
@@ -310,7 +398,8 @@ export class RealmControlService {
   private async act<A, R extends Record<string, unknown>>(
     entry: {
       realmId: string;
-      node: NodeRow;
+      /** The node acted on; null for a control credential, which names none. */
+      nodeId: string | null;
       action: ControlAction;
       details: Record<string, unknown>;
       actor: ControlActor;
@@ -328,7 +417,7 @@ export class RealmControlService {
       await this.events.record({
         actor: entry.actor,
         realmId: entry.realmId,
-        nodeId: entry.node.id,
+        nodeId: entry.nodeId,
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
@@ -340,7 +429,7 @@ export class RealmControlService {
     await this.events.record({
       actor: entry.actor,
       realmId: entry.realmId,
-      nodeId: entry.node.id,
+      nodeId: entry.nodeId,
       action: entry.action,
       outcome: 'done',
       details: { ...entry.details, ...summarise(answer) },

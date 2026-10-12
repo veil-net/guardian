@@ -2,7 +2,14 @@
 
 import { queryOptions, useMutation, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiBlock, ApiBlocked, ApiCompartments, ApiControlEvent, ApiSubnets } from "@/lib/guardian/api-types"
+import type {
+  ApiBlock,
+  ApiBlocked,
+  ApiCompartments,
+  ApiControlCredential,
+  ApiControlEvent,
+  ApiSubnets,
+} from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
 import { ApiError, jsonBody, read, retryUnlessAnswered, type ById } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
@@ -193,10 +200,35 @@ function useSetSubnets() {
   })
 }
 
+/**
+ * A control credential for the operator's own anchor, in CLI mode:
+ * `POST /realms/:id/control-credentials`. Never cached — it is shown once, in
+ * the dialog that asked for it. Requires manager; block and taint, admin.
+ */
+function useIssueControlCredential() {
+  return useMutation({
+    mutationFn: async ({
+      realmId,
+      ...ask
+    }: {
+      realmId: string
+      anchorId: string
+      powers: ApiControlCredential["powers"]
+      hours: number
+    }) =>
+      read<ApiControlCredential>(
+        await fetch(`${realmPath(realmId)}/control-credentials`, { method: "POST", ...jsonBody(ask) })
+      ),
+    onSettled: (_res, _error, { realmId }, _result, { client }) =>
+      client.invalidateQueries({ queryKey: controlKeys.events(realmId), exact: true }),
+  })
+}
+
 export {
   controlKeys,
   useBlockNode,
   useControlEvents,
+  useIssueControlCredential,
   useMoveTaints,
   useNodeCompartments,
   useNodeSubnets,

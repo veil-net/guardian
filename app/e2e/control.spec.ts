@@ -1,4 +1,9 @@
-import { dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
+import type { Page } from "@playwright/test"
+
+import { cliMode, dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
+
+const card = (page: Page, title: string) =>
+  page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
 
 /**
  * Realm control in the console: an admin blocks and unblocks a machine and
@@ -177,4 +182,62 @@ test("a revoked node is neither moved nor given networks: it is blocked or left 
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
   await expect(sheet.getByRole("button", { name: "Compartments" })).toHaveCount(0)
   await expect(sheet.getByRole("button", { name: "Networks" })).toHaveCount(0)
+})
+
+test.describe("with console control off", () => {
+  test.beforeEach(async ({ page }) => cliMode(page))
+
+  test("the console acts on no machine, and says where to act from", async ({ page }) => {
+    await page.goto("/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await expect(sheet).toContainText("Console control is off on this guardian")
+    for (const name of ["Block", "Compartments", "Networks"])
+      await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0)
+    // Revoking is not realm control, and stays — without the block beside it.
+    await sheet.getByRole("button", { name: "Revoke" }).click()
+    await expect(dialog(page, "Revoke ws-ops-02?").getByRole("checkbox", { name: "Also block it now" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+
+    // What is in force is still shown; lifting it is the CLI's.
+    await page.goto("/realms/field")
+    await expect(card(page, "Blocks")).toContainText("rugged-05")
+    await expect(card(page, "Blocks").getByRole("button", { name: "Unblock" })).toHaveCount(0)
+  })
+
+  test("an admin issues a control credential for their own anchor, and is shown how to use it", async ({ page }) => {
+    await page.goto("/realms/office")
+    await card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" }).click()
+
+    const form = dialog(page, "Control credential for office")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(form.getByRole("alert")).toContainText("Give your anchor’s AnchorID")
+    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(form.getByRole("alert")).toContainText("Choose what it may do")
+    await form.getByRole("checkbox", { name: "Block" }).check()
+    await form.getByLabel("Lasts").selectOption("4 hours")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+
+    const shown = dialog(page, "Your credential for office")
+    await expect(shown).toContainText("anchoroperator1")
+    await expect(shown).toContainText(/guardian-cli-[0-9a-f]{32} · its own/)
+    await expect(shown).toContainText("anchorctl start -identity op.key -root genesis.pub -cred op.cred -taints guardian-cli-")
+    await expect(shown).toContainText("-peers guardian.example.gov:4700,gen2.example.gov:4700")
+    await expect(shown).toContainText("anchorctl block -target")
+    await expect(shown).not.toContainText("anchorctl subnets")
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      shown.getByRole("button", { name: "Download op.cred" }).click(),
+    ])
+    expect(download.suggestedFilename()).toBe("op.cred")
+    await shown.getByRole("button", { name: "Done" }).click()
+    await expect(shown).toBeHidden()
+
+    // On record, by whom and for which anchor; never the credential itself.
+    const activity = card(page, "Control activity")
+    await expect(activity.locator("tbody tr").first()).toContainText("r.okafor issued a control credential")
+    await expect(activity.locator("tbody tr").first()).toContainText("block for ")
+    await expect(activity.locator("tbody tr").first()).toContainText("· 4 h")
+  })
 })

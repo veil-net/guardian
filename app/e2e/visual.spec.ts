@@ -1,4 +1,4 @@
-import { dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
+import { cliMode, dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
 
 /**
  * What the console looks like, page by page and overlay by overlay, in every
@@ -96,6 +96,25 @@ test.describe("screens @visual", () => {
     await serve.getByLabel("Serve").fill("eth1, lan0@finance")
     await settle(page)
     await expect(serve).toHaveScreenshot("networks.png")
+  })
+
+  test("control credential", async ({ page }) => {
+    await cliMode(page)
+    await page.goto("/realms/office")
+    const cli = page.locator("[data-slot=card]").filter({ has: page.getByText("Control from the CLI", { exact: true }) })
+    await settle(page)
+    await expect(cli).toHaveScreenshot("control-from-cli.png")
+    await cli.getByRole("button", { name: "Issue a control credential" }).click()
+    const form = dialog(page, "Control credential for office")
+    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
+    await form.getByRole("checkbox", { name: "Block" }).check()
+    await settle(page)
+    await expect(form).toHaveScreenshot("control-credential.png")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    const shown = dialog(page, "Your credential for office")
+    await expect(shown).toBeVisible()
+    await settle(page)
+    await expect(shown).toHaveScreenshot("control-credential-issued.png")
   })
 
   test("revoke", async ({ page }) => {

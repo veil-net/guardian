@@ -171,6 +171,12 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
 
       {((g.can.commission && !n.revoked) || g.can.realm) && (
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3">
+          {g.cliControl && g.can.commission && (
+            <p className="w-full text-xs/relaxed text-foreground/60">
+              Console control is off on this guardian: block, move and serve {n.name} from anchorctl, with a control
+              credential from its realm&apos;s page.
+            </p>
+          )}
           {g.can.commission && !n.revoked && (
             <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", node: n, reissue: true })}>
               <DownloadIcon />
@@ -178,19 +184,20 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             </Button>
           )}
           <div className="ml-auto flex flex-wrap gap-2">
-            {g.can.commission && !n.revoked && (
+            {g.can.commission && !n.revoked && !g.cliControl && (
               <Button variant="outline" onClick={() => g.openModal({ kind: "subnets", nodeId: n.id })}>
                 <NetworkIcon />
                 Networks
               </Button>
             )}
-            {g.can.realm && !n.revoked && (
+            {g.can.realm && !n.revoked && !g.cliControl && (
               <Button variant="outline" onClick={() => g.openModal({ kind: "taints", nodeId: n.id })}>
                 <LayersIcon />
                 Compartments
               </Button>
             )}
             {g.can.realm &&
+              !g.cliControl &&
               (n.block ? (
                 <Button variant="outline" onClick={() => g.openModal({ kind: "unblock", nodeId: n.id })}>
                   Unblock

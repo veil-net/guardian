@@ -51,12 +51,19 @@ export function CommissionDialog() {
 
 function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const g = useConsole()
-  const initial = g.realmById(overlay.realmId)
+  // The compartment offered is the realm's own, named for it — none in the
+  // guardian realm, whose nodes carry no data — and it follows the realm picked
+  // until the operator writes their own.
+  const offered = (realmId: string) => {
+    const r = g.realmById(realmId)
+    return r && r.depth > 0 ? r.name : ""
+  }
+  const [ownTaints, setOwnTaints] = React.useState(false)
   const [f, setF] = React.useState({
     realm: overlay.realmId,
     name: "",
     pub: "",
-    taints: initial && initial.depth > 0 ? initial.name : "",
+    taints: offered(overlay.realmId),
     addr: "",
     desc: "",
   })
@@ -68,7 +75,8 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const commission = useCommissionNode()
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const v = e.target.value
-    setF((s) => ({ ...s, [k]: v }))
+    if (k === "taints") setOwnTaints(true)
+    setF((s) => ({ ...s, [k]: v, ...(k === "realm" && !ownTaints ? { taints: offered(v) } : {}) }))
     setError("")
   }
 

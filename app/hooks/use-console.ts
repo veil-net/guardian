@@ -227,6 +227,9 @@ export function useConsole() {
     noRole: role === null,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
+    // GUARDIAN_CONSOLE_CONTROL=off: the console shows what is in force and acts
+    // on nothing; operators act from the CLI with a control credential.
+    cliControl: deployment.control === "cli",
     upstreamFailing: deployment.upstream === "failing",
     upstreamOffline: deployment.upstream === "offline",
     cut: deployment.cut,

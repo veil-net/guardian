@@ -1,8 +1,10 @@
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   ArrayUnique,
   IsArray,
+  IsIn,
   IsISO8601,
   IsInt,
   IsOptional,
@@ -19,8 +21,9 @@ import {
   Validate,
 } from 'class-validator';
 
-import { TAINT } from '../conflux-node/conflux-node.dto';
+import { ANCHOR_ID, TAINT } from '../conflux-node/conflux-node.dto';
 import type { ControlEventRow } from '../database/schema';
+import type { ControlPower } from '../realm/realm.chain';
 
 /** anchor carries a block's reason as at most 256 bytes of UTF-8. */
 @ValidatorConstraint({ name: 'utf8Bytes' })
@@ -134,6 +137,52 @@ export interface SubnetsView {
   withheld: string[];
   /** The networks offered now. */
   offered: string[];
+}
+
+const CONTROL_POWERS: ControlPower[] = ['block', 'taint', 'subnets'];
+
+/**
+ * A control credential for an operator's own anchor, in CLI mode: the AnchorID
+ * `anchorctl keygen` printed — the key never leaves their machine — the powers
+ * it is to carry, and for how long.
+ */
+export class IssueControlCredentialDto {
+  @IsString()
+  @Matches(ANCHOR_ID, { message: 'anchorId must be an AnchorID' })
+  anchorId!: string;
+
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @IsIn(CONTROL_POWERS, { each: true })
+  powers!: ControlPower[];
+
+  /** Hours, 1 to 24. One unless asked: long enough for the job, no longer. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  hours?: number;
+}
+
+/**
+ * What an operator needs to start their anchor in the realm and act from it:
+ * `anchorctl start -identity <theirs> -root <genesis> -cred <chain, decoded>
+ * -taints <taint> -peers <bootstrap>`.
+ */
+export interface ControlCredentialView {
+  realmId: string;
+  anchorId: string;
+  powers: ControlPower[];
+  /** The compartment it is issued in, which nobody else's contains: it exchanges no data. */
+  taint: string;
+  notAfter: string;
+  /** The credential chain, base64; `anchorctl start -cred` takes the raw bytes. */
+  chain: string;
+  /** The genesis root, hex: `anchorctl start -root`. */
+  genesis: string;
+  /** Where to find the realm: `anchorctl start -peers`. */
+  bootstrap: string[];
 }
 
 export class ListControlEventsDto {

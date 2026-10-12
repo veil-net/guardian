@@ -43,7 +43,7 @@ export function BlocksCard({ r }: { r: RealmView }) {
                     {ftime(b.since)} · {b.until ? `until ${ftime(b.until)}` : "until unblocked"}
                   </div>
                 </div>
-                {g.can.realm && node && (
+                {g.can.realm && !g.cliControl && node && (
                   <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "unblock", nodeId: node.id })}>
                     Unblock
                   </Button>
@@ -81,6 +81,10 @@ function detailOf(e: ApiControlEvent) {
   if (e.action === "taints-moved") {
     const count = Number(d.count ?? 0)
     return count ? `${count} compartment${count === 1 ? "" : "s"} · generation ${String(d.gen)}` : `default compartment · generation ${String(d.gen)}`
+  }
+  if (e.action === "credential-issued") {
+    const powers = (d.powers as string[] | undefined) ?? []
+    return `${powers.join(", ")} for ${short(String(d.anchorId ?? ""))} · ${String(d.hours ?? 1)} h`
   }
   if (e.action === "subnets-set") {
     const offered = (d.offered as string[] | undefined) ?? []

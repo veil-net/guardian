@@ -1,6 +1,18 @@
 import AxeBuilder from "@axe-core/playwright"
 import { test as base, expect, type Locator, type Page } from "@playwright/test"
 
+/**
+ * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
+ * fixture deployment acts from the console, so `/guardian` is answered with
+ * `control: "cli"`; call it before the first navigation.
+ */
+export async function cliMode(page: Page) {
+  await page.route("**/api/guardian/guardian", async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...((await response.json()) as object), control: "cli" } })
+  })
+}
+
 /** The refusals a test provokes on purpose, by page. */
 const provoked = new WeakMap<Page, number[]>()
 

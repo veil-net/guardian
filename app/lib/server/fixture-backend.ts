@@ -160,6 +160,10 @@ function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> 
 
 export type FixtureBackend = (method: string, path: string, query: URLSearchParams, body: unknown) => { status: number; body: unknown }
 
+/** `length` lower-case hex characters, stable for a seed: what the API prints a key or a taint as. */
+const hex = (seed: string, length: number) =>
+  Array.from(h32(seed, length / 2), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("")
+
 /**
  * A Subnets order as a fixture machine carries it out, by anchor's rules: an
  * entry resolves against the private networks the host is on — a network by
@@ -327,6 +331,51 @@ function createFixtureBackend(): FixtureBackend {
         const next = { ...realm, status: "archived", archivedAt: stamp() }
         realms = realms.map((r) => (r.id === id ? next : r))
         return next
+      }
+    }
+
+    // /realms/:id/control-credentials: a credential for an operator's own
+    // anchor. The API issues one only in CLI mode; the fixture deployment's
+    // mode is the page's to say (a test answers /guardian with control "cli"),
+    // so this one issues whatever the mode, held to the API's other rules.
+    if (id && b === "control-credentials" && !nodeId && method === "POST") {
+      realmOf(id)
+      const ask = body as { anchorId?: unknown; powers?: unknown; hours?: unknown }
+      if (typeof ask.anchorId !== "string" || !/^anchor[a-z0-9]+$/.test(ask.anchorId))
+        throw new Refusal(400, "anchorId must be an AnchorID")
+      const powers = ask.powers
+      if (
+        !Array.isArray(powers) ||
+        !powers.length ||
+        new Set(powers).size !== powers.length ||
+        powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
+      )
+        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
+      const hours = ask.hours ?? 1
+      if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24)
+        throw new Refusal(400, "hours must not be greater than 24")
+      const notAfter = new Date(getNow() + hours * 3_600_000).toISOString()
+      controlEvents.unshift({
+        id: `c${controlEvents.length + 1}`,
+        realm: id,
+        at: stamp(),
+        actor: SESSION.username,
+        nodeId: null,
+        action: "credential-issued",
+        outcome: "done",
+        details: { anchorId: ask.anchorId, powers, hours, notAfter },
+        message: null,
+        sourceAddr: "10.4.0.12",
+      })
+      return {
+        realmId: id,
+        anchorId: ask.anchorId,
+        powers,
+        taint: `guardian-cli-${hex(`${ask.anchorId}${controlEvents.length}`, 32)}`,
+        notAfter,
+        chain: btoa(h32(`${ask.anchorId}chain`, 120)),
+        genesis: hex("genesis", 64),
+        bootstrap: [`${DEPLOYMENT.host}:4700`, "gen2.example.gov:4700"],
       }
     }
 

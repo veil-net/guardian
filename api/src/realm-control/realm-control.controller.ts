@@ -22,12 +22,14 @@ import {
 } from './control-events.service';
 import {
   BlockNodeDto,
+  IssueControlCredentialDto,
   ListControlEventsDto,
   MoveTaintsDto,
   SetSubnetsDto,
   type BlockView,
   type BlockedView,
   type CompartmentsView,
+  type ControlCredentialView,
   type ControlEventView,
   type SubnetsView,
 } from './realm-control.dto';
@@ -147,6 +149,28 @@ export class RealmControlController {
       id,
       body.subnets,
       actorOf(user, request),
+    );
+  }
+
+  /**
+   * A control credential for an operator's own anchor, in CLI mode. A
+   * manager's route, since subnets is a manager's; block and taint are an
+   * admin's, which the service holds it to — a conjunction the route cannot
+   * say.
+   */
+  @Post('control-credentials')
+  @Roles(GuardianRole.Manager)
+  issueCredential(
+    @Param('realmId', uuid) realmId: string,
+    @Body() body: IssueControlCredentialDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<ControlCredentialView> {
+    return this.control.issueCredential(
+      realmId,
+      body,
+      actorOf(user, request),
+      user.roles,
     );
   }
 

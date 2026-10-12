@@ -48,6 +48,7 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
     ["PUT", `/realms/${office}/nodes/${NOBODY}/taints`, {}, 3, 400],
     ["GET", `/realms/${office}/nodes/${NOBODY}/subnets`, undefined, 2, 404],
     ["PUT", `/realms/${office}/nodes/${NOBODY}/subnets`, {}, 2, 400],
+    ["POST", `/realms/${office}/control-credentials`, {}, 2, 400],
     ["GET", `${web}/flows`, undefined, 1, 200],
     ["GET", `${web}/in-band`, undefined, 0, 200],
     ["GET", `${web}/metrics?range=1h`, undefined, 0, 200],

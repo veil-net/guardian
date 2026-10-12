@@ -130,6 +130,21 @@ export interface ApiSubnets {
   offered: string[]
 }
 
+/** `POST /realms/:id/control-credentials`: a credential for an operator's own anchor, in CLI mode. */
+export interface ApiControlCredential {
+  realmId: string
+  anchorId: string
+  powers: ("block" | "taint" | "subnets")[]
+  /** The compartment it is issued in, which nobody else's contains. */
+  taint: string
+  notAfter: string
+  /** Base64; `anchorctl start -cred` takes the raw bytes. */
+  chain: string
+  /** Hex; `anchorctl start -root`. */
+  genesis: string
+  bootstrap: string[]
+}
+
 export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */

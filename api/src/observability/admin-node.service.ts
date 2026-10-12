@@ -162,6 +162,15 @@ export class AdminNodeService
     return running?.state === 'running' ? running.client : null;
   }
 
+  /**
+   * Whether the console acts on members (GUARDIAN_CONSOLE_CONTROL=on). Off,
+   * no admin node is ever given a power, and operators act from the CLI with
+   * a control credential instead.
+   */
+  get consoleActs(): boolean {
+    return this.consoleControl;
+  }
+
   /** A realm's admin node's AnchorID, which signs what it does for the console. */
   anchorIdOf(realmId: string): string | null {
     return this.running.get(realmId)?.row.anchorId ?? null;

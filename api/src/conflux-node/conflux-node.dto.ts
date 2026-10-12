@@ -36,6 +36,9 @@ const NAME = /^[A-Za-z0-9 _-]+$/;
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
+/** An AnchorID as anchor prints it: `anchor` and its lower-case base32. */
+export const ANCHOR_ID = /^anchor[a-z0-9]+$/;
+
 const trim = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
@@ -151,7 +154,7 @@ export class ListNodesDto {
  */
 export class RenewNodeDto {
   @IsString()
-  @Matches(/^anchor[a-z0-9]+$/, { message: 'anchorId must be an AnchorID' })
+  @Matches(ANCHOR_ID, { message: 'anchorId must be an AnchorID' })
   anchorId!: string;
 
   /**

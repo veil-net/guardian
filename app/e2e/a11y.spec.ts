@@ -1,4 +1,4 @@
-import { dialog, expect, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
+import { cliMode, dialog, expect, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -69,6 +69,22 @@ test.describe("overlays @a11y", () => {
     await serve.getByLabel("Serve").fill("10.99.0.0/24")
     await serve.getByRole("button", { name: "Serve these" }).click()
     await expect(serve.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("issuing a control credential, with console control off", async ({ page, expectAccessible }) => {
+    await cliMode(page)
+    await page.goto("/realms/office")
+    await page.getByRole("button", { name: "Issue a control credential" }).click()
+    const form = dialog(page, "Control credential for office")
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+
+    await form.getByLabel("Your anchor’s AnchorID").fill("anchoroperator1")
+    await form.getByRole("checkbox", { name: "Networks" }).check()
+    await form.getByRole("button", { name: "Issue credential" }).click()
+    await expect(dialog(page, "Your credential for office")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 

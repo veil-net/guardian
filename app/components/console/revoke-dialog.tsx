@@ -97,7 +97,7 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
           autoFocus
         />
       </Field>
-      {g.can.realm && (
+      {g.can.realm && !g.cliControl && (
         <Field orientation="horizontal">
           <Checkbox id="revoke-block" checked={alsoBlock} onCheckedChange={(v) => setAlsoBlock(v === true)} />
           <FieldContent>

@@ -292,6 +292,58 @@ reaches it and recorded whatever it came to:
 none is ever given a power that acts on members, and an operator does the same things
 with `anchorctl` and a short-lived control credential this guardian issues.
 
+#### From the CLI, with console control off
+
+The console still shows what is in force — blocks, where a node was commissioned,
+telemetry — and acts on nothing: its Block, Compartments and Networks are gone, and a
+node's sheet says where to act from instead. Each realm's page has **Control from the
+CLI**, where a manager or an admin issues a credential for their own anchor:
+
+- **For an AnchorID they bring.** The key is made on their machine and never leaves it;
+  guardian signs a credential naming its AnchorID.
+- **In that realm.** Orders and blocks reach their own realm and no other, so the
+  credential is the realm's own, issued from its root, clamped to its delegation.
+- **With the powers asked for, by role.** Block and Compartments are `guardian-admin`'s
+  to hand out, Networks `guardian-manager`'s, as in the console. A power the delegation
+  withholds is refused.
+- **For an hour, or up to a day.** Whatever it did — a block, a move, a list served —
+  stands after it lapses: members check what was signed as of when it was signed.
+- **In a compartment of its own** (`guardian-cli-<32 hex>`), so the operator's anchor
+  exchanges data with nothing; orders pass regardless.
+- **On record.** Each issue, and each refusal, is a `credential-issued` in Control
+  activity: who, for which AnchorID, which powers, until when. Never the credential.
+
+With console control on, the route refuses: powers reach admin nodes only, for one action.
+
+On the operator's machine, with the values the dialog shows filled in:
+
+```console
+# anchord, with a token of its own; anchorctl talks to it over the socket.
+$ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > token
+$ anchord -socket /run/anchor/control.sock -token-file token &
+$ export ANCHOR_SOCKET=/run/anchor/control.sock ANCHORD_TOKEN=$(cat token)
+
+# The key, here; its AnchorID is what the console asks for.
+$ anchorctl keygen -out op.key
+anchor…
+
+# The credential the console issued (Download op.cred), and the genesis it shows.
+$ printf '%s' <genesis> > genesis.pub
+$ anchorctl start -identity op.key -root genesis.pub -cred op.cred \
+    -taints guardian-cli-<…> -peers <bootstrap> -dir ~/.anchor/<realm> -relay no
+
+# A block needs the realm to have seen the machine: connect first.
+$ anchorctl connect -to <AnchorID of the machine>
+$ anchorctl block -target <AnchorID> -reason 'reported lost'
+$ anchorctl unblock -target <AnchorID>
+$ anchorctl taints -peer <AnchorID> -set finance        # Compartments
+$ anchorctl subnets -peer <AnchorID> -set lan0           # Networks; -clear serves nothing
+```
+
+anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
+A move or a list set from the CLI is the machine's and the realm's: guardian's record of
+where a node sits shows only what was done from the console.
+
 ---
 
 ## The operator flow, end to end

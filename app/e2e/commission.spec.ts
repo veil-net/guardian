@@ -9,6 +9,18 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole("button", { name: "Commission node" }).click()
 })
 
+test("the compartment offered follows the realm picked, until the operator writes one", async ({ page }) => {
+  const form = dialog(page, "Commission a node")
+  const taints = form.getByLabel("Taints")
+  await expect(taints).toHaveValue("office")
+  await form.getByLabel("Realm").selectOption("field")
+  await expect(taints).toHaveValue("field")
+
+  await taints.fill("ops")
+  await form.getByLabel("Realm").selectOption("lab")
+  await expect(taints).toHaveValue("ops")
+})
+
 test("commissions a member, hands over its manifest once, and lists it", async ({ page }) => {
   const form = dialog(page, "Commission a node")
   await expect(form.getByLabel("Realm")).toHaveValue("office")

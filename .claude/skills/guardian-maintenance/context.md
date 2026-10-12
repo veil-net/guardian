@@ -79,7 +79,11 @@ forks, and no paid tier anywhere.
     minutes around one operator's action (`AdminNodeService.withPower`) and the
     standing credential is put back. Admin blocks and moves taints, manager
     changes subnets, every action is in `control_events`.
-    `GUARDIAN_CONSOLE_CONTROL=off` gives no admin node a power that acts.
+    `GUARDIAN_CONSOLE_CONTROL=off` gives no admin node a power that acts;
+    instead `POST realms/:id/control-credentials` issues a credential of up to
+    a day for an operator's own AnchorID (refused while the console acts), in a
+    `guardian-cli-<hex>` compartment, and `93-cli-control` proves it with
+    anchorctl on a workstation machine.
   - The node window is guardian's own choice (ninety days).
 - **Telemetry:** one telemetry secret per tree, generated once at ingestion and
   never again. Each node gets its own collector credential, distinct from its
