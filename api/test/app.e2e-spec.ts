@@ -960,11 +960,12 @@ describe('Guardian (e2e)', () => {
           .expect(201),
       );
 
-      const again = body<{ manifest: string }>(
-        await as('manager')
-          .get(`/realms/${subRealmId}/nodes/${first.node.id}/manifest`)
-          .expect(200),
-      );
+      const fetched = await as('manager')
+        .get(`/realms/${subRealmId}/nodes/${first.node.id}/manifest`)
+        .expect(200);
+      // A private key: nothing between here and the operator may keep it.
+      expect(fetched.headers['cache-control']).toBe('no-store');
+      const again = body<{ manifest: string }>(fetched);
 
       const original = openManifest(first.manifest);
       const reissued = openManifest(again.manifest);

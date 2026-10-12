@@ -94,7 +94,7 @@ identity store *are* forensically interesting. Enable per-database with
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | OpenSSL FIPS Provider 3.1.2 (cert #4985) + BC-FIPS; PBKDF2 for credentials | [fips.md](fips.md) |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |
-| SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level | [deployment.md](deployment.md) |
+| SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
 
