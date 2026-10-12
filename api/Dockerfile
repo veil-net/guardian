@@ -18,7 +18,7 @@
 #   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.21.0 api
 
 ARG NODE_BASE=node:24-bookworm-slim
-ARG PNPM_VERSION=12.10.1
+ARG PNPM_VERSION=12.11.2
 
 # ---------------------------------------------------------------------------
 # Stage 0: the anchor binaries, which are GIVEN
