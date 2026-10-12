@@ -390,6 +390,24 @@ kcadm.sh update realms/guardian --merge \
 `--merge` is not optional: a realm update without it drops every custom
 attribute it does not name, guardian's `acr.loa.map` among them.
 
+### Realm control: console or CLI
+
+`GUARDIAN_CONSOLE_CONTROL`, `on` unless set, decides where operators block,
+unblock, move and route machines from. Setup accepts `on` or `off` and nothing
+else.
+
+- **`on`:** from the console. Each realm's admin node is given the one power an
+  action needs, for ten minutes, and its standing credential is put back.
+- **`off`:** from `anchorctl`. No admin node is ever given a power that acts on
+  members. Instead, a realm's page issues a credential of up to a day for the
+  operator's own anchor, and the console shows what is in force and acts on
+  nothing. The runbook is in [overlay.md](overlay.md#from-the-cli-with-console-control-off).
+
+Either way, every action and every credential issued is in the realm's Control
+activity (`control_events`). To change it, edit `secrets/.env` and run
+`./setup.sh` again: the api is recreated with the new value, and its admin nodes
+come back with it.
+
 ## After first run
 
 1. Standalone: run `./setup.sh --first-admin <name>` once, and sign in to the
