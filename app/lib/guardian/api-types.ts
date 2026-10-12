@@ -4,6 +4,8 @@
  * Keycloak realm.
  */
 
+import type { Powers } from "./types"
+
 export interface ApiGuardian {
   adopted: boolean
   guardianId?: string | null
@@ -22,6 +24,10 @@ export interface ApiGuardian {
   lastRenewalAt?: string | null
   lastRenewalError?: string | null
   issuedAt?: string
+  /** Where operators block, move and route nodes: the console, or the CLI. */
+  control?: "console" | "cli"
+  /** Which powers this guardian's own delegation grants. Null when the chain could not be read just now. */
+  powers?: Powers | null
 }
 
 /** `GET /auth/me`: who the API reads the current token as. */
@@ -150,17 +156,17 @@ export interface ApiTelemetry {
   overlayMtuBytes: number | null
   routesServed: number | null
   relayCircuits: number | null
-  /** Which path the figures came from: the realm's observer, the node's OTLP export, or neither. */
+  /** Which path the figures came from: the realm's admin node, the node's OTLP export, or neither. */
   source: "in-band" | "otlp" | null
   /** In-band only. */
   uptimeSeconds: number | null
-  /** The observer's last attempt, and why it failed if it did. */
+  /** The admin node's last attempt, and why it failed if it did. */
   inBand: { askedAt: string | null; failure: string | null }
   /** When the node's own OTLP export was last sampled, whichever source the figures came from. */
   otlpLastSeen: string | null
 }
 
-/** Where the realm's observer stands: see the API's `InBandState`. */
+/** Where the realm's admin node stands: see the API's `InBandState`. */
 export type ApiInBandState = "running" | "starting" | "withheld" | "failed" | "off"
 
 export interface ApiRealmTelemetry {
@@ -189,7 +195,7 @@ export interface ApiInBandSample {
   observations: { count: number; sum: number; min: number; max: number } | null
 }
 
-/** `GET /realms/:id/nodes/:id/in-band`: the observer's last answer, whole. */
+/** `GET /realms/:id/nodes/:id/in-band`: the admin node's last answer, whole. */
 export interface ApiNodeInBand {
   inBand: { state: ApiInBandState; reason: string | null }
   askedAt: string | null

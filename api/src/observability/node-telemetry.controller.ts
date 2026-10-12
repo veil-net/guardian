@@ -25,7 +25,7 @@ import {
   NodeMetricsService,
   type NodeHistoryView,
 } from './node-metrics.service';
-import { ObserverService, type InBandState } from './observer.service';
+import { AdminNodeService, type InBandState } from './admin-node.service';
 
 export class HistoryQueryDto {
   @IsOptional()
@@ -56,13 +56,13 @@ export class NodeTelemetryController {
   constructor(
     private readonly realms: RealmService,
     private readonly nodes: ConfluxNodeService,
-    private readonly observers: ObserverService,
+    private readonly adminNodes: AdminNodeService,
     private readonly inBand: InBandTelemetry,
     private readonly metrics: NodeMetricsService,
     private readonly flowRecords: FlowsService,
   ) {}
 
-  /** The observer's last answer from this node, whole. */
+  /** The admin node's last answer from this node, whole. */
   @Get('nodes/:id/in-band')
   @Roles(GuardianRole.User)
   async answer(
@@ -79,7 +79,7 @@ export class NodeTelemetryController {
     const report = this.inBand.reportOf(node.id);
 
     return {
-      inBand: this.observers.stateOf(realm),
+      inBand: this.adminNodes.stateOf(realm),
       askedAt: report?.askedAt.toISOString() ?? null,
       failure: report?.failure ?? null,
       answer: report?.answer ?? null,

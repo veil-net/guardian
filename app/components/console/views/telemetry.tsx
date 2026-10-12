@@ -62,7 +62,7 @@ function Telemetry() {
   const down = g.store === "down"
   const inBand = g.inBandOf(realmId)
   const inBandUp = inBand.state === "running"
-  // Either path is enough to read the fleet: the observer asks every node
+  // Either path is enough to read the fleet: the admin node asks every node
   // whatever the metrics store is doing.
   const anySource = ok || inBandUp || live.length > 0
   const dark = down && !inBandUp
@@ -72,7 +72,7 @@ function Telemetry() {
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
-        description="In-band from this guardian's own observer in each realm — every node's own report of now — and OTLP into Prometheus, under anchor's own metric names, for history. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
+        description="In-band from this guardian's own admin node in each realm — every node's own report of now — and OTLP into Prometheus, under anchor's own metric names, for history. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
       >
         <Segmented
           label="View"
@@ -108,7 +108,7 @@ function Telemetry() {
             <StatTile
               label="In-band"
               value={inBand.state}
-              note={inBandUp ? "this realm's observer · asks every 30 s" : (inBand.reason ?? "no observer in this realm")}
+              note={inBandUp ? "this realm's admin node · asks every 30 s" : (inBand.reason ?? "no admin node in this realm")}
               tone={inBandUp ? "ok" : "warn"}
             />
             <StatTile
@@ -133,7 +133,7 @@ function Telemetry() {
           <AlertTitle className="font-semibold">Prometheus cannot be reached — 503</AlertTitle>
           <AlertDescription>
             Your fleet is not dark; the metrics store is. Nodes keep renewing either way
-            {inBandUp ? ", and the figures here come in-band from the observer" : ""}. Check the prometheus container
+            {inBandUp ? ", and the figures here come in-band from the admin node" : ""}. Check the prometheus container
             on guardian-internal.
           </AlertDescription>
         </Alert>
@@ -145,11 +145,11 @@ function Telemetry() {
           <AlertTitle className="font-semibold">
             {inBand.state === "withheld"
               ? "In-band telemetry is withheld from this guardian"
-              : "This realm's observer did not start"}
+              : "This realm's admin node did not start"}
           </AlertTitle>
           <AlertDescription>
             {inBand.state === "withheld"
-              ? "The delegation this guardian holds does not grant CAPABILITY_TELEMETRY, so no observer can be admitted. The fleet is read over OTLP only; a credential whose delegation grants telemetry enables it."
+              ? "The delegation this guardian holds does not grant CAPABILITY_TELEMETRY, so no admin node can order it. The fleet is read over OTLP only; a credential whose delegation grants telemetry enables it."
               : `${inBand.reason ?? "No reason was given"}. It is tried again on the next round.`}
           </AlertDescription>
         </Alert>
@@ -202,7 +202,7 @@ function Telemetry() {
           </Card>
           <p className="text-xs/relaxed text-muted-foreground">
             In-band answers are each node&apos;s own status and counters, never its peers or traffic, asked by an
-            observer this guardian runs in the realm. Counters over time live in Prometheus and are queried there with
+            admin node this guardian runs in the realm. Counters over time live in Prometheus and are queried there with
             PromQL; guardian does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span>{" "}
             and <span className="font-mono">guardian_realm_name</span> labels.
           </p>

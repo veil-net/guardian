@@ -11,6 +11,7 @@ import { Note, Page, PageHeader } from "@/components/console/primitives"
 import { ftime, tierLabel } from "@/lib/guardian/format"
 import { useConsole } from "@/hooks/use-console"
 import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { Power } from "@/lib/guardian/types"
 
 interface Row {
   k: string
@@ -27,6 +28,7 @@ const SECTIONS = [
   { value: "delegation", label: "Realm credential" },
   { value: "identity", label: "Identity" },
   { value: "telemetry", label: "Telemetry" },
+  { value: "control", label: "Realm control" },
 ]
 
 const GROUP_MAP = [
@@ -92,6 +94,60 @@ export function SettingsView() {
     { k: "Retention", d: "A starting point. Size the volume against the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
     { k: "Scrape interval", d: "Prometheus reads what the collector has accumulated.", v: "30s", src: "prometheus.yml" },
     { k: "Collector credentials", d: "One per node, separate from its renewal bearer. A revoked node’s line disappears at once, and the collector re-reads the file as it changes.", v: `${g.active.length} lines · nodes.tokens · 0600`, src: "bearertokenauth/nodes" },
+  ]
+
+  const consoleControl = deployment.control === "console"
+  const granted = (power: Power): { v: string; tone: Tone } =>
+    !deployment.powers
+      ? { v: "not known — the signer did not answer", tone: "muted" }
+      : deployment.powers[power]
+        ? { v: "granted", tone: "ok" }
+        : { v: "withheld by this guardian's delegation", tone: "warn" }
+  const acting = (power: Power, who: string): { v: string; tone: Tone } => {
+    const g = granted(power)
+    return g.tone === "ok" ? { v: consoleControl ? `granted · ${who}` : "granted · CLI only", tone: "ok" } : g
+  }
+
+  const control: Row[] = [
+    {
+      k: "Console control",
+      d: consoleControl
+        ? "Operators block, move and route nodes here, through each realm's admin node."
+        : "Off: no admin node is given a power that acts on members. Operators do the same with anchorctl and a control credential.",
+      v: consoleControl ? "on" : "off — CLI",
+      src: "GUARDIAN_CONSOLE_CONTROL · secrets/.env",
+      tone: consoleControl ? "ok" : "muted",
+    },
+    {
+      k: "Admin nodes",
+      d: "One per realm, made with the realm and started with this stack. Each orders its realm's telemetry, and is given a power that acts on members for one action at a time.",
+      v: "one per realm · in the API container",
+      src: "/var/lib/anchor/o · one daemon each",
+    },
+    {
+      k: "Telemetry",
+      d: "Read a member's own report. Held between actions, on a week-long credential renewed daily.",
+      ...granted("telemetry"),
+      src: "credential · chain",
+    },
+    {
+      k: "Block",
+      d: "Make a node an outsider to every member of its realm, or let it back in. Held for ten minutes at most, for one action.",
+      ...acting("block", "guardian-admin"),
+      src: "credential · chain",
+    },
+    {
+      k: "Compartments",
+      d: "Move a node to other compartments while it runs. Its credential keeps the ones it was commissioned with.",
+      ...acting("taint", "guardian-admin"),
+      src: "credential · chain",
+    },
+    {
+      k: "Networks served",
+      d: "Change which networks a node forwards for its realm. conflux up --subnet on the machine sets them again.",
+      ...acting("subnets", "guardian-manager"),
+      src: "credential · chain",
+    },
   ]
 
   return (
@@ -183,6 +239,18 @@ export function SettingsView() {
             >
               <p className="border-t px-4 py-3 text-xs text-muted-foreground">
                 nodes.tokens is rewritten from the database at every commission and revocation.
+              </p>
+            </Section>
+          </TabsContent>
+
+          <TabsContent value="control">
+            <Section
+              title="Realm control"
+              description="What operators may do to a running node, and through what."
+              rows={control}
+            >
+              <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+                Nodes themselves are issued no power. Every action is recorded, refusals included, for auditors.
               </p>
             </Section>
           </TabsContent>

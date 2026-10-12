@@ -17,8 +17,9 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── api          NestJS 11 — OIDC resource server; overlay realms and nodes
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
 │   │            hosts no anchor: no UDP listener, no membership, no peers
-│   └── observer one more anchord per realm, Credentials off, hosting an anchor
-│                with CAPABILITY_TELEMETRY that orders each member's report;
+│   └── admin    one more anchord per realm, made with the realm, Credentials
+│       node     off, hosting an anchor that orders each member's report and
+│                is given block, taint or subnets for one operator's action;
 │                outbound UDP to this guardian's genesis nodes only
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
@@ -44,8 +45,10 @@ authenticates in its service against a sealed per-node secret.
 Peer connectivity is not this stack's job. anchor does its own NAT traversal and
 relaying, and the relaying is done by the operator's **own** genesis nodes rather
 than by anything here — which is the point of the tier. The stack's one presence on
-the overlay is its **observers**, one per realm, which dial out to those genesis
-nodes, carry no data and relay for nobody: they exist to ask each member how it is.
+the overlay is its **admin nodes**, one per realm, which dial out to those genesis
+nodes, carry no data and relay for nobody: they exist to ask each member how it is,
+and to act on one when an operator asks — a block, a move to other compartments, a
+change to the networks it serves — holding the power that needs for ten minutes.
 See [overlay.md](overlay.md) and [observability.md](observability.md).
 
 ## Component choices, and what they were chosen against
@@ -185,11 +188,11 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
 
                                                  api ──unix 0600──> anchord
                                                        (signs; hosts no anchor)
-                                                 api ──unix 0600──> observer anchord ×realms
+                                                 api ──unix 0600──> admin node anchord ×realms
                                                        (Lifecycle + Node only)
 
-observer ──UDP, overlay (QUIC)──> genesis nodes ──> members
-        outbound only; a telemetry order per member, same realm only
+admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
+          outbound only; telemetry, block, taint and subnets orders, same realm only
 
 node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
 node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus

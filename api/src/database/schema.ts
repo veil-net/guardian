@@ -154,7 +154,7 @@ export const guardian = pgTable(
      * **Generated once and never again**, which the single-row rule above
      * already enforces: re-adopting a fresh credential leaves it alone. Current
      * anchor and conflux read no such field — in-band telemetry is gated by
-     * `CAPABILITY_TELEMETRY` now, which guardian grants its own observers and
+     * `CAPABILITY_TELEMETRY` now, which guardian grants its own admin nodes and
      * no node — so it is kept as the design names it and changes nothing on a
      * node.
      */
@@ -705,9 +705,14 @@ export const nodeRenewals = pgTable(
 );
 
 /**
- * The observer guardian runs in each realm: an anchor of its own, admitted with
- * `CAPABILITY_TELEMETRY`, that orders a report from every member and is how the
- * console reads the fleet in-band. See `ObserverService`.
+ * The admin node guardian runs in each realm: an anchor of its own, admitted
+ * with the realm, that orders a report from every member — how the console reads
+ * the fleet in-band — and is given a power that acts on members for the length
+ * of an operator's action. See `AdminNodeService`.
+ *
+ * **Still `observers`.** It was the observer before it was given control, and
+ * the table kept its name so an upgraded deployment keeps every identity it had:
+ * a fresh one would leave every member a stale peer record.
  *
  * **Not a node.** It is nobody's machine: it has no manifest, no address, no
  * renewal bearer and no collector credential, it is never in the bootstrap list,
@@ -721,7 +726,7 @@ export const observers = pgTable(
 
     /**
      * One per realm. RESTRICT like every relation here; an archived realm's
-     * observer is deleted first, and the realm is never deleted at all.
+     * admin node is deleted first, and the realm is never deleted at all.
      */
     realmId: uuid('realm_id')
       .notNull()
@@ -731,20 +736,23 @@ export const observers = pgTable(
     anchorId: text('anchor_id').notNull(),
 
     /**
-     * The 32-byte identity seed, sealed. Kept so the observer is the same
+     * The 32-byte identity seed, sealed. Kept so the admin node is the same
      * anchor across restarts: a fresh identity each boot would leave every
      * member a stale peer record per restart.
      */
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
 
     /**
-     * The one compartment it runs in: `guardian-observer-` and 32 random hex
-     * characters, so no member's taints contain it and it exchanges no data
+     * The one compartment it runs in: `guardian-admin-` (`guardian-observer-`
+     * for one admitted as an observer) and 32 random hex characters, so no member's taints contain it and it exchanges no data
      * with anything. Orders pass regardless — taints gate data, not control.
      */
     taint: text('taint').notNull(),
 
-    /** Its credential, base64, as the realm root signed it. Not a secret. */
+    /**
+     * Its standing credential, base64, as the realm root signed it. Not a
+     * secret. A credential carrying a control power is never stored.
+     */
     chain: text('chain').notNull(),
     notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
 
@@ -823,9 +831,90 @@ export const accountEvents = pgTable(
   ],
 );
 
+/** What an operator did to a node through its realm's admin node. */
+export type ControlAction =
+  | 'blocked'
+  | 'unblocked'
+  | 'taints-moved'
+  | 'subnets-set'
+  | 'credential-issued';
+
+/** How it went: done, refused by a rule, or failed on the way. */
+export type ControlOutcome = 'done' | 'refused' | 'failed';
+
+/**
+ * Every action an operator took on a node through the realm's admin node —
+ * a block, a move to other compartments, a change to what it serves — and
+ * every control credential issued for the CLI: who, to what, what, when, from
+ * where, and how it went. The AU-2 record of realm control.
+ *
+ * **Refusals are kept, as renewals are.** A block anchor refused is something
+ * an assessor asks about as often as one it took, and `outcome` with anchor's
+ * own `message` says which and why.
+ *
+ * **No taint names.** A node's compartments are sealed where they are stored
+ * (`nodes.taints`), so `details` holds a move's generation and how many
+ * compartments it named, never the names. A block's reason and a subnets list
+ * are kept as given.
+ *
+ * Grows forever, like `node_renewals` and `account_events`, and for the same
+ * reason: shipping and expiring audit records are the deployer's
+ * (docs/compliance.md). RESTRICT on both relations; neither a realm nor a node
+ * is ever deleted.
+ */
+export const controlEvents = pgTable(
+  'control_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+
+    /** The operator: Keycloak `sub`, and the username their token carried. */
+    actorSubject: text('actor_subject').notNull(),
+    actorUsername: text('actor_username'),
+
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+
+    /** The node acted on. Null for a control credential, which names none. */
+    nodeId: uuid('node_id').references(() => nodes.id, {
+      onDelete: 'restrict',
+    }),
+
+    action: text('action').$type<ControlAction>().notNull(),
+    outcome: text('outcome').$type<ControlOutcome>().notNull(),
+
+    /** What was asked, and anything anchor answered beyond the outcome. */
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    /** anchor's own words, for a refusal or a failure. */
+    message: text('message'),
+
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+  },
+  (table) => [
+    check(
+      'control_events_action_valid',
+      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued')`,
+    ),
+    check(
+      'control_events_outcome_valid',
+      sql`${table.outcome} IN ('done', 'refused', 'failed')`,
+    ),
+    // A realm's history, newest first, and one node's.
+    index('control_events_realm_at').on(table.realmId, table.at.desc()),
+    index('control_events_node_at').on(table.nodeId, table.at.desc()),
+  ],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
 export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
 export type ObserverRow = typeof observers.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
+export type ControlEventRow = typeof controlEvents.$inferSelect;

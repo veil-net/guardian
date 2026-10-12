@@ -131,7 +131,7 @@ export class ConfluxNodeService {
 
   /**
    * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
-   * else's: what an observer bootstraps from. It is there to reach this
+   * else's: what an admin node bootstraps from. It is there to reach this
    * guardian's members, which its own genesis tier reaches, so it opens no
    * dependency on the issuer's network.
    */

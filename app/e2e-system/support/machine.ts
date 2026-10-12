@@ -15,7 +15,7 @@ export interface AnchorStatus {
 /**
  * One machine: a container running systemd and conflux, on the run's `outside`
  * network under its own name -- which is how genesis nodes' public addresses
- * (`genesis-1:4700`) resolve, for the other machines and for the observers.
+ * (`genesis-1:4700`) resolve, for the other machines and for the admin nodes.
  *
  * NET_ADMIN and /dev/net/tun because the anchor runs a real TUN; systemd
  * because a restart is a reboot and conflux must come back by itself.

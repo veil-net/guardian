@@ -34,7 +34,7 @@ const gauge = (name: string, value: number, labels: Record<string, string> = {})
   observations: null,
 })
 
-/** The observer's last answer from a node, or why there is none. */
+/** The admin node's last answer from a node, or why there is none. */
 export function fixtureInBand(n: ConfluxNode): ApiNodeInBand {
   const t = telemetryFor(n)
   const askedAt = new Date(getNow() - 12_000).toISOString()
@@ -42,7 +42,7 @@ export function fixtureInBand(n: ConfluxNode): ApiNodeInBand {
     return {
       inBand: { state: "running", reason: null },
       askedAt,
-      failure: t.why === "revoked" ? null : (t.detail ?? "no path to it from the observer"),
+      failure: t.why === "revoked" ? null : (t.detail ?? "no path to it from the admin node"),
       answer: null,
     }
   }

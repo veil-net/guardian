@@ -5,7 +5,7 @@ import {
 } from '../anchor/gen/anchor/v1/node';
 import { loadAnchorConfig } from '../anchor/anchor.config';
 import { readingOf, type InBandReport } from './in-band.telemetry';
-import { observerDaemonConfig } from './observer.service';
+import { adminNodeDaemonConfig } from './admin-node.service';
 import { FRESH_MS, mergeTelemetry } from './telemetry.merge';
 import type { NodeTelemetry } from './telemetry.service';
 
@@ -108,7 +108,7 @@ describe('mergeTelemetry', () => {
     expect(view.source).toBe('otlp');
     expect(view.connections).toBe(3);
     expect(view.uptimeSeconds).toBeNull();
-    // And says why the observer has nothing newer.
+    // And says why the admin node has nothing newer.
     expect(view.inBand.failure).toBe('no path');
   });
 
@@ -132,10 +132,10 @@ describe('mergeTelemetry', () => {
   });
 });
 
-describe('observerDaemonConfig', () => {
-  it('runs each observer as a daemon of its own that signs nothing', () => {
+describe('adminNodeDaemonConfig', () => {
+  it('runs each admin node as a daemon of its own that signs nothing', () => {
     const base = loadAnchorConfig({});
-    const config = observerDaemonConfig(base, {
+    const config = adminNodeDaemonConfig(base, {
       id: '6a2812b3-576d-4a81-bf56-5e00089317f4',
       name: 'office',
     });
@@ -144,14 +144,14 @@ describe('observerDaemonConfig', () => {
     expect(config.runtimeDir).toBe('/var/lib/anchor/o/6a2812b3576d');
     expect(config.socketPath.startsWith(config.runtimeDir)).toBe(true);
     expect(config.pidFile).not.toBe(base.pidFile);
-    expect(config.name).toBe('observer office');
+    expect(config.name).toBe('admin node office');
   });
 
   it('refuses a socket path the platform cannot bind', () => {
     const base = { ...loadAnchorConfig({}), runtimeDir: '/x'.repeat(60) };
 
     expect(() =>
-      observerDaemonConfig(base, { id: '6a2812b3-576d', name: 'a' }),
+      adminNodeDaemonConfig(base, { id: '6a2812b3-576d', name: 'a' }),
     ).toThrow(/platform limit/);
   });
 });

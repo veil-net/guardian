@@ -12,7 +12,7 @@ import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
 import { InBandTelemetry } from './in-band.telemetry';
-import { ObserverService, type InBandState } from './observer.service';
+import { AdminNodeService, type InBandState } from './admin-node.service';
 import { mergeTelemetry, type NodeTelemetryView } from './telemetry.merge';
 import { TelemetryService, type NodeTelemetry } from './telemetry.service';
 
@@ -31,7 +31,7 @@ export interface TelemetrySources {
    */
   prometheus: 'ok' | 'down' | 'none';
 
-  /** The realm's observer: see `InBandState`. */
+  /** The realm's admin node: see `InBandState`. */
   inBand: { state: InBandState; reason: string | null };
 }
 
@@ -44,13 +44,13 @@ export interface TelemetrySources {
  * that what an anchor reports about itself is its own counters and never its
  * peers, its traffic or anything it is carrying.
  *
- * **Two sources, one answer per node.** The realm's observer asks every member
+ * **Two sources, one answer per node.** The realm's admin node asks every member
  * in-band, and the node's OTLP export lands in Prometheus; a fresh in-band
  * answer wins, and OTLP fills in otherwise (see `mergeTelemetry`).
  *
  * **Nested under an overlay realm, like nodes are**, because a node has no
  * meaning outside one and both sources are scoped by realm anyway — an
- * observer only reaches its own. There is deliberately no unscoped
+ * admin node only reaches its own. There is deliberately no unscoped
  * `/telemetry`: a listing across every overlay realm at once is a page nothing
  * asks for, and it would be the one route here whose cost grows with the whole
  * deployment rather than with one realm.
@@ -60,7 +60,7 @@ export class TelemetryController {
   constructor(
     private readonly telemetry: TelemetryService,
     private readonly inBand: InBandTelemetry,
-    private readonly observers: ObserverService,
+    private readonly adminNodes: AdminNodeService,
     private readonly nodes: ConfluxNodeService,
     private readonly realms: RealmService,
   ) {}
@@ -86,7 +86,7 @@ export class TelemetryController {
 
     return {
       prometheus,
-      inBand: this.observers.stateOf(realm),
+      inBand: this.adminNodes.stateOf(realm),
       nodes: nodes.map((node) => ({
         node: toNodeView(node),
         telemetry: mergeTelemetry(
@@ -113,7 +113,7 @@ export class TelemetryController {
 
     return {
       prometheus,
-      inBand: this.observers.stateOf(realm),
+      inBand: this.adminNodes.stateOf(realm),
       node: toNodeView(node),
       telemetry: mergeTelemetry(
         reported.get(node.id) ?? null,

@@ -61,15 +61,16 @@ place it costs the most.
 
 anchor enforces all of this per frame, in
 [`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go).
-Three permissions, and two powers an order needs on top:
+Three permissions, and the powers an order needs on top:
 
 | | Rule |
 |---|---|
 | **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
 | **Relay** — carry a circuit | same realm, or I am anywhere above it, and never across a lapsed delegation |
 | **Data** — an end-to-end session | **same realm and nothing else** |
-| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own observer ([observability.md](observability.md)) |
-| **Block** — make a member an outsider to every other | same realm, as an order — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian never issues |
+| **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own admin node ([observability.md](observability.md)) |
+| **Block** — make a member an outsider to every other | same realm — **and** a credential carrying `CAPABILITY_BLOCK`, which guardian gives its admin node in that realm for one operator's action ([Realm control](#realm-control)) |
+| **Taint**, **Subnets** — move a member's compartments, or change what it serves | same realm, as an order — **and** a credential carrying `CAPABILITY_TAINT` or `CAPABILITY_SUBNETS`, held the same way |
 
 Three consequences run through the whole design:
 
@@ -238,16 +239,46 @@ list to distribute, so the credential window is the revocation latency and the o
 dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 90 by default and at most 90, a bound
 that is guardian's own: anchor signs any lifetime.
 
-anchor does have something faster. `anchorctl block` makes a member an outsider to
-every other member of its realm, within minutes rather than within a window. Guardian
-does not use it and issues no credential carrying `CAPABILITY_BLOCK`, `CAPABILITY_TAINT`
-or `CAPABILITY_SUBNETS`: revocation is by expiry and lifetimes are not bounded, so one
-stolen credential carrying a power that acts on other members could act on every
-machine in its realm for as long as it was signed. Nodes are issued no power at all.
-Sub-realm delegations grant `CAPABILITY_TELEMETRY` and nothing else — withholding every
-other power from the whole subtree — for the one credential beneath that carries it:
-guardian's own observer in that realm, which reads members' reports and changes
-nothing.
+anchor does have something faster: a block makes a member an outsider to every other
+member of its realm within minutes rather than within a window. See
+[Realm control](#realm-control) for how guardian holds that power.
+
+### Realm control
+
+anchor gives the members of a realm four powers over each other, each a capability a
+credential must carry: `telemetry` reads a member's own report; `block` makes a
+member an outsider to every other, and lifts that again; `taint` moves a member to
+other compartments while it runs; `subnets` changes which networks it forwards for the
+realm. An order is same-realm only, so whoever holds one acts on one realm and no
+other.
+
+**Every realm has an admin node** — guardian's own anchor in that realm, made with the
+realm and run in the api container ([observability.md](observability.md)) — and it is
+the only holder of any of them:
+
+- **Telemetry is standing.** Its week-long credential, renewed daily, carries it and
+  nothing else.
+- **The others are held for one action.** `AdminNodeService.withPower` mints a
+  credential carrying the one power an action needs, ten minutes long and in the
+  node's own compartment, installs it, acts, and puts the standing credential back
+  whether the action worked or not. anchor reads the power from the credential
+  installed at the moment it signs, and members check a block or a taint record as of
+  when it was signed, so what was done stands after the power is gone.
+- **Nodes are issued no power at all.** Revocation is by expiry and lifetimes are not
+  bounded, so a node credential carrying a power that acts on other members would let
+  whoever stole the machine act on every machine in its realm for as long as it was
+  signed. A power held by the admin node lapses ten minutes after the action at the
+  latest.
+
+**Sub-realms are delegated every power**, so their admin nodes can be given them; what
+a delegation leaves out is withheld from the whole subtree, and a delegation stored
+with less is re-signed once at boot. The guardian realm grants what its own delegation
+from above does: traveller delegates every power, and a credential handed over for an
+offline deployment carries what its minter chose — Settings says which.
+
+**`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
+none is ever given a power that acts on members, and an operator does the same things
+with `anchorctl` and a short-lived control credential this guardian issues.
 
 ---
 
@@ -318,12 +349,12 @@ sub-realm.** `MayExchangeData` allows nothing else.
 | API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge` |
 | OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
-| Observers, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
+| Admin nodes, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
 
 **Genesis-node UDP listeners are not this deployment's.** They are on the operator's
 own machines, wherever those are; guardian records a `publicAddr` for each and hands
 it out as the bootstrap list. It does not carry that traffic and opens no port for
-it. Its observers reach the overlay through those same genesis nodes, outbound.
+it. Its admin nodes reach the overlay through those same genesis nodes, outbound.
 
 ---
 

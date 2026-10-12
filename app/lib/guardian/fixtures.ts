@@ -55,6 +55,8 @@ export const DEPLOYMENT: Deployment = {
   bindAddr: "0.0.0.0",
   tls: "internal",
   nodeBase: "node:24-bookworm-slim",
+  control: "console",
+  powers: { telemetry: true, block: true, taint: true, subnets: true },
 }
 
 export const SESSION: Session = {
@@ -176,14 +178,14 @@ export const uptimeFor = (n: Pick<ConfluxNode, "name">) =>
   seeded(`${n.name}u`, 1, 20) * 86_400 + seeded(`${n.name}h`, 0, 23) * 3600
 
 /**
- * What a node reports now — in-band from its realm's observer, which reads a
+ * What a node reports now — in-band from its realm's admin node, which reads a
  * node whatever its export block says — or why it is silent.
  */
 export function telemetryFor(n: ConfluxNode): NodeTelemetry {
   if (n.status !== "active") return { silent: true, why: "revoked" }
-  if (!n.lastRenewed) return { silent: true, why: "never reported", detail: "no path to it from the observer" }
+  if (!n.lastRenewed) return { silent: true, why: "never reported", detail: "no path to it from the admin node" }
   if (daysLeft(n.notAfter) < 0 || n.name === "ws-ops-03")
-    return { silent: true, why: "not heard from", detail: "no path to it from the observer" }
+    return { silent: true, why: "not heard from", detail: "no path to it from the admin node" }
   const genesis = n.realm === GUARDIAN_REALM_ID
   const gateway = /^(gateway|uplink)/.test(n.name)
   const k = n.name

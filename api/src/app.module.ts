@@ -17,6 +17,7 @@ import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
 import { RealmModule } from './realm/realm.module';
+import { RealmControlModule } from './realm-control/realm-control.module';
 
 @Module({
   imports: [
@@ -73,6 +74,11 @@ import { RealmModule } from './realm/realm.module';
     // nothing depends on it. A node that could not be commissioned because a
     // metrics store was down would be a fleet held hostage by a dashboard.
     ObservabilityModule,
+
+    // Acting on the tree rather than reading it: what operators do to a realm's
+    // nodes through its admin node, which ObservabilityModule runs, and the
+    // record of it. Nothing depends on it either.
+    RealmControlModule,
 
     // People rather than machines: Keycloak's accounts, changed by admins.
     // Apart from the overlay entirely -- a Keycloak that is down costs the

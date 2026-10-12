@@ -15,7 +15,7 @@ import { grpcTarget } from './anchor.config';
 
 /**
  * What every gRPC connection to an `anchord` here shares: the signer's
- * (`AnchorClient`) and each observer's (`ObserverClient`).
+ * (`AnchorClient`) and each admin node's (`AdminNodeClient`).
  */
 
 /** A channel to one daemon's Unix socket. */

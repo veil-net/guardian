@@ -7,7 +7,7 @@ import { load, node } from "./support/state"
 
 /**
  * The fleet as the console reads it, from the real machines: every node's
- * own account of itself in-band through the realm's observer, its OTLP export
+ * own account of itself in-band through the realm's admin node, its OTLP export
  * kept in Prometheus as history, and its flows -- client's to web and db,
  * lab-2's DNS questions as lab-1 sees them. The suite's stack asks every 5 s
  * and scrapes every 5 s, so none of this waits on production intervals.
@@ -28,7 +28,7 @@ async function openNode(page: Page, realm: "root" | "office" | "lab", name: stri
   return panel
 }
 
-test("every node answers in-band through its realm's observer, then over OTLP", async ({ as }) => {
+test("every node answers in-band through its realm's admin node, then over OTLP", async ({ as }) => {
   const aud = await as("aud")
   for (const [name, n] of Object.entries(load().nodes)) {
     const path = `/realms/${n.realmId}/nodes/${n.id}/telemetry`

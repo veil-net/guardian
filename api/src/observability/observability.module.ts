@@ -7,7 +7,7 @@ import { FlowsService } from './flows.service';
 import { InBandTelemetry } from './in-band.telemetry';
 import { NodeMetricsService } from './node-metrics.service';
 import { NodeTelemetryController } from './node-telemetry.controller';
-import { ObserverService } from './observer.service';
+import { AdminNodeService } from './admin-node.service';
 import { PrometheusClient } from './prometheus.client';
 import { TelemetryController } from './telemetry.controller';
 import { TelemetryService } from './telemetry.service';
@@ -18,11 +18,11 @@ import { TelemetryService } from './telemetry.service';
   providers: [
     PrometheusClient,
     TelemetryService,
-    ObserverService,
+    AdminNodeService,
     InBandTelemetry,
     NodeMetricsService,
     FlowsService,
   ],
-  exports: [TelemetryService],
+  exports: [TelemetryService, AdminNodeService],
 })
 export class ObservabilityModule {}

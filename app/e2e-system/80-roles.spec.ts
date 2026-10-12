@@ -40,6 +40,7 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
     ["DELETE", `/realms/${office}/nodes/${NOBODY}`, undefined, 2, 404],
     ["GET", `${web}/renewals`, undefined, 1, 200],
     ["GET", `/realms/${office}/renewals`, undefined, 1, 200],
+    ["GET", `/realms/${office}/control-events`, undefined, 1, 200],
     ["GET", `${web}/flows`, undefined, 1, 200],
     ["GET", `${web}/in-band`, undefined, 0, 200],
     ["GET", `${web}/metrics?range=1h`, undefined, 0, 200],

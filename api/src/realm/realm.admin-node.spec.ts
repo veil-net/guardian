@@ -1,0 +1,169 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConfigService } from '@nestjs/config';
+
+import { AnchorClient } from '../anchor/anchor.client';
+import { loadAnchorConfig } from '../anchor/anchor.config';
+import { AnchorDaemon } from '../anchor/anchor.daemon';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../anchor/gen/anchor/v1/credentials';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import type { RealmRow } from '../database/schema';
+import { RealmChainVerifier, type Grants } from './realm.chain';
+import { RealmService } from './realm.service';
+
+/**
+ * What `admitAdminNode` signs and stores for a realm's admin node, against a
+ * real signer: an identity of its own, a compartment of its own, and a
+ * standing credential carrying telemetry when the chain grants it and no power
+ * otherwise — never a power that acts on members.
+ */
+jest.setTimeout(60_000);
+
+const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
+const inline = (value: Uint8Array) => ({
+  source: { $case: 'inline' as const, inline: Buffer.from(value) },
+});
+const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
+const TELEMETRY = 1n << 16n;
+
+describe('RealmService.admitAdminNode against a real signer', () => {
+  let runtimeDir: string;
+  let daemon: AnchorDaemon;
+  let signer: AnchorClient;
+
+  beforeAll(async () => {
+    runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-realm-'));
+    const config = {
+      ...loadAnchorConfig({}),
+      binary: BINARY,
+      runtimeDir,
+      credentialsDir: join(runtimeDir, 'creds'),
+      socketPath: join(runtimeDir, 'd.sock'),
+      tokenFile: join(runtimeDir, 'token'),
+      pidFile: join(runtimeDir, 'anchord.pid'),
+      allowCredentials: true,
+    };
+    daemon = new AnchorDaemon(config);
+    signer = new AnchorClient(daemon, config);
+    await signer.ready();
+  });
+
+  afterAll(async () => {
+    await daemon.onApplicationShutdown();
+    rmSync(runtimeDir, { recursive: true, force: true });
+  });
+
+  /** A sub-realm delegated with every power, as `mint` delegates one. */
+  const subRealm = async () => {
+    const genesis = await signer.generateRealmRoot();
+    const sub = await signer.generateRealmRoot();
+    const { chain } = await signer.issueRealmCred({
+      root: inline(genesis.seed),
+      rootPassphrase: undefined,
+      parentChain: Buffer.alloc(0),
+      subjectPublicKey: sub.publicKey,
+      pathLen: 0,
+      notBeforeUnixNanos: nanos(Date.now()),
+      notAfterUnixNanos: nanos(Date.now() + 86_400_000),
+      caps: [
+        Capability.CAPABILITY_TELEMETRY,
+        Capability.CAPABILITY_BLOCK,
+        Capability.CAPABILITY_TAINT,
+        Capability.CAPABILITY_SUBNETS,
+      ],
+    });
+
+    const realm = {
+      id: 'realm-1',
+      name: 'office',
+      parentRealmId: 'root',
+      notAfter: new Date(Date.now() + 86_400_000),
+      chain: Buffer.from(chain).toString('base64'),
+      rootSeed: { sealed: sub.seed.toString('base64') },
+    } as unknown as RealmRow;
+
+    return { genesis, realm };
+  };
+
+  /** A sealer that only wraps, and an insert that returns what it was given. */
+  const service = () => {
+    const sealer = {
+      seal: (value: Buffer) => ({ sealed: value.toString('base64') }),
+      open: (sealed: { sealed: string }) =>
+        Buffer.from(sealed.sealed, 'base64'),
+    } as unknown as SealService;
+    const inserted: Record<string, unknown>[] = [];
+    const tx = {
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          inserted.push(row);
+          return { returning: () => Promise.resolve([row]) };
+        },
+      }),
+    } as unknown as Pick<Database, 'insert'>;
+
+    const realms = new RealmService(
+      {} as Database,
+      signer,
+      new RealmChainVerifier(signer),
+      sealer,
+      new ConfigService({}),
+    );
+
+    return { realms, tx, inserted };
+  };
+
+  const grantsWith = (telemetry: boolean): Grants => ({
+    telemetry,
+    block: true,
+    taint: true,
+    subnets: true,
+  });
+
+  it('admits it in a compartment of its own, holding telemetry and nothing that acts', async () => {
+    const { genesis, realm } = await subRealm();
+    const { realms, tx, inserted } = service();
+
+    const row = await realms.admitAdminNode(tx, realm, grantsWith(true));
+
+    expect(inserted).toHaveLength(1);
+    expect(row.realmId).toBe('realm-1');
+    expect(row.taint).toMatch(/^guardian-admin-[0-9a-f]{32}$/);
+    expect(row.notAfter.getTime()).toBeGreaterThan(Date.now());
+
+    const read = await signer.inspectCredential(
+      Buffer.from(row.chain, 'base64'),
+      inline(genesis.publicKey),
+    );
+    expect(read.verified).toBe(true);
+    const leaf = read.links.find(
+      (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
+    );
+    expect(leaf?.subject).toBe(row.anchorId);
+    // Telemetry, and only telemetry: block, taint and subnets are given for
+    // the length of an action and never stored.
+    expect(leaf?.caps).toBe(TELEMETRY);
+  });
+
+  it('holds no power at all when the chain withholds telemetry', async () => {
+    const { genesis, realm } = await subRealm();
+    const { realms, tx } = service();
+
+    const row = await realms.admitAdminNode(tx, realm, grantsWith(false));
+
+    const read = await signer.inspectCredential(
+      Buffer.from(row.chain, 'base64'),
+      inline(genesis.publicKey),
+    );
+    expect(read.verified).toBe(true);
+    expect(
+      read.links.find((link) => link.kind === CredentialLink_Kind.KIND_ANCHOR)
+        ?.caps,
+    ).toBe(0n);
+  });
+});

@@ -97,7 +97,7 @@ export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
   if (n.status === "revoked") return { silent: true, why: "revoked" }
   if (!t.reporting) {
     const detail = t.inBand.failure ?? undefined
-    // "Export off" only when nothing asks it in-band either: the observer reads
+    // "Export off" only when nothing asks it in-band either: the admin node reads
     // a node whatever its export block says.
     if (!n.exports && !t.inBand.askedAt) return { silent: true, why: "export off" }
     return { silent: true, why: t.lastSeen ? "not heard from" : "never reported", detail }
@@ -141,5 +141,7 @@ export function deploymentFrom(
     severedAt: g.severedAt ?? null,
     lastRenewalAt: g.lastRenewalAt ?? null,
     lastRenewalError: g.lastRenewalError ?? null,
+    control: g.control ?? "console",
+    powers: g.powers ?? null,
   }
 }

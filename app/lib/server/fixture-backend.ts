@@ -181,6 +181,8 @@ function createFixtureBackend(): FixtureBackend {
         severedAt: DEPLOYMENT.severedAt,
         lastRenewalAt: DEPLOYMENT.lastRenewalAt,
         lastRenewalError: DEPLOYMENT.lastRenewalError,
+        control: DEPLOYMENT.control,
+        powers: DEPLOYMENT.powers,
       }
     }
 

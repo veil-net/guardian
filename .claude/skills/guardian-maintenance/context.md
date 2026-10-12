@@ -71,7 +71,15 @@ forks, and no paid tier anywhere.
   - A node credential is clamped to its **sub-realm's** delegation, never to
     guardian's delegation from above.
   - Revocation is refusing to renew. Guardian never issues `CapAdmin` or a
-    stop-order capability.
+    stop-order capability, and no node credential carries any power. A block
+    covers the window until a revoked node's credential lapses.
+  - **Realm control:** sub-realms are delegated every power. Each realm's admin
+    node (once the observer) is made with the realm, starts with the API and
+    holds telemetry standing; block, taint and subnets are given to it for ten
+    minutes around one operator's action (`AdminNodeService.withPower`) and the
+    standing credential is put back. Admin blocks and moves taints, manager
+    changes subnets, every action is in `control_events`.
+    `GUARDIAN_CONSOLE_CONTROL=off` gives no admin node a power that acts.
   - The node window is guardian's own choice (ninety days).
 - **Telemetry:** one telemetry secret per tree, generated once at ingestion and
   never again. Each node gets its own collector credential, distinct from its
@@ -87,8 +95,8 @@ forks, and no paid tier anywhere.
   - **API:** NestJS 11, an OIDC resource server with `JwtAuthGuard` and
     `RolesGuard`. It supervises `anchord` as a child over gRPC on a `0600`
     socket. That `anchord` signs only: no listener, no membership, no peers.
-    One more `anchord` per realm, Credentials off, hosts an observer anchor with
-    `CAPABILITY_TELEMETRY` that orders each member's report in-band.
+    One more `anchord` per realm, Credentials off, hosts the realm's admin node:
+    it orders each member's report in-band and acts on members for operators.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
   - **Collector:** OpenTelemetry.
   - **Caddy:** on 443, the only published port.

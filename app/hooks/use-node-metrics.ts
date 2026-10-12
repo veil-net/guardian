@@ -7,7 +7,7 @@ import { read, retryUnlessAnswered } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 
 /**
- * One node's telemetry in full, for its panel: what its realm's observer last
+ * One node's telemetry in full, for its panel: what its realm's admin node last
  * heard from it in-band, its history in Prometheus, and its flows.
  *
  *     ["realms", realmId, "nodes", nodeId, "in-band"]               the last answer
@@ -31,7 +31,7 @@ type FlowWindow = "15m" | "1h" | "24h"
 const enc = encodeURIComponent
 const nodePath = (realmId: string, nodeId: string) => `/api/guardian/realms/${enc(realmId)}/nodes/${enc(nodeId)}`
 
-/** `GET …/in-band`: asked every 30 s by the observer, so read every 15 s. */
+/** `GET …/in-band`: asked every 30 s by the admin node, so read every 15 s. */
 const inBandQuery = (realmId: string, nodeId: string, poll: boolean) =>
   queryOptions({
     queryKey: nodeMetricKeys.inBand(realmId, nodeId),

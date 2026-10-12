@@ -100,12 +100,21 @@ export interface GuardianConfig {
   renewalLeadDays: number;
 
   /**
-   * How often the observers ask every node for its telemetry, in seconds. 30
+   * How often the admin nodes ask every node for its telemetry, in seconds. 30
    * by default: the console polls every 15, and a round that asked more often
    * than an operator looks would be orders nobody reads. The system suite runs
    * at 5.
    */
   inBandIntervalSeconds: number;
+
+  /**
+   * Whether operators block, move and route nodes from the console
+   * (`GUARDIAN_CONSOLE_CONTROL=on`, the default), through the admin node of
+   * each realm. Off, no admin node is ever given a power that acts on members,
+   * and an operator does the same things with `anchorctl` and a credential
+   * guardian issues them.
+   */
+  consoleControl: boolean;
 
   /**
    * How often a node exports its metrics over OTLP, in seconds, written into
@@ -231,6 +240,7 @@ export function loadGuardianConfig(
       max: 300,
       unit: 'seconds',
     }),
+    consoleControl: onOff('GUARDIAN_CONSOLE_CONTROL', env, true),
     metricIntervalSeconds: boundedInt('GUARDIAN_METRIC_INTERVAL_SECONDS', env, {
       fallback: 60,
       min: 5,
@@ -264,6 +274,20 @@ function boundedInt(
   }
 
   return n;
+}
+
+/** `on` or `off`, and nothing else: a typo is refused at boot, not read as off. */
+function onOff(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  fallback: boolean,
+): boolean {
+  const value = env[name];
+  if (!value) return fallback;
+  if (value === 'on') return true;
+  if (value === 'off') return false;
+
+  throw new Error(`${name} is ${value}, and wants on or off`);
 }
 
 export default registerAs(GUARDIAN_CONFIG, () => loadGuardianConfig());
