@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/veil-net/anchor.git",
-  "commit": "d8142295b9067b367696cc0c19587ce45fa39714",
+  "commit": "61b186574587d5d34d5554232a6a28bb8b3ded1a",
   "generatedBy": "ts-proto@2.13.0 protoc@36.2",
   "files": {
     "anchor/v1/common.proto": "4f7c694a24d1930058683dd000700527bef5e48bdbf48e28c70585b41f5b0056",
