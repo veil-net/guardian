@@ -65,7 +65,10 @@ test("a node's panel shows it now, as gauges, and over time, as charts", async (
 
   await panel.getByRole("button", { name: "History" }).click()
   const history = panel.getByRole("region", { name: "History" })
-  await expect(history.locator(".recharts-line").first()).toBeVisible()
+  // A line drawn through two points or more. Not toBeVisible: a series that
+  // held steady draws a flat line, which has no height, and Playwright counts
+  // a box with no height as hidden.
+  await expect(history.locator(".recharts-line-curve").first()).toHaveAttribute("d", /^M[^M]*L/)
   await expect(history.getByText("Connections", { exact: true })).toBeVisible()
   await evidence(aud, "20-node-history")
 
