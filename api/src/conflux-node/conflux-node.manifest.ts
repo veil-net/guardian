@@ -315,6 +315,26 @@ export function renewalUrl(apiUrl: string, nodeId: string): string {
 }
 
 /**
+ * The export block's `caCert`: the CA a node verifies the collector against,
+ * carried inline so the machine needs nothing installed.
+ *
+ * anchor's `Secret` is protojson, so `inline` is the PEM's bytes in base64, not
+ * the PEM text, and anchord reads it as PEM once decoded. Nothing for a
+ * plaintext export, which has no certificate to verify, or with no CA
+ * configured, which leaves anchord on the system pool.
+ */
+export function exportCaCert(
+  pem: string | null,
+  insecure: boolean,
+): { caCert?: { inline: string } } {
+  if (!pem || insecure) return {};
+
+  return {
+    caCert: { inline: Buffer.from(`${pem}\n`, 'utf8').toString('base64') },
+  };
+}
+
+/**
  * Base64 of the JSON, which is packaging rather than protection.
  *
  * It carries an identity seed — and a node's a renewal bearer, an operator's a

@@ -4,6 +4,7 @@ import {
   controlManifest,
   dialPort,
   encodeManifest,
+  exportCaCert,
   isPeer,
 } from './conflux-node.manifest';
 
@@ -156,5 +157,23 @@ describe('manifests', () => {
     ]) {
       expect(isPeer(bad)).toBe(false);
     }
+  });
+
+  it('carries the collector CA as anchor’s Secret: base64 of the PEM, inline', () => {
+    // protojson bytes, so anchord decodes it back to the PEM it parses. The PEM
+    // itself there would be refused as base64 by every node.
+    const pem = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+    const block = exportCaCert(pem, false);
+
+    expect(Object.keys(block.caCert ?? {})).toEqual(['inline']);
+    expect(
+      Buffer.from(block.caCert?.inline ?? '', 'base64').toString('utf8'),
+    ).toBe(`${pem}\n`);
+  });
+
+  it('names no collector CA for plaintext export, or with none configured', () => {
+    // No certificate to verify; and with none configured, the system pool.
+    expect(exportCaCert('-----BEGIN CERTIFICATE-----', true)).toEqual({});
+    expect(exportCaCert(null, false)).toEqual({});
   });
 });

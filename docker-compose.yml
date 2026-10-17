@@ -278,6 +278,11 @@ services:
       # false, since caddy terminates TLS on 443. Empty turns export off in
       # every manifest issued.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
+      # The CA every export block then carries for nodes to verify caddy with,
+      # so a machine needs nothing installed to export. Derived by setup.sh: the
+      # stack's own under GUARDIAN_TLS=internal, empty for a certificate the
+      # system roots verify.
+      GUARDIAN_OTLP_CA_FILE: "${GUARDIAN_OTLP_CA_FILE:-}"
 
       GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
 
@@ -513,6 +518,9 @@ services:
       - "${GUARDIAN_BIND_ADDR:-0.0.0.0}:443:8443/tcp"
     environment:
       GUARDIAN_HOST: "${GUARDIAN_HOST}"
+      # The second address caddy answers on, and its certificate names. Empty is
+      # GUARDIAN_HOST alone.
+      GUARDIAN_HOST_IP: "${GUARDIAN_HOST_IP:-}"
       GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
       GUARDIAN_ACME_EMAIL: "${GUARDIAN_ACME_EMAIL:-}"
     volumes:

@@ -98,7 +98,8 @@ implies, is your integration.
 ### 6. Ingress
 
 **One port: caddy on 443/tcp**, the only thing this stack publishes. It
-terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
+terminates TLS for `GUARDIAN_HOST`, and for `GUARDIAN_HOST_IP` beside it when that
+is set, and routes by path:
 
 | Path | To | Reached by |
 |---|---|---|
@@ -122,6 +123,13 @@ means the internet or one private network is the host firewall's decision.
 published 443, the default; or `cloudflare`, through a Cloudflare tunnel —
 [below](#through-a-cloudflare-tunnel).
 
+`GUARDIAN_HOST_IP` is this host's IP as nodes reach it: a second address caddy
+answers on, named on its certificate beside `GUARDIAN_HOST`. It is optional with
+`direct`, and required with `cloudflare`, where nodes export telemetry to it.
+Browsers and renewal still use `GUARDIAN_HOST`. Keycloak's redirects are built
+from the name, so a browser that starts at the IP ends up at the name when it
+signs in.
+
 **The address need not be public, or even in DNS.** Sign-in redirects happen in
 the browser, never between servers, so only the operators' browsers and the
 nodes have to reach it — but they have to use exactly `GUARDIAN_HOST`, because
@@ -140,9 +148,9 @@ built from it:
 
 | | |
 |---|---|
-| `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' machines and on every node, or browsers warn and nodes refuse to renew. The default. |
-| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names the address, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
-| `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. |
+| `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`, and `GUARDIAN_HOST_IP` when it is set. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' machines and on every node, or browsers warn and nodes refuse to renew. Telemetry needs no install: every manifest's export block carries the CA as `caCert`. The default. |
+| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
+| `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. Names `GUARDIAN_HOST` alone, so setup refuses it with `GUARDIAN_HOST_IP` set. |
 
 **Changing the address** means editing `GUARDIAN_HOST` in `secrets/.env` and
 re-running `setup.sh`. It issues a new certificate and re-points Keycloak's
@@ -196,19 +204,22 @@ outbound. See [overlay.md](overlay.md#ports).
 
 #### Through a Cloudflare tunnel
 
-`GUARDIAN_INGRESS=cloudflare` is the second ingress mode, for an address that is
-a Cloudflare hostname. A `cloudflared` service then carries it, alongside the
-published 443. That service dials out to Cloudflare and publishes nothing. With
-`direct`, the default, it is not started:
+`GUARDIAN_INGRESS=cloudflare` is the second ingress mode, for a `GUARDIAN_HOST`
+that is a Cloudflare hostname. A `cloudflared` service then carries the app,
+sign-in and renewal, while telemetry comes in on the published 443 at
+`GUARDIAN_HOST_IP`. That service dials out to Cloudflare and publishes nothing.
+With `direct`, the default, it is not started:
 
 1. Put the tunnel's token at `secrets/cloudflared_token`: the one string after
    `--token` on the dashboard's connector page.
-2. Set `GUARDIAN_INGRESS=cloudflare` — in `.env.example` before the first run, in
-   `secrets/.env` after — and run `./setup.sh`. It derives
-   `COMPOSE_PROFILES=tunnel` from it, which is what starts the service. It
-   refuses a missing or malformed token, and `GUARDIAN_TLS=acme` with the
-   tunnel: TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct`
-   again and re-running removes the tunnel.
+2. Set `GUARDIAN_INGRESS=cloudflare`, `GUARDIAN_HOST` to the tunnel's public DNS
+   name and `GUARDIAN_HOST_IP` to this host's IP — in `.env.example` before the
+   first run, in `secrets/.env` after — and run `./setup.sh`. It derives
+   `COMPOSE_PROFILES=tunnel`, which is what starts the service. It refuses a
+   missing or malformed token, a `GUARDIAN_HOST` that is an address, no
+   `GUARDIAN_HOST_IP`, a loopback `GUARDIAN_BIND_ADDR`, and `GUARDIAN_TLS=acme`:
+   TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct` again
+   and re-running removes the tunnel.
 3. In the dashboard, give the tunnel one public hostname, `GUARDIAN_HOST`, to
    the service `https://caddy:8443`, with these TLS settings:
 
@@ -216,7 +227,6 @@ published 443. That service dials out to Cloudflare and publishes nothing. With
 |---|---|---|
 | Origin Server Name | `GUARDIAN_HOST` | caddy holds a certificate for that one name; without it the tunnel asks for `caddy` and the handshake fails |
 | CA Pool | `/etc/cloudflared/ca/ca.crt` | the stack's CA, mounted into the tunnel for `GUARDIAN_TLS=internal`. Empty for `own`, whose certificate the system roots verify |
-| HTTP2 connection | on | the OTLP route is gRPC |
 
 Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
@@ -224,22 +234,29 @@ would then take any certificate at all.
 The route lives in the dashboard, not in this repository, so no edit here fixes
 it if it stops pointing at `https://caddy:8443`. What changes behind it:
 
-- **TLS for browsers and nodes ends at Cloudflare's edge.** It presents
+- **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
   Cloudflare's certificate, and sees each request in the clear before the
-  tunnel re-encrypts it to caddy. Nothing then needs `ca-public/ca.crt`
-  installed, since browsers and nodes trust Cloudflare's certificate as they
-  trust any public one. But where a deployment has to assert that TLS ends
-  inside its own boundary (SC-8, see [compliance.md](compliance.md)), Cloudflare
-  is now inside it.
+  tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
+  ends inside its own boundary (SC-8, see [compliance.md](compliance.md)),
+  Cloudflare is now inside it.
+- **Telemetry does not use the tunnel.** OTLP is gRPC, which the tunnel does not
+  carry, so every manifest's export endpoint is `GUARDIAN_HOST_IP:443`, straight
+  to caddy. There nodes meet caddy's own certificate, and with `internal` the
+  export block carries the stack's CA as `caCert`, so a node verifies it with
+  nothing installed. Behind the tunnel that is the whole of it: renewal and the
+  console present Cloudflare's certificate, so no machine needs
+  `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
+  `conflux.json` at enrolment and never reads it again. A node enrolled before
+  `GUARDIAN_HOST_IP` changed, or before manifests carried the CA, keeps what it
+  had until that file is edited or the node is re-enrolled. setup.sh warns when
+  the endpoint changes.
 - **Every request arrives from the tunnel.** caddy, Keycloak and the API see the
   `cloudflared` container's address rather than the client's, which is in
   Cloudflare's `CF-Connecting-IP` header. Nothing here reads that header yet, so
   audit records carry the tunnel's address.
-- **OTLP is gRPC**, which a tunnel's public hostname may not carry. Check that
-  a node's telemetry arrives before relying on it. Renewal is a plain HTTPS
-  POST and is unaffected.
-- **443 is still published** on `GUARDIAN_BIND_ADDR`. Set it to `127.0.0.1` if
-  nothing should reach the stack except through the tunnel.
+- **443 stays published** on `GUARDIAN_BIND_ADDR`, and has to be reachable at
+  `GUARDIAN_HOST_IP` — through a port forward, where the host is behind NAT.
+  setup.sh refuses a loopback one.
 
 ### Resource minimums
 
@@ -376,7 +393,8 @@ too. Keycloak runs in strict FIPS regardless of this choice.
    host-side control
 4. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
    Postgres and Keycloak for their compose names, and caddy's for
-   `GUARDIAN_HOST` unless the deployer brings one or chooses ACME. A certificate
+   `GUARDIAN_HOST` and `GUARDIAN_HOST_IP` unless the deployer brings one or
+   chooses ACME. A certificate
    that no longer names what it must is reissued
 5. Stages TLS material into named volumes with correct **in-container**
    ownership — Postgres refuses to start unless its key is mode 0600 owned by

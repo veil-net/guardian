@@ -13,9 +13,11 @@
 # all. Genesis-node UDP is not this stack's: those listeners are on the
 # operators' own machines.
 #
-# GUARDIAN_HOST is the one name (or address) operators and nodes both use.
-# Requests for any other name get no certificate, because Keycloak's redirect
-# URIs, its issuer and every manifest's renewalUrl are built from this one.
+# GUARDIAN_HOST is the one name (or address) operators and nodes both use, and
+# GUARDIAN_HOST_IP, when it is set, this host's IP beside it: the address nodes
+# export telemetry to behind a Cloudflare tunnel, which carries no gRPC. Requests
+# for any other name get no certificate, because Keycloak's redirect URIs, its
+# issuer and every manifest's renewalUrl are built from GUARDIAN_HOST.
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
 	# CADDY_HTTPS_PORT is for a stack with nothing published, whose clients share
@@ -25,6 +27,15 @@
 	# Port 80 is not published, so there is nothing to redirect from.
 	auto_https disable_redirects
 	admin localhost:2019
+	# A client dialling an IP sends no SNI, and without a name to look up caddy
+	# finds no certificate and fails the handshake -- for GUARDIAN_HOST_IP, and
+	# for a GUARDIAN_HOST that is itself an address. The certificate it falls back
+	# to names both.
+	default_sni {$GUARDIAN_HOST}
+	# An IP among the site addresses has caddy set up its own local CA and try to
+	# install it into a trust store this read-only image does not have. The
+	# certificate is setup.sh's, so there is nothing to trust.
+	skip_install_trust
 	# No OCSP stapling: it fetches from the responder a certificate names, and an
 	# agency's own (GUARDIAN_TLS=own) usually names one outside the deployment.
 	# Asking it is egress an offline install must not have.
@@ -62,7 +73,7 @@
 	}
 }
 
-{$GUARDIAN_HOST} {
+{$GUARDIAN_HOST} {$GUARDIAN_HOST_IP} {
 	import tls-{$GUARDIAN_TLS:internal}
 
 	header -Server

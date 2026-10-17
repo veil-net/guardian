@@ -295,6 +295,7 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
   "enabled": true,
   "endpoint": "guardian.example.gov:443",
   "insecure": false,
+  "caCert": { "inline": "<base64 of the stack CA's PEM>" },
   "metrics": true,
   "flows": true,
   "serviceName": "anchord",
@@ -311,6 +312,15 @@ The exactness is the point. conflux renders this straight into `anchord`'s own
 error** — so any friendlier spelling either side invented would be a second schema able
 to drift from the one `anchord` enforces, presenting as a daemon that refuses to start
 over a field name nobody typed.
+
+`caCert` is the CA the node verifies the endpoint against: the stack's own under
+`GUARDIAN_TLS=internal`, so a machine exports with nothing installed, and absent
+otherwise, which leaves `anchord` on the system pool. It is anchor's `Secret`, and
+protojson makes `inline` bytes: base64 of the PEM, never the PEM text. A plaintext
+block (`insecure`) has no certificate to verify and carries none. The pinned
+`anchord` was run against an endpoint signed by a private CA: with `caCert` it
+verified and exported, and without it every export failed as
+`x509: certificate signed by unknown authority`.
 
 `headers` are credentials. Guardian issues a **collector secret per node**, distinct
 from the renewal secret, so that a compromise of the edge-facing collector — which

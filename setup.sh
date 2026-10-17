@@ -270,9 +270,11 @@ load_conf "$SOURCE" CONF
 # strands nodes and leaves Keycloak's client naming the old one.
 PRIOR_APP_URL=""
 PRIOR_API_URL=""
+PRIOR_OTLP_ENDPOINT=""
 if [ -f "$CONFIG" ]; then
   PRIOR_APP_URL="$(sed -n 's/^GUARDIAN_APP_URL=//p' "$CONFIG" | tail -n 1)"
   PRIOR_API_URL="$(sed -n 's/^GUARDIAN_API_URL=//p' "$CONFIG" | tail -n 1)"
+  PRIOR_OTLP_ENDPOINT="$(sed -n 's/^GUARDIAN_OTLP_ENDPOINT=//p' "$CONFIG" | tail -n 1)"
 fi
 
 # Every problem is collected and reported together, so a first run is one round
@@ -329,6 +331,30 @@ esac
 SHOW_HOST="${HOST_KIND:+${HOST}}"
 SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
 
+# A second address for the same caddy: this host's IP, named on the edge
+# certificate beside GUARDIAN_HOST and answered on. Optional with direct ingress;
+# required with cloudflare, below, where telemetry has no other way in. EDGE_IP
+# is it once it passes, so that a refused one is not checked against a
+# certificate as well.
+HOST_IP="${CONF[GUARDIAN_HOST_IP]:-}"
+EDGE_IP=""
+if [ -n "$HOST_IP" ]; then
+  if ! printf '%s' "$HOST_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    problem "GUARDIAN_HOST_IP=${HOST_IP} wants an IPv4 address -- no name, port or scheme. The name is GUARDIAN_HOST."
+  else
+    IFS=. read -r o1 o2 o3 o4 <<<"$HOST_IP"
+    if [ "$((10#$o1))" -gt 255 ] || [ "$((10#$o2))" -gt 255 ] || [ "$((10#$o3))" -gt 255 ] || [ "$((10#$o4))" -gt 255 ]; then
+      problem "GUARDIAN_HOST_IP=${HOST_IP} is not an IPv4 address: each of its four parts is 0-255"
+    elif [ "$((10#$o1))" -eq 127 ]; then
+      problem "GUARDIAN_HOST_IP=${HOST_IP} is loopback: no node or browser reaches this host there. $(detect_host) is this machine's own address."
+    elif [ "$HOST_IP" = "$HOST" ]; then
+      problem "GUARDIAN_HOST_IP=${HOST_IP} is GUARDIAN_HOST already. Leave it empty, or make GUARDIAN_HOST the DNS name."
+    else
+      EDGE_IP="$HOST_IP"
+    fi
+  fi
+fi
+
 # The certificate caddy presents for GUARDIAN_HOST.
 TLS_MODE="${CONF[GUARDIAN_TLS]:-}"
 TLS_CERT="${CONF[GUARDIAN_TLS_CERT]:-}"
@@ -350,6 +376,8 @@ case "$TLS_MODE" in
         if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
         if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
           problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
+        elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$TLS_CERT" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
+          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
         elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
           problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
         else
@@ -369,7 +397,10 @@ case "$TLS_MODE" in
     case "$HOST_KIND" in
       ip|local) problem "GUARDIAN_TLS=acme needs a DNS name in GUARDIAN_HOST; ${HOST} cannot be given a public certificate" ;;
     esac
-    [ -n "$ACME_EMAIL" ] || problem "GUARDIAN_TLS=acme needs GUARDIAN_ACME_EMAIL, where the certificate authority sends expiry notices" ;;
+    [ -n "$ACME_EMAIL" ] || problem "GUARDIAN_TLS=acme needs GUARDIAN_ACME_EMAIL, where the certificate authority sends expiry notices"
+    # caddy would ask for one naming the IP too, and TLS-ALPN on 443 cannot
+    # prove an address the way it proves a name.
+    [ -z "$HOST_IP" ] || problem "GUARDIAN_TLS=acme fetches a certificate for GUARDIAN_HOST alone. GUARDIAN_HOST_IP wants internal or own, which name both addresses." ;;
   *) problem "GUARDIAN_TLS=${TLS_MODE} must be internal, own or acme" ;;
 esac
 
@@ -403,6 +434,18 @@ PYEOF
     then
       problem "secrets/cloudflared_token is not a tunnel token. It is the one string after --token on the dashboard's connector page, and nothing else."
     fi
+    # The tunnel routes a hostname in a Cloudflare zone, and nothing else.
+    [ "$HOST_KIND" != ip ] && [ "$HOST_KIND" != local ] \
+      || problem "GUARDIAN_INGRESS=cloudflare wants GUARDIAN_HOST to be the tunnel's public DNS name; ${HOST} is not a name Cloudflare can route. This host's IP goes in GUARDIAN_HOST_IP."
+    # Telemetry is OTLP/gRPC, which the tunnel does not carry, so every manifest
+    # sends nodes to caddy at this IP instead -- on the 443 published beside the
+    # tunnel, which therefore has to be reachable.
+    [ -n "$HOST_IP" ] \
+      || problem "GUARDIAN_INGRESS=cloudflare needs GUARDIAN_HOST_IP: nodes export telemetry over OTLP/gRPC, which the tunnel does not carry, so they reach caddy on 443 at this host's IP instead -- $(detect_host), if that is an address they can reach."
+    case "${CONF[GUARDIAN_BIND_ADDR]:-}" in
+      127.*|localhost)
+        problem "GUARDIAN_BIND_ADDR=${CONF[GUARDIAN_BIND_ADDR]} is loopback, and with GUARDIAN_INGRESS=cloudflare nodes export to GUARDIAN_HOST_IP on that published 443: none would reach it. Use 0.0.0.0, or the address GUARDIAN_HOST_IP reaches." ;;
+    esac
     # TLS-ALPN is answered by whoever terminates TLS for the name, and behind the
     # tunnel that is Cloudflare's edge, never caddy: every attempt would fail.
     [ "$TLS_MODE" != acme ] \
@@ -411,8 +454,20 @@ PYEOF
 esac
 
 # Every manifest carries an export block: the collector is part of the stack,
-# so there is nothing to turn off.
-OTLP_ENDPOINT="${HOST}:443"
+# so there is nothing to turn off. It is gRPC, which the tunnel does not carry,
+# so behind one nodes export to this host's IP rather than to the name.
+if [ "$INGRESS" = cloudflare ]; then
+  OTLP_ENDPOINT="${HOST_IP}:443"
+else
+  OTLP_ENDPOINT="${HOST}:443"
+fi
+# And the CA nodes verify caddy there with, carried in that block, so a machine
+# needs nothing installed to export. The stack's own, as the API container has
+# it mounted; none for a certificate the system roots verify.
+case "$TLS_MODE" in
+  ""|internal) OTLP_CA_FILE=/srv/app/tls/ca.crt ;;
+  *)           OTLP_CA_FILE="" ;;
+esac
 
 
 # The windows and intervals, each optional, in the ranges the API takes. It
@@ -684,16 +739,14 @@ info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
+[ -z "$HOST_IP" ] || info "also at      ${HOST_IP}:443 -- named on caddy's certificate beside ${HOST}"
 info "certificate  ${TLS_MODE}"
 if [ "$INGRESS" = cloudflare ]; then
-  case "${CONF[GUARDIAN_BIND_ADDR]:-}" in
-    127.*|::1|localhost) info "ingress      a Cloudflare tunnel to caddy, as ${HOST}; its route is set in the dashboard" ;;
-    *) info "ingress      a Cloudflare tunnel to caddy, as ${HOST}; its route is set in the dashboard. 443 is still published on ${CONF[GUARDIAN_BIND_ADDR]:-}" ;;
-  esac
+  info "ingress      a Cloudflare tunnel to caddy, as ${HOST} (its route is set in the dashboard); 443 also published on ${CONF[GUARDIAN_BIND_ADDR]:-}, for telemetry at ${HOST_IP}"
 else
   info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-}"
 fi
-info "telemetry    every manifest exports to ${OTLP_ENDPOINT}"
+info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying the stack CA to verify it with}"
 [ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
   || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
 
@@ -867,17 +920,19 @@ fi
 
 # The block at the bottom is setup's: what follows from the settings above, and
 # what compose needs spelled out -- the realm file for the mode, the three URLs
-# built from the address, the OTLP endpoint, the compose profile for the ingress,
-# the uid read off the base image. It is recomputed on every run, and written
-# only when it comes out different, so a run over an unchanged file leaves it
-# untouched. COMPOSE_PROFILES is written empty for direct rather than left out,
-# so that going back to direct takes the tunnel's profile away with it.
+# built from the address, the OTLP endpoint and the CA nodes verify it with, the
+# compose profile for the ingress, the uid read off the base image. It is
+# recomputed on every run, and written only when it comes out different, so a
+# run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
+# GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
+# setting that no longer applies is taken away rather than left behind.
 DERIVED=(
   "KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}"
   "GUARDIAN_APP_URL=${GUARDIAN_APP_URL}"
   "GUARDIAN_API_URL=${GUARDIAN_API_URL}"
   "KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}"
   "GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}"
+  "GUARDIAN_OTLP_CA_FILE=${OTLP_CA_FILE}"
   "COMPOSE_PROFILES=${PROFILES}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
@@ -937,6 +992,11 @@ esac
 # run that records the new address, since the next one reads it back as prior.
 if [ -n "$PRIOR_API_URL" ] && [ "$PRIOR_API_URL" != "$GUARDIAN_API_URL" ]; then
   warn "the address changed from ${PRIOR_API_URL#https://} to ${HOST}. Nodes commissioned before now renew against ${PRIOR_API_URL#https://}; download each one's manifest again from the app and re-enrol it."
+fi
+# The same for telemetry, and quieter in its consequences: conflux copies the
+# export block into conflux.json at enrolment and never reads it again.
+if [ -n "$PRIOR_OTLP_ENDPOINT" ] && [ "$PRIOR_OTLP_ENDPOINT" != "$OTLP_ENDPOINT" ]; then
+  warn "nodes now export to ${OTLP_ENDPOINT}, not ${PRIOR_OTLP_ENDPOINT}. One commissioned before now keeps ${PRIOR_OTLP_ENDPOINT}: change the export endpoint in its conflux.json and restart it, or re-enrol it."
 fi
 
 # Relative, so the link survives the directory being moved or restored.
@@ -1126,6 +1186,8 @@ case "$TLS_MODE" in
       local) EDGE_SANS="DNS:localhost,IP:127.0.0.1" ;;
       *)     EDGE_SANS="DNS:${HOST}" ;;
     esac
+    # Both addresses, so a node or a browser reaching caddy at either verifies it.
+    [ -z "$EDGE_IP" ] || EDGE_SANS="${EDGE_SANS},IP:${EDGE_IP}"
     issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS" caddy
     ;;
   own)

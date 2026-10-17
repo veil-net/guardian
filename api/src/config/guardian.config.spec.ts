@@ -12,6 +12,31 @@ function file(contents: string): string {
 }
 
 const KEY = Buffer.alloc(32, 7).toString('base64url');
+
+// A P-256 CA and a leaf it signed, both good for a century: fixtures, holding no
+// key anything trusts.
+const CA_PEM = `-----BEGIN CERTIFICATE-----
+MIIBkDCCATegAwIBAgIUJWPGK50d3DfE89ocNHZ8XbujB8UwCgYIKoZIzj0EAwIw
+FTETMBEGA1UEAwwKRml4dHVyZSBDQTAgFw0yNjEwMTcxMzUwNDBaGA8yMTI2MDky
+MzEzNTA0MFowFTETMBEGA1UEAwwKRml4dHVyZSBDQTBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABBQ7P6F4/Ir/poRbCNVw0UO95Kc7mw62Da7Hue4p0ZsbVwDXQcp1
+f3maq3b6lQfAu/6hD5M6dk8cwEWWdaneRyejYzBhMB0GA1UdDgQWBBRveS/26Hmy
+38mO87pBt7BhY73zVDAfBgNVHSMEGDAWgBRveS/26Hmy38mO87pBt7BhY73zVDAP
+BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjOPQQDAgNHADBE
+AiBatsj3XcPMXsNZJxGDbOQEqh6sT3cUolj0lDgWiLD/owIgaBREJkZZUcqe1iCI
+wbkk/lV7d6E2odHUYUGylHnocJw=
+-----END CERTIFICATE-----`;
+const LEAF_PEM = `-----BEGIN CERTIFICATE-----
+MIIBpzCCAU+gAwIBAgIUe83ZyYOpOxk9Uka0uh3iv4ySCGswCgYIKoZIzj0EAwIw
+FTETMBEGA1UEAwwKRml4dHVyZSBDQTAgFw0yNjEwMTcxMzUwNDBaGA8yMTI2MDky
+MzEzNTA0MFowHzEdMBsGA1UEAwwUZ3VhcmRpYW4uZXhhbXBsZS5nb3YwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAAQU0sS+KY32ySB/YC7qwf6il+TmMCQdGLJGqHD1
+wGwhCseXqoV6Y85pk0XqIga3+98/6udmtJmBC8ARebK/HXono3EwbzAMBgNVHRMB
+Af8EAjAAMB8GA1UdEQQYMBaCFGd1YXJkaWFuLmV4YW1wbGUuZ292MB0GA1UdDgQW
+BBR9XKRCvVzKRT6N77bmcLdZkFvwDjAfBgNVHSMEGDAWgBRveS/26Hmy38mO87pB
+t7BhY73zVDAKBggqhkjOPQQDAgNGADBDAiATI6ujP3cwisptaVDWGl8QE0gF/Jx8
+8cHD6V0QjPjF8wIfaCosALsSnxipl2UAQr3kLDzODxGJ214kf6HYH8xIXw==
+-----END CERTIFICATE-----`;
 const base = () => ({
   GUARDIAN_API_URL: 'https://guardian.example.gov',
   SEAL_KEY_FILE: file(KEY),
@@ -72,6 +97,39 @@ describe('loadGuardianConfig', () => {
         GUARDIAN_OTLP_ENDPOINT: 'https://otlp.example.gov:4317',
       }),
     ).toThrow(/host:port/);
+  });
+
+  it('carries no CA for the collector unless one is named', () => {
+    // The system pool, which is what a certificate from a public CA wants.
+    expect(loadGuardianConfig(base()).otlpCaCert).toBeNull();
+  });
+
+  it('reads the CA nodes verify the collector against', () => {
+    expect(
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_OTLP_CA_FILE: file(`${CA_PEM}\n`),
+      }).otlpCaCert,
+    ).toBe(CA_PEM);
+  });
+
+  it('refuses a collector CA that is not a CA certificate', () => {
+    // Every manifest would carry it, and each node would fail its exports on
+    // it -- so it is refused once, here, rather than by the fleet.
+    for (const contents of [LEAF_PEM, 'not a certificate']) {
+      expect(() =>
+        loadGuardianConfig({
+          ...base(),
+          GUARDIAN_OTLP_CA_FILE: file(contents),
+        }),
+      ).toThrow(/GUARDIAN_OTLP_CA_FILE/);
+    }
+    expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_OTLP_CA_FILE: '/nonexistent/ca.crt',
+      }),
+    ).toThrow(/unreadable/);
   });
 
   it('signs node credentials for ninety days and sub-realms for longer, by default', () => {

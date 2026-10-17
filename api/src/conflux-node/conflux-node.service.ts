@@ -32,6 +32,7 @@ import {
   buildManifest,
   dialPort,
   encodeManifest,
+  exportCaCert,
   isPeer,
   renewalUrl,
 } from './conflux-node.manifest';
@@ -958,11 +959,21 @@ export class ConfluxNodeService {
     const metricIntervalSeconds = this.config.getOrThrow<
       GuardianConfig['metricIntervalSeconds']
     >('guardian.metricIntervalSeconds');
+    const insecure = this.config.getOrThrow<boolean>('guardian.otlpInsecure');
 
     return {
       enabled: true,
       endpoint,
-      insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
+      insecure,
+      // The stack's CA, under GUARDIAN_TLS=internal: what lets a node verify
+      // caddy at the endpoint with nothing installed, which matters most behind
+      // a tunnel, where the endpoint is this host's IP and everything else
+      // presents Cloudflare's certificate.
+      ...exportCaCert(
+        this.config.get<GuardianConfig['otlpCaCert']>('guardian.otlpCaCert') ??
+          null,
+        insecure,
+      ),
       metrics: true,
       // Flow records: one per flow per interval, with both ends, the
       // destination port and the bytes each way. The collector turns them into

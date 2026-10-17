@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerAs } from '@nestjs/config';
 
@@ -55,6 +56,17 @@ export interface GuardianConfig {
 
   /** Whether the collector is reached without TLS. For a local test deployment. */
   otlpInsecure: boolean;
+
+  /**
+   * The CA a node verifies the collector's endpoint against, PEM, from
+   * `GUARDIAN_OTLP_CA_FILE`.
+   *
+   * Written into every export block as `caCert`, so a node trusts the stack's
+   * own certificate there with nothing installed on the machine. setup.sh names
+   * the stack's CA when `GUARDIAN_TLS=internal`. Null, for a certificate the
+   * system roots verify, leaves anchord on the system pool.
+   */
+  otlpCaCert: string | null;
 
   /**
    * Where the metrics store is, as this API reaches it.
@@ -215,6 +227,26 @@ export function loadGuardianConfig(
     );
   }
 
+  // Checked here rather than by every node: each would be handed it in its
+  // manifest, and one that is not a CA fails every export there, long after the
+  // manifest was issued.
+  const otlpCaCert = readOptionalFile(env.GUARDIAN_OTLP_CA_FILE);
+  if (otlpCaCert) {
+    let isCa = false;
+    try {
+      isCa = new X509Certificate(otlpCaCert).ca;
+    } catch {
+      // Refused below.
+    }
+    if (!isCa) {
+      throw new Error(
+        `GUARDIAN_OTLP_CA_FILE ${env.GUARDIAN_OTLP_CA_FILE} is not a CA ` +
+          'certificate in PEM. Every export block would carry it, and every ' +
+          'node would fail to verify the collector against it.',
+      );
+    }
+  }
+
   const nodeCredentialDays = boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
     fallback: 90,
     min: 1,
@@ -271,6 +303,7 @@ export function loadGuardianConfig(
     apiUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
+    otlpCaCert,
     collectorTokens: env.GUARDIAN_COLLECTOR_TOKENS ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
     nodeCredentialDays,
