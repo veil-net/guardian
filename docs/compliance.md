@@ -162,8 +162,7 @@ integration.
 
 ### 6. One API route and the collector are reachable from the network
 
-The API used to be reachable only by the BFF over the internal network, and this
-register claimed that as an AC-6 control. Nodes changed that: **renewal and
+The API is reachable from the network, through caddy, on one route: **renewal and
 telemetry are inbound calls from machines in the field**, and a node whose
 credential has already expired has no other route in — anchor will not start on an
 expired credential, so the machine has no overlay to come over. A control plane
@@ -304,9 +303,8 @@ release to release.
 
 `node_renewals` records every renewal attempt — the node, the time, the source
 address as the API observed it, the AnchorID presented, and the reason for a
-refusal. That closed the gap this entry used to carry, which was that
-`last_renewed_at` recorded one overwritten timestamp and could not tell a node
-renewing normally from one refused every minute for a week.
+refusal. So a node renewing normally can be told from one refused every minute for
+a week, which one overwritten `last_renewed_at` could not do.
 
 What replaces it is a smaller thing: **the table only grows.** A refusal is
 recorded only for a node that exists, and the route is throttled, so the rate is
@@ -324,8 +322,8 @@ default for an audit table.
 
 ### 12. Source addresses are what caddy saw — closed
 
-`node_renewals.source_addr` used to be caddy's own address for every node. The
-API now trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
+`node_renewals.source_addr` is the node's own address, not caddy's. The API
+trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
 the one hop in front of it, replaces whatever `X-Forwarded-For` a client sent
 with the address it saw. So the record is the node's own address as the edge
 observed it, never one the client claimed — and the per-address renewal throttle
@@ -430,7 +428,8 @@ rather than against mocks. Capture its output for the package.
 
 `pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
 Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
-empty database, mints a realm credential with a real `anchord`, and drives the
+empty database, runs on the given `guardian.credentials` with the
+production-pinned `anchord`, and drives the
 whole surface **over the HTTP routes through the real `RolesGuard`**: credential
 ingestion, sub-realm minting, node commissioning, manifest issuance, machine
 renewal without a session, and revocation. It publishes nothing and labels
@@ -438,7 +437,7 @@ everything, so a killed run leaves nothing behind.
 
 The rest an assessor will ask for:
 
-1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1`
+1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1` on the FIPS base (`0` on stock Node)
 2. `/opt/openssl/bin/openssl list -providers` inside each Node container on the FIPS base → FIPS provider present
 3. Keycloak startup log showing strict FIPS mode
 4. `SHOW ssl;` in Postgres → `on`; a plaintext connection attempt → rejected

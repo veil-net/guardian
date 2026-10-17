@@ -453,8 +453,9 @@ Smartcard sign-in is not available behind caddy yet; see
 ## Air-gapped install
 
 The stack is built to run with no outbound network, but **the build is not**.
-Building pulls base images, BC-FIPS jars from Maven Central, and OpenSSL and Node
-tarballs.
+Building pulls base images, BC-FIPS jars from Maven Central, packages from the npm
+registry, the console's two typefaces from Google Fonts (`next/font/google`, at
+`next build`), and, for the FIPS base, OpenSSL and Node tarballs.
 
 Build on a connected host, then transfer:
 

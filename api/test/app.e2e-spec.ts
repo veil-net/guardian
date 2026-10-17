@@ -21,9 +21,10 @@ import {
  *
  * Postgres, Keycloak in strict FIPS, and the API with a real `anchord` inside
  * it, brought up from a clean database on every run, on a network with no
- * egress. The realm credential is minted with a real anchord too, so what the
- * API verifies is a chain that was actually signed rather than a document
- * shaped like one, and traveller is a stub built from its contract.
+ * egress. The realm credential is the given `guardian.credentials`, beneath
+ * which the production-pinned anchord signs, so what the API verifies is a
+ * chain that was actually signed rather than a document shaped like one, and
+ * traveller is a stub built from its contract.
  *
  * Nothing is mocked and nothing is skipped. A machine that cannot bring this up
  * fails the run rather than passing a suite that covered nothing.
@@ -258,9 +259,7 @@ describe('Guardian (e2e)', () => {
      * `realm_access.roles`. Keycloak puts the latter in every token it issues,
      * already resolved through composites — so a token with no `guardian_roles`
      * claim at all authorises perfectly, and every role test below would pass
-     * without the protocol mapper existing. That is not hypothetical: this
-     * suite used to take `client_credentials` tokens from fixture clients that
-     * had no such mapper, and spent its whole life on the fallback path.
+     * without the protocol mapper existing.
      *
      * These are seeded *users*, signing in through a client carrying
      * `guardian-app`'s own mappers, so the claim asserted here is the one a real
@@ -418,7 +417,8 @@ describe('Guardian (e2e)', () => {
     /**
      * **The property the whole product rests on.**
      *
-     * The credential minted for this run is due for renewal, and the stub
+     * The run's copy of the given credential, its renewal pair pointed at the
+     * stub, is due for renewal, and the stub
      * answers 503 until a later case says otherwise, so the one outbound call
      * this deployment makes has failed by the time these run. Everything below
      * still works: sub-realms are minted, nodes are commissioned, and

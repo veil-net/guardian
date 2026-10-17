@@ -142,10 +142,10 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Keycloak — strict FIPS (`BCFIPS 2.1 Approved Mode`), BCFKS TLS, realm import | Verified healthy |
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
-| `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor no longer caps it, so Guardian's ninety-day node window is its own |
-| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, against realm credentials minted with a real `anchord` |
-| The delegation above — online renewal, a failing or slow traveller, offline, expired, rejoin | Verified against a stub built from traveller's contract, on a network with no egress |
-| conflux — install, two members exchanging data through a genesis node, renew, reboot, after the delegation lapsed, revocation | Verified with conflux built from its checkout |
+| `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor caps none, so Guardian's ninety-day node window is its own |
+| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, on the given `guardian.credentials` with the production-pinned `anchord` |
+| The delegation above — online renewal, a failing or slow traveller, offline re-issue and rejoin | Verified against a stub built from traveller's contract, on a network with no egress; issuing beneath an expired delegation, by the real-`anchord` unit specs |
+| conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux's own pinned build from its checkout |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
 | Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
