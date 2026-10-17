@@ -343,6 +343,28 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     expect(install).toHaveBeenCalledTimes(4);
   });
 
+  it('installs a renewed standing credential that failed to go on, without signing it again', async () => {
+    const { service, signed, running, renew } = setup();
+    const guardian = running.get('guardian') as {
+      client: { setRealmCred: jest.Mock<Promise<unknown>, [Buffer]> };
+    };
+    const install = guardian.client.setRealmCred;
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    await service.sync();
+    renew('root-2');
+    install.mockRejectedValueOnce(new Error('anchord is restarting'));
+    await service.sync();
+
+    // Signed and stored once; the install that failed is owed, and paid.
+    expect(signed).toEqual([{ realm: 'guardian', under: 'root-2' }]);
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(install.mock.calls[1][0].toString()).toBe('standing:guardian');
+
+    await service.sync();
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
   it('settles its first round once the admin nodes have been brought in line', async () => {
     const { service, realms } = setup();
 

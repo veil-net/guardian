@@ -387,15 +387,15 @@ describe('guardian and conflux', () => {
   });
 
   /**
-   * In-band: guardian's own observer in each realm orders a report from every
+   * In-band: guardian's own admin node in each realm orders a report from every
    * member, with `CAPABILITY_TELEMETRY` on a credential this guardian issued it.
    *
-   * Two observers here — the guardian realm's, which reaches the genesis node,
+   * Two admin nodes here — the guardian realm's, which reaches the genesis node,
    * and `office`'s, which reaches the two members through it — because an
    * order is same-realm only. Uptime and MTU are what only this path supplies:
    * anchor exports neither over OTLP until they change.
    */
-  it("reads every machine in-band through guardian's observers", async () => {
+  it("reads every machine in-band through guardian's admin nodes", async () => {
     const views = await pollTelemetry(
       machines(),
       (view) =>
@@ -414,7 +414,7 @@ describe('guardian and conflux', () => {
   });
 
   /**
-   * The node panel's three sources, for one member: the observer's last answer
+   * The node panel's three sources, for one member: the admin node's last answer
    * whole, every metric's history, and its flows — the last only to an auditor.
    */
   it("gives a member's panel its whole in-band answer and its history", async () => {

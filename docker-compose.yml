@@ -343,7 +343,7 @@ services:
 
   # --- observability ---------------------------------------------------------
   #
-  # **Two mechanisms, both here.** In-band: one observer per realm, inside the
+  # **Two mechanisms, both here.** In-band: one admin node per realm, inside the
   # api container, holding a credential guardian issued it with
   # CAPABILITY_TELEMETRY, orders every member of its realm to report on itself
   # over the overlay -- outbound UDP to this guardian's own genesis nodes, no

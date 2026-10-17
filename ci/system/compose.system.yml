@@ -10,7 +10,7 @@
 # the production genesis as a bootstrap address. Sealed, that address resolves to
 # nothing, and the tree runs as it does on an air-gapped host.
 #
-# One deviation from a deployment: the api joins `outside`. Its observers dial
+# One deviation from a deployment: the api joins `outside`. Its admin nodes dial
 # the genesis nodes' public addresses over UDP, which in the field leaves through
 # the host's own routing; here the genesis nodes are on `outside`. It means the
 # api's port 3001 is reachable from there, which no deployment allows -- the

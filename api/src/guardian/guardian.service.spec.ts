@@ -155,6 +155,16 @@ describe('GuardianService.renewDelegation', () => {
     });
   });
 
+  it('keeps the issuer list it holds when an answer names none', async () => {
+    answer = json(200, { ...contract, bootstrap: undefined });
+    const { guardian, updates } = service(online());
+
+    await expect(guardian.renewDelegation()).resolves.toEqual({
+      renewed: true,
+    });
+    expect(updates.at(-1)).not.toHaveProperty('bootstrap');
+  });
+
   it('records a refusal as not worth retrying soon', async () => {
     answer = json(403, { statusCode: 403, message: 'Not renewable' });
     const { guardian, updates, realms } = service(online());
@@ -301,5 +311,39 @@ describe('GuardianService.renewDelegation', () => {
     });
     expect(seen).toHaveLength(0);
     expect(updates).toHaveLength(0);
+  });
+});
+
+/**
+ * What the console's first-boot screen rests on: "not adopted" means no realm
+ * root yet, and nothing else does.
+ */
+describe('GuardianService.status', () => {
+  const status = (root: () => Promise<unknown>) => {
+    const db = {
+      select: () => ({ from: () => ({ limit: () => Promise.resolve([]) }) }),
+    } as unknown as Database;
+    const realms = { root: jest.fn(root) } as unknown as RealmService;
+
+    return new GuardianService(
+      db,
+      realms,
+      {} as SealService,
+      {} as ConfigService,
+    ).status();
+  };
+
+  it('says not adopted while there is no realm root', async () => {
+    await expect(
+      status(() =>
+        Promise.reject(new ServiceUnavailableException('no credential')),
+      ),
+    ).resolves.toEqual({ adopted: false });
+  });
+
+  it('fails when the database cannot be read, rather than saying not adopted', async () => {
+    await expect(
+      status(() => Promise.reject(new Error('connection refused'))),
+    ).rejects.toThrow('connection refused');
   });
 });

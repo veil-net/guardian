@@ -27,22 +27,21 @@ tabulated before anything is configured.
 **A telemetry order reaches only the asker's own realm** — ancestors are refused as
 surely as strangers — so the asker has to be a member of each realm it reads. And one
 `anchord` hosts one anchor. Guardian therefore runs **an admin node per realm** inside
-the api container: a second `anchord` per realm under `/var/lib/anchor/o/`, started
+the api container: a second `anchord` per realm under `/var/lib/anchor/admin/`, started
 with `-allow-credentials=false` so it issues no credential — what it signs, with its
 own identity, is its orders, blocks and taint records — holding an anchor credential
 guardian issued itself under that realm's root
-(`api/src/observability/admin-node.service.ts`). It was called the observer until it
-was given control as well; it is the same anchor, and kept its identity.
+(`api/src/observability/admin-node.service.ts`).
 
 - **It is made with its realm.** `RealmService` admits a realm's admin node in the
   transaction that creates the realm — the guardian realm's at adoption — and the API
   starts every one when it boots and keeps it running.
 - **It is nobody's machine.** It has no manifest, no address, no renewal bearer and no
   collector credential, it is in no bootstrap list, and it lives in its own
-  `observers` table rather than among the nodes.
+  `admin_nodes` table rather than among the nodes.
 - **It carries no data.** It runs under one taint of its own,
-  `guardian-admin-<random>` (`guardian-observer-<random>` for one admitted as an
-  observer), which no member's taints contain — so it exchanges no data with anything.
+  `guardian-admin-<random>`, which no member's taints contain — so it exchanges no data
+  with anything.
   Orders pass regardless: taints gate peer-to-peer data, not control traffic.
 - **It is passive.** No TUN device, no relaying for others, no port-mapping requests,
   no LAN discovery. It dials **this guardian's own genesis nodes**, outbound UDP from

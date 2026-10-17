@@ -149,7 +149,7 @@ describe('adminNodeDaemonConfig', () => {
     });
 
     expect(config.allowCredentials).toBe(false);
-    expect(config.runtimeDir).toBe('/var/lib/anchor/o/6a2812b3576d');
+    expect(config.runtimeDir).toBe('/var/lib/anchor/admin/6a2812b3576d');
     expect(config.socketPath.startsWith(config.runtimeDir)).toBe(true);
     expect(config.pidFile).not.toBe(base.pidFile);
     expect(config.name).toBe('admin node office');
