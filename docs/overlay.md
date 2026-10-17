@@ -409,9 +409,9 @@ from an identity that does not change.
 | Purpose | conflux |
 |---|---|
 | A device on the overlay | `sudo conflux up` — TUN, the kernel owns the address, needs `CAP_NET_ADMIN` |
-| **Connect a network** | `sudo conflux up --subnet 10.0.0.0/24`, repeatable. Private ranges only, TUN only |
+| **Connect a network** | `sudo conflux up --subnet 10.0.0.0/24`, repeatable. Private ranges only |
 | Internet egress | `--serve-exit` / `--use-exit` — independent, off unless asked, and **never inherited from the manifest** |
-| A service, no privileges | `sudo conflux proxy 8080=127.0.0.1:3000` — userspace; no subnet, no exit |
+| A service, no privileges | `sudo conflux proxy 8080=127.0.0.1:3000` — userspace, with no interface; it takes `--subnet` and the exit flags too, and forwards them from its own process |
 | A genesis node | `sudo conflux up`, on a host with the `publicAddr` it was commissioned with |
 | Over a cable | `--uplink /dev/ttyUSB0:115200`, on either verb |
 
@@ -426,9 +426,9 @@ sub-realm.** `MayExchangeData` allows nothing else.
 |---|---|---|---|
 | caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports | host, `guardian-edge` |
 | App (BFF) | — | through caddy: everything not below | `guardian-edge` |
-| Keycloak | — | through caddy, at `/auth` | `guardian-edge` |
-| API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge` |
-| OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge` |
+| Keycloak | — | through caddy, at `/auth` | `guardian-edge`, `guardian-internal` |
+| API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge`, `guardian-internal` |
+| OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge`, `guardian-internal` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
 | Admin nodes, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
 
@@ -443,5 +443,5 @@ it. Its admin nodes reach the overlay through those same genesis nodes, outbound
 
 - [contracts/guardian-node.md](contracts/guardian-node.md) — the exchange, in full
 - [observability.md](observability.md) — where telemetry goes, and what it is not
-- [deployment.md](deployment.md) — the host contract, and the destructive upgrade
+- [deployment.md](deployment.md) — the host contract, and upgrading
 - [compliance.md](compliance.md) — what publishing the API costs

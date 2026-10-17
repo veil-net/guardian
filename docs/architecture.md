@@ -148,8 +148,8 @@ generates are plain SQL, and both are committed. That pairing is the reason for
 the choice — an accreditation reviewer reads the SQL that will run rather than
 trusting a generator, and a drift between the two files is a review finding
 rather than a mystery. The Postgres-specific work the schema leans on —
-`cidr`/`inet` columns, an exclusion constraint, partial indexes over active rows
-— is written as SQL either way; no ORM models it.
+`cidr`/`inet` columns and partial indexes over active rows — is plain SQL in
+the generated migrations, which is what a reviewer reads.
 
 The frontend is a backend-for-frontend: it terminates the authorization-code +
 PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never

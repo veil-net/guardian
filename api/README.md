@@ -40,7 +40,9 @@ named `guardian-e2e-*`.
 ## The anchor contract
 
 `proto/` is a verbatim copy of what guardian uses of anchor's `proto/` — the
-Credentials service and what it imports — recorded in `proto/anchor.lock.json`.
+Credentials service the signer answers, the Lifecycle and Node services the
+admin nodes are driven through, and the common types they share — recorded in
+`proto/anchor.lock.json`.
 `src/anchor/gen/` is generated from it and committed.
 
 ```bash

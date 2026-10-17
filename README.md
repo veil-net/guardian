@@ -204,7 +204,7 @@ api/
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
-  src/database/         Drizzle schema; drizzle/ holds the one migration
+  src/database/         Drizzle schema; drizzle/ holds the migrations, applied in order at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
