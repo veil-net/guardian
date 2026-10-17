@@ -17,10 +17,14 @@ describe('TelemetryService', () => {
         if (query.startsWith('timestamp(')) {
           return Promise.resolve([{ labels, value: 1_900_000_000 }]);
         }
-        const name = Object.keys(values).find((n) => query.startsWith(n));
+        // One query for every gauge, each answer named by its series.
+        expect(query).toMatch(/^\{__name__=~"[a-z_|]+",guardian_node="/);
 
         return Promise.resolve(
-          name === undefined ? [] : [{ labels, value: values[name] }],
+          Object.entries(values).map(([name, value]) => ({
+            labels: { ...labels, __name__: name },
+            value,
+          })),
         );
       },
     } as unknown as PrometheusClient);

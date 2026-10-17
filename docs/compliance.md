@@ -75,7 +75,7 @@ a `setup.sh` run, and a realm re-import.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events` | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
@@ -313,6 +313,7 @@ observed it, never one the client claimed — and the per-address renewal thrott
 counts by it too. Nothing derives a decision from it beyond the throttle; it is
 read by people.
 ### 13. Account management runs as one service account, from one API instance
+
 
 Three things follow from the API changing accounts itself rather than an
 operator doing it in Keycloak's console.

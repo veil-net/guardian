@@ -1,4 +1,8 @@
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ConflictException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { AnchorConfig } from '../anchor/anchor.config';
@@ -276,7 +280,11 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
           chain: 'c3RhbmRpbmc=',
           notAfter: new Date(Date.now() + WEEK),
         },
-        client: { setRealmCred: jest.fn(() => Promise.resolve({})) },
+        client: {
+          setRealmCred: jest.fn(() => Promise.resolve({})),
+          close: jest.fn(),
+        },
+        daemon: { onApplicationShutdown: () => Promise.resolve() },
         state: 'running',
         reason: null,
         bootstrap: [],
@@ -318,6 +326,44 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     await service.sync();
 
     expect(realms.grantPowersToSubRealms).toHaveBeenCalledTimes(2);
+  });
+
+  it('puts the standing credential back at the next round when putting it back failed', async () => {
+    const { service, running } = setup();
+    const office = running.get('office') as {
+      row: { chain: string };
+      client: { setRealmCred: jest.Mock<Promise<unknown>, [Buffer]> };
+    };
+    const install = office.client.setRealmCred;
+    install
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('anchord is restarting'))
+      .mockRejectedValueOnce(new Error('anchord is restarting'));
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    // The action's credential went on; the standing one did not come back.
+    await service.withPower('office', 'block', () => Promise.resolve());
+    expect(install).toHaveBeenCalledTimes(2);
+
+    // Tried every round, and still owed after a round where it failed again.
+    await service.sync();
+    await service.sync();
+    expect(install).toHaveBeenCalledTimes(4);
+    expect(install.mock.calls[3][0].toString('base64')).toBe(office.row.chain);
+
+    // Back on it: nothing left to put back.
+    await service.sync();
+    expect(install).toHaveBeenCalledTimes(4);
+  });
+
+  it('settles its first round once the admin nodes have been brought in line', async () => {
+    const { service, realms } = setup();
+
+    service.onApplicationBootstrap();
+    await service.firstRound;
+    expect(realms.findAll).toHaveBeenCalledTimes(1);
+
+    await service.onApplicationShutdown();
   });
 
   it('leaves a standing credential alone once it already reaches its sub-realm’s end', async () => {

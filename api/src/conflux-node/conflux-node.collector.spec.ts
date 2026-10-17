@@ -74,12 +74,37 @@ describe('CollectorCredentials', () => {
     expect(second).not.toBe(first);
   });
 
-  it('removes the htpasswd the basicauth collector read', async () => {
+  it('removes the htpasswd the basicauth collector read, at boot', async () => {
     writeFileSync(join(dir, 'nodes.htpasswd'), 'node:secret\n');
 
-    await writer(['a']).rewrite();
+    await writer(['a']).onApplicationBootstrap();
 
     expect(existsSync(join(dir, 'nodes.htpasswd'))).toBe(false);
+  });
+
+  it('writes in the order asked, so a revoked node does not come back', async () => {
+    // A commissioning read the table before a revoke committed, and answers
+    // after the revoke's own write: run side by side, its snapshot -- the
+    // revoked node in it -- would land last.
+    let release!: () => void;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const answers = [
+      () => late.then(() => ['a', 'revoked']),
+      () => Promise.resolve(['a']),
+    ];
+    const credentials = new CollectorCredentials(
+      {
+        collectorTokens: () => answers.shift()!(),
+      } as unknown as ConfluxNodeService,
+      new ConfigService({ guardian: { collectorTokens: path } }),
+    );
+
+    const commissioning = credentials.rewrite();
+    const revoke = credentials.rewrite();
+    release();
+    await Promise.all([commissioning, revoke]);
+
+    expect(readFileSync(path, 'utf8')).toBe('a\n');
   });
 
   it('writes nothing when no collector is configured', async () => {

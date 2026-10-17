@@ -6,10 +6,13 @@ import {
 import { loadAnchorConfig } from '../anchor/anchor.config';
 import { readingOf, type InBandReport } from './in-band.telemetry';
 import { adminNodeDaemonConfig } from './admin-node.service';
-import { FRESH_MS, mergeTelemetry } from './telemetry.merge';
+import { mergeTelemetry } from './telemetry.merge';
 import type { NodeTelemetry } from './telemetry.service';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
+
+/** Three missed rounds at the default 30 s, as `InBandTelemetry.freshMs` has it. */
+const FRESH_MS = 90_000;
 
 const otlp: NodeTelemetry = {
   reporting: true,
@@ -90,7 +93,7 @@ describe('readingOf', () => {
 
 describe('mergeTelemetry', () => {
   it('prefers a fresh in-band answer, filling only what it lacks from OTLP', () => {
-    const view = mergeTelemetry(otlp, report(5_000), NOW);
+    const view = mergeTelemetry(otlp, report(5_000), NOW, FRESH_MS);
 
     expect(view.source).toBe('in-band');
     expect(view.connections).toBe(6);
@@ -103,7 +106,12 @@ describe('mergeTelemetry', () => {
   });
 
   it('falls back to OTLP once the in-band answer is stale', () => {
-    const view = mergeTelemetry(otlp, report(FRESH_MS + 1, 'no path'), NOW);
+    const view = mergeTelemetry(
+      otlp,
+      report(FRESH_MS + 1, 'no path'),
+      NOW,
+      FRESH_MS,
+    );
 
     expect(view.source).toBe('otlp');
     expect(view.connections).toBe(3);
@@ -124,7 +132,7 @@ describe('mergeTelemetry', () => {
   });
 
   it('reports a node nobody has heard from as silent, never as zero', () => {
-    const view = mergeTelemetry(null, null, NOW);
+    const view = mergeTelemetry(null, null, NOW, FRESH_MS);
 
     expect(view.reporting).toBe(false);
     expect(view.source).toBeNull();

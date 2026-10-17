@@ -81,11 +81,14 @@ export class RealmControlService {
       async () => {
         // Best effort, and before the power is lent: a connection is what
         // proves the machine's realm to anchor. A machine that is off answers
-        // nothing, and the block then says why in anchor's words.
-        await this.adminNodes
-          .adminNodeFor(realmId)
-          ?.connectPeer(node.anchorId, CONNECT_MS)
-          .catch(() => undefined);
+        // nothing, and the block then says why in anchor's words. Not with
+        // console control off, where the power is refused anyway.
+        if (this.adminNodes.consoleActs) {
+          await this.adminNodes
+            .adminNodeFor(realmId)
+            ?.connectPeer(node.anchorId, CONNECT_MS)
+            .catch(() => undefined);
+        }
 
         return this.adminNodes.withPower(realmId, 'block', (client) =>
           client.blockPeer(
@@ -199,7 +202,7 @@ export class RealmControlService {
     taints: string[],
     actor: ControlActor,
   ): Promise<CompartmentsView> {
-    const node = await this.inService(realmId, nodeId, 'moved');
+    const node = await this.node(realmId, nodeId);
 
     const { gen } = await this.act(
       {
@@ -210,10 +213,12 @@ export class RealmControlService {
         details: { count: taints.length },
         actor,
       },
-      () =>
-        this.adminNodes.withPower(realmId, 'taint', (client) =>
+      () => {
+        this.assertInService(node, 'moved');
+        return this.adminNodes.withPower(realmId, 'taint', (client) =>
           client.setPeerTaints(node.anchorId, taints, ORDER_MS),
-        ),
+        );
+      },
       (answer) => ({ gen: answer.gen.toString() }),
     );
 
@@ -233,7 +238,8 @@ export class RealmControlService {
    * `conflux up --subnet` there replaces what was set here.
    */
   async subnets(realmId: string, nodeId: string): Promise<SubnetsView> {
-    const node = await this.inService(realmId, nodeId, 'asked what it serves');
+    const node = await this.node(realmId, nodeId);
+    this.assertInService(node, 'asked what it serves');
 
     try {
       const { subnets } = await this.adminNodes.withPower(
@@ -260,11 +266,7 @@ export class RealmControlService {
     subnets: string[],
     actor: ControlActor,
   ): Promise<SubnetsView> {
-    const node = await this.inService(
-      realmId,
-      nodeId,
-      'given networks to serve',
-    );
+    const node = await this.node(realmId, nodeId);
 
     const answer = await this.act(
       {
@@ -274,10 +276,12 @@ export class RealmControlService {
         details: { subnets: subnets.map(unbound) },
         actor,
       },
-      () =>
-        this.adminNodes.withPower(realmId, 'subnets', (client) =>
+      () => {
+        this.assertInService(node, 'given networks to serve');
+        return this.adminNodes.withPower(realmId, 'subnets', (client) =>
           client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
-        ),
+        );
+      },
       (answer) => ({
         offered: (answer.subnets?.offered ?? []).map(unbound),
         withheld: (answer.subnets?.withheld ?? []).map(unbound),
@@ -308,7 +312,8 @@ export class RealmControlService {
     actor: ControlActor,
     roles: GuardianRole[],
   ): Promise<ControlCredentialView> {
-    const realm = await this.realms.findActive(realmId);
+    // Found outside the record, which names it; refused inside, as archived.
+    const realm = await this.realms.findOne(realmId);
     const hours = request.hours ?? 1;
     const powers = [...request.powers];
     const details = { powers, hours };
@@ -316,6 +321,9 @@ export class RealmControlService {
     const issued = await this.act(
       { realmId, nodeId: null, action: 'credential-issued', details, actor },
       async () => {
+        if (realm.status !== 'active') {
+          throw new ConflictException('Realm is archived');
+        }
         if (this.adminNodes.consoleActs) {
           throw new ConflictException(
             'Console control is on on this guardian: do this in the console. ' +
@@ -362,30 +370,26 @@ export class RealmControlService {
     return { realmId, powers, ...issued };
   }
 
-  /** The node, in its realm, whatever its status. */
-  private async node(realmId: string, nodeId: string): Promise<NodeRow> {
-    await this.realms.findOne(realmId);
-
+  /**
+   * The node, in its realm, whatever its status. One read: the node query is
+   * scoped by the realm, so a node of another realm, or a realm that is not
+   * there, is a 404 either way.
+   */
+  private node(realmId: string, nodeId: string): Promise<NodeRow> {
     return this.nodes.findOne(realmId, nodeId);
   }
 
   /**
    * A node still in service. A revoked one keeps its credential until its
    * window runs out, and the thing to do with it is block it, not rearrange it.
+   * Asked inside the record, so the refusal is on it.
    */
-  private async inService(
-    realmId: string,
-    nodeId: string,
-    what: string,
-  ): Promise<NodeRow> {
-    const node = await this.node(realmId, nodeId);
+  private assertInService(node: NodeRow, what: string): void {
     if (node.status === 'revoked') {
       throw new ConflictException(
         `${node.name} is revoked and is not ${what}; block it to shut it out now.`,
       );
     }
-
-    return node;
   }
 
   private toSubnetsView(

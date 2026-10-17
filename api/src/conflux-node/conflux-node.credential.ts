@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { RealmRow } from '../database/schema';
 import { inline } from '../realm/realm.chain';
@@ -134,7 +135,7 @@ export function credentialWindow(options: {
     ) * 1000;
 
   if (until <= now) {
-    throw new Error(
+    throw new ConflictException(
       "the window for this credential has already closed — the sub-realm's " +
         'delegation expired at ' +
         realm.notAfter.toISOString() +

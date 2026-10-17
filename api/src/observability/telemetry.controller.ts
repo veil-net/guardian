@@ -1,10 +1,4 @@
-import {
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
 
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
@@ -13,6 +7,7 @@ import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
 import { InBandTelemetry } from './in-band.telemetry';
 import { AdminNodeService, type InBandState } from './admin-node.service';
+import { fromStore, type StoreState } from './prometheus.client';
 import { mergeTelemetry, type NodeTelemetryView } from './telemetry.merge';
 import { TelemetryService, type NodeTelemetry } from './telemetry.service';
 
@@ -25,11 +20,10 @@ export interface NodeStateView {
 /** Where each source stands, beside what they said. */
 export interface TelemetrySources {
   /**
-   * The OTLP path's store: `ok`, `down` when it did not answer, `none` when no
-   * store is configured. Down is reported rather than refused, because in-band
-   * figures stand on their own.
+   * The OTLP path's store. Down is reported rather than refused, because
+   * in-band figures stand on their own.
    */
-  prometheus: 'ok' | 'down' | 'none';
+  prometheus: StoreState;
 
   /** The realm's admin node: see `InBandState`. */
   inBand: { state: InBandState; reason: string | null };
@@ -78,8 +72,10 @@ export class TelemetryController {
   async realm(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
   ): Promise<TelemetrySources & { nodes: NodeStateView[] }> {
-    const realm = await this.realms.findOne(realmId);
-    const nodes = await this.nodes.findAll(realmId, 'active');
+    const [realm, nodes] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findAll(realmId, 'active'),
+    ]);
     const { prometheus, reported } = await this.otlp(() =>
       this.telemetry.forRealm(realm.realmId),
     );
@@ -105,11 +101,14 @@ export class TelemetryController {
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<TelemetrySources & NodeStateView> {
-    const realm = await this.realms.findOne(realmId);
-    const node = await this.nodes.findOne(realmId, id);
-    const { prometheus, reported } = await this.otlp(
-      async () => new Map([[node.id, await this.telemetry.forNode(node.id)]]),
-    );
+    // The store is asked by the id in the path, beside the lookups rather than
+    // after them: a node in another realm is still a 404, and what the store
+    // said about it is dropped with the rest.
+    const [realm, node, { prometheus, reported }] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findOne(realmId, id),
+      this.otlp(async () => new Map([[id, await this.telemetry.forNode(id)]])),
+    ]);
 
     return {
       prometheus,
@@ -130,20 +129,17 @@ export class TelemetryController {
    * in-band figures are still worth showing.
    */
   private async otlp(read: () => Promise<Map<string, NodeTelemetry>>): Promise<{
-    prometheus: TelemetrySources['prometheus'];
+    prometheus: StoreState;
     reported: Map<string, NodeTelemetry>;
   }> {
-    if (!this.telemetry.configured()) {
-      return { prometheus: 'none', reported: new Map() };
-    }
+    const { prometheus, reported } = await fromStore(
+      this.telemetry.configured(),
+      async () => ({ reported: await read() }),
+    );
 
-    try {
-      return { prometheus: 'ok', reported: await read() };
-    } catch (error) {
-      if (error instanceof ServiceUnavailableException) {
-        return { prometheus: 'down', reported: new Map() };
-      }
-      throw error;
-    }
+    return {
+      prometheus,
+      reported: reported ?? new Map<string, NodeTelemetry>(),
+    };
   }
 }

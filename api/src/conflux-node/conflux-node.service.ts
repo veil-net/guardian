@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { AnchorClient } from '../anchor/anchor.client';
 import { secretMatches } from '../auth/machine.token';
@@ -20,15 +20,14 @@ import {
   guardian,
   nodeRenewals,
   nodes,
+  realms,
+  type GuardianRow,
   type NodeRenewalRow,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
-import {
-  issueNodeCredential,
-  type IssuedCredential,
-} from './conflux-node.credential';
+import { issueNodeCredential } from './conflux-node.credential';
 import {
   buildManifest,
   dialPort,
@@ -115,13 +114,18 @@ export class ConfluxNodeService {
    * bootstraps from the nodes that are always its own; the issuer's after, so
    * while the link above holds the fleet can also reach the tree through them.
    */
-  async bootstrap(): Promise<string[]> {
-    const [own, [upstream]] = await Promise.all([
+  async bootstrap(upstream?: string[]): Promise<string[]> {
+    const [own, issuer] = await Promise.all([
       this.genesisAddresses(),
-      this.db.select({ bootstrap: guardian.bootstrap }).from(guardian).limit(1),
+      upstream ??
+        this.db
+          .select({ bootstrap: guardian.bootstrap })
+          .from(guardian)
+          .limit(1)
+          .then(([row]) => row?.bootstrap ?? []),
     ]);
 
-    return [...new Set([...own, ...(upstream?.bootstrap ?? [])])];
+    return [...new Set([...own, ...issuer])];
   }
 
   /**
@@ -149,7 +153,8 @@ export class ConfluxNodeService {
       .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
       .orderBy(nodes.issuedAt);
 
-    return rows.map((r) => r.publicAddr!).filter(Boolean);
+    // Every genesis row has one: nodes_public_addr_matches_role.
+    return rows.map((r) => r.publicAddr!);
   }
 
   // --- commissioning -------------------------------------------------------
@@ -212,27 +217,24 @@ export class ConfluxNodeService {
 
     // Before an identity is drawn, so a deployment with no realm credential
     // refuses without having minted a key for a machine that cannot be
-    // admitted. `manifestFor` asks again at the end; this is the early answer.
-    await this.guardianRow();
+    // admitted; and kept, for the manifest at the end.
+    const held = await this.guardianRow();
 
     const identity = await this.anchor.generateIdentity();
     const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
       'guardian.nodeCredentialDays',
     );
 
-    let credential: IssuedCredential;
-    try {
-      credential = await issueNodeCredential({
-        client: this.anchor,
-        realm: options.realm,
-        rootSeed: this.realms.rootSeed(options.realm),
-        anchorId: identity.id,
-        taints: options.taints ?? [],
-        days,
-      });
-    } catch (error) {
-      throw new ConflictException((error as Error).message);
-    }
+    // A closed window is a 409 of its own, and the signer's failures keep
+    // theirs (503, 504): neither is repainted as something it is not.
+    const credential = await issueNodeCredential({
+      client: this.anchor,
+      realm: options.realm,
+      rootSeed: this.realms.rootSeed(options.realm),
+      anchorId: identity.id,
+      taints: options.taints ?? [],
+      days,
+    });
 
     // 32 bytes of CSPRNG output, base64url, in two independent values. The
     // renewal one mints credentials; the collector one only identifies this node
@@ -304,7 +306,7 @@ export class ConfluxNodeService {
       }
     });
 
-    const manifest = await this.manifestFor(row, options.realm);
+    const manifest = await this.manifestFor(row, options.realm, held);
 
     this.logger.log(
       `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
@@ -333,8 +335,13 @@ export class ConfluxNodeService {
    * What *is* read fresh on every call is the bootstrap list, so a manifest
    * downloaded after the genesis tier changed names the current one.
    */
-  private async manifestFor(node: NodeRow, realm: RealmRow): Promise<string> {
-    const guardianRow = await this.guardianRow();
+  private async manifestFor(
+    node: NodeRow,
+    realm: RealmRow,
+    held?: GuardianRow,
+  ): Promise<string> {
+    const guardianRow = held ?? (await this.guardianRow());
+    const bootstrap = await this.bootstrap(guardianRow.bootstrap);
     const exportConfig = this.exportConfig(node, realm);
 
     return encodeManifest(
@@ -354,7 +361,7 @@ export class ConfluxNodeService {
         renewalSecret: `${node.id}.${this.sealer
           .open(node.renewalSecret)
           .toString('utf8')}`,
-        bootstrap: await this.bootstrap(),
+        bootstrap,
         apiUrl: this.apiUrl(),
         exportConfig: exportConfig
           ? {
@@ -382,17 +389,19 @@ export class ConfluxNodeService {
    * honest way to treat that is as an event worth a record.
    */
   async manifest(realmId: string, id: string): Promise<string> {
-    let node = await this.findOne(realmId, id);
+    const [found, realm] = await Promise.all([
+      this.findOne(realmId, id),
+      this.realms.findActive(realmId),
+    ]);
+    let node = found;
 
-    if (node.status !== 'active') {
-      throw new ConflictException(
+    const revoked = () =>
+      new ConflictException(
         `Node "${node.name}" is revoked. Its credential is not renewed, so this ` +
           'manifest would install an identity that stops working at its next ' +
           'expiry. Commission a replacement instead.',
       );
-    }
-
-    const realm = await this.realms.findActive(node.realmId);
+    if (node.status !== 'active') throw revoked();
 
     // A lapsed chain is re-signed first: conflux refuses to import a manifest
     // whose credential has expired, so a rebuilt machine would otherwise be
@@ -409,15 +418,19 @@ export class ConfluxNodeService {
           'guardian.nodeCredentialDays',
         ),
       });
-      [node] = await this.db
+      // Only while it is still active, as a renewal is: a revoke that
+      // commits while this signed is not undone by a chain handed out after it.
+      const [renewed] = await this.db
         .update(nodes)
         .set({
           chain: credential.chain,
           notAfter: new Date(credential.notAfter),
           lastRenewedAt: new Date(credential.issuedAt),
         })
-        .where(eq(nodes.id, node.id))
+        .where(and(eq(nodes.id, node.id), eq(nodes.status, 'active')))
         .returning();
+      if (!renewed) throw revoked();
+      node = renewed;
       await this.record(node.id, 'renewed', 'manifest re-issued', null, null);
     }
 
@@ -461,11 +474,14 @@ export class ConfluxNodeService {
     anchorId: string,
     sourceAddr: string | null = null,
   ): Promise<{ chain: string; notAfter: string; bootstrap: string[] }> {
-    const [row] = await this.db
-      .select()
+    // The node and its realm in one read.
+    const [joined] = await this.db
+      .select({ node: nodes, realm: realms })
       .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(eq(nodes.id, nodeId))
       .limit(1);
+    const row = joined?.node;
 
     /**
      * Every refusal is recorded, and none of them is explained to the caller.
@@ -490,8 +506,9 @@ export class ConfluxNodeService {
     };
 
     if (!row) throw new ForbiddenException('Not renewable');
-    if (row.status !== 'active') throw await refuse('the node is revoked');
 
+    // The bearer first, so a refusal is recorded for what it was: anybody who
+    // knows a revoked node's id is refused for the secret, not as the machine.
     if (
       !secretMatches(
         this.sealer.open(row.renewalSecret).toString('utf8'),
@@ -511,7 +528,9 @@ export class ConfluxNodeService {
       );
     }
 
-    const realm = await this.realms.findOne(row.realmId);
+    if (row.status !== 'active') throw await refuse('the node is revoked');
+
+    const realm = joined.realm;
     if (realm.status !== 'active') {
       throw await refuse(`realm "${realm.name}" is archived`);
     }
@@ -520,14 +539,25 @@ export class ConfluxNodeService {
       'guardian.nodeCredentialDays',
     );
 
-    const credential = await issueNodeCredential({
-      client: this.anchor,
-      realm,
-      rootSeed: this.realms.rootSeed(realm),
-      anchorId: row.anchorId,
-      taints: this.taintsOf(row),
-      days,
-    });
+    // Signed, and the bootstrap list read, side by side. A window that has
+    // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
+    // any other, and recorded with its reason.
+    const [credential, bootstrap] = await Promise.all([
+      issueNodeCredential({
+        client: this.anchor,
+        realm,
+        rootSeed: this.realms.rootSeed(realm),
+        anchorId: row.anchorId,
+        taints: this.taintsOf(row),
+        days,
+      }).catch(async (error: unknown) => {
+        if (error instanceof ConflictException) {
+          throw await refuse(error.message);
+        }
+        throw error;
+      }),
+      this.bootstrap(),
+    ]);
 
     const notAfter = new Date(credential.notAfter);
 
@@ -559,7 +589,7 @@ export class ConfluxNodeService {
     return {
       chain: credential.chain,
       notAfter: credential.notAfter,
-      bootstrap: await this.bootstrap(),
+      bootstrap,
     };
   }
 
@@ -619,9 +649,11 @@ export class ConfluxNodeService {
     realmId: string,
     perNode = 50,
   ): Promise<NodeRenewalRow[]> {
-    await this.realms.findOne(realmId);
-
-    const ranked = this.db
+    // Each node's last `perNode`, read through node_renewals_node_at: at most
+    // that many rows a node, where ranking the partition read every renewal
+    // the realm ever had first -- and a revoked machine still running adds
+    // a couple a minute.
+    const recent = this.db
       .select({
         id: nodeRenewals.id,
         nodeId: nodeRenewals.nodeId,
@@ -630,30 +662,32 @@ export class ConfluxNodeService {
         reason: nodeRenewals.reason,
         sourceAddr: nodeRenewals.sourceAddr,
         presentedAnchorId: nodeRenewals.presentedAnchorId,
-        rank: sql<number>`row_number() over (partition by ${nodeRenewals.nodeId} order by ${nodeRenewals.at} desc)`.as(
-          'rank',
-        ),
       })
       .from(nodeRenewals)
-      .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
-      .where(eq(nodes.realmId, realmId))
-      .as('ranked');
+      .where(eq(nodeRenewals.nodeId, nodes.id))
+      .orderBy(desc(nodeRenewals.at))
+      .limit(perNode)
+      .as('recent');
 
-    const rows = await this.db
-      .select()
-      .from(ranked)
-      .where(lte(ranked.rank, perNode))
-      .orderBy(desc(ranked.at));
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.db
+        .select({
+          id: recent.id,
+          nodeId: recent.nodeId,
+          at: recent.at,
+          outcome: recent.outcome,
+          reason: recent.reason,
+          sourceAddr: recent.sourceAddr,
+          presentedAnchorId: recent.presentedAnchorId,
+        })
+        .from(nodes)
+        .crossJoinLateral(recent)
+        .where(eq(nodes.realmId, realmId))
+        .orderBy(desc(recent.at)),
+    ]);
 
-    return rows.map((row) => ({
-      id: row.id,
-      nodeId: row.nodeId,
-      at: row.at,
-      outcome: row.outcome,
-      reason: row.reason,
-      sourceAddr: row.sourceAddr,
-      presentedAnchorId: row.presentedAnchorId,
-    }));
+    return rows;
   }
 
   // --- revocation ----------------------------------------------------------
@@ -678,18 +712,25 @@ export class ConfluxNodeService {
     id: string,
     revokedBy: string,
   ): Promise<NodeRow> {
-    const node = await this.findOne(realmId, id);
-
-    if (node.status === 'revoked') {
-      throw new ConflictException('Node is already revoked');
-    }
-
-    const now = new Date();
+    // One statement, and only while it is active: two revokes at once cannot
+    // both win and overwrite who did it. Only a miss asks why -- a 404 for a
+    // node that is not this realm's, a 409 for one already revoked.
     const [row] = await this.db
       .update(nodes)
-      .set({ status: 'revoked', revokedAt: now, revokedBy })
-      .where(eq(nodes.id, id))
+      .set({ status: 'revoked', revokedAt: new Date(), revokedBy })
+      .where(
+        and(
+          eq(nodes.id, id),
+          eq(nodes.realmId, realmId),
+          eq(nodes.status, 'active'),
+        ),
+      )
       .returning();
+
+    if (!row) {
+      await this.findOne(realmId, id);
+      throw new ConflictException('Node is already revoked');
+    }
 
     this.logger.log(
       `Revoked ${row.anchorId}; its credential stops verifying at ` +

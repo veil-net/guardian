@@ -706,12 +706,10 @@ export const nodeRenewals = pgTable(
     reason: text('reason'),
 
     /**
-     * Where the request came from, as the API saw it.
-     *
-     * Behind a reverse proxy this is the proxy unless it sets a forwarded
-     * header and the deployment trusts it — which is a decision this code
-     * cannot make for an operator, so what is recorded is what was observed
-     * rather than what was claimed.
+     * Where the request came from, as the edge saw it: the API trusts exactly
+     * one proxy hop (`trust proxy` in `main.ts`), and caddy, that hop, replaces
+     * any `X-Forwarded-For` a client sent with the address it observed. What
+     * is recorded is what was observed rather than what was claimed.
      */
     sourceAddr: text('source_addr'),
 

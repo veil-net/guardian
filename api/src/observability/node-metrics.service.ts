@@ -38,9 +38,10 @@ export interface NodeHistoryView {
  * One node's history: every chart in the catalogue, over one range.
  *
  * All of it in one response, because the panel draws all of it at once and the
- * API is throttled per client. The queries go eight at a time: a catalogue run
- * is a hundred-odd range queries, each small, and Prometheus answers them in
- * parallel without one slow query holding the rest.
+ * API is throttled per client. Every query goes at once: a catalogue run is a
+ * hundred-odd range queries, each small, and Prometheus runs them twenty at a
+ * time (its own `--query.max-concurrency`) and queues the rest, so nothing here
+ * needs to pace them and no chart waits on a batch ahead of it.
  */
 @Injectable()
 export class NodeMetricsService {
@@ -59,27 +60,34 @@ export class NodeMetricsService {
     const ask = (query: string) =>
       this.prometheus.range(query, start, end, step);
 
-    const charts = await inBatches(CATALOGUE, CONCURRENCY, async (spec) => {
-      const series = await Promise.all(
-        spec.series.map(async (s) => ({
-          key: s.key,
-          label: s.label,
-          points: first(await ask(s.expr(selector, window))),
-        })),
-      );
-      const breakdown = spec.by
-        ? breakdownOf(await ask(spec.by.expr(selector, window)), spec.by.label)
-        : null;
+    const charts = await Promise.all(
+      CATALOGUE.map(async (spec): Promise<MetricChartView> => {
+        const by = spec.by;
+        const [series, breakdown] = await Promise.all([
+          Promise.all(
+            spec.series.map(async (s) => ({
+              key: s.key,
+              label: s.label,
+              points: first(await ask(s.expr(selector, window))),
+            })),
+          ),
+          by
+            ? ask(by.expr(selector, window)).then((rows) =>
+                breakdownOf(rows, by.label),
+              )
+            : null,
+        ]);
 
-      return {
-        id: spec.id,
-        group: spec.group,
-        title: spec.title,
-        unit: spec.unit,
-        series,
-        breakdown,
-      };
-    });
+        return {
+          id: spec.id,
+          group: spec.group,
+          title: spec.title,
+          unit: spec.unit,
+          series,
+          breakdown,
+        };
+      }),
+    );
 
     return { range, start, end, step, charts };
   }
@@ -117,8 +125,6 @@ export class NodeMetricsService {
   }
 }
 
-const CONCURRENCY = 8;
-
 /** The one series an aggregated query answers, or none. */
 function first(series: Series[]): [number, number][] {
   return series[0]?.points ?? [];
@@ -148,17 +154,4 @@ export function breakdownOf(
   const rest = means.slice(5).reduce((sum, x) => sum + x.mean, 0);
 
   return [...means.slice(0, 5), { label: 'other', mean: rest }];
-}
-
-async function inBatches<T, R>(
-  items: T[],
-  size: number,
-  each: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const out: R[] = [];
-  for (let i = 0; i < items.length; i += size) {
-    out.push(...(await Promise.all(items.slice(i, i + size).map(each))));
-  }
-
-  return out;
 }

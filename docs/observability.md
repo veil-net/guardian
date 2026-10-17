@@ -58,14 +58,16 @@ was given control as well; it is the same anchor, and kept its identity.
 - **A power that acts is held for one action.** For an operator's block, taint move
   or subnets change, `AdminNodeService.withPower` mints a credential carrying that one
   power as well, ten minutes long and in the node's own compartment, installs it,
-  acts, and puts the standing credential back — whether the action worked or not.
+  acts, and puts the standing credential back — whether the action worked or not, and
+at the next reconcile if that put-back itself failed.
   anchor reads an order's power from the credential installed at the moment it signs,
   and members check a block or a taint record as of when it was signed, so what was
   done stands once the power is gone. See [overlay.md](overlay.md#realm-control).
 
 A poller asks every active node in every realm every 30 seconds (10-second order
-lifetime, eight at a time) and keeps the last answer per node; the routes read those
-answers and never fan out per request. A member with no path yet answers
+lifetime, all at once, its first round as soon as the admin nodes are up) and keeps
+the last answer per node; the routes read those answers and never fan out per
+request. A member with no path yet answers
 `unreachable`, and the admin node is asked to connect so the next round finds one. An
 answer counts as now for three rounds; after that the node's figures come from OTLP.
 

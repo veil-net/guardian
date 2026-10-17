@@ -63,7 +63,7 @@ receivers:
 connectors:
   # Flow records into counters. Keyed by both ends and the destination port --
   # never the source port, the flow id or the relay list, each of which would
-  # make a series per connection. Deltas per batch; `delta_to_cumulative` below
+  # make a series per connection. Deltas per export; `delta_to_cumulative` below
   # turns them into the running totals Prometheus expects.
   signal_to_metrics/flows:
     error_mode: ignore
@@ -125,8 +125,9 @@ processors:
     limit_percentage: 75
     spike_limit_percentage: 15
 
-  batch:
-    timeout: 10s
+  # No `batch`. The Prometheus exporter is scraped, not pushed to, so batching
+  # in front of it only delays a reading by the batch's timeout; and a node's
+  # export is already one request per interval, so there is nothing to gather.
 
   # The connector stamps its own instance id on what it produces; with every
   # resource attribute a label, that would be a label whose value changes each
@@ -136,7 +137,7 @@ processors:
       - key: signal_to_metrics.service.instance.id
         action: delete
 
-  # Per-batch deltas into running totals. Bounded: a flow's series is dropped
+  # Per-export deltas into running totals. Bounded: a flow's series is dropped
   # once nothing has been added to it for `max_stale`, and past `max_streams`
   # new flows are dropped rather than held.
   delta_to_cumulative:
@@ -172,11 +173,11 @@ service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter]
       exporters: [prometheus]
     logs/flows:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter]
       exporters: [signal_to_metrics/flows]
     metrics/flows:
       receivers: [signal_to_metrics/flows]
