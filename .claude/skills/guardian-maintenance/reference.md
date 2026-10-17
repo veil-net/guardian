@@ -84,6 +84,20 @@ met: such a run changes no `anchord` supervisor, gRPC client, scheduler,
 outbound client or DB pool code, and no schema, and names the invariants only
 the e2e suites prove as unverified.
 
+**Reading CI's proof** (the job logs, through the GitHub MCP tools where `gh`
+cannot read them), before a merge on such a run:
+- `System`: its Playwright summary, `N passed` with no `skipped`. A green job
+  without it ran nothing (the "System suite skipped" notice).
+- `API · unit`: `Test Suites: 30 passed`. The three real-`anchord` specs are the
+  difference from a local run's 27, so a lower count means they did not run.
+- `Anchor · pinned pair`: the `anchor-bins: veil-net/anchor@shelf, genesis …`
+  line, its two digests the shelf manifest's (`get_release_by_tag` shows each
+  asset's), and no unexplained `::warning::` from `anchor-bins` itself: one names a
+  shelf built off the proto lock's commit, the other a republish it waited out.
+  `Input 'app-id' has been deprecated`
+  is the token action's, not the shelf's: the action takes the App's client ID
+  when the repository variable `ANCHOR_APP_CLIENT_ID` is set, which clears it.
+
 Inside `ci/run.sh`, a pnpm command that writes the lockfile needs
 `--store-dir /pnpm-store`. A change pnpm refuses to apply under
 `--frozen-lockfile` (a new pnpm major, `ignoredOptionalDependencies`) needs one
