@@ -163,6 +163,9 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame)
     const host = cv.parentElement ?? cv
+    // Not laid out — the sign-in panel is hidden on a phone — so there is
+    // nothing to see: skip the frame rather than draw sixty a second for nobody.
+    if (host.clientWidth === 0) return
     const S = Math.max(16, Math.round(Math.min(host.clientWidth || W, host.clientHeight || W)))
     if (lastS !== S) {
       lastS = S

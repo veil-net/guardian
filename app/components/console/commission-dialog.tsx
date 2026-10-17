@@ -39,7 +39,7 @@ function inRange(ip: string, cidr: string) {
 export function CommissionDialog() {
   const g = useConsole()
   const modal = g.state.modal
-  const shown = useLatest(modal?.kind === "commission" ? modal : null)
+  const [shown] = useLatest(modal?.kind === "commission" ? modal : null)
   return (
     <Dialog open={modal?.kind === "commission"} onOpenChange={(open) => !open && g.closeModal()}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg">
@@ -104,6 +104,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     if (genesis && !f.pub.trim()) return setError("A genesis node needs the public address it will listen on.")
     if (sameRealm.some((n) => n.address === addr)) return setError(`${addr} is taken in ${cr.name}. The same address in another sub-realm would be fine.`)
 
+    const asked = g.state.modal
     try {
       // The API allocates the lowest free address when none is given.
       const res = await commission.mutateAsync({
@@ -117,8 +118,11 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           flows,
         },
       })
-      g.closeNode()
-      g.openModal({ kind: "manifest", node: res.node, reissue: false, manifest: res.manifest })
+      // The manifest goes to the dialog that asked for it, if it is still open.
+      // Otherwise it is dropped unseen: the node is commissioned all the same,
+      // and its sheet fetches the manifest again, on the record.
+      if (g.replaceModalIf(asked, { kind: "manifest", nodeId: res.node.id, reissue: false, manifest: res.manifest })) g.closeNode()
+      else g.flash(`${res.node.name} is commissioned — download its manifest from its sheet.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }

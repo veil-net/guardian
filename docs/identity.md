@@ -149,11 +149,19 @@ effect on a stack that has already booted; see
 [deployment.md](deployment.md#upgrades). To remove them later:
 
 ```bash
+# kcadm signs in first, with both passwords by environment, never on a command line.
+KC_CLI_PASSWORD="$(cat secrets/keycloak_bootstrap_password)" \
+KC_CLI_TRUSTSTORE_PASSWORD="$(cat secrets/keycloak_truststore_password)" \
+docker compose exec -T -e KC_CLI_PASSWORD -e KC_CLI_TRUSTSTORE_PASSWORD keycloak bash -s <<'EOF'
+kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+trap 'rm -f /tmp/kcadm.config' EXIT
+kc config truststore /opt/keycloak/tls/truststore.p12
+kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin
 for u in test-admin test-manager test-auditor test-user; do
-  docker compose exec keycloak /opt/keycloak/bin/kcadm.sh delete \
-    "users/$(docker compose exec keycloak /opt/keycloak/bin/kcadm.sh get users \
-      -r guardian -q username=$u --fields id --format csv --noquotes)" -r guardian
+  id="$(kc get users -r guardian -q "username=$u" --fields id --format csv --noquotes)"
+  [ -z "$id" ] || kc delete "users/$id" -r guardian
 done
+EOF
 ```
 
 ## Accounts in the console
@@ -319,6 +327,19 @@ Implicit flow and direct access grants are disabled on all three. `guardian-app`
 gets an audience mapper so tokens it obtains are valid for `guardian-api`.
 `guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
 mounted into the API alone.
+
+### A console session
+
+`guardian-app`'s tokens never reach the browser: the console's server holds
+them, and the browser holds a random id in an httpOnly cookie with no lifetime
+of its own. The session ends when its refresh token lapses — the profile's
+maximum lifespan — when Keycloak refuses a refresh (the account was disabled,
+reset or deleted), or when nobody has used the console for the idle period
+Keycloak gave the sign-in: the console polls, and a poll that refreshes the
+token would otherwise keep an unattended tab signed in to the maximum, so the
+console itself watches for a key, a click, a scroll or a touch in any of its
+tabs and signs out without one. A Keycloak that cannot be reached ends nothing:
+the console says so and tries again.
 
 ## x509 / CAC / PIV / smartcard
 

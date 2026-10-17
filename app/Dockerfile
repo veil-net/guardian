@@ -23,7 +23,11 @@ RUN npm install -g "pnpm@${PNPM_VERSION}"
 
 WORKDIR /srv/app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --frozen-lockfile
+# The store in a build cache, so a rebuild after a lockfile change fetches only
+# what changed. Nothing of it reaches an image: this stage copies its packages
+# out of the store into node_modules, and only the build's output goes on.
+RUN --mount=type=cache,id=guardian-app-pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
 
 # ---------------------------------------------------------------------------
 # Stage 2: build
@@ -66,7 +70,11 @@ EXPOSE 3000
 # Probed every second until it first passes (--start-interval, Docker 25 and
 # later; older engines ignore it), then at the interval: whatever waits on this
 # being healthy starts as soon as it is, not up to an interval later.
+#
+# `/` answers with a redirect, and the probe takes that as the answer rather
+# than following it to the sign-in page, which would render a page every 15 s
+# to say the server is up.
 HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=40s --retries=4 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/',{redirect:'manual'}).then(r=>process.exit(r.status>0&&r.status<400?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "server.js"]

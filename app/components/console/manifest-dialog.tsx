@@ -18,6 +18,7 @@ import { Eyebrow } from "@/components/console/primitives"
 import { useLatest } from "@/hooks/use-latest"
 import { useNodeManifest } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
+import type { ConfluxNode } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type ManifestOverlay = Extract<Overlay, { kind: "manifest" }>
@@ -25,11 +26,18 @@ type ManifestOverlay = Extract<Overlay, { kind: "manifest" }>
 export function ManifestDialog() {
   const g = useConsole()
   const modal = g.state.modal
-  const shown = useLatest(modal?.kind === "manifest" ? modal : null)
+  // Kept while it animates closed, then forgotten: the manifest is the machine's
+  // identity seed, and nothing holds it once the dialog has gone.
+  const [shown, forget] = useLatest(modal?.kind === "manifest" ? modal : null)
+  const node = shown ? g.nodeById(shown.nodeId) : undefined
   return (
-    <Dialog open={modal?.kind === "manifest"} onOpenChange={(open) => !open && g.closeModal()}>
+    <Dialog
+      open={modal?.kind === "manifest"}
+      onOpenChange={(open) => !open && g.closeModal()}
+      onOpenChangeComplete={(open) => !open && forget()}
+    >
       <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg">
-        {shown && <ManifestBody overlay={shown} />}
+        {shown && node && <ManifestBody overlay={shown} n={node} />}
       </DialogContent>
     </Dialog>
   )
@@ -44,9 +52,8 @@ function renewalUrlOf(blob: string): string | null {
   }
 }
 
-function ManifestBody({ overlay }: { overlay: ManifestOverlay }) {
+function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode }) {
   const g = useConsole()
-  const n = overlay.node
   // Straight after commissioning the manifest came back with the node; later it is fetched once.
   const fetched = useNodeManifest(n, overlay.manifest === undefined)
   const blob = overlay.manifest ?? fetched.data ?? ""

@@ -30,6 +30,17 @@ test.describe("every route @sweep", () => {
   }
 })
 
+test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {
+  for (const path of ["/login", "/dashboard", "/api/guardian/guardian"]) {
+    const headers = (await page.request.get(path, { maxRedirects: 0 })).headers()
+    expect(headers["x-frame-options"], path).toBe("DENY")
+    expect(headers["content-security-policy"], path).toBe("frame-ancestors 'none'")
+    expect(headers["x-content-type-options"], path).toBe("nosniff")
+    expect(headers["referrer-policy"], path).toBe("no-referrer")
+    expect(headers["x-powered-by"], path).toBeUndefined()
+  }
+})
+
 test("the root sends people to sign in", async ({ page }) => {
   await page.goto("/")
   await expect(page).toHaveURL(/\/login$/)

@@ -33,7 +33,7 @@ import {
 } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
-import { ROLE_LADDER } from "@/lib/guardian/fixtures"
+import { ROLE_LADDER } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 /** The same rule the API applies: lowercase, as Keycloak stores every username. */
@@ -86,6 +86,7 @@ function NewAccountForm() {
     if (Object.values(accounts.data ?? {}).some((a) => a.username === username))
       return setError(`An account named ${username} already exists`)
     if (!f.firstName.trim() || !f.lastName.trim()) return setError("Give their first and last name.")
+    const asked = g.state.modal
     try {
       const { account, temporaryPassword } = await create.mutateAsync({
         username,
@@ -94,7 +95,10 @@ function NewAccountForm() {
         ...(f.email.trim() ? { email: f.email.trim() } : {}),
         role: roleOf(f.role),
       })
-      g.openModal({ kind: "account-password", username: account.username, password: temporaryPassword, created: true })
+      // Shown only in the dialog that asked for it, if it is still open; a
+      // password that lands after it closed is dropped, and a reset makes another.
+      if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password: temporaryPassword, created: true }))
+        g.flash(`${account.username} is created — reset their password to hand one over.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -155,13 +159,17 @@ function NewAccountForm() {
 
 type PasswordOverlay = Extract<Overlay, { kind: "account-password" }>
 
-/** The one time a temporary password is shown. Closing this forgets it. */
+/** The one time a temporary password is shown. Closing this forgets it, once it has animated away. */
 export function TemporaryPasswordDialog() {
   const g = useConsole()
   const modal = g.state.modal
-  const shown = useLatest(modal?.kind === "account-password" ? modal : null)
+  const [shown, forget] = useLatest(modal?.kind === "account-password" ? modal : null)
   return (
-    <Dialog open={modal?.kind === "account-password"} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog
+      open={modal?.kind === "account-password"}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
       <DialogContent className="sm:max-w-md">{shown && <TemporaryPassword overlay={shown} />}</DialogContent>
     </Dialog>
   )
@@ -223,7 +231,7 @@ function useAccountOverlay(kind: AccountOverlay["kind"]) {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const shown = useLatest(mine)
+  const [shown] = useLatest(mine)
   const accounts = useAccounts(g.can.audit)
   const account = shown ? accounts.data?.[shown.accountId] : undefined
   return { g, open: mine !== null, account }
@@ -358,9 +366,11 @@ function ResetForm({ account }: { account: ApiAccount }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    const asked = g.state.modal
     let password = ""
     if (await run(async () => (password = (await reset.mutateAsync(account.id)).temporaryPassword))) {
-      g.openModal({ kind: "account-password", username: account.username, password, created: false })
+      if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password, created: false }))
+        g.flash(`${account.username}’s password is reset — reset it again to hand one over.`)
     }
   }
 

@@ -2,6 +2,8 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { ConsoleHeader } from "@/components/console-header"
 import { ConsoleBanners } from "@/components/console/banners"
 import { ConsoleGate } from "@/components/console/console-gate"
+import { FleetPoller } from "@/components/console/fleet-poller"
+import { IdleSignOut } from "@/components/console/idle-sign-out"
 import { NoRole } from "@/components/console/no-role"
 import { ConsoleOverlays } from "@/components/console/overlays"
 import { SessionHydrator } from "@/components/console/session-hydrator"
@@ -14,7 +16,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
 
   return (
     <SessionHydrator init={init}>
+      <IdleSignOut />
       <ConsoleGate>
+        <FleetPoller />
         <SidebarProvider>
           <AppSidebar />
           <SidebarInset className="min-w-0">

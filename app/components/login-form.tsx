@@ -10,7 +10,6 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input"
 import { VeilnetMark } from "@/components/veilnet-mark"
 import { useForgetSession } from "@/hooks/use-console"
-import { DEPLOYMENT } from "@/lib/guardian/fixtures"
 import type { Deployment } from "@/lib/guardian/types"
 
 /**
@@ -35,14 +34,8 @@ export interface LoginSettings {
   live: boolean
   host: string
   identityMode: Deployment["identityMode"]
-  /** Why the last sign-in came back, from the callback. */
+  /** Why the last sign-in came back: the sentence for the callback's code. */
   error?: string
-}
-
-const FIXTURE_LOGIN: LoginSettings = {
-  live: false,
-  host: DEPLOYMENT.host,
-  identityMode: DEPLOYMENT.identityMode,
 }
 
 /**
@@ -55,10 +48,10 @@ const FIXTURE_LOGIN: LoginSettings = {
  * a password. On fixtures the prototype's form stands in.
  */
 export function LoginForm({
-  settings = FIXTURE_LOGIN,
+  settings,
   className,
   ...props
-}: React.ComponentProps<"div"> & { settings?: LoginSettings }) {
+}: React.ComponentProps<"div"> & { settings: LoginSettings }) {
   useForgetSession()
   const router = useRouter()
   const [breakGlass, setBreakGlass] = React.useState(false)

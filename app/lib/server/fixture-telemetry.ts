@@ -10,14 +10,17 @@ import type {
 } from "@/lib/guardian/api-types"
 import { GUARDIAN_REALM_ID, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
 import { getNow, seeded } from "@/lib/guardian/format"
-import type { ConfluxNode } from "@/lib/guardian/types"
+import { REACHABILITY, type ConfluxNode, type Reachability } from "@/lib/guardian/types"
 
 /**
  * The node panel's telemetry, for fixtures: seeded by node name and anchored at
  * the fixture clock, so every screenshot of it is the same picture.
  */
 
-const REACH_CODE = { direct: 2, "cone NAT": 3, "symmetric NAT": 4, unknown: 1 } as const
+/** anchor's number for each reachability class: `REACHABILITY` the other way round. */
+export const REACH_CODE = Object.fromEntries(
+  Object.entries(REACHABILITY).map(([code, reach]) => [reach, Number(code)])
+) as Record<Reachability, number>
 
 const counter = (name: string, value: number, labels: Record<string, string> = {}): ApiInBandSample => ({
   name,

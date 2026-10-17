@@ -6,6 +6,7 @@
  * status dots, a panel header, and the segmented filters.
  */
 import * as React from "react"
+import Link from "next/link"
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { cn } from "cn"
 
@@ -73,14 +74,15 @@ export function StatTile({
   value,
   note,
   tone = "default",
-  onClick,
+  href,
   size = "default",
 }: {
   label: string
   value: React.ReactNode
   note?: React.ReactNode
   tone?: Tone
-  onClick?: () => void
+  /** The list behind the figure, which the tile then leads to. */
+  href?: string
   size?: "default" | "sm"
 }) {
   const body = (
@@ -99,11 +101,11 @@ export function StatTile({
     </>
   )
   const cls = "flex flex-col gap-1 bg-card p-4 text-left"
-  if (!onClick) return <div className={cls}>{body}</div>
+  if (!href) return <div className={cls}>{body}</div>
   return (
-    <button type="button" onClick={onClick} className={cn(cls, "cursor-pointer outline-none hover:bg-muted focus-visible:bg-muted")}>
+    <Link href={href} className={cn(cls, "outline-none hover:bg-muted focus-visible:bg-muted")}>
       {body}
-    </button>
+    </Link>
   )
 }
 
@@ -247,18 +249,43 @@ export function Segmented<T extends string>({
   )
 }
 
-/** Keyboard and pointer props for a table row that opens something. */
+/**
+ * A table row that opens something, for the pointer: anywhere on it. The
+ * keyboard and assistive technology reach it through the `RowOpenButton` on
+ * its name — a row given a button's role would hide its cells from a screen
+ * reader, and a table holds rows, not buttons.
+ */
 export function rowOpenProps(open: () => void) {
   return {
-    role: "button" as const,
-    tabIndex: 0,
     onClick: open,
-    onKeyDown: (e: React.KeyboardEvent) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault()
-        open()
-      }
-    },
-    className: "cursor-pointer outline-none focus-visible:bg-muted",
+    className: "cursor-pointer has-[:focus-visible]:bg-muted",
   }
+}
+
+/** The name in a row that opens something: the row's one stop for the keyboard, named for what it opens. */
+export function RowOpenButton({
+  name,
+  onOpen,
+  className,
+  children,
+}: {
+  name: string
+  onOpen: () => void
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`Open ${name}`}
+      onClick={(e) => {
+        // The row opens it too, for a click anywhere else on it: once is enough.
+        e.stopPropagation()
+        onOpen()
+      }}
+      className={cn("min-w-0 cursor-pointer truncate text-left outline-none focus-visible:underline", className)}
+    >
+      {children}
+    </button>
+  )
 }

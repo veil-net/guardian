@@ -16,6 +16,17 @@
 /** Keycloak realm roles, lowest first. Each includes everything below it. */
 export type Role = "user" | "auditor" | "manager" | "admin"
 
+/**
+ * The four operator roles, highest first, and what each one is for: what the
+ * account dialogs offer and what a signed-in account with none is told to ask for.
+ */
+export const ROLE_LADDER = [
+  { id: "guardian-admin", what: "shapes the overlay realm tree" },
+  { id: "guardian-manager", what: "commissions and revokes nodes" },
+  { id: "guardian-auditor", what: "reads everything, acts on nothing" },
+  { id: "guardian-user", what: "deploys machines it is handed" },
+] as const
+
 /** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
 export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
@@ -87,7 +98,12 @@ export interface Session {
   name: string
   username: string
   initials: string
-  sessionEnds: string
+  /**
+   * How long the console may sit with nobody at it before it signs out: the
+   * idle period Keycloak gave this sign-in. Polling is not use, so without
+   * this an open tab would keep its session alive to the SSO maximum.
+   */
+  idleSeconds: number
 }
 
 /** An overlay realm: the guardian realm at depth 0, sub-realms beneath it. */
@@ -98,9 +114,8 @@ export interface OverlayRealm {
   depth: number
   cidr: string
   notAfter: string
-  issued: string
-  /** Its anchor realm ID, when the API has told us; fixtures derive one. */
-  anchorRealmId?: string
+  /** Its realm ID as anchor names it, `realm1…`, from the API. */
+  anchorRealmId: string
   createdBy: string
   createdAt: string
   desc: string
@@ -140,7 +155,14 @@ export interface RenewalRecord {
   anchor: string
 }
 
-export type Reachability = "direct" | "cone NAT" | "symmetric NAT" | "unknown"
+export type Reachability = "unknown" | "public" | "cone NAT" | "symmetric NAT"
+
+/**
+ * anchor's reachability classes, numbered as its proto enum numbers them — and
+ * so as the API reports them, in-band and from Prometheus alike. 2 is anchor's
+ * own PUBLIC: reachable from anywhere, with no NAT in the way.
+ */
+export const REACHABILITY: Record<number, Reachability> = { 1: "unknown", 2: "public", 3: "cone NAT", 4: "symmetric NAT" }
 
 /** Where a realm's admin node stands. */
 export type InBandState = "running" | "starting" | "withheld" | "failed" | "off"

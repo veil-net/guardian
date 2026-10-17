@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
-import { apiFetch, currentSession } from "@/lib/server/api"
+import { apiFetch, currentSession, KeycloakUnreachable } from "@/lib/server/api"
 import { dataMode, liveConfig } from "@/lib/server/config"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
 import { randomToken, type Session } from "@/lib/server/session"
@@ -15,6 +15,15 @@ import { randomToken, type Session } from "@/lib/server/session"
  */
 const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health"])
 const FIXTURE_COOKIE = "guardian_fixture"
+
+/**
+ * The largest body forwarded: the API's own limit (Nest's default JSON body,
+ * 100 KB), so nothing the API would refuse is held here first. Every operator
+ * write is a few hundred bytes.
+ */
+const MAX_BODY = 100_000
+
+const unavailable = (message: string) => NextResponse.json({ message }, { status: 503 })
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params
@@ -31,16 +40,25 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   if (request.method !== "GET" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
-  const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.text()
+  const readBody = async (): Promise<string | undefined | NextResponse> => {
+    if (request.method === "GET" || request.method === "HEAD") return undefined
+    const tooLarge = () => NextResponse.json({ message: "The request is too large." }, { status: 413 })
+    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return tooLarge()
+    const text = await request.text()
+    return text.length > MAX_BODY ? tooLarge() : text
+  }
 
   if (!live) {
+    const body = await readBody()
+    if (body instanceof NextResponse) return body
+    let parsed: unknown
+    try {
+      parsed = body ? JSON.parse(body) : undefined
+    } catch {
+      return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
+    }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
-    const answer = fixtureBackendFor(id)(
-      request.method,
-      `/${path.join("/")}`,
-      request.nextUrl.searchParams,
-      body ? JSON.parse(body) : undefined
-    )
+    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed)
     const res = NextResponse.json(answer.body, { status: answer.status })
     if (!request.cookies.has(FIXTURE_COOKIE)) {
       res.cookies.set(FIXTURE_COOKIE, id, { httpOnly: true, sameSite: "lax", path: "/" })
@@ -49,8 +67,18 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   }
 
   const ended = () => NextResponse.json({ message: "Your session has ended. Sign in again." }, { status: 401 })
-  let current = await currentSession()
+  // The session before the body: nothing is read into memory for a request
+  // with no session, whatever Origin it claims.
+  const session = (options?: { refuse?: string }) =>
+    currentSession(options).catch((error: unknown) => {
+      if (error instanceof KeycloakUnreachable) return error
+      throw error
+    })
+  let current = await session()
+  if (current instanceof KeycloakUnreachable) return unavailable(current.message)
   if (!current) return ended()
+  const body = await readBody()
+  if (body instanceof NextResponse) return body
   // The operator's address as caddy saw it, so the API logs who acted rather than this container.
   const forwardedFor = request.headers.get("x-forwarded-for")
   const call = (session: Session) =>
@@ -62,19 +90,26 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       },
       body,
     })
-  let res = await call(current.session)
-  // Refused for predating a change to the account: refresh once, and ask again
-  // as whoever the account is now. The API refused before any handler ran, so
-  // sending a write twice is safe.
-  if (res.status === 401) {
-    current = await currentSession({ refuse: current.session.tokens.accessToken })
-    if (!current) return ended()
-    res = await call(current.session)
+  // An API that is down or restarting is a 503 the console shows and retries,
+  // not a bare 500 with a stack trace in the log at every poll.
+  try {
+    let res = await call(current.session)
+    // Refused for predating a change to the account: refresh once, and ask again
+    // as whoever the account is now. The API refused before any handler ran, so
+    // sending a write twice is safe.
+    if (res.status === 401) {
+      current = await session({ refuse: current.session.tokens.accessToken })
+      if (current instanceof KeycloakUnreachable) return unavailable(current.message)
+      if (!current) return ended()
+      res = await call(current.session)
+    }
+    return new NextResponse(res.status === 204 ? null : await res.text(), {
+      status: res.status,
+      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
+    })
+  } catch {
+    return unavailable("The API cannot be reached. Try again in a moment.")
   }
-  return new NextResponse(res.status === 204 ? null : await res.text(), {
-    status: res.status,
-    headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
-  })
 }
 
 /**

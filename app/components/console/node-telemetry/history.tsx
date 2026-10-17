@@ -29,10 +29,18 @@ const lastOf = (points: [number, number][]) => points.at(-1)?.[1]
 export function History({ n }: { n: NodeView }) {
   const g = useConsole()
   const [range, setRange] = React.useState<HistoryRange>("1h")
-  const q = useNodeHistory(n.realm, n.id, range, { enabled: true, poll: g.live })
+  // A node with no export block sends Prometheus nothing, so it is not asked about one.
+  const q = useNodeHistory(n.realm, n.id, range, { enabled: n.exports, poll: g.live })
 
   const controls = <Segmented label="History range" value={range} onValueChange={setRange} items={RANGES} />
 
+  if (!n.exports) {
+    return (
+      <Body controls={controls}>
+        <Note>This node was commissioned without an export block, so it sends nothing over OTLP.</Note>
+      </Body>
+    )
+  }
   if (q.isPending) return <Body controls={controls}>{<Note>Reading Prometheus…</Note>}</Body>
   if (q.error) return <Body controls={controls}>{<Note>{q.error.message}</Note>}</Body>
 
@@ -45,14 +53,6 @@ export function History({ n }: { n: NodeView }) {
             ? "No metrics store is configured on this deployment."
             : "Prometheus cannot be reached right now. The node's in-band telemetry is unaffected."}
         </Note>
-      </Body>
-    )
-  }
-
-  if (!n.exports) {
-    return (
-      <Body controls={controls}>
-        <Note>This node was commissioned without an export block, so it sends nothing over OTLP.</Note>
       </Body>
     )
   }

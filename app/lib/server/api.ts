@@ -1,7 +1,7 @@
 import { cookies } from "next/headers"
 
 import { liveConfig } from "./config"
-import { refreshTokens } from "./oidc"
+import { refreshTokens, TokenRefused } from "./oidc"
 import {
   destroySession,
   readSession,
@@ -23,6 +23,16 @@ export class ApiError extends Error {
 }
 
 /**
+ * Keycloak could not be asked to renew the session: it is restarting or out of
+ * reach. The session is kept, and the request that needed it is answered 503.
+ */
+export class KeycloakUnreachable extends Error {
+  constructor() {
+    super("Keycloak cannot be reached, so your session could not be renewed. Try again in a moment.")
+  }
+}
+
+/**
  * The signed-in session for this request, with its access token refreshed if it
  * is about to lapse — or, with `refuse`, because the API just refused that very
  * token. Undefined when there is none or it can no longer be renewed.
@@ -32,7 +42,8 @@ export class ApiError extends Error {
  * somebody's role makes the API refuse their older tokens (401), the BFF lands
  * here, and what comes back carries the new role — so it applies at their next
  * request, with nobody signed out. A refresh Keycloak refuses — the account was
- * disabled, deleted or reset — ends the session.
+ * disabled, deleted or reset — ends the session; one it could not answer throws
+ * `KeycloakUnreachable` and leaves the session as it was.
  */
 export async function currentSession(
   options: { refuse?: string } = {}
@@ -52,14 +63,15 @@ export async function currentSession(
     let tokens: Session["tokens"]
     try {
       tokens = await refreshTokens(now.tokens)
-    } catch {
+    } catch (error) {
+      if (!(error instanceof TokenRefused)) throw new KeycloakUnreachable()
       destroySession(id)
       return undefined
     }
     // The API's own reading of the new token. If the API cannot say, the roles
     // read at the last refresh stand until the next one.
     const user = await whoAmI(tokens.accessToken).catch(() => now.user)
-    const next = { tokens, user }
+    const next = { ...now, tokens, user }
     if (readSession(id)) updateSession(id, next)
     return next
   })

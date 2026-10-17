@@ -74,13 +74,19 @@ export function DeploymentView() {
       by: "you",
       link: { label: "Open Keycloak users (master realm)", href: `${admin}master/console/#/master/users`, external: true },
     },
-    {
-      title: "Exercise the outage path",
-      note: "Make the upstream IdP unreachable and confirm break-glass still reaches the console.",
-      done: false,
-      by: "you",
-      link: { label: "Open Keycloak identity providers", href: `${admin}master/console/#/guardian/identity-providers`, external: true },
-    },
+    // Brokered only: standalone has no upstream IdP to lose, and Keycloak's own
+    // users are the ones that sign in.
+    ...(deployment.identityMode === "brokered"
+      ? [
+          {
+            title: "Exercise the outage path",
+            note: "Make the upstream IdP unreachable and confirm break-glass still reaches the console.",
+            done: false,
+            by: "you" as const,
+            link: { label: "Open Keycloak identity providers", href: `${admin}master/console/#/guardian/identity-providers`, external: true },
+          },
+        ]
+      : []),
     {
       title: "Build the FIPS Node base",
       note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.22.0 · 30–60 min compile.",

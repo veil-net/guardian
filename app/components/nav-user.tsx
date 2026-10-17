@@ -66,7 +66,8 @@ export function NavUser() {
                   </div>
                 </div>
                 <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">
-                  Session ends {session.sessionEnds} · {deployment.identityMode === "brokered" ? "agency IdP" : "Keycloak"}
+                  Signs out after {Math.round(session.idleSeconds / 60)} min idle ·{" "}
+                  {deployment.identityMode === "brokered" ? "agency IdP" : "Keycloak"}
                 </p>
               </DropdownMenuLabel>
             </DropdownMenuGroup>

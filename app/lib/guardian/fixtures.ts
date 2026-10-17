@@ -1,17 +1,17 @@
 /**
- * Fixture data for the console, until the BFF is wired to the API.
+ * The fixture fleet: what the console shows with no API behind it.
  *
- * Shaped after what the API returns so each export can be swapped for a fetch:
- * `DEPLOYMENT` for `GET /guardian` and the deployment's settings, `SESSION` for
- * the token, `REALMS` for `GET /realms`, `NODES` for `GET /realms/:id/nodes`,
- * and the renewal record for `GET /realms/:id/nodes/:id/renewals`.
+ * Server-side only. `lib/server/fixture-backend.ts` answers the API's paths in
+ * the API's shapes from these records, so the browser runs the same requests
+ * against them that it runs live, and never imports this module: its records
+ * and the work of building them stay off the wire.
  *
  * Flip a field on `DEPLOYMENT` or `SESSION` to see the console's other states:
  * a guardian with no realm credential, a stopped signer, a failing upstream,
  * no metrics store, a tier1 chain, a brokered sign-in, a lower role.
  */
 import type { ApiAccount, ApiAccountEvent, ApiControlEvent } from "./api-types"
-import { DAY, FIXTURE_NOW, h32, ms, p2, seeded, daysLeft, uptime } from "./format"
+import { DAY, h32, ms, seeded, daysLeft, uptime } from "./format"
 import type {
   ConfluxNode,
   Deployment,
@@ -24,10 +24,10 @@ import type {
 const UPSTREAM_FAILING = false
 
 /** When this guardian's own realm credential runs out, by upstream state. */
-export const CREDENTIAL_NOT_AFTER = { online: "2026-10-19T00:00:00Z", failing: "2026-10-08T00:00:00Z" } as const
-export const CREDENTIAL_LAST_RENEWAL = "2026-09-22T23:10:00Z"
-export const CREDENTIAL_ERROR = "renewal with Traveller failed: dial tcp: i/o timeout"
-export const PARENT_REALM_ID = `realm1${h32("parent", 12)}…`
+const CREDENTIAL_NOT_AFTER = { online: "2026-10-19T00:00:00Z", failing: "2026-10-08T00:00:00Z" } as const
+const CREDENTIAL_LAST_RENEWAL = "2026-09-22T23:10:00Z"
+const CREDENTIAL_ERROR = "renewal with Traveller failed: dial tcp: i/o timeout"
+const PARENT_REALM_ID = `realm1${h32("parent", 12)}…`
 
 export const DEPLOYMENT: Deployment = {
   name: "Northern Command",
@@ -64,18 +64,19 @@ export const SESSION: Session = {
   name: "Rhea Okafor",
   username: "r.okafor",
   initials: "RO",
-  sessionEnds: "06:48 UTC",
+  idleSeconds: 900,
 }
 
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */
 export const GUARDIAN_REALM_ID = "g"
 
-export const REALMS: OverlayRealm[] = [
-  { id: "g", parent: null, name: "guardian", depth: 0, cidr: "10.0.0.0/24", notAfter: "2026-10-19T00:00:00Z", issued: "2026-09-19T00:00:00Z", createdBy: "setup.sh", createdAt: "2026-06-02T09:12:00Z", desc: "Genesis tier." },
-  { id: "office", parent: "g", name: "office", depth: 1, cidr: "10.20.0.0/24", notAfter: "2026-12-18T00:00:00Z", issued: "2026-09-19T00:00:00Z", createdBy: "r.okafor", createdAt: "2026-06-04T14:02:00Z", desc: "HQ workstations and the two site gateways that connect their LAN." },
-  { id: "field", parent: "g", name: "field", depth: 1, cidr: "10.30.0.0/22", notAfter: "2026-12-20T00:00:00Z", issued: "2026-09-21T00:00:00Z", createdBy: "r.okafor", createdAt: "2026-06-11T08:40:00Z", desc: "Rugged laptops and the vehicle uplink, often off the network for weeks." },
-  { id: "lab", parent: "g", name: "lab", depth: 1, cidr: "10.20.0.0/24", notAfter: "2026-10-01T00:00:00Z", issued: "2026-07-03T00:00:00Z", createdBy: "m.hale", createdAt: "2026-07-02T16:20:00Z", desc: "Test bench. Reuses the office range on purpose." },
+/** The overlay realms. Each one's anchor realm ID is derived where the fixture backend answers with it. */
+export const REALMS: Omit<OverlayRealm, "anchorRealmId">[] = [
+  { id: "g", parent: null, name: "guardian", depth: 0, cidr: "10.0.0.0/24", notAfter: "2026-10-19T00:00:00Z", createdBy: "setup.sh", createdAt: "2026-06-02T09:12:00Z", desc: "Genesis tier." },
+  { id: "office", parent: "g", name: "office", depth: 1, cidr: "10.20.0.0/24", notAfter: "2026-12-18T00:00:00Z", createdBy: "r.okafor", createdAt: "2026-06-04T14:02:00Z", desc: "HQ workstations and the two site gateways that connect their LAN." },
+  { id: "field", parent: "g", name: "field", depth: 1, cidr: "10.30.0.0/22", notAfter: "2026-12-20T00:00:00Z", createdBy: "r.okafor", createdAt: "2026-06-11T08:40:00Z", desc: "Rugged laptops and the vehicle uplink, often off the network for weeks." },
+  { id: "lab", parent: "g", name: "lab", depth: 1, cidr: "10.20.0.0/24", notAfter: "2026-10-01T00:00:00Z", createdBy: "m.hale", createdAt: "2026-07-02T16:20:00Z", desc: "Test bench. Reuses the office range on purpose." },
 ]
 
 interface NodeOpts {
@@ -169,10 +170,6 @@ export function seedRenewals(nodes: ConfluxNode[]): RenewalRecord[] {
   return out.sort((a, b) => ms(b.at) - ms(a.at))
 }
 
-/** Renewals per hour over the last 24 hours, oldest first, starting at 06:00. */
-export const RENEWED_BY_HOUR = [9, 7, 6, 5, 6, 8, 12, 16, 19, 21, 18, 17, 15, 16, 18, 20, 17, 14, 12, 11, 10, 9, 8, 7]
-export const REFUSED_BY_HOUR = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1]
-
 /** How long a fixture node's anchor has been up, seeded by name. */
 export const uptimeFor = (n: Pick<ConfluxNode, "name">) =>
   seeded(`${n.name}u`, 1, 20) * 86_400 + seeded(`${n.name}h`, 0, 23) * 3600
@@ -197,14 +194,13 @@ export function telemetryFor(n: ConfluxNode): NodeTelemetry {
     conn: genesis ? seeded(`${k}c`, 18, 42) : gateway ? seeded(`${k}c`, 6, 12) : seeded(`${k}c`, 2, 6),
     peers: genesis ? seeded(`${k}p`, 28, 60) : seeded(`${k}p`, 8, 20),
     neigh: genesis ? seeded(`${k}n`, 8, 14) : gateway ? seeded(`${k}n`, 3, 6) : seeded(`${k}n`, 1, 3),
-    reach: genesis ? "direct" : (["cone NAT", "cone NAT", "symmetric NAT"] as const)[seeded(`${k}r`, 0, 2)],
+    reach: genesis ? "public" : (["cone NAT", "cone NAT", "symmetric NAT"] as const)[seeded(`${k}r`, 0, 2)],
     mtu: genesis ? 1420 : 1380,
     routes: gateway ? 1 : 0,
     relay: genesis ? seeded(`${k}x`, 6, 31) : 0,
   }
 }
 
-/** The four operator roles, highest first, and what each one is for. */
 /**
  * The people who may sign in, as `GET /accounts` lists them: the signed-in
  * admin first, one of each tier, one who has not finished signing in, one
@@ -258,13 +254,6 @@ export const CONTROL_EVENTS: (ApiControlEvent & { realm: string })[] = [
 /** What the fixture backend answers as a new temporary password, so screenshots stay still. */
 export const FIXTURE_TEMPORARY_PASSWORD = "Hq7#vR2m-Kx9pW!c4ZtB"
 
-export const ROLE_LADDER = [
-  { id: "guardian-admin", what: "shapes the overlay realm tree" },
-  { id: "guardian-manager", what: "commissions and revokes nodes" },
-  { id: "guardian-auditor", what: "reads everything, acts on nothing" },
-  { id: "guardian-user", what: "deploys machines it is handed" },
-]
-
 /**
  * A stand-in for the manifest the API returns, in its shape
  * (`api/src/conflux-node/conflux-node.manifest.ts`): base64 of the document
@@ -316,23 +305,4 @@ export function fixtureControlManifest(
     useExit: false,
   }
   return btoa(JSON.stringify(doc))
-}
-
-/** Everything the console shows, from the fixtures, in the shape the live snapshot has. */
-export function fixtureConsoleData() {
-  return {
-    mode: "fixtures" as const,
-    now: FIXTURE_NOW,
-    deployment: DEPLOYMENT,
-    session: SESSION,
-    realms: REALMS,
-    nodes: NODES,
-    renewals: seedRenewals(NODES),
-    telemetry: null,
-    renewalsByHour: RENEWED_BY_HOUR.map((renewed, i) => ({
-      hour: `${p2((6 + i) % 24)}:00`,
-      renewed,
-      refused: REFUSED_BY_HOUR[i],
-    })),
-  }
 }

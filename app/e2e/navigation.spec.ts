@@ -56,13 +56,13 @@ test("the sidebar collapses to icons with tooltips, by button and by Ctrl+B @des
   await expect(wrapper).toHaveAttribute("data-state", "expanded")
 })
 
-test("the user menu names the one effective role, the session's end, and signs out", async ({ page }) => {
+test("the user menu names the one effective role, how long it waits idle, and signs out", async ({ page }) => {
   await page.goto("/dashboard")
   const nav = await sidebar(page)
   await nav.getByRole("button", { name: /Rhea Okafor/ }).click()
   const menu = page.getByRole("menu")
   await expect(menu.getByText("r.okafor · guardian-admin")).toBeVisible()
-  await expect(menu.getByText("Session ends 06:48 UTC · Keycloak")).toBeVisible()
+  await expect(menu.getByText("Signs out after 15 min idle · Keycloak")).toBeVisible()
   // The roles are cumulative, so the ones beneath it are not listed.
   await expect(menu.getByText("guardian-auditor")).toHaveCount(0)
 

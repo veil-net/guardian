@@ -71,7 +71,14 @@ export function SettingsView() {
     { k: "Status", d: "Whether a realm credential has been ingested.", v: g.adopted ? "adopted" : "not adopted — nothing to mint with yet", src: "GET /guardian", tone: g.adopted ? "ok" : "warn" },
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
     { k: "Tier", d: "Display only. The budget is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
-    { k: "Not after", d: "Moves forward at each renewal with Traveller. A lapse cuts this tree from the one above and stops nothing inside it.", v: `${credential.notAfterLabel} · ${credential.days} days`, src: "chain" },
+    {
+      k: "Not after",
+      d: "Moves forward at each renewal with Traveller. A lapse cuts this tree from the one above and stops nothing inside it.",
+      // In the dashboard's words: a lapsed delegation is days since, never "-7 days".
+      v: `${credential.notAfterLabel} · ${credential.days < 0 ? `${-credential.days} days since it lapsed` : `${credential.days} days`}${g.cut ? " · cut from the genesis tree" : ""}`,
+      src: "chain",
+      tone: g.cut ? "warn" : undefined,
+    },
     g.upstreamOffline
       ? { k: "Last renewal", d: "This credential carries no renewal pair, so this guardian never calls out. A fresh one is handed over instead.", v: "offline", src: "credential" }
       : g.upstreamFailing

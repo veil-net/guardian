@@ -4,6 +4,7 @@ import { queryOptions, useQueries, type UseQueryResult } from "@tanstack/react-q
 
 import type { ApiRealmRenewal } from "@/lib/guardian/api-types"
 import { renewalFromApi } from "@/lib/guardian/map"
+import { getNow, p2 } from "@/lib/guardian/format"
 import type { RenewalRecord } from "@/lib/guardian/types"
 import { read, retryUnlessAnswered } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
@@ -32,9 +33,32 @@ const renewalsQuery = (realmId: string) =>
     retry: retryUnlessAnswered,
   })
 
+/** The last 24 hours of the renewal record, by hour, oldest first. */
+function byHour(renewals: RenewalRecord[]) {
+  const end = getNow()
+  const start = end - 24 * 3_600_000
+  const buckets = Array.from({ length: 24 }, (_, i) => {
+    const at = new Date(start + (i + 1) * 3_600_000)
+    return { hour: `${p2(at.getUTCHours())}:00`, renewed: 0, refused: 0 }
+  })
+  for (const r of renewals) {
+    const t = new Date(r.at).getTime()
+    if (t <= start || t > end) continue
+    buckets[Math.min(23, Math.floor((t - start) / 3_600_000))][r.outcome]++
+  }
+  return buckets
+}
+
+/**
+ * Every realm's record in one, and its last day by hour. Counted here rather
+ * than by the pages, so it is counted once when the record changes, not by
+ * every reader at every render.
+ */
 function combineRenewals(results: UseQueryResult<RenewalRecord[]>[]) {
+  const data = results.flatMap((r) => r.data ?? []).sort((a, b) => b.at.localeCompare(a.at))
   return {
-    data: results.flatMap((r) => r.data ?? []).sort((a, b) => b.at.localeCompare(a.at)),
+    data,
+    byHour: byHour(data),
     pending: results.some((r) => r.isPending),
     error: results.find((r) => r.error)?.error ?? null,
   }

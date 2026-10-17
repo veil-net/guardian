@@ -15,6 +15,7 @@ import {
   Page,
   PageHeader,
   PanelHeader,
+  RowOpenButton,
   rowOpenProps,
   Segmented,
   StatGrid,
@@ -29,7 +30,7 @@ import { useConsole } from "@/hooks/use-console"
 import { useRealmHour } from "@/hooks/use-telemetry"
 import type { ApiMetricChart } from "@/lib/guardian/api-types"
 import { toneText } from "@/lib/guardian/tone"
-import type { ConfluxNode, NodeTelemetry } from "@/lib/guardian/types"
+import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
 
 type TelemetryTab = "overview" | "nodes"
 
@@ -225,17 +226,20 @@ function TelemetryRow({
   realmName: string
 }) {
   const g = useConsole()
-  const open = rowOpenProps(() => g.openNode(n.id))
+  const openIt = () => g.openNode(n.id)
+  const open = rowOpenProps(openIt)
   const r = t.silent ? null : t
   const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
 
   return (
-    <TableRow {...open} aria-label={`Open ${n.name}`} className={cn(open.className, "hover:bg-muted")}>
+    <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
       <TableCell className={cell}>
         <div className="flex min-w-0 items-center gap-2.5">
           <StatusDot tone={t.silent ? (dark ? "muted" : "warn") : "ok"} />
           <div className="min-w-0">
-            <div className="truncate text-sm font-medium">{n.name}</div>
+            <RowOpenButton name={n.name} onOpen={openIt} className="block w-full text-sm font-medium">
+              {n.name}
+            </RowOpenButton>
             <div className="text-xs text-muted-foreground">
               {realmName} · {g.isGenesis(n) ? "genesis" : "member"}
             </div>
@@ -329,16 +333,21 @@ function LastHourCard({ realmId, className }: { realmId: string; className?: str
   )
 }
 
-const REACH = [
-  { key: "direct", label: "Direct", fill: "bg-sidebar-primary" },
-  { key: "cone NAT", label: "Cone NAT", fill: "bg-chart-1" },
-  { key: "symmetric NAT", label: "Symmetric NAT", fill: "bg-destructive/60" },
-] as const
+/** How each known reachability class is drawn; its name is anchor's, from `REACHABILITY`. */
+const REACH_FILL: [Exclude<Reachability, "unknown">, string][] = [
+  ["public", "bg-sidebar-primary"],
+  ["cone NAT", "bg-chart-1"],
+  ["symmetric NAT", "bg-destructive/60"],
+]
 
 function ReachCard({ live, total }: { live: { t: Reading }[]; total: number }) {
   const of = total || 1
   const segments = [
-    ...REACH.map((x) => ({ label: x.label, fill: x.fill, n: live.filter((l) => l.t.reach === x.key).length })),
+    ...REACH_FILL.map(([reach, fill]) => ({
+      label: reach.charAt(0).toUpperCase() + reach.slice(1),
+      fill,
+      n: live.filter((l) => l.t.reach === reach).length,
+    })),
     // anchor answers "unknown" until it has reports from enough networks; shown only when it does.
     { label: "Not yet known", fill: "bg-muted-foreground", n: live.filter((l) => l.t.reach === "unknown").length },
     { label: "Silent", fill: "bg-border", n: total - live.length },

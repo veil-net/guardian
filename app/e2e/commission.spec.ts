@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { dialog, expect, expectNoOverlay, tableRows, test } from "./fixtures"
+import { dialog, expect, expectNoOverlay, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
@@ -62,6 +62,29 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   await expect(tableRows(page)).toContainText("90 days")
   await expect(tableRows(page)).toContainText("never")
   await expect(page.getByRole("tab", { name: "All 19" })).toBeVisible()
+})
+
+test("a manifest that lands after its dialog was closed is never shown", async ({ page }) => {
+  const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes", "POST")
+  const form = dialog(page, "Commission a node")
+  await form.getByLabel("Name").fill("gateway-3")
+  await form.getByRole("button", { name: "Commission and sign" }).click()
+  await expect(form.getByRole("button", { name: "Signing…" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expectNoOverlay(page)
+
+  // The node is commissioned all the same; its manifest is dropped unseen, not
+  // opened over whatever the operator turned to.
+  release()
+  await expect(toast(page, "gateway-3 is commissioned — download its manifest from its sheet.")).toBeVisible()
+  await expectNoOverlay(page)
+
+  // And it is there to fetch again, on the record.
+  await page.getByRole("searchbox", { name: "Search nodes" }).fill("gateway-3")
+  await expect(tableRows(page)).toHaveCount(1)
+  await page.getByRole("button", { name: "Open gateway-3" }).click()
+  await nodeSheet(page, "gateway-3").getByRole("button", { name: "Download manifest again" }).click()
+  await expect(dialog(page, "Manifest for gateway-3")).toContainText("sudo conflux enrol --manifest gateway-3.b64")
 })
 
 test("refuses what the API would refuse, with the reason", async ({ page }) => {

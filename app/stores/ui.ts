@@ -1,11 +1,13 @@
 import { create } from "zustand"
 
-import type { ConfluxNode } from "@/lib/guardian/types"
-
 /** The dialog open over the console, with whatever it was opened for. */
 type Overlay =
   | { kind: "commission"; realmId: string }
-  | { kind: "manifest"; node: ConfluxNode; reissue: boolean; manifest?: string }
+  /**
+   * A node's manifest. Straight after commissioning it came back with the node,
+   * and is held only while this dialog is open; otherwise it is fetched.
+   */
+  | { kind: "manifest"; nodeId: string; reissue: boolean; manifest?: string }
   | { kind: "new-realm" }
   | { kind: "rename-realm"; realmId: string }
   | { kind: "archive-realm"; realmId: string }
@@ -37,15 +39,22 @@ interface UiState {
   openModal: (modal: Overlay) => void
   closeModal: () => void
   /**
-   * Closes the dialog only if it is still this one: an action that finishes
-   * after its dialog was closed, or another opened, leaves whatever is open now.
+   * Closes the dialog only if it is still this one, and says whether it did:
+   * an action that finishes after its dialog was closed, or another opened,
+   * leaves whatever is open now.
    */
-  closeModalIf: (modal: Overlay | null) => void
+  closeModalIf: (modal: Overlay | null) => boolean
+  /**
+   * Opens `next` in place of the dialog only if it is still `current`, and says
+   * whether it did: an answer that lands after the dialog that asked for it was
+   * closed opens nothing over whatever is there now — least of all a secret.
+   */
+  replaceModalIf: (current: Overlay | null, next: Overlay) => boolean
   dismissBanner: () => void
   reset: () => void
 }
 
-const useUiStore = create<UiState>()((set) => ({
+const useUiStore = create<UiState>()((set, get) => ({
   drawer: null,
   drawerTab: "metrics",
   modal: null,
@@ -55,7 +64,16 @@ const useUiStore = create<UiState>()((set) => ({
   closeNode: () => set({ drawer: null }),
   openModal: (modal) => set({ modal }),
   closeModal: () => set({ modal: null }),
-  closeModalIf: (modal) => set((s) => (modal !== null && s.modal === modal ? { modal: null } : s)),
+  closeModalIf: (modal) => {
+    if (modal === null || get().modal !== modal) return false
+    set({ modal: null })
+    return true
+  },
+  replaceModalIf: (current, next) => {
+    if (current === null || get().modal !== current) return false
+    set({ modal: next })
+    return true
+  },
   dismissBanner: () => set({ bannerDismissed: true }),
   reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false }),
 }))

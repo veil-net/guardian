@@ -1,13 +1,13 @@
+import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
 
 import type { SessionInit } from "@/components/console/session-hydrator"
 import { DEPLOYMENT, SESSION } from "@/lib/guardian/fixtures"
-import { p2 } from "@/lib/guardian/format"
 import { highestRole } from "@/lib/guardian/map"
-import { currentSession } from "./api"
+import { currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
-import type { SessionUser } from "./session"
+import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 
 const initials = (name: string) =>
   name
@@ -48,14 +48,21 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     }
   }
 
-  const current = await currentSession()
+  // Keycloak out of reach is no reason to sign anyone out: the shell is drawn
+  // from the session as it stands, and the console's first read of the fleet
+  // answers 503 and offers to try again.
+  const current = await currentSession().catch(async (error: unknown) => {
+    if (!(error instanceof KeycloakUnreachable)) throw error
+    const id = (await cookies()).get(SESSION_COOKIE)?.value
+    const session = readSession(id)
+    return id && session ? { id, session } : undefined
+  })
   if (!current) redirect("/login")
-  const { user, tokens } = current.session
+  const { user, idleSeconds } = current.session
   const role = highestRole(user.roles)
   if (!role) return { noRole: user }
 
   const c = liveConfig()
-  const ends = new Date(tokens.refreshExpiresAt)
   return {
     mode: "live",
     session: {
@@ -63,7 +70,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       name: user.username,
       username: user.username,
       initials: initials(user.username),
-      sessionEnds: `${p2(ends.getUTCHours())}:${p2(ends.getUTCMinutes())} UTC`,
+      idleSeconds,
     },
     settings: {
       appUrl: c.appUrl,

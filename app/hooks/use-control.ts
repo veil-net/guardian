@@ -37,7 +37,6 @@ const controlKeys = {
 type NodeRef = Pick<ConfluxNode, "id" | "realm">
 const nodePath = (node: NodeRef) => `${realmPath(node.realm)}/nodes/${enc(node.id)}`
 
-
 interface RealmBlocks {
   realmId: string
   /** By the AnchorID blocked. */
@@ -171,8 +170,8 @@ function useMoveTaints() {
 /**
  * `GET /realms/:id/nodes/:id/subnets`: what a node serves, asked of the
  * machine through its realm's admin node every time — the machine has the last
- * word. Never polled, and a failure is said rather than retried: each ask is
- * an order. Requires manager.
+ * word. Never polled nor asked again on focus or reconnect, and a failure is
+ * said rather than retried: each ask is an order. Requires manager.
  */
 function useNodeSubnets(node: NodeRef | undefined, enabled: boolean) {
   return useQuery({
@@ -183,6 +182,7 @@ function useNodeSubnets(node: NodeRef | undefined, enabled: boolean) {
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }
 

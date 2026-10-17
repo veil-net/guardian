@@ -78,6 +78,12 @@ test("a wrong one-time code is refused, and the right one let through", async ({
   const page = await context.newPage()
   await signIn(page, person("sysadmin"), { wrongCodeFirst: true, shots: "02-sign-in" })
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  // A cookie for as long as the browser runs: the session behind it ends with
+  // its refresh token or the console's idle sign-out, never at a Max-Age that
+  // was the first refresh token's life.
+  const cookie = (await context.cookies()).find((c) => c.name === "guardian_session")
+  expect(cookie?.expires, "the session cookie carries no lifetime").toBe(-1)
+  expect(cookie?.httpOnly).toBe(true)
   await context.close()
 })
 

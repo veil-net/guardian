@@ -67,8 +67,9 @@ function NewRealmForm() {
 
     try {
       const realm = await mint.mutateAsync({ name, cidr, description: f.desc.trim() || undefined })
-      g.closeModalIf(asked)
-      router.push(`/realms/${encodeURIComponent(realm.id)}`)
+      // Taken to it only from the dialog that minted it: an answer that lands
+      // after that was closed leaves the operator where they went since.
+      if (g.closeModalIf(asked)) router.push(`/realms/${encodeURIComponent(realm.id)}`)
       g.flash(`Minted ${name} · one signature against the pinned genesis.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -124,7 +125,7 @@ function useRealmOverlay(kind: RealmOverlay["kind"]) {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const shown = useLatest(mine)
+  const [shown] = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
   return { g, open: mine !== null, realm }
 }

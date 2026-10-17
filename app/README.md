@@ -26,7 +26,7 @@ first. Against the stack, rebuild the container:
 | `app/(console)/` | The signed-in routes; each page renders a view from `components/console/views/` |
 | `app/login` | Sign-in. There is no registration: operators' accounts are made in Keycloak |
 | `components/console/` | Shared pieces, the node sheet and every dialog |
-| `lib/guardian/fixtures.ts` | The fixture fleet. Flip a field on `DEPLOYMENT` or `SESSION` to see another state: no realm credential, a stopped signer, a failing upstream, no metrics store, tier1, brokered sign-in, a lower role |
+| `lib/guardian/fixtures.ts` | The fixture fleet, server-side only: `lib/server/fixture-backend.ts` answers the API's routes from it. Flip a field on `DEPLOYMENT` or `SESSION` to see another state: no realm credential, a stopped signer, a failing upstream, no metrics store, tier1, brokered sign-in, a lower role |
 | `hooks/` | One file per API resource: its query keys, its reads and writes. `use-console.ts` composes them for the pages |
 | `stores/` | Zustand stores: who is signed in, and what is open |
 | `app/api/auth/`, `app/api/guardian/` | The BFF: Keycloak's authorization-code flow, and the one route the browser reaches the API through |
@@ -58,6 +58,10 @@ theme). Every test also fails on a console error or an uncaught exception.
 | `auth` | Sign-in validation and autocomplete; no registration route |
 | `navigation` | Sidebar links and current state, the phone slide-over, collapsing, the user menu, theme |
 | `dashboard`, `nodes`, `commission`, `realms`, `renewals`, `telemetry`, `settings` | Each page's behaviour: filters, paging, keyboard, the manifest download and copy, CSV export, validation messages |
+| `accounts` | The people who sign in: created, re-roled, disabled, reset and deleted within the API's rules; a temporary password shown once, and never when it lands after its dialog closed |
+| `control` | Realm control through each realm's admin node: blocks, compartments and networks served, the record of each, and with console control off, a control credential for the CLI |
+| `node-telemetry` | The node sheet's telemetry: gauges, the OTLP history over a range, and its flows |
+| `delegation` | This guardian's own delegation offline, failing to renew, and cut from the tree above: what is said, where, and that nothing stops |
 | `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
 The screenshot baselines are recorded in Playwright's own image, which is where

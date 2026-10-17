@@ -1,6 +1,6 @@
 import { buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { ROLE_LADDER } from "@/lib/guardian/fixtures"
+import { ROLE_LADDER } from "@/lib/guardian/types"
 
 /**
  * A signed-in account with no guardian role: Keycloak let them in, and the API

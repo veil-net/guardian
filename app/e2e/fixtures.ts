@@ -2,15 +2,37 @@ import AxeBuilder from "@axe-core/playwright"
 import { test as base, expect, type Locator, type Page } from "@playwright/test"
 
 /**
+ * `/guardian` as another deployment would answer it: the fixture's answer with
+ * `change` laid over it, in the API's shape (`GuardianStatus`). Call it before
+ * the first navigation.
+ */
+export async function guardianAs(page: Page, change: Record<string, unknown>) {
+  await page.route("**/api/guardian/guardian", async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...((await response.json()) as object), ...change } })
+  })
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.
  */
-export async function cliMode(page: Page) {
-  await page.route("**/api/guardian/guardian", async (route) => {
-    const response = await route.fetch()
-    await route.fulfill({ response, json: { ...((await response.json()) as object), control: "cli" } })
+export const cliMode = (page: Page) => guardianAs(page, { control: "cli" })
+
+/**
+ * Holds the API's answers on `url` — to `method` alone, if given — until the
+ * test lets them through: an answer that lands after the operator has moved on.
+ */
+export async function holdAnswers(page: Page, url: string, method?: string) {
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  await page.route(url, async (route) => {
+    if (method && route.request().method() !== method) return route.fallback()
+    await held
+    await route.continue()
   })
+  return release
 }
 
 /** The refusals a test provokes on purpose, by page. */

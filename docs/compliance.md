@@ -69,7 +69,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`) |
 | AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
-| AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
+| AC-11 / AC-12 | Session idle and max lifespans, from the profile. Keycloak enforces both, and the console enforces the idle one too: it polls, a poll can refresh the token, and to Keycloak a refreshed token is a session in use — so the console signs out after the idle period Keycloak gave the sign-in with no key, click, scroll or touch in any of its tabs. The session cookie carries no lifetime of its own; the session behind it ends with its refresh token, a refusal from Keycloak, or that sign-out | `profiles/*.env`, `app/components/console/idle-sign-out.tsx` |
 
 ### Audit and accountability
 
@@ -91,10 +91,11 @@ them per database: `ALTER DATABASE keycloak SET pgaudit.log = 'read, write, ddl,
 
 | Control | Implementation | Where |
 |---|---|---|
+| SC-5 | What anyone can make the console hold without a session is bounded: at most 10,000 sign-ins in progress, the oldest dropped first, and no request body read before its session is checked or past the API's own 100 KB | `app/lib/server/session.ts`, `app/app/api/guardian/[...path]/route.ts` |
 | SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
-| SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |
+| SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0`; the console is never framed (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), and its sign-in page says only its own sentences, never text from a link | realm, BFF, `app/next.config.ts` |
 | SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for the realm root, every renewal and collector secret, the telemetry secret and node compartments. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
@@ -312,8 +313,8 @@ with the address it saw. So the record is the node's own address as the edge
 observed it, never one the client claimed — and the per-address renewal throttle
 counts by it too. Nothing derives a decision from it beyond the throttle; it is
 read by people.
-### 13. Account management runs as one service account, from one API instance
 
+### 13. Account management runs as one service account, from one API instance
 
 Three things follow from the API changing accounts itself rather than an
 operator doing it in Keycloak's console.

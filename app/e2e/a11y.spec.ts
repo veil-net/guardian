@@ -128,3 +128,20 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[role=menu]")
   })
 })
+
+/**
+ * A row that opens a node stays a row, so its cells are read as cells; the
+ * keyboard and a screen reader open it through the button on its name.
+ */
+test("rows that open a node keep their role, and open from their name @a11y", async ({ page }) => {
+  for (const [path, node] of [
+    ["/nodes", "gateway-1"],
+    ["/realms/office", "gateway-1"],
+    ["/telemetry", "genesis-1"],
+  ] as const) {
+    await page.goto(path)
+    if (path === "/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()
+    await expect(page.getByRole("button", { name: `Open ${node}` })).toBeVisible()
+    await expect(page.locator("tr[role]"), path).toHaveCount(0)
+  }
+})

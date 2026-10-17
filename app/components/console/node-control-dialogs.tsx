@@ -26,7 +26,7 @@ function useNodeOverlay(kind: "taints" | "subnets") {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const shown = useLatest(mine)
+  const [shown] = useLatest(mine)
   const node = shown ? g.nodeById(shown.nodeId) : undefined
   return { g, open: mine !== null, n: node ? g.nodeView(node) : undefined }
 }
