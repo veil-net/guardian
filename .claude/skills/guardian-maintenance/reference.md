@@ -50,6 +50,40 @@ interceptor's CA: build local shadows of the Node and Playwright images with it
 for image builds, since BuildKit resolves a public tag remotely). Nothing of that is
 committed, and it is said in the summary.
 
+**Where containers cannot reach the network at all** (an egress proxy on the
+host's loopback, and a policy that refuses relaying it or giving containers the
+host's network, as on 2026-10-17): run the package commands on the host instead
+of through `ci/run.sh`, and keep containers to the network-free tools (ShellCheck,
+Caddy, actionlint, a `postgres -C` check in the pinned image).
+- pnpm at the pinned version from npm (`npm i --prefix "$S/pnpm" pnpm@<ver>`, then
+  that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12).
+- protoc from Maven Central as `PROTOC=`
+  (`com/google/protobuf/protoc/4.<ver>/protoc-4.<ver>-linux-x86_64.exe`), checked
+  against its `.sha1` and `--version`; `proto:check` then proves it byte for byte.
+- `next build` with `NODE_USE_ENV_PROXY=1`, for `next/font/google`.
+- The browser suite on the host's Chromium through a scratch config beside
+  `playwright.config.ts` that sets `launchOptions.executablePath`
+  (`/opt/pw-browsers/chromium-*/chrome-linux/chrome`), never committed (put it
+  in `.git/info/exclude`): every functional spec, `--grep-invert @visual`, since
+  another Chromium renders the baselines differently. CI's `app-e2e` runs them
+  all on the pinned image.
+- Image builds and `app/e2e/docker.sh` are CI's. Upstream versions come from
+  registries (Docker Hub, quay.io, Maven Central, nodejs.org, npm) and
+  `git ls-remote --tags` when the session cannot reach upstream repositories'
+  APIs; a Docker Hub 429 is met by reading the same digest from `mirror.gcr.io`.
+
+**Without `guardian.credentials` or the pin, by the user's leave.** The default
+is still to stop and ask (`SKILL.md`). Where the user says CI covers them
+instead: step 3 is skipped and `bin/` stays empty; the three real-`anchord` specs
+are left out locally (`jest --testPathIgnorePatterns /node_modules/
+'anchor\.client\.spec' 'admin-node\.client\.spec' 'realm\.admin-node\.spec'`) and
+run in CI's `API · unit`; the system suite is CI's `System` job, whose log must
+show its suite step ran (it passes with a notice when the secret is unset).
+Nothing then runs `pnpm test:e2e`, so the Performance rule's e2e half cannot be
+met: such a run changes no `anchord` supervisor, gRPC client, scheduler,
+outbound client or DB pool code, and no schema, and names the invariants only
+the e2e suites prove as unverified.
+
 Inside `ci/run.sh`, a pnpm command that writes the lockfile needs
 `--store-dir /pnpm-store`. A change pnpm refuses to apply under
 `--frozen-lockfile` (a new pnpm major, `ignoredOptionalDependencies`) needs one
@@ -180,7 +214,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` mounted) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
-| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job), this file's deployment checks |
+| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job, the same tag@digest), this file's deployment checks |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux release | `ci/system/conflux.lock.json`: the release the system suite runs, checked by digest. Moves with conflux's releases, and must carry contract §8 (`93-cli-control`) |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
