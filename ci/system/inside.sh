@@ -122,7 +122,15 @@ docker run -d --name "$probe" --label "guardian-system.run=${RUN}" \
   --cap-add NET_ADMIN --device /dev/net/tun --tmpfs /run:exec --tmpfs /run/lock \
   --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --cgroupns host --network none \
   "${RUN}/machine:run" >/dev/null || die "a machine would not start: it needs /dev/net/tun, NET_ADMIN and a writable cgroup2 mount"
-state="$(timeout 60 docker exec "$probe" systemctl is-system-running --wait 2>"${WORK}/probe.err" || true)"
+# Asked until systemd answers, as the suite asks its machines: until it has
+# made its bus there is nobody to ask, and `--wait` fails at once rather than
+# waiting -- which a busy runner, slower to boot the machine, hits every time.
+state=""
+for _ in $(seq 60); do
+  state="$(timeout 60 docker exec "$probe" systemctl is-system-running --wait 2>"${WORK}/probe.err" || true)"
+  [ -z "$state" ] || break
+  sleep 1
+done
 case "$state" in
   running | degraded) ;;
   *)
