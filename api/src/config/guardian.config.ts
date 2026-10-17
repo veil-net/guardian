@@ -26,8 +26,7 @@ export interface GuardianConfig {
   /**
    * The key the few secrets this deployment holds at rest are sealed with.
    *
-   * Null is *not* a supported state for anything that mints. See
-   * `crypto/seal.service.ts` for the refusal.
+   * Never absent: `loadGuardianConfig` refuses to start without one.
    */
   sealKey: SealKey;
 
@@ -135,9 +134,9 @@ export const GUARDIAN_CONFIG = 'guardian';
  * and treating it as "absent" would start a deployment that silently cannot do
  * the thing it was configured for.
  *
- * An *empty* file is null rather than an error, and deliberately — `setup.sh`
- * writes an empty `guardian_credential` so compose can declare the secret on a
- * deployment that has not been given one yet.
+ * An *empty* file is null rather than an error: the API boots with nothing
+ * adopted and says so. `setup.sh` refuses to run without a credential, so only
+ * a stack started around it gets here.
  */
 function readOptionalFile(path: string | undefined): string | null {
   if (!path) return null;
@@ -194,7 +193,8 @@ export function loadGuardianConfig(
     origin.pathname !== '/' ||
     origin.search ||
     origin.hash ||
-    origin.username
+    origin.username ||
+    origin.password
   ) {
     throw new Error(
       `GUARDIAN_API_URL is ${apiUrl} and wants an origin — https://host[:port] ` +
@@ -258,8 +258,7 @@ export function loadGuardianConfig(
     credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
     // The version every value is sealed under. Rotation is not implemented
     // (docs/compliance.md, gap 17), so anything but the version the database
-    // was sealed under leaves every sealed value unopenable; a typo here used
-    // to seal new ones under no version at all.
+    // was sealed under leaves every sealed value unopenable; a typo is refused.
     sealKey: toSealKey(
       sealKeyRaw,
       boundedInt('SEAL_KEY_VERSION', env, {
