@@ -11,6 +11,10 @@
 #                                 is adopted at the API's next start.
 #   .env.example                  this deployment's settings, filled in
 #
+# And a third with GUARDIAN_INGRESS=cloudflare:
+#
+#   secrets/cloudflared_token     the Cloudflare tunnel's token, one line
+#
 # Setup checks every value and stops, naming each one, before it changes
 # anything. Then it populates ./secrets/ with everything the stack runs on --
 # the generated secrets, the internal PKI, the BCFKS keystores Keycloak requires
@@ -369,6 +373,43 @@ case "$TLS_MODE" in
   *) problem "GUARDIAN_TLS=${TLS_MODE} must be internal, own or acme" ;;
 esac
 
+# How browsers and nodes reach caddy: directly, on the published 443, or through
+# a Cloudflare tunnel. The tunnel is compose's `tunnel` profile, derived into
+# secrets/.env below, so a `docker compose` typed by hand runs it too. Unset is
+# direct, which is what every deployment before the setting was.
+INGRESS="${CONF[GUARDIAN_INGRESS]:-direct}"
+PROFILES=""
+TUNNEL_TOKEN="${SECRETS}/cloudflared_token"
+case "$INGRESS" in
+  direct) ;;
+  cloudflare)
+    PROFILES=tunnel
+    # The deployer's, like the credential. Checked for shape only -- base64 of
+    # the JSON the dashboard issues -- which is enough to catch the whole
+    # `docker run ... --token <t>` line pasted in its place. Whether Cloudflare
+    # accepts it is the tunnel's to say, in its log.
+    if [ ! -s "$TUNNEL_TOKEN" ]; then
+      problem "GUARDIAN_INGRESS=cloudflare needs the tunnel's token at secrets/cloudflared_token: one line, from the Cloudflare dashboard's connector page"
+    elif ! python3 - "$TUNNEL_TOKEN" <<'PYEOF'
+import base64, json, sys
+
+try:
+    raw = open(sys.argv[1], encoding="utf-8").read().strip()
+    token = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True))
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(token, dict) and all(isinstance(token.get(k), str) and token[k] for k in ("a", "t", "s")) else 1)
+PYEOF
+    then
+      problem "secrets/cloudflared_token is not a tunnel token. It is the one string after --token on the dashboard's connector page, and nothing else."
+    fi
+    # TLS-ALPN is answered by whoever terminates TLS for the name, and behind the
+    # tunnel that is Cloudflare's edge, never caddy: every attempt would fail.
+    [ "$TLS_MODE" != acme ] \
+      || problem "GUARDIAN_TLS=acme cannot be validated behind the tunnel: the certificate authority reaches Cloudflare's edge, not caddy. Use internal, and name /etc/cloudflared/ca/ca.crt as the route's CA pool." ;;
+  *) problem "GUARDIAN_INGRESS=${INGRESS} must be direct or cloudflare" ;;
+esac
+
 # Every manifest carries an export block: the collector is part of the stack,
 # so there is nothing to turn off.
 OTLP_ENDPOINT="${HOST}:443"
@@ -644,6 +685,14 @@ info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 info "certificate  ${TLS_MODE}"
+if [ "$INGRESS" = cloudflare ]; then
+  case "${CONF[GUARDIAN_BIND_ADDR]:-}" in
+    127.*|::1|localhost) info "ingress      a Cloudflare tunnel to caddy, as ${HOST}; its route is set in the dashboard" ;;
+    *) info "ingress      a Cloudflare tunnel to caddy, as ${HOST}; its route is set in the dashboard. 443 is still published on ${CONF[GUARDIAN_BIND_ADDR]:-}" ;;
+  esac
+else
+  info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-}"
+fi
 info "telemetry    every manifest exports to ${OTLP_ENDPOINT}"
 [ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
   || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
@@ -680,7 +729,7 @@ step "Node base image"
 UID_IMAGE="$NODE_BASE_IMAGE"
 # Named from the settings being set up, which on a first run are not yet in
 # secrets/.env for compose to read.
-STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" docker compose config --images 2>/dev/null || true)"
+STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" COMPOSE_PROFILES="$PROFILES" docker compose config --images 2>/dev/null || true)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   missing=()
   while IFS= read -r image; do
@@ -818,15 +867,18 @@ fi
 
 # The block at the bottom is setup's: what follows from the settings above, and
 # what compose needs spelled out -- the realm file for the mode, the three URLs
-# built from the address, the OTLP endpoint, the uid read off the base image. It
-# is recomputed on every run, and written only when it comes out different, so
-# a run over an unchanged file leaves it untouched.
+# built from the address, the OTLP endpoint, the compose profile for the ingress,
+# the uid read off the base image. It is recomputed on every run, and written
+# only when it comes out different, so a run over an unchanged file leaves it
+# untouched. COMPOSE_PROFILES is written empty for direct rather than left out,
+# so that going back to direct takes the tunnel's profile away with it.
 DERIVED=(
   "KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}"
   "GUARDIAN_APP_URL=${GUARDIAN_APP_URL}"
   "GUARDIAN_API_URL=${GUARDIAN_API_URL}"
   "KEYCLOAK_PUBLIC_URL=${KEYCLOAK_PUBLIC_URL}"
   "GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}"
+  "COMPOSE_PROFILES=${PROFILES}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
 
@@ -875,7 +927,7 @@ except BaseException:
     raise
 DERIVE
 case "$rc" in
-  0)  info "derived the URLs, OTLP endpoint and node uid into secrets/.env" ;;
+  0)  info "derived the URLs, OTLP endpoint, compose profile and node uid into secrets/.env" ;;
   10) skip "derived settings (unchanged)" ;;
   *)  die "could not write the derived settings into secrets/.env" ;;
 esac
@@ -1590,6 +1642,13 @@ step "Realm credential"
 chmod 444 "$CREDENTIAL"
 info "secrets/guardian_credential is read-only (0444), as every secret here is"
 
+# The tunnel's token likewise: cloudflared runs as uid 65532, and compose mounts
+# the host file with the host's mode.
+if [ "$INGRESS" = cloudflare ]; then
+  chmod 444 "$TUNNEL_TOKEN"
+  info "secrets/cloudflared_token is read-only (0444), for the tunnel's uid"
+fi
+
 # --------------------------------------------------------------------------
 # start
 # --------------------------------------------------------------------------
@@ -1779,6 +1838,14 @@ if [ "$START" -eq 1 ]; then
   (cd "$ROOT" && docker compose up -d "${up[@]}" --remove-orphans --wait --wait-timeout 900) \
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
+
+  # Going back to direct does not stop the tunnel on its own: compose leaves a
+  # container whose profile is no longer active running, --remove-orphans and
+  # all. Named, the service is removed with its profile off.
+  if [ "$INGRESS" = direct ]; then
+    removed="$(cd "$ROOT" && docker compose rm -sf cloudflared 2>&1 || true)"
+    case "$removed" in *Removed*) info "stopped the Cloudflare tunnel: GUARDIAN_INGRESS is direct" ;; esac
+  fi
 
   # A certificate this run reissued or installed over one a running service
   # holds is in its volume now, and compose recreates nothing whose

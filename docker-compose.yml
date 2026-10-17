@@ -532,6 +532,49 @@ services:
         reservations:
           memory: 64M
 
+  # Optional: a Cloudflare tunnel in front of caddy, for an address that is a
+  # Cloudflare hostname. Runs with GUARDIAN_INGRESS=cloudflare, from which
+  # setup.sh derives COMPOSE_PROFILES=tunnel into secrets/.env and wants its token
+  # at secrets/cloudflared_token; with direct, the default, it is not started.
+  # See docs/deployment.md#through-a-cloudflare-tunnel.
+  #
+  # It dials out and publishes nothing. The route it carries lives in the
+  # Cloudflare dashboard, not here -- a token-run tunnel is remotely configured
+  # -- and must be https://caddy:8443 with GUARDIAN_HOST as the origin server
+  # name: caddy holds a certificate for that one name, and the tunnel would
+  # otherwise ask it for `caddy`.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.0@sha256:9b49eed8f62806d5d45ddf59ecefb5710429598ea6d3fcccd2af938f621b2b07
+    profiles: [tunnel]
+    <<: *hardening
+    logging: *logging
+    # guardian-edge: a plain bridge, so the one network here that both reaches
+    # Cloudflare and resolves caddy. No depends_on, deliberately: gating the
+    # tunnel on caddy would take the edge down with the origin, and cloudflared
+    # retries an origin that is not answering yet, serving a 502 meanwhile.
+    networks:
+      - guardian-edge
+    # The image's entrypoint is already `cloudflared --no-autoupdate`. The token
+    # as a file, never `--token` or TUNNEL_TOKEN: the command line is in
+    # `docker inspect` and the host's process list, and the environment is in
+    # `docker inspect`.
+    command: tunnel run --token-file /run/secrets/cloudflared_token
+    secrets:
+      - cloudflared_token
+    volumes:
+      # The stack's CA, so the tunnel can verify caddy's certificate when it is
+      # the internal one: the route's CA pool is /etc/cloudflared/ca/ca.crt.
+      - guardian_catls:/etc/cloudflared/ca:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+
 # --- networks --------------------------------------------------------------
 
 networks:
@@ -612,3 +655,7 @@ secrets:
   # AES-256-GCM key for values this deployment seals at rest.
   guardian_seal_key:
     file: ./secrets/guardian_seal_key
+  # The Cloudflare tunnel's token, for the `tunnel` profile only. The deployer's,
+  # like the credential: one line, from the dashboard's connector page.
+  cloudflared_token:
+    file: ./secrets/cloudflared_token

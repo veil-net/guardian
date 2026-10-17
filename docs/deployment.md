@@ -118,6 +118,10 @@ port either.
 published on. A control plane its own fleet cannot reach is not one; whether that
 means the internet or one private network is the host firewall's decision.
 
+`GUARDIAN_INGRESS` decides how browsers and nodes reach caddy: `direct`, on that
+published 443, the default; or `cloudflare`, through a Cloudflare tunnel —
+[below](#through-a-cloudflare-tunnel).
+
 **The address need not be public, or even in DNS.** Sign-in redirects happen in
 the browser, never between servers, so only the operators' browsers and the
 nodes have to reach it — but they have to use exactly `GUARDIAN_HOST`, because
@@ -190,6 +194,53 @@ and the realm already held goes on running.
 own machines, and this stack opens no port for them. The admin nodes dial them
 outbound. See [overlay.md](overlay.md#ports).
 
+#### Through a Cloudflare tunnel
+
+`GUARDIAN_INGRESS=cloudflare` is the second ingress mode, for an address that is
+a Cloudflare hostname. A `cloudflared` service then carries it, alongside the
+published 443. That service dials out to Cloudflare and publishes nothing. With
+`direct`, the default, it is not started:
+
+1. Put the tunnel's token at `secrets/cloudflared_token`: the one string after
+   `--token` on the dashboard's connector page.
+2. Set `GUARDIAN_INGRESS=cloudflare` — in `.env.example` before the first run, in
+   `secrets/.env` after — and run `./setup.sh`. It derives
+   `COMPOSE_PROFILES=tunnel` from it, which is what starts the service. It
+   refuses a missing or malformed token, and `GUARDIAN_TLS=acme` with the
+   tunnel: TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct`
+   again and re-running removes the tunnel.
+3. In the dashboard, give the tunnel one public hostname, `GUARDIAN_HOST`, to
+   the service `https://caddy:8443`, with these TLS settings:
+
+| Setting | Value | Why |
+|---|---|---|
+| Origin Server Name | `GUARDIAN_HOST` | caddy holds a certificate for that one name; without it the tunnel asks for `caddy` and the handshake fails |
+| CA Pool | `/etc/cloudflared/ca/ca.crt` | the stack's CA, mounted into the tunnel for `GUARDIAN_TLS=internal`. Empty for `own`, whose certificate the system roots verify |
+| HTTP2 connection | on | the OTLP route is gRPC |
+
+Leave No TLS Verify off. The hop is inside the host, but it is the one that
+would then take any certificate at all.
+
+The route lives in the dashboard, not in this repository, so no edit here fixes
+it if it stops pointing at `https://caddy:8443`. What changes behind it:
+
+- **TLS for browsers and nodes ends at Cloudflare's edge.** It presents
+  Cloudflare's certificate, and sees each request in the clear before the
+  tunnel re-encrypts it to caddy. Nothing then needs `ca-public/ca.crt`
+  installed, since browsers and nodes trust Cloudflare's certificate as they
+  trust any public one. But where a deployment has to assert that TLS ends
+  inside its own boundary (SC-8, see [compliance.md](compliance.md)), Cloudflare
+  is now inside it.
+- **Every request arrives from the tunnel.** caddy, Keycloak and the API see the
+  `cloudflared` container's address rather than the client's, which is in
+  Cloudflare's `CF-Connecting-IP` header. Nothing here reads that header yet, so
+  audit records carry the tunnel's address.
+- **OTLP is gRPC**, which a tunnel's public hostname may not carry. Check that
+  a node's telemetry arrives before relying on it. Renewal is a plain HTTPS
+  POST and is unaffected.
+- **443 is still published** on `GUARDIAN_BIND_ADDR`. Set it to `127.0.0.1` if
+  nothing should reach the stack except through the tunnel.
+
 ### Resource minimums
 
 | Service | Reserved | Limit |
@@ -201,6 +252,7 @@ outbound. See [overlay.md](overlay.md#ports).
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
 | caddy | 64M | 256M |
+| cloudflared *(only with the tunnel)* | 64M | 256M |
 
 The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
 budget: they are set well above each service's working set, so they contain a
@@ -301,8 +353,10 @@ too. Keycloak runs in strict FIPS regardless of this choice.
    `docker compose build`, where the failure is a `COPY` that reads as a
    registry pull and says nothing about what is missing; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
-   problem at once; and the realm credential — `formatVersion` and `kind` by
-   **equality**, then every required field. Warns loudly when the tier's
+   problem at once; the realm credential — `formatVersion` and `kind` by
+   **equality**, then every required field; and, with
+   `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
+   token. Warns loudly when the tier's
    `pathLen` is 0, because sub-realms are then unavailable and that is better
    learned now than after a tree has been designed. Checks the image
    `NODE_BASE` names is present or pullable when it opts into FIPS, and reads
@@ -311,8 +365,8 @@ too. Keycloak runs in strict FIPS regardless of this choice.
 2. Writes `secrets/.env` — on the first run only, from `.env.example` — and the
    block of derived settings at its bottom, which is rewritten only when it
    comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
-   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`. Links `./.env` to it
-   for compose
+   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`, and
+   `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`. Links `./.env` to it for compose
 3. Generates nine secrets under `./secrets/` (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
@@ -344,9 +398,11 @@ too. Keycloak runs in strict FIPS regardless of this choice.
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
    for what that costs
 8. Makes the realm credential readable to the API's uid, and changes nothing
-   else about it
+   else about it; likewise the tunnel's token, for its uid
 9. Builds and starts the stack and waits for every service to be healthy
-   (`--no-start` stops before this), then, as the bootstrap admin, brings
+   (`--no-start` stops before this). With `direct`, it removes a tunnel an
+   earlier `cloudflare` run left, since compose leaves a container whose profile
+   is off running. Then, as the bootstrap admin, it brings
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
    client holds the secret in `./secrets/`; its service account holds exactly
