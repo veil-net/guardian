@@ -263,7 +263,7 @@ export class GuardianService implements OnApplicationBootstrap {
     // Another realm's is refused whenever it was issued, before freshness is
     // asked: one older than the held one would otherwise be passed over
     // without a word, rather than named for what it is.
-    await this.realms.refuseAnotherRealm(credential);
+    const root = await this.realms.refuseAnotherRealm(credential);
 
     if (new Date(credential.issuedAt) <= held.issuedAt) {
       this.logger.log(
@@ -274,7 +274,7 @@ export class GuardianService implements OnApplicationBootstrap {
     }
 
     const verified = await this.realms.verifyCredential(credential);
-    await this.realms.readopt(credential, verified);
+    await this.realms.readopt(credential, verified, root);
 
     await this.db
       .update(guardian)
@@ -359,8 +359,27 @@ export class GuardianService implements OnApplicationBootstrap {
    */
   async status(): Promise<GuardianStatus> {
     const [[found], realm] = await Promise.all([
-      this.db.select().from(guardian).limit(1),
-      this.realms.root().catch(() => null),
+      this.db
+        .select({
+          guardianId: guardian.guardianId,
+          guardianName: guardian.guardianName,
+          tier: guardian.tier,
+          genesis: guardian.genesis,
+          parent: guardian.parent,
+          severedAt: guardian.severedAt,
+          renewalUrl: guardian.renewalUrl,
+          lastRenewalAt: guardian.lastRenewalAt,
+          lastRenewalError: guardian.lastRenewalError,
+          issuedAt: guardian.issuedAt,
+        })
+        .from(guardian)
+        .limit(1),
+      // No root yet is "not adopted"; a database that cannot be read is an
+      // error, not the first-boot screen.
+      this.realms.root().catch((error: unknown) => {
+        if (error instanceof ServiceUnavailableException) return null;
+        throw error;
+      }),
     ]);
     if (!found || !realm) return { adopted: false };
 
@@ -513,7 +532,8 @@ export class GuardianService implements OnApplicationBootstrap {
       .update(guardian)
       .set({
         severedAt: renewal.severedAt,
-        bootstrap: renewal.bootstrap,
+        // An answer naming no list leaves the one held, rather than none.
+        ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
         lastRenewalAt: now,
         lastRenewalError: null,
       })
@@ -562,7 +582,7 @@ function parseRenewal(text: string):
       chain: string;
       notAfter: Date;
       severedAt: Date | null;
-      bootstrap: string[];
+      bootstrap?: string[];
     }
   | string {
   let doc: Record<string, unknown>;
@@ -595,7 +615,7 @@ function parseRenewal(text: string):
     severedAt: typeof severedAt === 'string' ? new Date(severedAt) : null,
     bootstrap: Array.isArray(bootstrap)
       ? bootstrap.filter((v): v is string => typeof v === 'string')
-      : [],
+      : undefined,
   };
 }
 

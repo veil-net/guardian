@@ -420,6 +420,8 @@ export class AdminNodeService
     genesis: string[],
     refresh: (running: Running) => boolean,
   ): Promise<void> {
+    // Shutdown waits for the round in hand: one stopping starts nothing more.
+    if (this.stopping) return;
     const running = this.running.get(realm.id);
     if (!running) {
       await this.bringUp(realm);
@@ -497,6 +499,7 @@ export class AdminNodeService
     // delegation grants now rather than when the row was written: one
     // signature per realm per boot.
     await this.refreshStanding(running);
+    if (this.stopping) return;
 
     try {
       await client.connect(() => {
@@ -518,6 +521,7 @@ export class AdminNodeService
 
   /** Builds and starts the admin node's anchor in a daemon that is listening. */
   private async startAnchor(running: Running): Promise<void> {
+    if (this.stopping) return;
     try {
       const guardianRow = await this.guardian.row();
       const bootstrap = await this.nodes.genesisAddresses();
@@ -637,6 +641,11 @@ export class AdminNodeService
           running.standingPending = false;
         }
       } catch (error) {
+        // A running anchor not handed what was just stored -- or not stored
+        // either, which costs only a second install of the same chain -- is
+        // given it next round, as after an action, rather than at the next
+        // renewal a day on.
+        if (running.state === 'running') running.standingPending = true;
         this.logger.error(
           `Could not renew the admin node of ${running.realm.name}: ${describe(error)}`,
         );

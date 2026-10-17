@@ -258,8 +258,8 @@ export class RealmService {
   async readopt(
     credential: GuardianCredential,
     verified: Verified,
+    root: RealmRow,
   ): Promise<void> {
-    const root = await this.root();
     this.assertSameRealm(root, verified.realmId, credential.pub);
 
     // A fresh document can carry the chain already held -- a re-download -- and
@@ -279,8 +279,12 @@ export class RealmService {
    * signed or compared: its root key, and its realm id when it gives one. The
    * realm id is the key's, so the two cannot disagree in a genuine document.
    */
-  async refuseAnotherRealm(credential: GuardianCredential): Promise<void> {
-    this.assertSameRealm(await this.root(), credential.realmId, credential.pub);
+  /** Refuses another realm's credential; the root it was checked against. */
+  async refuseAnotherRealm(credential: GuardianCredential): Promise<RealmRow> {
+    const root = await this.root();
+    this.assertSameRealm(root, credential.realmId, credential.pub);
+
+    return root;
   }
 
   private assertSameRealm(

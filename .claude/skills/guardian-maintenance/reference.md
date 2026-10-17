@@ -81,8 +81,10 @@ run in CI's `API · unit`; the system suite is CI's `System` job, whose log must
 show its suite step ran (it passes with a notice when the secret is unset).
 Nothing then runs `pnpm test:e2e`, so the Performance rule's e2e half cannot be
 met: such a run changes no `anchord` supervisor, gRPC client, scheduler,
-outbound client or DB pool code, and no schema, and names the invariants only
-the e2e suites prove as unverified.
+outbound client or DB pool code, and no schema, unless the user takes CI's
+`API · unit` (the real-`anchord` specs) and `System` as the proof, as they did
+on 2026-10-17; either way it names the invariants only the e2e suites prove as
+unverified.
 
 **Reading CI's proof** (the job logs, through the GitHub MCP tools where `gh`
 cannot read them), before a merge on such a run:
