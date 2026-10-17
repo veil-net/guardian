@@ -37,9 +37,10 @@ These cost something that can't be undone. Check each one before acting.
   run `docker compose down -v` in this checkout. The clean slate runs in a
   separate worktree (`reference.md`).
 - **`make release` mints a new genesis** when its pin file is missing, and
-  `../anchor/genesis/` is a local tree, not production. Always build with
-  `GENESIS_DIR` pointed at a scratch folder holding only the production pin
-  (`reference.md`, Binaries).
+  `../anchor/genesis/` is no scratch tree: it has held a genesis key beside a
+  pin equal to production's, so treat it as the production genesis key. Never
+  read it or build against it. Always build with `GENESIS_DIR` pointed at a
+  scratch folder holding only the production pin (`reference.md`, Binaries).
 - **A pinned `anchord` refuses every throwaway tree.** Tests run on the unpinned
   test pair in `api/bin/` (`pnpm anchor:build`). `bin/` holds only the pinned
   pair, and test images never take the deployment's tags: the e2e suite builds
@@ -69,8 +70,8 @@ against.
 ### 2. Sync with anchor and traveller (before dependencies)
 
 1. **Proto.** `pnpm proto:sync`, `pnpm proto`, `pnpm proto:check` (in `api/`),
-   then adapt the code to the regenerated types. The lock covers the
-   Credentials service's import closure; `PROTOC_VERSION` in
+   then adapt the code to the regenerated types. The lock covers the import
+   closure of the Credentials, Lifecycle and Node services; `PROTOC_VERSION` in
    `api/scripts/protoc.mjs` must equal anchor's Makefile, and a bump needs its
    checksums added there.
 2. **Anchor surface.** Diff every anchor surface in `siblings.md` against

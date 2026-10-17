@@ -19,7 +19,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
+| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm,realm-control}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services), `conflux.lock.json` |
@@ -68,7 +68,7 @@ ci/run.sh $N api pnpm run build
 (cd api && pnpm anchor:build)                    # the unpinned test pair into api/bin, from ../anchor at the lock
 ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anchor.client.spec.ts against a real anchord
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
-(cd api && pnpm test:e2e -- -t '<describe>')     # one area
+(cd api && pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) ')   # one area, with the describes it builds on (nodes needs realms' sub-realms). pnpm 12 passes `--` on literally, and jest then finds no tests
 (cd api && E2E_KEEP=1 pnpm test:e2e)             # keep guardian-e2e-* up for inspection, swept by the next run
 ```
 
@@ -105,7 +105,7 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
 ci/run.sh $N app pnpm lint
 ci/run.sh $N app sh -c 'pnpm exec next typegen && pnpm exec tsc --noEmit'
 app/e2e/docker.sh                          # Playwright against the standalone server the image ships: desktop, mobile, dark, axe, screenshots. Never alongside a heavy build: the 500s it then shows are load, not a regression
-app/e2e/docker.sh --update-snapshots=all   # only for an intended visual change
+app/e2e/docker.sh --update-snapshots=changed e2e/visual.spec.ts   # only for an intended visual change; rewrites just the screenshots that differ
 (cd app && pnpm test:e2e:live)             # against a deployed stack; reads secrets/.env and the seeded test users
 ci/run.sh $N app pnpm build                # console build: record du -sb app/.next/static (Next 16 prints no First Load JS)
 ```
@@ -121,6 +121,9 @@ ci/system/run.sh --credential <offline realm credential> --bin <dir with the she
 ci/system/run.sh --sweep                                          # remove whatever runs left
 ```
 
+Run it from a full clone of the branch (`git clone --no-hardlinks . "$S/sys"`,
+then check the branch out there), never a `git worktree`: `inside.sh` runs
+`git ls-files` in a container, which a worktree's `.git` file cannot serve.
 Sealed (`compose.system.yml`), in its own copy of the tree and under its own
 names, so it leaves this host's deployment alone. Its machines run systemd, so
 the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
@@ -217,10 +220,10 @@ Without `gh`, the shelf manifest's `pin` is the same value, and
 `ANCHOR_RELEASE_TOKEN` is whatever token reads the API (`ci/anchor-bins.mjs` reports
 the pin it fetched against).
 
-Never build against `../anchor/genesis/`. That folder is a local tree with its
-own genesis (not production), and `make release` **mints a new genesis** when its
-pin file is missing. The same goes for `../anchor/release/` (built from that
-local genesis).
+Never read or build against `../anchor/genesis/`. It has held a genesis key
+beside a `genesis.pin` equal to production's, so treat it as the production
+genesis key; and `make release` **mints a new genesis** when its pin file is
+missing. Never use `../anchor/release/` either (built from that folder).
 
 **Build** (anchor clean, at origin's default branch and at the proto lock's
 commit):
@@ -298,7 +301,7 @@ noted either way. Numbers go to `$S`, never into the repo.
 | Stack cold start | `time ./setup.sh …` on the clean slate (images built and the stack healthy), then `docker compose down && time docker compose up -d --wait` warm |
 | API boot to ready | `docker compose restart api` then poll `docker compose exec -T api node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"` |
 | `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `api/bin/anchord-linux-amd64`, as `mintTree` in `api/test/support/deployment.ts` does: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
-| Route latency | `(cd api && pnpm test:e2e -- --verbose)` durations for the commissioning, manifest, and renewal cases, or a timing loop in `$S` against a kept (`E2E_KEEP=1`) stack |
+| Route latency | `(cd api && pnpm test:e2e --json --outputFile "$S/e2e.json")`, then each case's `duration` for the commissioning, manifest, and renewal cases (`--verbose` prints no per-case lines under this config), or a timing loop in `$S` against a kept (`E2E_KEEP=1`) stack |
 | Postgres statements per route | with `E2E_KEEP=1`, run `ALTER SYSTEM SET log_min_duration_statement = 0; SELECT pg_reload_conf();` as `postgres` in `guardian-e2e-postgres`, replay one request per route, then count `duration:` lines in `/var/log/postgresql/` |
 | Image sizes | `docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' \| grep '^guardian'` |
 | Console build size | `du -sb app/.next/static` after `pnpm build` |
