@@ -26,9 +26,11 @@ export interface NodeTelemetry {
   neighbours: number | null;
 
   /**
-   * anchor's reachability classification, as a number. Carried through rather
-   * than named here, because anchor documents the values and a second mapping
-   * in this file is one that drifts from it.
+   * anchor's reachability classification, numbered as the proto's
+   * `Reachability` is (1 unknown … 4 symmetric NAT), which is what an in-band
+   * reading carries. The `anchor_reachability` gauge counts from 0 — the
+   * daemon's own enum — so a Prometheus reading is moved up one to match, and
+   * the merge (`telemetry.merge.ts`) never mixes the two numberings.
    */
   reachability: number | null;
 
@@ -40,11 +42,12 @@ export interface NodeTelemetry {
 /**
  * The gauges guardian reads, and no others.
  *
- * anchor exports sixty-six metrics — its own documentation says fifty-one and
- * its operations guide says fifty-six, which is why no number is asserted
- * anywhere in this repository. Almost all of them are counters that answer
- * "how often" and belong on a graph. These seven answer "what is this machine
- * doing now", which is the question a fleet listing and a node page ask.
+ * anchor exports every metric `metrics.go` names, and the node panel charts
+ * each one (`node-metrics.catalogue.ts`); no count of them is asserted here,
+ * since the number moves with anchor. Almost all of them are counters that
+ * answer "how often" and belong on a graph. These seven answer "what is this
+ * machine doing now", which is the question a fleet listing and a node page
+ * ask.
  *
  * Everything else is in Prometheus and reachable with PromQL. Guardian does not
  * proxy it, and adding a passthrough query endpoint would put an unauthenticated
@@ -127,7 +130,9 @@ export class TelemetryService {
         if (!node) continue;
 
         const entry = out.get(node) ?? { ...empty(), reporting: true };
-        entry[field] = sample.value;
+        // The gauge counts from 0, the field from 1: see `reachability`.
+        entry[field] =
+          field === 'reachability' ? sample.value + 1 : sample.value;
         out.set(node, entry);
       }
     });

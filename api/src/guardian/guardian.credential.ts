@@ -4,11 +4,14 @@
  *
  * **This is anchor's realm manifest** (`anchor/cmd/anchorctl/manifest.go`,
  * `realmManifest`): `genesis`, `parent`, `pub`, `key`, `chain`, `notAfter`,
- * `severedAt`, `bootstrap`, `release` and `issuedAt` are anchor's, and required
- * as anchor requires them. What traveller adds when it issues one —
- * `guardianId`, `guardianName`, `tier`, `realmId` and the renewal pair — is
- * optional here, because a credential handed over directly for an offline
- * deployment is anchor's manifest alone. The renewal pair is both or neither.
+ * `severedAt`, `bootstrap`, `release` and `issuedAt` are anchor's, as
+ * `mint-realm` writes them. anchor's own loader needs only `genesis`, `pub`,
+ * `key` and `chain`; guardian also requires `parent`, `notAfter` and
+ * `issuedAt`, which it records and schedules by. What traveller adds when it
+ * issues one — `guardianId`, `guardianName`, `tier`, `realmId` and the renewal
+ * pair — is optional here, because a credential handed over directly for an
+ * offline deployment is anchor's manifest alone. The renewal pair is both or
+ * neither.
  *
  * **One artifact, three things in it**: a realm root, the delegation proving
  * that root was blessed, and where to come back to renew it. Nothing else — no

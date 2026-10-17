@@ -266,11 +266,13 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 Two of those are worth the sentence they cost.
 
 **Every overlay realm write is `admin`, including the rename.** Minting an
-overlay sub-realm spends a `pathLen` level that archiving does not give back —
-`pathLen` is signed into a chain this guardian cannot re-sign, and on tier2 there
-is exactly one to spend. So creating is closer to irreversible than deleting, and
-a tier boundary an operator can state in one sentence is worth more than a
-route-by-route judgement about how much damage each does.
+overlay sub-realm signs a delegation into the tree that this guardian cannot take
+back: archiving only stops renewing it, and until it lapses anchor honours it as a
+realm. So creating is closer to irreversible than deleting, and a tier boundary an
+operator can state in one sentence is worth more than a route-by-route judgement
+about how much damage each does. (`pathLen` limits how deep the tree goes, not how
+many sub-realms there are: on tier2 there is one level of them, as many as the
+operator mints.)
 
 **The manifest is `manager`, not `user`.** It carries the identity seed and the
 renewal bearer, so whoever holds it *is* that anchor and can keep it current. A

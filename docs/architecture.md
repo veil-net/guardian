@@ -35,8 +35,8 @@ Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 is behind it, by path — the console, Keycloak at `/auth`, the machine renewal
 route, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every machine this deployment commissions renews over it, and a node
-whose credential has already expired has no other route in: it cannot come over
-the overlay, because every peer it can still reach is equally stale. The
+whose credential has already expired has no other route in: anchor will not start
+on an expired credential, so the machine has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
 unauthenticated surface is two health probes and exactly one machine route, which
@@ -192,10 +192,10 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
                                                  api ──unix 0600──> anchord
                                                        (signs; hosts no anchor)
                                                  api ──unix 0600──> admin node anchord ×realms
-                                                       (Lifecycle + Node only)
+                                                       (no Credentials service)
 
 admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
-          outbound only; telemetry, block, taint and subnets orders, same realm only
+          outbound only; telemetry, taint and subnets orders and blocks, same realm only
 
 node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
 node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus

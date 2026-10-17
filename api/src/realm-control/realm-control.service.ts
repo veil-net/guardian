@@ -188,9 +188,10 @@ export class RealmControlService {
    * restarts. Empty is the realm's default compartment.
    *
    * Its credential is untouched, and renewals go on carrying the set it was
-   * commissioned with, which is the only one anchor will renew it with. A
-   * machine rebuilt from its manifest starts in that set again, and is moved
-   * again from here.
+   * commissioned with, which is the only one anchor will renew it with. The
+   * move is the realm's, not the machine's: one rebuilt from its manifest claims
+   * its credential's set at first, every member holding the taint record judges
+   * it by the record, and it moves itself back when the record reaches it.
    */
   async moveTaints(
     realmId: string,

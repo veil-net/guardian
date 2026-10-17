@@ -59,9 +59,9 @@ place it costs the most.
 
 ### What may talk to what
 
-anchor enforces all of this per frame, in
-[`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go).
-Three permissions, and the powers an order needs on top:
+anchor enforces all of this per frame: the three permissions in
+[`internal/realm/policy.go`](https://github.com/veil-net/anchor/blob/main/internal/realm/policy.go),
+and the powers an order or a block needs on top in `orders.go` and `block.go`:
 
 | | Rule |
 |---|---|
@@ -130,15 +130,23 @@ the root seed into Postgres, and never returns it.
 | `kind` | `realm`. Also equality. An `anchor` manifest starts one machine; a `realm` manifest mints them, and both are base64 of JSON holding a private key |
 | `pub`, `key` | both halves of this realm's root. `key` is sealed the moment it is read |
 | `genesis` | the root every anchor in the tree pins, and what every chain is verified against |
+| `parent` | the realm this one was delegated from |
 | `chain`, `notAfter` | the delegation, and when it lapses |
 | `severedAt` | when the link **above** this realm lapses, if sooner. **Renewing does not move it** and nothing here acts on it |
 | `bootstrap` | the issuer's bootstrap addresses, listed in every manifest **after** this guardian's own genesis nodes and refreshed by every renewal |
 | `renewalUrl`, `renewalToken` | the one outbound call off the overlay. **Both or neither**: a credential handed over for a deployment with no egress carries neither, and renewal is then offline. https only |
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
+| `issuedAt` | when it was issued. A later one for the same realm is a fresh credential, and adopted |
+| `release` | the release shelf the issuer serves: where, which genesis its binaries are pinned to, and their digests. Kept, and never fetched: the anchor pair is baked into the image, and the pinned `anchord` itself refuses a tree that is not its genesis |
 
 **Online, offline, expired.** With a renewal pair, guardian renews its delegation in
-the background as it nears `notAfter`; a failure is recorded and stops nothing.
+the background as it nears `notAfter`; a failure is recorded and stops nothing. A
+credential traveller issues for an unsubscribed guardian is a `tier0` one, signed with a
+window that closed as it was issued: it ingests, the stack runs its own tree, and every
+renewal is refused with a `403` until the guardian is subscribed, which the next renewal
+then picks up. Before a paid period rolls over, a renewal answers the same `notAfter`
+again, and guardian asks once more just after it.
 Without one it never calls out, and the status route says renewal is **offline**,
 which is a state rather than an error. Past `notAfter`, or once `severedAt` passes,
 the realm is **cut** from the genesis tree: it keeps commissioning, issuing,
@@ -164,10 +172,11 @@ the realm already held running.
 
 ### `pathLen` is signed, and `tier` is not
 
-A tier implies a delegation budget: `tier1` buys 0, `tier2` buys 1, `tier3` buys 2.
-**Guardian does not enforce the tier.** It reads the budget back out of a chain it
-verified, because a number in a JSON document is not the number anchor checks, and a
-disagreement is logged naming both.
+A tier implies a delegation budget: `tier0` and `tier1` buy 0, `tier2` buys 1, `tier3`
+buys 2. **Guardian does not enforce the tier.** It reads the budget back out of a chain
+it verified, as anchor counts it — the last delegation's `pathLen`, never more than a
+link above it left — because a number in a JSON document is not the number anchor
+checks, and a disagreement is logged naming both.
 
 **A `pathLen` of 0 means sub-realms are not available at all**, and that is the
 common case rather than an edge one. Guardian says so at `setup.sh`, at ingestion,
@@ -291,8 +300,8 @@ reaches it and recorded whatever it came to:
 |---|---|---|---|
 | **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out, running or not. anchor takes a block only from a member that has met the machine, so the admin node connects first: it meets every running member as it reads them, and a machine that is off and that it has not met since it last started is refused, in anchor's words, until it is seen |
 | **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
-| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it, and every member holds it there from then on, across restarts. Its credential and every renewal keep the set it was commissioned with — the only one anchor renews it with — so a machine rebuilt from its manifest starts there again. The sheet says where it is, and the record says how many compartments, never which |
-| **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts and forwards for every member in a compartment it shares. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
+| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a machine rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is, and the record says how many compartments, never which |
+| **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
 | **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
 | **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |
 

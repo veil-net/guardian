@@ -66,7 +66,7 @@ a `setup.sh` run, and a realm re-import.
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
-| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a block, taint or subnets order the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go`, `api/src/observability/admin-node.service.ts` |
+| AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
 | AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
@@ -153,8 +153,8 @@ integration.
 The API used to be reachable only by the BFF over the internal network, and this
 register claimed that as an AC-6 control. Nodes changed that: **renewal and
 telemetry are inbound calls from machines in the field**, and a node whose
-credential has already expired has no other route in — it cannot come over the
-overlay, because every peer it can still reach is equally stale. A control plane
+credential has already expired has no other route in — anchor will not start on an
+expired credential, so the machine has no overlay to come over. A control plane
 its own fleet cannot reach is not one.
 
 **Contained by:** caddy is the only published port, and forwards exactly one API
@@ -176,7 +176,8 @@ which is why it is not the default.
 `anchord` is a Go binary. It signs realm and anchor credentials with ML-DSA, and
 the validated OpenSSL this image links is Node's — a Go binary does not use it.
 ML-DSA is approved as an algorithm under FIPS 204; anchor's implementation of it
-is not a validated module and does not run inside one.
+is the Go standard library's (`crypto/mldsa`), which this deployment claims as no
+validated module and does not run inside one.
 
 A signing exception is usually contained by pointing at the transport
 underneath: a signature that authenticates a connection protects nothing at rest,
@@ -189,13 +190,15 @@ re-implementing ML-DSA to route through OpenSSL would swap a reviewed
 implementation for a bespoke one, against the mechanism the whole overlay's
 authentication rests on. That is a worse position on every axis but this one.
 
-**Contained by:** the algorithm is FIPS 204; the implementation is an upstream
-release rather than a local fork; the key material it signs with is sealed at
-rest with AES-256-GCM **through** the validated provider; the signing daemon is
-spawned with `-allow-observability=false` and never hosts an anchor, so its surface
-is a `0600` Unix socket behind a token regenerated on every spawn. The admin nodes'
-daemons do host one each, and are spawned with `-allow-credentials=false` as well:
-they hold no key but their own identity, and sign nothing.
+**Contained by:** the algorithm is FIPS 204; the implementation is the Go
+standard library's, an upstream release rather than a local fork; the key
+material it signs with is sealed at rest with AES-256-GCM **through** the
+validated provider; the signing daemon is spawned with
+`-allow-observability=false` and never hosts an anchor, so its surface is a `0600`
+Unix socket behind a token regenerated on every spawn. The admin nodes' daemons do
+host one each, and are spawned with `-allow-credentials=false` as well: they hold no
+key but their own identity, issue no credential, and sign only their own orders,
+blocks and taint records.
 **Evidence for the package:** the pinned `anchord` and `anchorctl` digests, the
 build-time proof in `api/Dockerfile` that the shipped `anchorctl` is the lockdown
 build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
@@ -257,9 +260,12 @@ guardian holds for the machine as that proof.
 ### Flow records are traffic metadata — by design, and auditor-only
 
 Every node guardian commissions exports **flow records** unless the operator turns them
-off at commissioning: for each flow, the peer, both overlay addresses, the transport, the
-destination port, and bytes and packets each way. They are kept as Prometheus counters
-for as long as every other series (90 days as shipped).
+off at commissioning: a record per minute of each flow, and as it ends, with the peer,
+both overlay addresses and ports, the transport, the relays it took and bytes and
+packets each way, and one per minute of each circuit it relays. The collector keeps of
+them the peer, both addresses, the transport, the **destination** port and the byte
+and packet counts — never the source port, the flow id or the relays — as Prometheus
+counters for as long as every other series (90 days as shipped).
 
 **Contained by:** never a payload, and nothing of relayed traffic but two hops and a
 byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of

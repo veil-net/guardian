@@ -23,8 +23,8 @@ const trim = () =>
  * the guardian's own realm — because delegating from a sub-realm needs a
  * `pathLen` of at least 2 and spends the budget an operator would want for the
  * sub-realms themselves. Accepting a parent would make the common tree
- * expressible in several shapes, most of which anchor would refuse at the first
- * handshake beneath them.
+ * expressible in several shapes, most of which anchor would refuse to sign
+ * past the budget the delegation above left.
  */
 export class MintRealmDto {
   @IsString()
@@ -49,8 +49,10 @@ export class MintRealmDto {
    * set is one realm — so the same 10.20.0.5 in two sub-realms is two addresses
    * that never meet.
    *
-   * IPv4, a /30 or larger, and clear of 198.18.0.0/15, where anchor answers the
-   * IPv4 peers it translates for: conflux refuses an address there at import.
+   * IPv4, a /30 or larger, and clear of what conflux refuses at import: no
+   * address a host does not send from (0/8, loopback, link-local, multicast,
+   * broadcast) and none in 198.18.0.0/15, where anchor answers the IPv4 peers
+   * it translates for.
    */
   @IsString()
   @Matches(CIDR_SHAPE, {

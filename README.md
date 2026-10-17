@@ -276,7 +276,7 @@ These are covered properly in the docs, but they surprise people:
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
   distribute, so the credential window is the revocation latency. anchor has
-  something faster — a block order — and guardian sends it, but no machine it
+  something faster — a block — and guardian publishes it, but no machine it
   commissions ever carries that power: a realm's admin node holds it for ten
   minutes around the operator's action, or, with console control off, an
   operator's conflux holds it on a fixed-term credential of a day at most. A

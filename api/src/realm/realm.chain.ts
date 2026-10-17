@@ -46,7 +46,11 @@ export interface VerifiedChain {
   /** Every realm from the pinned genesis down to this one. */
   realmPath: string[];
 
-  /** How many further levels the last delegation permits. */
+  /**
+   * How many further levels this realm may delegate: the chain's budget as
+   * anchor counts it (`pathBudget`), which is the last delegation's `pathLen`
+   * unless a link above it left less.
+   */
   pathLen: number;
 
   /**
@@ -152,7 +156,7 @@ export class RealmChainVerifier {
 
     return {
       realmPath: read.realmPath,
-      pathLen: last.pathLen,
+      pathLen: pathBudget(delegations.map((link) => link.pathLen)),
       grants: grantsOf(delegations.map((link) => link.caps)),
     };
   }
@@ -170,6 +174,26 @@ const BIT: Record<Power, bigint> = {
   taint: 1n << 19n,
 };
 const ALL = 1n << 63n;
+
+/**
+ * The levels a chain's delegations leave beneath its last realm, as anchor
+ * counts them (`narrow` in `internal/realm/realm.go`): seven below the genesis
+ * — eight links at most, the anchor's own among them — and below each
+ * delegation whatever it allowed, never more than was left less the level it
+ * spends. So a delegation cannot hand out more depth than it was given, however
+ * it signs, and anchor refuses to sign past this.
+ */
+export function pathBudget(pathLens: number[]): number {
+  const budget = pathLens.reduce(
+    (left, pathLen) => (pathLen < left ? pathLen : left - 1),
+    MAX_DELEGATIONS,
+  );
+
+  return Math.max(budget, 0);
+}
+
+/** anchor's `maxDelegations`: `MaxChainDepth`, eight, less the anchor's own link. */
+const MAX_DELEGATIONS = 7;
 
 /** What a chain grants: each power that every one of its delegations grants. */
 export function grantsOf(links: bigint[]): Grants {

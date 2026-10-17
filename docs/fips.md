@@ -142,7 +142,7 @@ against — a Go binary has its own crypto, and `node-fips` is Node's.
 
 | | Operation | Position |
 |---|---|---|
-| Realm and anchor credentials | **ML-DSA signing**, in Go, in `anchord` | Approved as an algorithm under FIPS 204. The implementation is **not** a validated module and does not run inside one |
+| Realm and anchor credentials | **ML-DSA signing**, in Go, in `anchord` | Approved as an algorithm under FIPS 204. The implementation is the Go standard library's `crypto/mldsa`, claimed here as **no** validated module, and it does not run inside one |
 
 ### Why this one cannot be contained
 

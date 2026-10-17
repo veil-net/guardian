@@ -28,7 +28,8 @@ tabulated before anything is configured.
 surely as strangers — so the asker has to be a member of each realm it reads. And one
 `anchord` hosts one anchor. Guardian therefore runs **an admin node per realm** inside
 the api container: a second `anchord` per realm under `/var/lib/anchor/o/`, started
-with `-allow-credentials=false` so it signs nothing, holding an anchor credential
+with `-allow-credentials=false` so it issues no credential — what it signs, with its
+own identity, is its orders, blocks and taint records — holding an anchor credential
 guardian issued itself under that realm's root
 (`api/src/observability/admin-node.service.ts`). It was called the observer until it
 was given control as well; it is the same anchor, and kept its identity.
@@ -188,8 +189,9 @@ collector is the edge-facing service every machine in the fleet talks to; one se
 for both would mean a compromise of it yields credentials that mint anchor chains.
 
 Per node rather than per realm, because per realm makes revoking one machine mean
-rotating every machine in its realm — and rotating means **restarting** each of
-them, since an anchor's export block is start-time configuration with no reload.
+rotating every machine in its realm — and rotating means editing `conflux.json` on
+each of them and **restarting** conflux, which writes the export block into its
+anchor's configuration as it starts it (anchor itself would take a new one live).
 
 Guardian writes one line per active node — `base64(nodeId:secret)` — into a token
 file in a volume the collector reads, rewritten whole from the database whenever a
@@ -265,9 +267,11 @@ compose-managed volume. That is a starting point rather than a recommendation:
 ## Flows
 
 A **flow** is one protocol, two addresses and two ports between a node and one peer,
-counted both ways. anchor exports one OTLP **log record** per active flow per minute
-(`anchor.flow`) and one when the flow ends, plus one per relayed circuit
-(`anchor.circuit`: two hops and bytes, no addresses).
+counted both ways. anchor exports one OTLP **log record** per interval of each flow
+(`anchor.flow`) — every 60 s while it runs, and one as it ends — and the same for each
+circuit it relays (`anchor.circuit`: the hops either side and the bytes and envelopes
+carried, no addresses). A record also carries the source port, the flow id and the
+relays the traffic took, which the collector drops (below).
 
 - **On by default.** Every node guardian commissions carries the export block with
   `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
@@ -343,8 +347,11 @@ dark when the truth is that the metrics store is.
 
 Seven figures are read — connections, peers known, neighbours, reachability,
 overlay MTU, routes served, relay circuits — plus uptime in-band, because those
-answer "what is this machine doing now". Reachability and MTU come only in-band in
-practice: anchor exports them over OTLP only when they change. The rest are counters that answer "how often" and belong on
+answer "what is this machine doing now". Reachability and MTU may be missing over
+OTLP: each is recorded when it changes, and a value the anchor settled on before
+its export attached never reaches the collector. Over OTLP reachability counts from
+0, the daemon's own numbering, and guardian moves it up one to the proto's, which an
+in-band reading uses. The rest are counters that answer "how often" and belong on
 a graph, and they are all in Prometheus reachable with PromQL. **Guardian does
 not proxy queries**: a passthrough endpoint would put an unauthenticated
 expression language behind an authenticated route.

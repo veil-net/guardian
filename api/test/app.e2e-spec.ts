@@ -487,6 +487,26 @@ describe('Guardian (e2e)', () => {
         .expect(400);
     });
 
+    /**
+     * Every manifest in such a realm would fail `conflux enrol`, which takes no
+     * address a host does not send from (`ParseOverlayIPv4`) and none in the
+     * pool anchor translates IPv4 peers in.
+     */
+    it('refuses a range conflux would put on no machine', async () => {
+      for (const cidr of [
+        '127.0.0.0/24',
+        '169.254.10.0/24',
+        '224.0.0.0/24',
+        '198.19.0.0/24',
+      ]) {
+        const res = await as('admin')
+          .post('/realms')
+          .send({ name: 'unusable', cidr })
+          .expect(400);
+        expect(body<{ message: string }>(res).message).toContain('overlaps');
+      }
+    });
+
     it('refuses to archive the guardian realm', async () => {
       const realms = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),

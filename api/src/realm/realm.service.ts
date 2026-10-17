@@ -45,12 +45,13 @@ import {
  * asked to follow. That is the whole of what changed, and most of this file is
  * the consequences.
  *
- * Three rules from `anchor/internal/realm/policy.go` shape everything here, and
- * an operator designing a tree has to know all three:
+ * Three rules from anchor (`internal/realm/policy.go`, and `orders.go` for the
+ * last) shape everything here, and an operator designing a tree has to know
+ * all three:
  *
- *  - **Serving and collecting run the whole length of a line of descent.** A
- *    node in the guardian's own realm relays circuits for, and may ask after,
- *    every anchor in every sub-realm beneath it, at any depth.
+ *  - **Serving runs the whole length of a line of descent.** A node in the
+ *    guardian's own realm relays circuits for every anchor in every sub-realm
+ *    beneath it, at any depth, until a cut.
  *  - **Data moves one realm and no further.** So a genesis node carries a
  *    sub-realm's traffic without being able to read it or send any — and so
  *    **every sub-realm is flat**: a device and the gateway that connects its
@@ -266,8 +267,8 @@ export class RealmService {
    * The depth budget is checked against the **parent's** signed `pathLen`, and
    * the child is delegated at one less. A realm delegated at 0 may admit anchors
    * and delegate no further, so a child of it cannot exist — and refusing here
-   * with the tier named is better than signing something anchor will reject at
-   * the first handshake beneath it.
+   * with the tier named says more than the refusal anchor gives when asked to
+   * sign past the budget (`CanDelegate`).
    */
   async mint(options: {
     name: string;
@@ -292,7 +293,8 @@ export class RealmService {
     const guardianRow = await this.guardianRow();
     const child = await this.anchor.generateRealmRoot();
 
-    const now = new Date();
+    // Whole seconds, as anchor signs them, so the row says what the chain does.
+    const now = new Date(Math.floor(Date.now() / 1000) * 1000);
     const days = this.config.getOrThrow<GuardianConfig['delegationDays']>(
       'guardian.delegationDays',
     );
@@ -540,10 +542,10 @@ export class RealmService {
    * ordinary case need no `OfferRealmLinks` at all — which matters, because this
    * guardian's daemon hosts no anchor and has nothing to offer a link *to*.
    *
-   * **`pathLen` is never narrowed.** A replacement carrying a smaller number is
-   * refused by any anchor offered it, which then keeps the one it has until it
-   * lapses — a cut subtree with nothing in a log connecting it to the renewal
-   * that caused it.
+   * **`pathLen` is never narrowed** unless the delegation above narrowed first.
+   * anchor refuses a renewed link that narrows what the realms beneath it need
+   * (`ErrLinkNarrows`), and the one it holds then lapses on schedule — a cut
+   * subtree with nothing in a log connecting it to the renewal that caused it.
    */
   async renewDelegations(options: { all?: boolean } = {}): Promise<number> {
     const parent = await this.root();
@@ -583,11 +585,13 @@ export class RealmService {
       // sub-realm's stored chain still embeds the link it replaced.
       if (!options.all && child.notAfter > due) continue;
 
-      const now = new Date();
+      // Whole seconds, as anchor signs them (see `mint`).
+      const now = new Date(Math.floor(Date.now() / 1000) * 1000);
       const notAfter = new Date(now.getTime() + days * 86_400_000);
 
-      // Narrowed only when the delegation above narrowed first, which a signed
-      // child wider than its parent would be refused for anyway.
+      // Narrowed only when the delegation above narrowed first. A child signed
+      // wider than its parent leaves would only be clamped by anchor
+      // (`pathBudget`), and its stored `pathLen` would then overstate it.
       const pathLen = Math.min(child.pathLen, parent.pathLen - 1);
       if (pathLen < child.pathLen) {
         this.logger.warn(
@@ -816,22 +820,21 @@ export class RealmService {
   }
 
   /**
-   * Refuses a range Postgres will not take, and one too small to be useful.
-   *
-   * The cast is what rejects a range with host bits set -- `10.31.0.1/24` is
-   * the most common way an operator gets one wrong -- and it raises 22P02
-   * rather than returning false, so it is translated here. It escaped as a 500
-   * before, which told the operator nothing about the one character they had to
-   * change.
+   * Refuses a range Postgres will not take, one too small to be useful, and
+   * one holding addresses conflux will not put on a machine
+   * (`ParseOverlayIPv4`): anything a host does not send from, and anchor's
+   * translation pool. Refused here, once, rather than as every manifest in the
+   * realm failing `conflux enrol`.
    */
   private async assertUsable(cidr: string): Promise<void> {
     try {
       const result = await this.db.execute<{
         usable: boolean;
-        translated: boolean;
+        reserved: string | null;
       }>(sql`
         SELECT family(${cidr}::cidr) = 4 AND masklen(${cidr}::cidr) <= 30 AS usable,
-               ${cidr}::cidr && '198.18.0.0/15'::cidr AS translated
+               (SELECT r FROM unnest(${UNUSABLE_RANGES}::cidr[]) AS r
+                 WHERE ${cidr}::cidr && r LIMIT 1)::text AS reserved
       `);
 
       const row = result.rows?.[0];
@@ -840,15 +843,21 @@ export class RealmService {
           `${cidr} needs at least two host addresses: an IPv4 /30 or larger.`,
         );
       }
-      if (row.translated) {
+      if (row.reserved) {
         throw new BadRequestException(
-          `${cidr} overlaps 198.18.0.0/15, where anchor answers the IPv4 peers ` +
-            'it translates for. conflux refuses an address there, so choose ' +
-            'another range.',
+          row.reserved === '198.18.0.0/15'
+            ? `${cidr} overlaps 198.18.0.0/15, where anchor answers the IPv4 ` +
+                'peers it translates for. conflux refuses an address there, ' +
+                'so choose another range.'
+            : `${cidr} overlaps ${row.reserved}, which holds no address a ` +
+                'machine sends from (this network, loopback, link-local, ' +
+                'multicast or broadcast). conflux refuses one there, so ' +
+                'choose another range.',
         );
       }
     } catch (error) {
-      // The cast is what rejects a range with host bits set, and it raises
+      // The cast is what rejects a range with host bits set -- `10.31.0.1/24`
+      // is the most common way an operator gets one wrong -- and it raises
       // 22P02 rather than returning false. It escaped as a 500 before, which
       // told an operator nothing about the one character they had to change.
       if (pgErrorCode(error) === INVALID_TEXT_REPRESENTATION) {
@@ -948,6 +957,14 @@ export function standingPowers(grants: Grants): Power[] {
 
 const UNIQUE_VIOLATION = '23505';
 const INVALID_TEXT_REPRESENTATION = '22P02';
+
+/**
+ * What no realm's range may overlap, as one Postgres array literal: this
+ * network, loopback, link-local, multicast and broadcast, which conflux refuses
+ * as no address a host sends from, and the pool anchor translates IPv4 peers in.
+ */
+const UNUSABLE_RANGES =
+  '{0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,198.18.0.0/15}';
 
 function pgErrorCode(error: unknown): string | undefined {
   const e = error as { code?: string; cause?: { code?: string } };
