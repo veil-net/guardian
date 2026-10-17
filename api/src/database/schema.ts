@@ -649,7 +649,7 @@ export const nodes = pgTable(
  * the question an assessor actually asks, which is what happened and when.
  *
  * What it buys is the difference between "this node is renewing normally" and
- * "this node has been refused every six hours for a week", which are the two
+ * "this node has been refused every minute for a week", which are the two
  * states an operator most needs to tell apart and which look identical through
  * a single timestamp.
  *

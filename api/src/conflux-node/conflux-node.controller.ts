@@ -137,7 +137,7 @@ export class ConfluxNodeController {
    * actually been doing, as opposed to what it was authorised to do.
    * Commissioning and revocation already carry the Keycloak subject that
    * performed them; this is the other half, and without it a node refused every
-   * six hours for a week and a node renewing normally look identical through one
+   * minute for a week and a node renewing normally look identical through one
    * timestamp.
    *
    * Not `user`. Somebody deploying a machine needs to know whether it came up,

@@ -174,7 +174,7 @@ POST /nodes/<nodeId>/credential
 Authorization: Bearer <renewalSecret>
 Content-Type: application/json
 
-{"anchorId": "anchor1qxy…", "taints": []}
+{"anchorId": "anchor<52 base32 characters>", "taints": []}
 ```
 
 ```json
@@ -191,14 +191,18 @@ as anchor signs it. `bootstrap` is optional, and conflux writes it into the mani
 when **every** entry is one anchor dials (`ValidatePeers`: `[anchorId@]host:port`, no
 comma, a decimal port) — one bad entry and it keeps the list it had. So a change to the
 genesis tier reaches the fleet at its next renewal, and guardian refuses a genesis
-`publicAddr` that would spoil the list for everyone.
+`publicAddr` that would spoil the list for everyone and leaves out any entry from the
+issuer above that would.
 
 conflux's client: https only (`CONFLUX_ALLOW_INSECURE_API=1` excepted, for tests), the
 same host as its configured API base, at most two same-host redirects, 30 seconds and
 1 MiB. It renews at two thirds of `issuedAt..notAfter`; at a start, only when that is
 due or its clock was last found more than ten minutes off. A running machine retries a
 failure a minute later; one starting on an expired credential renews before each try of
-its restart loop, which backs off from a second to thirty.
+its restart loop, which backs off from a second to thirty. Every answer but a 2xx is a
+failure to conflux, a refusal included: guardian's throttle (ten a minute per address,
+a 429 with `Retry-After`)
+is sized so these retries stay inside it, and conflux does not read the header.
 
 conflux reads the `Date` header of every renewal answer and will not start an anchor on
 a clock more than ten minutes from it, so **the guardian host's clock is part of this

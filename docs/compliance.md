@@ -297,11 +297,13 @@ release to release.
 address as the API observed it, the AnchorID presented, and the reason for a
 refusal. That closed the gap this entry used to carry, which was that
 `last_renewed_at` recorded one overwritten timestamp and could not tell a node
-renewing normally from one refused every six hours for a week.
+renewing normally from one refused every minute for a week.
 
 What replaces it is a smaller thing: **the table only grows.** A refusal is
 recorded only for a node that exists, and the route is throttled, so the rate is
-bounded by the fleet size rather than open — but nothing expires it.
+bounded by the fleet size rather than open — but nothing expires it. The rate is
+not small: conflux retries a refused renewal every minute, so a revoked machine
+left running adds about 1,440 rows a day until it is switched off.
 
 **Contained by:** the bound above, and the same reasoning that already applies
 to Keycloak's own audit records.

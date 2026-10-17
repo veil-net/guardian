@@ -281,6 +281,28 @@ export function dialPort(publicAddr: string): number | null {
 }
 
 /**
+ * Whether conflux keeps a bootstrap entry the issuer handed us: its
+ * `ValidatePeer`, `[<AnchorID>@]host:port` with no comma and a decimal 16-bit
+ * port, the host bracketed when it is an IPv6 literal. One entry it cannot read
+ * and it keeps the list it had for every machine, so an issuer's entry that
+ * fails this is left out rather than passed on.
+ */
+export function isPeer(entry: string): boolean {
+  if (!entry || entry.includes(',')) return false;
+
+  const at = entry.lastIndexOf('@');
+  if (at >= 0 && !/^anchor[a-z2-7]{51}[aq]$/i.test(entry.slice(0, at))) {
+    return false;
+  }
+
+  const hostPort = /^(?:\[([^\]]*)\]|([^:[\]]*)):(\d+)$/.exec(
+    entry.slice(at + 1),
+  );
+
+  return !!(hostPort?.[1] || hostPort?.[2]) && Number(hostPort[3]) <= 65_535;
+}
+
+/**
  * The renewal endpoint for one node.
  *
  * The node id is in the path **and** in the bearer, and guardian requires the

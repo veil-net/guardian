@@ -16,7 +16,7 @@ tabulated before anything is configured.
 | | **In-band telemetry** | **OTLP export** |
 |---|---|---|
 | What | one anchor orders a **member of its realm** to report on itself | `anchord` ships metrics to a collector |
-| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters. **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
+| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters, which name a peer only where a metric does (`anchor_frames_dropped_total`, by the peer's short id). **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
 | Path | over the **overlay**, on a connection the asker holds or along a relayed route | over the **IP network**, straight out of the daemon |
 | Gate | a signed **order**, same realm only, from a credential whose whole chain grants `CAPABILITY_TELEMETRY`. The member asked cannot opt out | none from the realm policy. The operator configures it |
 | History | none: a snapshot of now | Prometheus, 90 days as shipped |
