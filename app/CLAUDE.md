@@ -177,7 +177,9 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   operator through the API's `/auth/me`, one refresh per session at a time —
   the refresh token is single-use, and a page fires a dozen queries at once.
   When the API refuses a token (401) because an admin changed the account, the
-  BFF refreshes once and asks again as whoever the account is now; a refresh
+  BFF refreshes and asks again as whoever the account is now — twice at most,
+  since a refresh in the very second of the change carries that second, which
+  the API accepts only while it lasts (`docs/identity.md`, Limits); a refresh
   Keycloak refuses ends the session, and one it cannot answer — Keycloak
   restarting — is a 503 that ends nothing. In the browser `useMe()` polls the
   same, and a 403 on any write re-asks it (`lib/query-client.ts`), so an open

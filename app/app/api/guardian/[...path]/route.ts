@@ -94,10 +94,15 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   // not a bare 500 with a stack trace in the log at every poll.
   try {
     let res = await call(current.session)
-    // Refused for predating a change to the account: refresh once, and ask again
-    // as whoever the account is now. The API refused before any handler ran, so
-    // sending a write twice is safe.
-    if (res.status === 401) {
+    // Refused for predating a change to the account: refresh, and ask again as
+    // whoever the account is now. The API refused before any handler ran, so
+    // sending a write again is safe.
+    //
+    // Twice at most. Tokens are dated to the second, so the API accepts one
+    // from the very second of the change only while that second lasts: a
+    // refresh that lands in it can be refused once that second has passed, and
+    // the next refresh, a second later, is not.
+    for (let refreshed = 0; res.status === 401 && refreshed < 2; refreshed += 1) {
       current = await session({ refuse: current.session.tokens.accessToken })
       if (current instanceof KeycloakUnreachable) return unavailable(current.message)
       if (!current) return ended()
