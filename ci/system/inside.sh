@@ -122,8 +122,21 @@ docker run -d --name "$probe" --label "guardian-system.run=${RUN}" \
   --cap-add NET_ADMIN --device /dev/net/tun --tmpfs /run:exec --tmpfs /run/lock \
   --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --cgroupns host --network none \
   "${RUN}/machine:run" >/dev/null || die "a machine would not start: it needs /dev/net/tun, NET_ADMIN and a writable cgroup2 mount"
-state="$(timeout 60 docker exec "$probe" systemctl is-system-running --wait 2>/dev/null || true)"
-case "$state" in running | degraded) ;; *) die "systemd in a machine came up '${state}'" ;; esac
+state="$(timeout 60 docker exec "$probe" systemctl is-system-running --wait 2>"${WORK}/probe.err" || true)"
+case "$state" in
+  running | degraded) ;;
+  *)
+    # Why, before the probe is torn down: whether the machine was still up,
+    # what the exec said, and what its systemd logged. Nothing in it is secret;
+    # the probe has no network and holds no credential.
+    {
+      docker inspect -f 'machine: {{.State.Status}}, exit {{.State.ExitCode}} {{.State.Error}}' "$probe"
+      sed 's/^/exec: /' "${WORK}/probe.err"
+      docker logs --tail 40 "$probe"
+    } >&2 2>&1 || true
+    die "systemd in a machine came up '${state}'"
+    ;;
+esac
 docker exec "$probe" conflux version
 docker rm -f "$probe" >/dev/null
 
