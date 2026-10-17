@@ -187,10 +187,6 @@ Run everything below and fix what fails.
     and conflux's pinned build. It must cover online renewal against a
     traveller-contract stub and no egress at all. Anything skipped, or any case
     that didn't reach a real `anchord`, Keycloak, or conflux, is a failure.
-  - The real-`anchord` unit cases and `test:e2e` were written to mint throwaway
-    trees on an unpinned pair. Until a run has converted them onto the pinned
-    pair and `guardian.credentials` (`audit.md`, Tests), they are not run: say
-    so in the summary, and the system suite is the end-to-end run.
 - **Console:** lint, typecheck, and `app/e2e/docker.sh`. Update baselines only
   for intended visual changes.
 - **System suite:** `ci/system/run.sh --credential guardian.credentials --bin

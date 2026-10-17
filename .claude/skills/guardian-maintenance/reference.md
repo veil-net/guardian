@@ -23,7 +23,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services), `conflux.lock.json` |
-| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `actions/anchor-bins/action.yml` (pinned pair from the shelf, test pair by `make dist` at the lock), `actionlint.yaml` |
+| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `actions/anchor-bins/action.yml` (the pinned pair from the shelf), `actionlint.yaml`; the `api` job writes `GUARDIAN_SYSTEM_CREDENTIAL` to `guardian.credentials` for its length |
 | `bin/` | Gitignored. Exactly `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned, lockdown). |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
@@ -268,21 +268,19 @@ it.
 **Pinned, always, and on the given credential.** A pinned `anchord` issues only
 beneath its own genesis (`pinIssuing`), so nothing here mints a tree: every
 suite runs the pinned pair in `bin/` on `guardian.credentials` (`SKILL.md`, The
-credential you are given), and conflux on its own pinned build. Never run
-`pnpm anchor:build` or anchor's `make dist` for guardian, never relink an
-`anchord` to another genesis, and never rebuild conflux against an unpinned
-anchor. Record `sha256sum bin/conflux anchor/bin/*` in conflux before a run and
+credential you are given), and conflux on its own pinned build. Never build an
+unpinned pair (anchor's `make dist`) for guardian, never relink an `anchord` to
+another genesis, and never rebuild conflux against an unpinned anchor. Record `sha256sum bin/conflux anchor/bin/*` in conflux before a run and
 confirm it after.
 
-**Still to convert.** These were written to mint throwaway trees on an unpinned
-pair, and run on neither until converted onto `bin/` and `guardian.credentials`:
-`src/anchor/anchor.client.spec.ts`, `src/observability/admin-node.client.spec.ts`,
-`src/realm/realm.admin-node.spec.ts`, and `test:e2e` (`mintTree()`, the
-`--pin` relink and `TEST_BIN` in `api/test/support/deployment.ts`), with CI's
-`anchor` job, which builds the unpinned pair for them. Their cases that need a
-second tree — an expired or other-realm credential, a renewal signed by the
-realm above — have no pinned equivalent from one credential, and are decided
-with the user, not dropped silently.
+`api/src/testing/credential.ts` finds both, and fails a suite that lacks either.
+The real-`anchord` unit specs sign beneath the given realm (a lapsed link is a
+sub-realm delegated with a window already over); `test:e2e`'s tree is the given
+credential with unsigned fields changed in the run's own copies (`givenTree()`);
+CI's unit job writes `GUARDIAN_SYSTEM_CREDENTIAL` to `guardian.credentials` for
+its length. What needs a second tree — a lapsed or other-realm credential, a
+renewal the realm above re-signed — has no equivalent from one credential, and
+was dropped (the user's decision, 2026-10-17).
 
 ## Baseline (step 5; re-measure in step 7)
 

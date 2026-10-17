@@ -86,10 +86,10 @@ traveller. `release.pin` has been seen `null` on a traveller-issued credential.
 | `api/src/anchor/anchor.client.ts` (one grpc-js channel, keepalive, bearer interceptor, per-call deadline) | `api/src/anchor/anchor.client.ts` |
 | `api/src/anchor/anchor.errors.ts` (`mapGrpcError`, `anchorReason`) | `api/src/anchor/anchor.errors.ts` |
 | `api/scripts/{proto-lock,proto-sync,proto-gen,proto-check,protoc}.mjs`, `api/proto/anchor.lock.json`, scripts `proto`/`proto:sync`/`proto:check` | to add in step 2. Lock the files guardian syncs and fail on drift of any of them. Only `proto:sync` writes `proto/`. |
-| `api/scripts/anchor-build.mjs` (unpinned test pair into gitignored `api/bin/`; `--pin` relinks for a run's genesis) | none any more: guardian runs only the pinned pair (`reference.md`, Binaries), and its own `anchor-build.mjs` goes with the conversion |
+| `api/scripts/anchor-build.mjs` (unpinned test pair into gitignored `api/bin/`; `--pin` relinks for a run's genesis) | none: guardian runs only the pinned pair, on `guardian.credentials` (`reference.md`, Binaries) |
 | `setup.sh` (`step`/`info`/`skip`/`warn`/`die`, idempotent, `umask 077`, atomic `secrets/.env`, lockdown probe of `anchorctl root`) | `setup.sh` |
 | `script-build-fips-nodejs.sh` + `node-fips/Dockerfile` (Node version and the Active LTS check, OpenSSL versions, Debian base — both on trixie — uid, the FIPS self-test, the not-pushed warning) | `build-node-fips.sh` + `node-fips/Dockerfile` |
-| `.github/actions/anchor/{action.yml,shelf.mjs}` (builds the unpinned pair at the lock commit, verifies the shelf's `target_commitish` against the lock) | `.github/actions/anchor-bins/action.yml` + `ci/anchor-bins.mjs` |
+| `.github/actions/anchor/{action.yml,shelf.mjs}` (builds the unpinned pair at the lock commit, verifies the shelf's `target_commitish` against the lock) | `.github/actions/anchor-bins/action.yml` + `ci/anchor-bins.mjs`, the pinned half only |
 | `.claude/skills/traveller-maintenance/{SKILL.md,reference.md,binaries.sh}` | this skill |
 
 Traveller's docs: `docs/guardian.md` (routes, tiers, renewal artifacts),
