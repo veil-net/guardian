@@ -11,19 +11,20 @@
 # checkout is owned by root (which would break the next checkout on a machine
 # that outlives the job).
 #
-# The anchor pairs are never committed, and are got once per run by the
-# `anchor` job (.github/actions/anchor-bins) and handed to the jobs that need
-# them as artifacts: the pinned pair the API image bakes in, from anchor's
-# `shelf` release, verified against its manifest; and the unpinned test pair the
-# unit suite runs, built by anchor's `make dist` at the commit the proto lock
-# names -- a pinned anchord refuses the throwaway genesis every test mints. A
-# failed fetch is a red run.
+# The anchor pair is never committed. The `anchor` job gets it once per run
+# (.github/actions/anchor-bins) and hands it to the jobs that need it as an
+# artifact: the pinned pair from anchor's `shelf` release, verified against its
+# manifest, which the API image bakes in and every suite runs. Nothing here is
+# ever unpinned: a pinned anchord issues only beneath its own genesis, so the
+# suites issue beneath the realm credential below rather than minting a tree.
+# A failed fetch is a red run.
 #
 # Two credentials, no more: the anchor GitHub App's one-hour read token (secrets
 # ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), and GUARDIAN_SYSTEM_CREDENTIAL, the
-# offline realm credential the system suite runs its sealed stack on. Anybody who
-# can push a branch to this repository can read both, as with any repository
-# secret; neither goes near a fork.
+# dedicated offline realm credential the unit suite signs beneath and the system
+# suite runs its sealed stack on -- `guardian.credentials` on a maintainer's
+# machine. Anybody who can push a branch to this repository can read both, as
+# with any repository secret; neither goes near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
@@ -61,7 +62,7 @@ env:
 
 jobs:
   anchor:
-    name: Anchor · pinned and test pairs
+    name: Anchor · pinned pair
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
@@ -80,12 +81,6 @@ jobs:
           path: bin/
           retention-days: 1
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: anchor-test
-          path: api/bin/
-          retention-days: 1
-          if-no-files-found: error
 
   # The build itself is image-api's: the Dockerfile runs the same `nest build`
   # over the same sources, so building here too would only build it twice.
@@ -99,15 +94,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The unit suite drives a real anchord (src/anchor/anchor.client.spec.ts).
+      # The unit suite drives the pinned anchord (src/testing/credential.ts),
+      # signing beneath the repository's realm credential. Without either it
+      # fails rather than skips.
       - uses: actions/download-artifact@v8
         with:
-          name: anchor-test
-          path: api/bin
+          name: anchor-pinned
+          path: bin
       # An artifact keeps no file modes.
-      - run: chmod 0755 api/bin/*
+      - run: chmod 0755 bin/*
+      - name: the realm credential, for this job only
+        env:
+          GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
+        run: (umask 077 && printf '%s' "$GUARDIAN_SYSTEM_CREDENTIAL" > guardian.credentials)
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm exec jest
+      - name: the credential goes with the job
+        if: always()
+        run: rm -f guardian.credentials
 
   app:
     name: App · typecheck

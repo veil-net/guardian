@@ -10,6 +10,7 @@ import { anchorReason } from '../anchor/anchor.errors';
 import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import { Config } from '../anchor/gen/anchor/v1/lifecycle';
+import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
 import { AdminNodeClient } from './admin-node.client';
 
 /**
@@ -31,11 +32,14 @@ import { AdminNodeClient } from './admin-node.client';
  *    the ones it was issued, and refuses one that grants the moved set — which
  *    is why guardian never writes a move into `nodes.taints`.
  *
- * Unpinned test pair, as every suite here (see anchor.client.spec.ts).
+ * The pinned pair, each realm a sub-realm of the given credential's
+ * (`src/testing/credential.ts`). Its chain is production's, so every anchor
+ * here stays on this host: loopback bootstrap only, and no LAN discovery, port
+ * mapping or hole punching.
  */
 jest.setTimeout(120_000);
 
-const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
+const given = givenCredential();
 const inline = (value: Uint8Array) => ({
   source: { $case: 'inline' as const, inline: Buffer.from(value) },
 });
@@ -60,7 +64,7 @@ describe('AdminNodeClient against real anchord', () => {
 
     return {
       ...loadAnchorConfig({}),
-      binary: BINARY,
+      binary: PINNED_ANCHORD,
       runtimeDir,
       credentialsDir: join(runtimeDir, 'creds'),
       socketPath: join(runtimeDir, 'd.sock'),
@@ -97,7 +101,7 @@ describe('AdminNodeClient against real anchord', () => {
   });
 
   /**
-   * A genesis, a realm delegated from it with `caps`, a member, and an admin
+   * A sub-realm of the given realm delegated `caps`, a member, and an admin
    * node in a compartment of its own holding only telemetry — both started,
    * the admin node bootstrapping from the member. The member keeps a
    * directory, as conflux's anchors do, so it can be moved and re-routed.
@@ -106,14 +110,13 @@ describe('AdminNodeClient against real anchord', () => {
     caps: Capability[],
     options: { adminBootstrap?: 'member' | 'none' } = {},
   ) => {
-    const genesis = await signer.generateRealmRoot();
     const sub = await signer.generateRealmRoot();
     const now = Date.now();
 
     const { chain: delegation } = await signer.issueRealmCred({
-      root: inline(genesis.seed),
+      root: inline(given.key),
       rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
+      parentChain: given.chain,
       subjectPublicKey: sub.publicKey,
       pathLen: 0,
       notBeforeUnixNanos: nanos(now),
@@ -155,7 +158,7 @@ describe('AdminNodeClient against real anchord', () => {
     ) =>
       Config.fromPartial({
         identity: inline(who.identity.identity),
-        realmRoot: inline(genesis.publicKey),
+        realmRoot: inline(given.genesis),
         realmCred: inline(who.chain),
         listenPort: 0,
         bootstrap,
@@ -165,8 +168,12 @@ describe('AdminNodeClient against real anchord', () => {
         // be moved or re-routed.
         dir: 'state',
         // Two anchors on one host would otherwise find each other by LAN
-        // discovery, bootstrap list or not.
+        // discovery, bootstrap list or not. And nothing that would put this
+        // production chain in front of anything beyond loopback: no port
+        // mapped on the host's gateway, no hole punched.
         lanDiscovery: Tristate.TRISTATE_NO,
+        portMapping: Tristate.TRISTATE_NO,
+        holePunch: Tristate.TRISTATE_NO,
       });
 
     const start = async (

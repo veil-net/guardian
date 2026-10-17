@@ -156,8 +156,7 @@ Run it yourself — [api/README.md](api/README.md) has the prerequisites:
 
 ```bash
 cd api
-pnpm anchor:build   # the unpinned anchord pair every suite runs
-pnpm exec jest      # unit, including cases against a real anchord
+pnpm exec jest      # unit, including cases against the pinned anchord
 pnpm test:e2e       # the whole stack, and conflux, against real containers
 ```
 
@@ -169,14 +168,14 @@ from an empty database and the schema's one migration is applied on each one. Ev
 named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
 the next one.
 
-**The realm credential is minted with a real `anchord`** — a genesis root, a
-realm root, and genuine delegations between them — so what the API verifies is a
-chain that was actually signed rather than a document shaped like one. It never
-reads `secrets/guardian_credential`. Traveller is a stub built from its contract,
-which the suite drives through success, failure and a slow answer, and then the
-deployment is handed an expired credential, a fresh offline one, and one for
-another realm. Beside it, `conflux.e2e-spec.ts` runs three conflux machines
-against the same stack.
+**Everything runs the production-pinned pair, on `guardian.credentials`** — the
+dedicated offline realm credential the maintainers hold, put at the repository
+root — so what the API verifies is the production chain, signed by the realm
+above. It never reads `secrets/guardian_credential`. Traveller is a stub built
+from its contract, which the suite drives through failure, a slow answer and a
+renewal, and then the deployment is handed the credential re-issued for
+offline. Beside it, `conflux.e2e-spec.ts` runs three machines on conflux's own
+pinned build against the same stack.
 
 ## Layout
 

@@ -507,49 +507,6 @@ describe('guardian and conflux', () => {
   });
 
   /**
-   * Expiry cuts, it never stops. Guardian adopts a credential whose delegation
-   * has lapsed; the members renew onto chains cut above the guardian realm, and
-   * go on exchanging data with each other.
-   */
-  it('keeps two members exchanging data once the delegation above has lapsed', async () => {
-    await deployment.restartApi(deployment.tree.expired);
-
-    node.must('conflux', 'renew');
-    peer.must('conflux', 'renew');
-
-    await eventually(
-      node,
-      'ping',
-      '-c',
-      '1',
-      '-W',
-      '2',
-      peerCommissioned.node.address!,
-    );
-  });
-
-  /**
-   * The observers go on reading the members once the tree is cut above the
-   * guardian realm: anchor keeps ordering within a realm below a cut, as if
-   * the guardian were the root. The API restarted onto the lapsed delegation,
-   * so these answers are from observers brought up again after it.
-   */
-  it('goes on reading the members in-band once the tree is cut', async () => {
-    const since = Date.now();
-    const views = await pollTelemetry(
-      machines().slice(0, 2),
-      (view) =>
-        view.telemetry.source === 'in-band' &&
-        Date.parse(view.telemetry.lastSeen ?? '0') > since,
-    );
-
-    for (const view of views) {
-      expect(view.telemetry.source).toBe('in-band');
-      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
-    }
-  });
-
-  /**
    * Revocation, from the node's side.
    *
    * The machine is refused rather than left guessing — and because the manifest

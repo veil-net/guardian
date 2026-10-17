@@ -18,7 +18,6 @@
     "proto": "node scripts/proto-gen.mjs",
     "proto:sync": "node scripts/proto-sync.mjs",
     "proto:check": "node scripts/proto-check.mjs",
-    "anchor:build": "node scripts/anchor-build.mjs",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
