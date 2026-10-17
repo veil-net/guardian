@@ -326,6 +326,11 @@ export const realms = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /**
+     * When `chain` was last signed, and written by nothing else: a sub-realm
+     * older than its parent's is re-signed (`renewDelegations`), so a rename
+     * that moved it would re-sign every child, or hide one that is due.
+     */
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),

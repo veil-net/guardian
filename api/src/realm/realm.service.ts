@@ -843,23 +843,30 @@ export class RealmService {
     };
   }
 
-  /** Renaming. The range is not editable: nodes already hold addresses from it. */
+  /**
+   * Renaming. The range is not editable: nodes already hold addresses from it.
+   * Logged with the Keycloak subject that asked, as archiving is: minting
+   * records `createdBy`, and these change what operators see a realm as.
+   */
   async rename(
     id: string,
     changes: { name?: string; description?: string },
+    by: string,
   ): Promise<RealmRow> {
     const realm = await this.findActive(id);
 
     try {
       const [row] = await this.db
         .update(realms)
+        // Not `updatedAt`: that marks the chain's signing, which a name is
+        // not (see `renewDelegations`).
         .set({
           name: changes.name ?? realm.name,
           description: changes.description ?? realm.description,
-          updatedAt: new Date(),
         })
         .where(eq(realms.id, id))
         .returning();
+      this.logger.log(`Renamed realm ${realm.name} to ${row.name} for ${by}`);
 
       return row;
     } catch (error) {
@@ -875,8 +882,8 @@ export class RealmService {
    * lock before it adds a node, so no node can arrive between the count below
    * and the archive, and leave an active machine in a realm nothing renews.
    */
-  async archive(id: string): Promise<RealmRow> {
-    return this.db.transaction(async (tx) => {
+  async archive(id: string, by: string): Promise<RealmRow> {
+    const row = await this.db.transaction(async (tx) => {
       const [realm] = await tx
         .select()
         .from(realms)
@@ -886,6 +893,9 @@ export class RealmService {
 
       return this.archiveLocked(tx, realm);
     });
+    this.logger.log(`Archived realm ${row.name} for ${by}`);
+
+    return row;
   }
 
   private async archiveLocked(
@@ -921,7 +931,7 @@ export class RealmService {
     const now = new Date();
     const [row] = await tx
       .update(realms)
-      .set({ status: 'archived', archivedAt: now, updatedAt: now })
+      .set({ status: 'archived', archivedAt: now })
       .where(eq(realms.id, id))
       .returning();
 
