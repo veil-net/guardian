@@ -104,7 +104,7 @@ services:
   keycloak:
     build:
       context: ./keycloak
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.1
     <<: *hardening
     logging: *logging
     depends_on:
@@ -349,7 +349,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.162.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.163.1
     <<: *hardening
     logging: *logging
     depends_on:

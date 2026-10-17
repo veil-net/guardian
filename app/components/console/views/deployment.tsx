@@ -83,7 +83,7 @@ export function DeploymentView() {
     },
     {
       title: "Build the FIPS Node base",
-      note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.21.0 · 30–60 min compile.",
+      note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.22.0 · 30–60 min compile.",
       done: false,
       by: "you",
     },

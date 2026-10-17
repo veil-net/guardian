@@ -96,8 +96,8 @@ FROM ${DEBIAN_BASE} AS node-build
 #
 #   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.lts))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.21.0
-ARG NODE_SHA256=a6f54defb6fd7c84f41dba13d61e78e9b4e0961712cf61f29715c05f5ced94fc
+ARG NODE_VERSION=24.22.0
+ARG NODE_SHA256=41f97cff2c666f1f8293dc5f85c65e8dd605c16b43fd9febd49ede32ee1e0329
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

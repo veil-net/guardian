@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push   # release job
-# NODE_BASE=guardian/node-fips:24.21.0                          # in secrets/.env
+./build-node-fips.sh --tag guardian/node-fips:24.22.0 --push   # release job
+# NODE_BASE=guardian/node-fips:24.22.0                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
