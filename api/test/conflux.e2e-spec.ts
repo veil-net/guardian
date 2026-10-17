@@ -205,17 +205,25 @@ describe('guardian and conflux', () => {
   it('refuses an --api that does not name the manifest s renewal host', () => {
     // The check that stops a stored field redirecting a POST. It is exercised
     // here rather than only in conflux's own tests because the operand on this
-    // side is a URL guardian wrote.
-    const wrong = node.run(
+    // side is a URL guardian wrote. On a machine holding no credential yet:
+    // conflux refuses a second one before it reads the host, so a machine
+    // already enrolled would fail this for the other reason.
+    const path = installManifest(peer, PEER, peerCommissioned.manifest);
+    const wrong = peer.run(
       'conflux',
       'enrol',
       '--manifest',
-      '/tmp/manifest.b64',
+      path,
       '--api',
       'http://somewhere.else:3001',
     );
 
     expect(wrong.code).not.toBe(0);
+    expect(wrong.out).toMatch(/--api and the document disagree/);
+    // Refused before anything was written: the machine enrols later as itself.
+    expect(
+      peer.run('test', '-e', '/var/lib/conflux/manifest.b64').code,
+    ).not.toBe(0);
   });
 
   it('seeds the address and the export block guardian allocated, once', () => {
@@ -560,16 +568,12 @@ describe('guardian and conflux', () => {
       .delete(`/realms/${office.id}/nodes/${commissioned.node.id}`)
       .expect(200);
 
-    // Straight at the route, with the bearer out of the manifest, because
-    // `conflux renew` needs a running anchor to install into and this machine
-    // has none. What is being checked is guardian's answer.
-    const manifest = JSON.parse(
-      Buffer.from(commissioned.manifest, 'base64').toString('utf8'),
-    ) as { renewalSecret: string };
-
-    void manifest;
+    // conflux's own renewal, the body and bearer it really sends, from the
+    // machine that renewed a moment ago. What is being checked is guardian's
+    // answer: the uniform refusal, rather than any other way to fail.
     const refused = node.run('conflux', 'renew');
 
     expect(refused.code).not.toBe(0);
+    expect(refused.out).toMatch(/answered 403/);
   });
 });

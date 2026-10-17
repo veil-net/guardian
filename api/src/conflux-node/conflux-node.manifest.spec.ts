@@ -2,6 +2,7 @@ import type { NodeRow, RealmRow } from '../database/schema';
 import {
   buildManifest,
   controlManifest,
+  dialPort,
   encodeManifest,
 } from './conflux-node.manifest';
 
@@ -107,5 +108,22 @@ describe('manifests', () => {
     expect(
       JSON.parse(Buffer.from(encodeManifest(manifest), 'base64').toString()),
     ).toEqual(manifest);
+  });
+
+  it('takes a genesis address only as conflux keeps a bootstrap entry', () => {
+    expect(dialPort('gen1.example.gov:4700')).toBe(4700);
+    expect(dialPort('203.0.113.7:65535')).toBe(65535);
+    // conflux drops a renewed list whole for any one of these.
+    for (const bad of [
+      'gen1.example.gov:0',
+      'gen1.example.gov:65536',
+      'gen1.example.gov:99999',
+      'gen1,gen2.example.gov:4700',
+      'someone@gen1.example.gov:4700',
+      '[2001:db8::1]:4700',
+      'gen1.example.gov',
+    ]) {
+      expect(dialPort(bad)).toBeNull();
+    }
   });
 });

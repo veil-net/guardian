@@ -31,6 +31,7 @@ import {
 } from './conflux-node.credential';
 import {
   buildManifest,
+  dialPort,
   encodeManifest,
   renewalUrl,
 } from './conflux-node.manifest';
@@ -202,9 +203,10 @@ export class ConfluxNodeService {
       );
     }
 
-    if (options.publicAddr && !/^[^\s:]+:\d{1,5}$/.test(options.publicAddr)) {
+    if (options.publicAddr && !dialPort(options.publicAddr)) {
       throw new BadRequestException(
-        `${options.publicAddr} is not host:port as a client would dial it.`,
+        `${options.publicAddr} is not host:port as a client would dial it: a ` +
+          'host with no ":", "," or "@", and a port from 1 to 65535.',
       );
     }
 
@@ -549,14 +551,14 @@ export class ConfluxNodeService {
       `Renewed ${row.anchorId} in realm ${realm.name} until ${notAfter.toISOString()}`,
     );
 
-    // The layout conflux expects, and the timestamp layout anchor parses. See
-    // docs/contracts/guardian-node.md. `bootstrap` is optional there and conflux
-    // writes it into the manifest, so a change to the genesis tier reaches the
-    // fleet at its next renewal rather than only at its next manifest.
+    // The layout conflux expects and parses as RFC 3339, in the whole seconds
+    // anchor signed (`credentialWindow`). See docs/contracts/guardian-node.md.
+    // `bootstrap` is optional there and conflux writes it into the manifest, so
+    // a change to the genesis tier reaches the fleet at its next renewal rather
+    // than only at its next manifest.
     return {
       chain: credential.chain,
-      // Whole seconds, as anchor signs them.
-      notAfter: notAfter.toISOString().replace(/\.\d{3}Z$/, '.000Z'),
+      notAfter: credential.notAfter,
       bootstrap: await this.bootstrap(),
     };
   }

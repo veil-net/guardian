@@ -13,7 +13,7 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/renewal.go` (branch `version3`) |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---
@@ -21,8 +21,9 @@ against this rather than against each other.
 ## 1. The envelope
 
 A guardian-issued node manifest is **anchor's anchor manifest**: padded standard
-base64 of a JSON object. Both anchor and conflux refuse any other variant. Guardian does not invent the format — `anchord` writes most
-of it — and the fields below are the ones guardian adds or constrains.
+base64 of a JSON object. Both anchor and conflux refuse any other variant. Guardian does
+not invent the format — it is the shape `anchorctl mint-anchor` writes — and the fields
+below are the ones guardian adds or constrains.
 
 `conflux` compares two of them for equality and refuses on mismatch. Neither is
 negotiated, and neither ever will be:
@@ -58,6 +59,11 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
 | `ipv4` | no | see §4 |
 | `export` | no | see §5 |
+| `useExit` | yes | always `false`. conflux passes its exit flags itself and obeys no document's |
+| `listenPort` | genesis nodes only | the port of the node's `publicAddr`, which it is dialled at; anchor's field, and `conflux up --port` overrides it |
+
+Guardian never writes `exit`. conflux reads it only to tell whoever runs `conflux enrol`
+that `up` needs `--serve-exit`, and never obeys it.
 
 ---
 
@@ -69,8 +75,8 @@ https://<guardian host>/nodes/<nodeId>/credential
 
 **A manifest without it never renews.** conflux treats a manifest with no renewal
 fields as fixed-term (`internal/enrol/auth.go`, `internal/cli/enrol.go`) and lets it
-lapse at the end of its first window, and refuses one that names `renewalAuth` but no
-URL at import. There is no default route to fall back on.
+lapse at the end of its first window, and refuses one that names `renewalAuth` or
+`renewalSecret` but no URL at import. There is no default route to fall back on.
 
 Guardian asserts the field is present in a test. It is not a default and it is not
 conditional. The one document guardian writes without it is an operator's control
@@ -181,20 +187,31 @@ to the set the node was commissioned with.
 
 `chain` arrives base64 and conflux decodes it once, because the file
 `anchorctl renew -cred` reads wants raw bytes. `notAfter` is RFC 3339 in whole seconds,
-as anchor signs it. `bootstrap` is optional, and when it carries a usable list conflux
-writes it into the manifest, so a change to the genesis tier reaches the fleet at its
-next renewal.
+as anchor signs it. `bootstrap` is optional, and conflux writes it into the manifest only
+when **every** entry is one anchor dials (`ValidatePeers`: `[anchorId@]host:port`, no
+comma, a decimal port) — one bad entry and it keeps the list it had. So a change to the
+genesis tier reaches the fleet at its next renewal, and guardian refuses a genesis
+`publicAddr` that would spoil the list for everyone.
 
 conflux's client: https only (`CONFLUX_ALLOW_INSECURE_API=1` excepted, for tests), the
-same host as its configured API base, at most three same-host redirects, 30 seconds and
-1 MiB. It renews at two thirds of `issuedAt..notAfter` and at every start, and retries a
-failure once a minute.
+same host as its configured API base, at most two same-host redirects, 30 seconds and
+1 MiB. It renews at two thirds of `issuedAt..notAfter`; at a start, only when that is
+due or its clock was last found more than ten minutes off. A running machine retries a
+failure a minute later; one starting on an expired credential renews before each try of
+its restart loop, which backs off from a second to thirty.
+
+conflux reads the `Date` header of every renewal answer and will not start an anchor on
+a clock more than ten minutes from it, so **the guardian host's clock is part of this
+exchange**. The API sets the header and caddy passes it on.
 
 Three properties this exchange must have, each of which is a bug if lost:
 
 - **It works after the credential has expired.** A machine switched off for a month
   renews on its next start and keeps its AnchorID and its overlay address. There is no
-  window to miss.
+  window to miss. conflux names the anchor by the AnchorID it recorded when the anchor
+  first started, so this holds once a machine has started on its manifest: one whose
+  credential lapsed before it ever started is refused by conflux for good, and is given
+  its manifest again, which guardian re-signs for the same identity when it has lapsed.
 - **It never falls back to enrolment.** A new enrolment is a new identity, a new
   AnchorID and a new overlay address, and every peer that had the old one is orphaned
   with nothing said. conflux will not do it; guardian must not offer a route that
@@ -216,6 +233,12 @@ such option.
 re-read on a later start, and `conflux enrol --ipv4` overrides it. Empty means the node
 uses only the IPv6 address derived from its identity, which is the alpha realm's
 arrangement and is not an error.
+
+conflux refuses an address a host does not send from — loopback, link-local, multicast,
+broadcast — a `/0`, and one in `198.18.0.0/15`, where anchor answers the IPv4 peers it
+translates for (`ParseOverlayIPv4` in `internal/config/spec.go`). Guardian refuses a realm
+range that overlaps any of them, or `0.0.0.0/8`, when the realm is created, rather than
+every manifest in it failing at import.
 
 Guardian picks the lowest free address in the range unless the commissioning request
 names one, in which case containment in the realm's range and collision with an active
@@ -267,6 +290,7 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
   "endpoint": "guardian.example.gov:443",
   "insecure": false,
   "metrics": true,
+  "flows": true,
   "serviceName": "anchord",
   "headers": { "authorization": "Basic <base64 nodeId:collectorSecret>" },
   "resourceAttributes": {
@@ -285,6 +309,13 @@ over a field name nobody typed.
 `headers` are credentials. Guardian issues a **collector secret per node**, distinct
 from the renewal secret, so that a compromise of the edge-facing collector — which
 every node in the fleet talks to — does not yield credentials that mint anchor chains.
+
+conflux validates the block at import (`Validate` in `internal/config/export.go`): an
+unknown or repeated field, `enabled` with no endpoint or with a URL rather than
+`host:port`, no signal selected, a negative duration, a `traceSampleRatio` outside 0–1,
+an empty header name or half an mTLS pair — and **an invalid block refuses the whole
+`conflux enrol`**, not just the export. What guardian writes passes: `metrics` always on,
+and an endpoint checked as `host:port` when the API boots.
 
 **conflux copies this into `conflux.json` once, at import**, and never re-reads it.
 An `export` block already in `conflux.json` wins over the manifest's. From then on it is
@@ -350,7 +381,7 @@ the kind conflux already installs and runs to its expiry.
 | `taints` | `["guardian-cli-<32 hex>"]`, a compartment nobody else's contains: it exchanges data with nothing, and orders pass regardless |
 | `relay` | `false`, anchor's own field: it carries nothing for other members |
 | `useExit` | `false` |
-| `renewalUrl`, `renewalAuth`, `renewalSecret` | **absent, all three.** conflux reads that as fixed-term (`internal/enrol/auth.go`) and renews nothing |
+| `renewalUrl`, `renewalAuth`, `renewalSecret` | **absent, all three.** conflux reads that as fixed-term (`FixedTerm` in `internal/enrol/auth.go`) and renews nothing; a `renewalAuth` or `renewalSecret` with no URL is refused |
 | `ipv4`, `export`, `listenPort`, `telemetrySecret`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
 
 The operator installs it on a machine holding no conflux credential — `conflux enrol`
