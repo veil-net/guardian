@@ -255,7 +255,7 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
         genesisAddresses: jest.fn(() => Promise.resolve([])),
       } as unknown as ConfluxNodeService,
       { ready: () => Promise.resolve() } as unknown as GuardianService,
-      { available: () => true } as unknown as SealService,
+      {} as unknown as SealService,
       new ConfigService({
         guardian: { inBandIntervalSeconds: 30, consoleControl: true },
       }),

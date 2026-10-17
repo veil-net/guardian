@@ -63,6 +63,16 @@ describe('seal / unseal', () => {
     expect(() => unseal(tampered, key)).toThrow();
   });
 
+  it('refuses a value whose tag was cut short', () => {
+    const sealed = seal(randomBytes(32), key);
+    const truncated = {
+      ...sealed,
+      tag: Buffer.from(sealed.tag, 'base64').subarray(0, 4).toString('base64'),
+    };
+
+    expect(() => unseal(truncated, key)).toThrow();
+  });
+
   it('refuses a value from a different key entirely', () => {
     const sealed = seal(randomBytes(32), key);
     const other = toSealKey(randomBytes(32).toString('base64'), 1);

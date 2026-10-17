@@ -86,14 +86,16 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     AccountsModule,
   ],
   providers: [
-    // Order is significant. JwtAuthGuard populates request.user; RolesGuard
+    // Order is significant.
+    //
+    // The throttle first: a request over the limit should cost a counter
+    // increment rather than a signature check (and, for a kid not cached, a
+    // JWKS lookup), and a throttle that runs after authentication is one an
+    // unauthenticated flood never reaches.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // Then JwtAuthGuard, which populates request.user, and RolesGuard, which
     // reads it. Registered the other way round, every role check would run
     // against an unauthenticated request.
-    // Before the other two. A request that is over the limit should cost a
-    // counter increment rather than a JWKS lookup and a database read, and a
-    // throttle that runs after authentication is one an unauthenticated flood
-    // never reaches.
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

@@ -273,9 +273,11 @@ them, which is anchor's limit. conflux collapses a repeated label; guardian refu
 Guardian is a shade stricter and confines a label to printable ASCII, so that its 64 is
 the same 64 conflux counts in bytes.
 
-Guardian seals this column, so it is absent from every response body, as the identity
-seed and the renewal bearer are. Read across a fleet it is the deployment's compartment
-map, which is the one question the overlay exists to make unanswerable from outside.
+Guardian seals this column, and answers it to nobody but a `guardian-admin`, one node at
+a time, on the node's compartments route — absent from every other response body, as the
+identity seed and the renewal bearer are. Read across a fleet it is the deployment's
+compartment map, which is the one question the overlay exists to make unanswerable from
+outside.
 
 ---
 

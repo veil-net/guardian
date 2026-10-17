@@ -29,7 +29,7 @@ export interface GuardianConfig {
    * Null is *not* a supported state for anything that mints. See
    * `crypto/seal.service.ts` for the refusal.
    */
-  sealKey: SealKey | null;
+  sealKey: SealKey;
 
   /**
    * This API's base URL, as a node reaches it: `GUARDIAN_API_URL`.
@@ -157,7 +157,16 @@ function readOptionalFile(path: string | undefined): string | null {
 export function loadGuardianConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): GuardianConfig {
+  // Required: setup.sh always generates it and compose always mounts it, and
+  // nothing this API keeps can be written without it. Refused at boot rather
+  // than as a 503 at the first thing that needed it.
   const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
+  if (!sealKeyRaw) {
+    throw new Error(
+      'SEAL_KEY_FILE names no sealing key. setup.sh generates one at ' +
+        'secrets/guardian_seal_key and compose mounts it; re-run setup.sh.',
+    );
+  }
 
   const apiUrl = (env.GUARDIAN_API_URL ?? '').replace(/\/+$/, '');
   if (!apiUrl) {
@@ -208,9 +217,19 @@ export function loadGuardianConfig(
 
   return {
     credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
-    sealKey: sealKeyRaw
-      ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
-      : null,
+    // The version every value is sealed under. Rotation is not implemented
+    // (docs/compliance.md, gap 17), so anything but the version the database
+    // was sealed under leaves every sealed value unopenable; a typo here used
+    // to seal new ones under no version at all.
+    sealKey: toSealKey(
+      sealKeyRaw,
+      boundedInt('SEAL_KEY_VERSION', env, {
+        fallback: 1,
+        min: 1,
+        max: 2_147_483_647,
+        unit: 'version',
+      }),
+    ),
     apiUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',

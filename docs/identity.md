@@ -161,7 +161,8 @@ done
 Standalone, the people who may sign in are made and changed in the console's
 **Accounts** page, by admins. Auditors read it — who holds which role, who has
 not finished signing in for the first time, who is disabled, and every change
-and who made it — which is the access review. Users and managers do not see it.
+and who made it — which is the access review, and so do managers and admins,
+whose roles include the auditor's. Users do not see it.
 
 The first admin comes from setup, once: `./setup.sh --first-admin <name>`
 creates it with a temporary password in `./secrets/first-admin.env`. Everyone
@@ -212,8 +213,11 @@ Keycloak's console can be told apart.
 
 **Limits.** Token revocation lives in the API's memory, seeded from
 `account_events` at start, which assumes one API instance (as the throttle
-does). A token issued in the same second as a change is still accepted, so a
-refresh landing in that second cannot be refused into a loop.
+does). Revocation is by second, as a token's `iat` is: while the second of a
+change lasts, a token issued in it is accepted, so a refresh landing in it is not
+refused into a loop; once that second is over it is refused too, since it may
+have been issued a moment before the change. A holder is asked to refresh once
+more at most.
 
 ## Roles
 
@@ -262,6 +266,11 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 | **download a node's manifest** | ✓ | ✓ | | |
 | revoke a node | ✓ | ✓ | | |
 | mint, rename or archive an overlay realm | ✓ | | | |
+| block, unblock; read or move a node's compartments | ✓ | | | |
+| set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
+| read flow records and control activity | ✓ | ✓ | ✓ | |
+| read accounts and their change record | ✓ | ✓ | ✓ | |
+| create, re-role, disable, reset or delete an account | ✓ | | | |
 
 Two of those are worth the sentence they cost.
 

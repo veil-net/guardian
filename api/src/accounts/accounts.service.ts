@@ -195,21 +195,33 @@ export class AccountsService {
           await this.assertAnotherAdmin(id);
         }
         await this.keycloak.setEnabled(id, body.enabled);
-        if (!body.enabled) {
-          await this.keycloak.logout(id);
-          this.revocations.revoke(id);
+        // Disabled whatever logging out does: the token is refused and the
+        // change recorded even if Keycloak fails to end the sessions, and
+        // the failure still reaches the admin who asked.
+        try {
+          if (!body.enabled) await this.keycloak.logout(id);
+        } finally {
+          if (!body.enabled) this.revocations.revoke(id);
+          await this.record(
+            actor,
+            body.enabled ? 'enabled' : 'disabled',
+            id,
+            user.username,
+            {},
+          );
         }
-        await this.record(
-          actor,
-          body.enabled ? 'enabled' : 'disabled',
-          id,
-          user.username,
-          {},
-        );
       }
 
-      const fresh = await this.keycloak.getUser(id);
-      return toView(fresh, await this.inspect(fresh), actor.subject);
+      // What it is now, from what was just written rather than asked again:
+      // the one guardian role it was given, and whether it is enabled.
+      return toView(
+        { ...user, enabled: body.enabled ?? user.enabled },
+        {
+          ...inspected,
+          role: body.role !== undefined ? body.role : inspected.role,
+        },
+        actor.subject,
+      );
     });
   }
 
@@ -224,10 +236,15 @@ export class AccountsService {
       const password = temporaryPassword();
 
       await this.keycloak.setTemporaryPassword(id, password);
-      // Whoever held the old one is out, wherever they were signed in.
-      await this.keycloak.logout(id);
-      this.revocations.revoke(id);
-      await this.record(actor, 'password-reset', id, user.username, {});
+      // Whoever held the old one is out, wherever they were signed in -- and
+      // their token refused and the reset recorded even if Keycloak fails to
+      // end the sessions.
+      try {
+        await this.keycloak.logout(id);
+      } finally {
+        this.revocations.revoke(id);
+        await this.record(actor, 'password-reset', id, user.username, {});
+      }
 
       return { temporaryPassword: password };
     });
@@ -361,11 +378,15 @@ export class AccountsService {
   private async assertAnotherAdmin(id: string): Promise<void> {
     const users = await this.keycloak.listUsers();
     const others = users.filter((user) => user.id !== id && user.enabled);
-    const roles = await inBatches(others, (user) =>
-      this.keycloak.effectiveRealmRoles(user.id),
-    );
+    // Stops at the first other admin found, rather than asking after everyone.
+    let found = false;
+    await inBatches(others, async (user) => {
+      if (found) return;
+      const held = await this.keycloak.effectiveRealmRoles(user.id);
+      if (held.some((role) => role.name === ADMIN)) found = true;
+    });
 
-    if (!roles.some((held) => held.some((role) => role.name === ADMIN))) {
+    if (!found) {
       throw new ConflictException(
         'That would leave no enabled guardian admin. Make another admin first.',
       );
@@ -472,16 +493,29 @@ function toView(
   };
 }
 
-/** Keycloak calls at once, per listing. */
+/** Keycloak calls at once, per listing: Keycloak is shared with every sign-in. */
 const CONCURRENCY = 8;
 
+/**
+ * `work` over every item, at most `CONCURRENCY` at a time, in order: each worker
+ * takes the next item as it finishes one, so a slow call holds up nothing but
+ * itself.
+ */
 async function inBatches<T, R>(
   items: T[],
   work: (item: T) => Promise<R>,
 ): Promise<R[]> {
-  const out: R[] = [];
-  for (let i = 0; i < items.length; i += CONCURRENCY) {
-    out.push(...(await Promise.all(items.slice(i, i + CONCURRENCY).map(work))));
-  }
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await work(items[i]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker),
+  );
+
   return out;
 }

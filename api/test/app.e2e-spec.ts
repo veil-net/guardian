@@ -221,6 +221,25 @@ describe('Guardian (e2e)', () => {
       await anonymous().get('/realms').expect(401);
     });
 
+    /**
+     * A token signed by a key Keycloak does not publish -- one rotated out, or
+     * a forgery naming a kid of its own -- is a 401, and at once: the key
+     * lookup used to drop jwks-rsa's callback and leave the request waiting
+     * until the client gave up.
+     */
+    it('refuses a token whose key Keycloak does not publish, at once', async () => {
+      const [, payload, signature] = keycloak.tokens.manager.split('.');
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'rotated-out' }),
+      ).toString('base64url');
+
+      await anonymous()
+        .get('/realms')
+        .set('Authorization', `Bearer ${header}.${payload}.${signature}`)
+        .timeout(5_000)
+        .expect(401);
+    });
+
     it('refuses a genuine token minted for another audience', async () => {
       // A real Keycloak token from a real client in the same realm, with the
       // audience mapper left off. Signature-valid and still not for this API.

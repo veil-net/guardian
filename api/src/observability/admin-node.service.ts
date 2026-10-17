@@ -325,7 +325,7 @@ export class AdminNodeService
 
     try {
       await this.guardian.ready();
-      if (!this.sealer.available() || !(await this.realms.adopted())) return;
+      if (!(await this.realms.adopted())) return;
 
       const root = await this.realms.root();
       let refresh: (running: Running) => boolean = () => false;
@@ -491,10 +491,14 @@ export class AdminNodeService
           // Userspace, and passive: no TUN device, so nothing on this host is
           // routed through it and it needs no capability of the container's;
           // no relaying for others, no port mapping requests to the host's
-          // gateway, no multicast probing of the container network.
+          // gateway, no multicast probing of the container network, and no
+          // hole punching, so its UDP goes to this guardian's own genesis
+          // nodes and nowhere else (docs/deployment.md) — it reaches members
+          // through them, relayed, which is what the genesis tier is for.
           enableTun: false,
           relay: Tristate.TRISTATE_NO,
           portMapping: Tristate.TRISTATE_NO,
+          holePunch: Tristate.TRISTATE_NO,
           lanDiscovery: Tristate.TRISTATE_NO,
           learnRoutes: Tristate.TRISTATE_NO,
         }),

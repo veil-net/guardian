@@ -4,14 +4,18 @@ import { join } from 'node:path';
 
 import { loadGuardianConfig } from './guardian.config';
 
-const base = () => ({ GUARDIAN_API_URL: 'https://guardian.example.gov' });
-
 function file(contents: string): string {
   const path = join(mkdtempSync(join(tmpdir(), 'guardian-config-')), 'secret');
   writeFileSync(path, contents);
 
   return path;
 }
+
+const KEY = Buffer.alloc(32, 7).toString('base64url');
+const base = () => ({
+  GUARDIAN_API_URL: 'https://guardian.example.gov',
+  SEAL_KEY_FILE: file(KEY),
+});
 
 describe('loadGuardianConfig', () => {
   it('runs with no credential at all', () => {
@@ -44,11 +48,14 @@ describe('loadGuardianConfig', () => {
   });
 
   it('requires a public URL, because every manifest carries it', () => {
-    expect(() => loadGuardianConfig({})).toThrow(/GUARDIAN_API_URL/);
+    expect(() =>
+      loadGuardianConfig({ ...base(), GUARDIAN_API_URL: undefined }),
+    ).toThrow(/GUARDIAN_API_URL/);
   });
 
   it('strips a trailing slash so a renewal URL has one separator', () => {
     const config = loadGuardianConfig({
+      ...base(),
       GUARDIAN_API_URL: 'https://guardian.example.gov/',
     });
 
@@ -79,6 +86,7 @@ describe('loadGuardianConfig', () => {
   it('refuses an API URL with a path, which conflux and caddy would both drop', () => {
     expect(() =>
       loadGuardianConfig({
+        ...base(),
         GUARDIAN_API_URL: 'https://guardian.example.gov/api',
       }),
     ).toThrow(/origin/);
@@ -137,7 +145,16 @@ describe('loadGuardianConfig', () => {
     const key = Buffer.alloc(32, 7).toString('base64url');
     const config = loadGuardianConfig({ ...base(), SEAL_KEY_FILE: file(key) });
 
-    expect(config.sealKey?.key).toHaveLength(32);
-    expect(config.sealKey?.version).toBe(1);
+    expect(config.sealKey.key).toHaveLength(32);
+    expect(config.sealKey.version).toBe(1);
+  });
+
+  it('refuses to start with no sealing key, or a version it cannot seal under', () => {
+    expect(() =>
+      loadGuardianConfig({ ...base(), SEAL_KEY_FILE: undefined }),
+    ).toThrow(/SEAL_KEY_FILE/);
+    expect(() =>
+      loadGuardianConfig({ ...base(), SEAL_KEY_VERSION: 'x' }),
+    ).toThrow(/SEAL_KEY_VERSION/);
   });
 });

@@ -17,6 +17,8 @@ function keycloakStub() {
   const seen: { method: string; url: string; auth?: string; body: string }[] =
     [];
   let tokens = 0;
+  /** Tokens Keycloak has stopped honouring before they expire. */
+  const refused = new Set<string>();
   const server: Server = createServer((req: IncomingMessage, res) => {
     let body = '';
     req.on('data', (chunk: Buffer) => (body += chunk.toString()));
@@ -43,6 +45,9 @@ function keycloakStub() {
           50,
         );
         return;
+      }
+      if (refused.has(req.headers.authorization ?? '')) {
+        return send(401, { error: 'HTTP 401 Unauthorized' });
       }
       if (req.url?.startsWith('/auth/admin/realms/guardian/users?')) {
         return send(200, [
@@ -79,6 +84,8 @@ function keycloakStub() {
   return {
     seen,
     tokenCount: () => tokens,
+    /** Keycloak stops honouring the token it issued last. */
+    refuseCurrent: () => refused.add(`Bearer token-${tokens}`),
     async start(): Promise<string> {
       await new Promise<void>((resolve) =>
         server.listen(0, '127.0.0.1', resolve),
@@ -133,6 +140,16 @@ describe('KeycloakAdmin', () => {
       'guardian-accounts:s3cr%3At',
     );
     expect(token.body).toBe('grant_type=client_credentials');
+  });
+
+  it('drops a token Keycloak stops honouring and asks for another, once', async () => {
+    const client = admin(url);
+    await client.listUsers();
+    const before = stub.tokenCount();
+    stub.refuseCurrent();
+
+    await expect(client.logout('x')).resolves.toBeUndefined();
+    expect(stub.tokenCount() - before).toBe(1);
   });
 
   it('leaves service accounts out of the people it lists', async () => {
