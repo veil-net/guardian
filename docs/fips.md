@@ -208,8 +208,9 @@ hashAlgorithm(pbkdf2-sha512) and hashIterations(210000)
 Argon2 is the cryptographically better algorithm and is **not usable here** —
 it is not FIPS-approved, and the IETF/NIST process has not concluded. Bcrypt and
 scrypt are likewise unapproved. PBKDF2 is the only sanctioned option under
-FIPS 140-3, mapping to SC-13. Iteration count follows NIST SP 800-132 guidance
-for SHA-512 (SHA-256 would require 600,000).
+FIPS 140-3, mapping to SC-13. The iteration count, 210,000, is OWASP's figure
+for SHA-512 (SHA-256 would want 600,000); NIST SP 800-132 sets only a floor far
+below it.
 
 This is a case where the compliance constraint overrides the security-engineering
 preference, and it is not negotiable by argument.

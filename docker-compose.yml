@@ -16,11 +16,12 @@
 #   guardian-edge      -- carries everything reached from outside the host: the
 #                         BFF a browser loads, Keycloak, and the API.
 #
-# **The API is published, and it did not used to be.** It is reachable from the
-# internet on purpose now, because renewal and telemetry are inbound calls
-# from machines in the field -- and a node whose credential has
-# already expired has no other route in: anchor will not start on an expired
-# credential, so the machine has no overlay to come over.
+# **The API is reachable from outside, through caddy, and it did not used to
+# be.** It has no published port of its own; caddy forwards it one route, on
+# purpose, because renewal and telemetry are inbound calls from machines in the
+# field -- and a node whose credential has already expired has no other route
+# in: anchor will not start on an expired credential, so the machine has no
+# overlay to come over.
 #
 # That costs the AC-6 claim this file used to carry ("API not published to
 # host") and widens SC-7. Both are rewritten rather than left standing; see
@@ -261,15 +262,13 @@ services:
 
       # --- the overlay ---
       #
-      # Absent when this deployment has not been given a realm credential, and
-      # that is a supported state: the API starts, Keycloak authenticates, the
-      # UI serves, and everything that would mint or renew something refuses
-      # with a reason. setup.sh writes an empty file when it has none, so the
-      # secret below always resolves.
+      # Always present: setup.sh refuses to run without one, and checks it
+      # first. The API reads it at every boot and adopts it only when it is
+      # fresher than the one it holds (docs/deployment.md).
       GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
 
-      # How a commissioned machine reaches this API -- the port published
-      # above, or whatever terminates TLS in front of it. It goes into the
+      # How a commissioned machine reaches this API -- caddy's 443, or
+      # whatever terminates TLS in front of it. It goes into the
       # renewalUrl of every manifest issued, and the node checks the host it
       # names against its own configuration -- so it is the address the operator
       # published, never a Host header. Not the app's address.
