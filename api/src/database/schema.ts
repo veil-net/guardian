@@ -27,8 +27,10 @@ import type { Sealed } from '../crypto/seal';
  * **Every change is a new migration that keeps the rows already there.** Edit
  * this, run `pnpm db:generate <what_changed>`, and commit the new file beside
  * the old. An applied migration is never edited or regenerated: drizzle
- * records a hash per file, and a rewritten one is applied again over tables
- * that already exist and fails. See docs/deployment.md.
+ * applies a file by its journal timestamp alone and never compares the hash it
+ * records, so an edited one is skipped without a word and a regenerated one is
+ * applied again over tables that already exist and fails. See
+ * docs/deployment.md.
  *
  * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
  * indexes over active rows, all of which Drizzle emits. The one thing that used

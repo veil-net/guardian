@@ -102,9 +102,12 @@ upstream's, and muddying the applicability of the Crunchy Data PostgreSQL STIG �
 which is written against community PostgreSQL — for a control satisfiable
 elsewhere.
 
-`pgcrypto` covers the residual case: column-level encryption for the few fields
-that genuinely need protection from a privileged OS reader, which volume
-encryption does not provide.
+The residual case — the few fields that genuinely need protection from a
+privileged OS reader, which volume encryption does not give — is the API's
+rather than the database's: it seals the realm root, every bearer and secret,
+and node compartments with AES-256-GCM before they reach Postgres
+(`api/src/crypto/seal.ts`), under a key Postgres never holds. `pgcrypto` is
+installed, and nothing calls it.
 
 Percona would only become correct if an accreditor rules **in writing** that
 LUKS is insufficient and database-level TDE is required. Ask that question early;

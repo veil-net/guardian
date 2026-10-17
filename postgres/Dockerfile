@@ -8,8 +8,10 @@
 # satisfied at the OS layer with volume encryption instead.
 #
 # Encryption at rest is the deployer's responsibility -- see docs/deployment.md.
-# pgcrypto is enabled here for column-level encryption of the few fields where
-# protection from a privileged OS reader is actually warranted.
+# The fields that warrant protection from a privileged OS reader -- the realm
+# root, every bearer -- are sealed by the API before they arrive here
+# (api/src/crypto/seal.ts), with a key this database never holds. pgcrypto is
+# installed as the design names it, and nothing calls it.
 
 ARG POSTGRES_IMAGE=postgres:18.6-trixie@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
 
@@ -43,7 +45,11 @@ RUN mkdir -p /var/log/postgresql \
 
 USER postgres
 
+# Over TCP, not the socket: on a first boot the image's init runs a temporary
+# server that listens on the socket alone, and a probe that took that for ready
+# would let Keycloak and the API start against a port still refusing them.
+# pg_isready counts any answer as up, pg_hba's refusal included.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-  CMD pg_isready -U "${POSTGRES_USER:-postgres}" -d postgres || exit 1
+  CMD pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -d postgres || exit 1
 
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
