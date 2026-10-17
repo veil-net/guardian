@@ -46,7 +46,12 @@ FIRST_ADMIN=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
+# Service certificates last 825 days and are reissued under the same CA once
+# they have 30 left. The CA lasts ten years: replacing it means handing its
+# public half to every node and browser again, so it is not on a leaf's clock.
 CERT_DAYS=825
+CA_DAYS=3650
+RENEW_SECONDS=$((30 * 86400))
 
 # --------------------------------------------------------------------------
 # output helpers
@@ -306,7 +311,12 @@ case "$HOST" in
     HOST_KIND=local ;;
   *)
     if printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-      HOST_KIND=ip
+      IFS=. read -r o1 o2 o3 o4 <<<"$HOST"
+      if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
+        HOST_KIND=ip
+      else
+        problem "GUARDIAN_HOST=${HOST} is not an IPv4 address: each of its four parts is 0-255"
+      fi
     else
       HOST_KIND=dns
     fi ;;
@@ -334,10 +344,14 @@ case "$TLS_MODE" in
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
         if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
-        if openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
-          INSTALL_EDGE=1
-        else
+        if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
           problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
+        elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
+          problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
+        else
+          INSTALL_EDGE=1
+          openssl x509 -in "$TLS_CERT" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
+            || warn "GUARDIAN_TLS_CERT ${TLS_CERT} expires within 30 days ($(openssl x509 -in "$TLS_CERT" -noout -enddate | cut -d= -f2)); put its renewal at the same path and run setup again"
         fi
       fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
@@ -363,22 +377,37 @@ OTLP_ENDPOINT="${HOST}:443"
   warn "GUARDIAN_TELEMETRY=${CONF[GUARDIAN_TELEMETRY]} is retired and ignored: every manifest carries the export block now. Flow records are on by default and can be turned off per node at commissioning."
 
 
-for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
-  value="${CONF[$key]:-}"
-  [ -z "$value" ] || [[ "$value" =~ ^[1-9][0-9]*$ ]] || problem "${key}=${value} must be a whole number of days"
-done
-
-# Telemetry intervals, optional. The API refuses a value out of range at boot;
-# said here first, where nobody has to read a restarting container's log.
-check_seconds() {
-  local key="$1" min="$2" max="$3" value="${CONF[$1]:-}"
+# The windows and intervals, each optional, in the ranges the API takes. It
+# refuses a value outside one at boot; said here first, where nobody has to read
+# a restarting container's log.
+check_range() {
+  local key="$1" min="$2" max="$3" unit="$4" value="${CONF[$1]:-}"
   [ -z "$value" ] && return 0
   if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
-    problem "${key}=${value} must be a whole number of seconds between ${min} and ${max}"
+    problem "${key}=${value} must be a whole number of ${unit} between ${min} and ${max}"
   fi
 }
-check_seconds GUARDIAN_INBAND_INTERVAL_SECONDS 5 300
-check_seconds GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600
+check_range GUARDIAN_NODE_CREDENTIAL_DAYS 1 90 days
+check_range GUARDIAN_DELEGATION_DAYS 1 3650 days
+check_range GUARDIAN_RENEWAL_LEAD_DAYS 1 365 days
+check_range GUARDIAN_INBAND_INTERVAL_SECONDS 5 300 seconds
+check_range GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600 seconds
+
+# And against each other, at the API's defaults where unset. Both are settings
+# that run, and neither does what it says: a lead as long as the delegation has
+# every sub-realm due, and re-signed, at every pass; a delegation shorter than
+# the node window clamps every member credential to it, so the node window
+# never applies. The API accepts both, so a deployment that has one keeps
+# running; setup refuses them, before anything changes.
+node_days="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
+delegation_days="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+lead_days="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+if [[ "${node_days}${delegation_days}${lead_days}" =~ ^[0-9]+$ ]]; then
+  [ "$lead_days" -lt "$delegation_days" ] \
+    || problem "GUARDIAN_RENEWAL_LEAD_DAYS=${lead_days} must be shorter than GUARDIAN_DELEGATION_DAYS=${delegation_days}, or every sub-realm is due, and re-signed, at every pass"
+  [ "$delegation_days" -ge "$node_days" ] \
+    || problem "GUARDIAN_DELEGATION_DAYS=${delegation_days} is shorter than GUARDIAN_NODE_CREDENTIAL_DAYS=${node_days}: every member credential would be clamped to the delegation, and the node window would never apply"
+fi
 
 # Console control, optional and on unless turned off. The API refuses anything
 # else at boot, as it does a bad interval.
@@ -668,8 +697,14 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
 else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*)
+    # Pulled only from a registry the name says: one without a host is Docker
+    # Hub's, and guardian/node-fips there is a namespace this project does not
+    # own -- the base of the process that holds the realm root.
+    registry="${NODE_BASE_IMAGE%%/*}"
     if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
       skip "${NODE_BASE_IMAGE} (present)"
+    elif ! case "$registry" in *.* | *:* | localhost) true ;; *) false ;; esac; then
+      die "${NODE_BASE_IMAGE} is not loaded here, and its name has no registry host, so pulling it would fetch whatever Docker Hub holds under that name. Build it on this host with ./build-node-fips.sh --tag ${NODE_BASE_IMAGE}, or name the registry you pushed it to (NODE_BASE=registry.example/node-fips:<v>)."
     elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
       info "pulled ${NODE_BASE_IMAGE}"
     else
@@ -710,6 +745,11 @@ if [ -n "$UID_IMAGE" ] \
    && NODE_UID="$(docker run --rm --pull never --entrypoint id "$UID_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
   info "node runs as uid ${NODE_UID} in ${UID_IMAGE}"
+elif [ "$SKIP_BUILD" -eq 0 ] && [[ "$UID_IMAGE" == node:* ]]; then
+  # The stock base, not pulled yet on a fresh host: its node is uid 1000, as
+  # every official image's is, and the build about to run pulls it.
+  NODE_UID=1000
+  info "node runs as uid 1000 in ${UID_IMAGE}"
 else
   NODE_UID=""
   warn "could not read the 'node' uid from ${UID_IMAGE:-the API image}; compose will assume 1000"
@@ -945,6 +985,10 @@ mkdir -p "${TLS}/ca" "${TLS}/postgres" "${TLS}/keycloak"
 
 if [ -s "${TLS}/ca/ca.crt" ] && [ "$FORCE" -eq 0 ]; then
   skip "CA (exists)"
+  # Not replaced here: a new CA has to reach every node and browser that trusts
+  # this one, which is an operator's job, not setup's.
+  openssl x509 -in "${TLS}/ca/ca.crt" -noout -checkend $((90 * 86400)) >/dev/null 2>&1 \
+    || warn "the internal CA expires $(openssl x509 -in "${TLS}/ca/ca.crt" -noout -enddate | cut -d= -f2): every service certificate under it, and the edge's in internal mode, stops verifying then. Replacing it is --force, and handing secrets/tls/ca-public/ca.crt to every node and browser again"
 else
   # P-384 rather than RSA: smaller, faster, and unambiguously in the
   # FIPS-approved set. pathlen:0 stops this CA from minting sub-CAs.
@@ -954,13 +998,13 @@ else
   openssl ecparam -name secp384r1 -genkey -noout -out "${TLS}/ca/ca.key"
   chmod 400 "${TLS}/ca/ca.key"
   openssl req -x509 -new -key "${TLS}/ca/ca.key" \
-    -sha384 -days "$CERT_DAYS" \
+    -sha384 -days "$CA_DAYS" \
     -subj "/O=Guardian Control Plane/OU=Internal PKI/CN=Guardian Internal CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -out "${TLS}/ca/ca.crt"
   chmod 444 "${TLS}/ca/ca.crt"
-  info "generated internal CA (P-384, ${CERT_DAYS}d)"
+  info "generated internal CA (P-384, ${CA_DAYS}d)"
 fi
 
 # covers <crt> <SAN list> -- whether a certificate already names every entry.
@@ -977,15 +1021,24 @@ covers() {
 # issue_cert <dir> <basename> <CN> <SAN list>
 #
 # An existing certificate is kept unless it is missing a name it now needs --
-# the host in KEYCLOAK_PUBLIC_URL changing is the case that happens.
+# the host in KEYCLOAK_PUBLIC_URL changing is the case that happens -- or has
+# less than 30 days left, when it is reissued under the same CA. Either way the
+# service holding it is told to load it once the stack is up (TLS_RELOAD).
+TLS_RELOAD=()
 issue_cert() {
-  local dir="$1" base="$2" cn="$3" san="$4"
+  local dir="$1" base="$2" cn="$3" san="$4" service="$5"
+  # A running service holds only a certificate that existed before this run.
+  [ ! -s "${dir}/${base}.crt" ] || TLS_RELOAD+=("$service")
   if [ -s "${dir}/${base}.crt" ] && [ "$FORCE" -eq 0 ]; then
-    if covers "${dir}/${base}.crt" "$san"; then
+    if ! covers "${dir}/${base}.crt" "$san"; then
+      info "reissuing ${base} certificate: it does not name all of ${san}"
+    elif ! openssl x509 -in "${dir}/${base}.crt" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1; then
+      info "reissuing ${base} certificate: it expires within 30 days"
+    else
       skip "${base} certificate (exists)"
+      unset 'TLS_RELOAD[-1]'
       return 0
     fi
-    info "reissuing ${base} certificate: it does not name all of ${san}"
   fi
   # Removed first: 0400 and 0444, which their owner cannot write either.
   rm -f "${dir}/${base}.key" "${dir}/${base}.crt"
@@ -1006,8 +1059,8 @@ issue_cert() {
 
 # SANs cover the compose service name, which is how peers inside the stack
 # resolve it. Neither is reachable from outside: the browser sees caddy's.
-issue_cert "${TLS}/postgres" "server"   "postgres" "DNS:postgres,DNS:localhost,IP:127.0.0.1"
-issue_cert "${TLS}/keycloak" "keycloak" "keycloak" "DNS:keycloak,DNS:localhost,IP:127.0.0.1"
+issue_cert "${TLS}/postgres" "server"   "postgres" "DNS:postgres,DNS:localhost,IP:127.0.0.1" postgres
+issue_cert "${TLS}/keycloak" "keycloak" "keycloak" "DNS:keycloak,DNS:localhost,IP:127.0.0.1" keycloak
 
 # The one certificate a browser or a node ever sees: caddy's, for the address
 # every manifest carries. Issued by the stack's CA, or the deployer's own, or
@@ -1021,7 +1074,7 @@ case "$TLS_MODE" in
       local) EDGE_SANS="DNS:localhost,IP:127.0.0.1" ;;
       *)     EDGE_SANS="DNS:${HOST}" ;;
     esac
-    issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS"
+    issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS" caddy
     ;;
   own)
     # Copied into ./secrets/ so the backup carries it. Replaced only when the
@@ -1032,6 +1085,7 @@ case "$TLS_MODE" in
     elif cmp -s "$TLS_CERT" "${TLS}/edge/server.crt" && cmp -s "$TLS_KEY" "${TLS}/edge/server.key"; then
       skip "edge certificate (yours, installed)"
     else
+      [ ! -s "${TLS}/edge/server.crt" ] || TLS_RELOAD+=(caddy)
       rm -f "${TLS}/edge/server.crt" "${TLS}/edge/server.key"
       install -m 444 "$TLS_CERT" "${TLS}/edge/server.crt"
       install -m 400 "$TLS_KEY" "${TLS}/edge/server.key"
@@ -1526,11 +1580,10 @@ fi
 # is not the host user's. 0444 inside a 0700 directory, like every secret above.
 step "Realm credential"
 
+# Readable by the API's user, as every file the stack mounts is: what it holds was
+# printed at the start, and is again in the summary at the end.
 chmod 444 "$CREDENTIAL"
-info "guardian     ${GUARDIAN_NAME}"
-info "tier         ${GUARDIAN_TIER}"
-info "realm        ${GUARDIAN_REALM}"
-info "delegation   until ${GUARDIAN_NOTAFTER}"
+info "secrets/guardian_credential is read-only (0444), as every secret here is"
 
 # --------------------------------------------------------------------------
 # start
@@ -1591,9 +1644,13 @@ BANNER
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
-kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null
+# The two passwords through kcadm's own environment variables, never its
+# arguments: a process's arguments are readable by every user on the host, the
+# container's processes included. Nor does the truststore's go into the config.
+export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"
+kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null
 kc config credentials --server https://localhost:8443/auth --realm master \
-  --user "$KC_ADMIN" --password "$KC_PW" >/dev/null 2>&1
+  --user "$KC_ADMIN" >/dev/null 2>&1
 
 # The app's client, at the current address.
 id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
@@ -1693,6 +1750,21 @@ if [ "$START" -eq 1 ]; then
   (cd "$ROOT" && docker compose up -d "${up[@]}" --remove-orphans --wait --wait-timeout 900) \
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
+
+  # A certificate this run reissued or installed over one a running service
+  # holds is in its volume now, and compose recreates nothing whose
+  # configuration did not change: so the service is told. caddy and Keycloak
+  # restart; Postgres re-reads its TLS files on SIGHUP, connections and all.
+  if [ "${#TLS_RELOAD[@]}" -gt 0 ]; then
+    for svc in $(printf '%s\n' "${TLS_RELOAD[@]}" | sort -u); do
+      case "$svc" in
+        postgres) (cd "$ROOT" && docker compose kill -s HUP postgres >/dev/null) ;;
+        # Healthy again before anything below talks to it.
+        *) (cd "$ROOT" && docker compose restart "$svc" >/dev/null && docker compose up -d --no-build --wait "$svc" >/dev/null) ;;
+      esac
+      info "${svc} loaded its new certificate"
+    done
+  fi
 
   # Drawn here, and written down only if the account is created by this run.
   FIRST_ADMIN_PW=""

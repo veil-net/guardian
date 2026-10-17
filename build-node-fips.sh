@@ -113,11 +113,18 @@ fi
 
 # Checked before the hour is spent rather than after it. A build that succeeds
 # and then cannot be pushed has wasted the only expensive part of this script.
+#
+# A registry host, not just a path: Docker reads the first part of a name as a
+# host only when it has a dot or a colon in it, or is localhost, and anything
+# else goes to Docker Hub -- guardian/node-fips would be pushed to, and later
+# pulled from, a Docker Hub namespace this project does not own.
 if [ "$PUSH" -eq 1 ]; then
-  case "$TAG" in
-    */*) : ;;
-    *)   die "--push needs a tag with a registry path, e.g. ghcr.io/veilnet-admin/node-fips:24.22.0
-    A bare name like '${TAG}' has nowhere to go." ;;
+  registry=""
+  case "$TAG" in */*) registry="${TAG%%/*}" ;; esac
+  case "$registry" in
+    *.* | *:* | localhost) : ;;
+    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.0
+    '${TAG}' would go to Docker Hub, into a namespace this project does not own." ;;
   esac
   info "will push to ${TAG}"
 fi
@@ -155,11 +162,12 @@ NODE_VERSION="$(probe --version)"
 # is reported rather than assumed. setup.sh reads it off the image.
 NODE_UID="$(docker run --rm --entrypoint id ${PLATFORM:+--platform "$PLATFORM"} "$TAG" -u node 2>/dev/null || true)"
 
-# The real discriminator, and the only one that works.
+# The discriminator that cannot be faked by configuration.
 #
-# `crypto.getFips()` returns 0 on the stock image *and* here, and
-# `crypto.setFips(true)` succeeds on the stock image too -- Node flips OpenSSL's
-# flag whether or not a validated provider is behind it. Neither says anything.
+# `crypto.getFips()` is 1 here, where the provider is wired in (the image's
+# build refuses to finish otherwise), but `crypto.setFips(true)` succeeds on the
+# stock image too -- Node flips OpenSSL's flag whether or not a validated
+# provider is behind it -- so neither proves which OpenSSL is underneath.
 #
 # Linking against a *shared* OpenSSL is what this image is: node_shared_openssl
 # is false in every official build and true only when Node was configured with

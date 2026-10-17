@@ -121,9 +121,15 @@ RUN /opt/openssl/bin/openssl fipsinstall \
 
 # Wire the FIPS provider into openssl.cnf. base provider stays active because
 # non-cryptographic services (encoders, PEM handling) live there.
+#
+# Under both section names: the openssl CLI reads `openssl_conf`, and Node reads
+# `nodejs_conf` and nothing else unless started with --openssl-shared-config.
+# With `openssl_conf` alone the provider reaches the CLI and never Node, which
+# runs the default provider and fails the getFips() check below.
 RUN cat > /opt/openssl/ssl/openssl.cnf <<'EOF'
 config_diagnostics = 1
 openssl_conf = openssl_init
+nodejs_conf = openssl_init
 
 .include /opt/openssl/ssl/fipsmodule.cnf
 

@@ -76,8 +76,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.22.0 --push
-# NODE_BASE=guardian/node-fips:24.22.0
+./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.0
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -148,7 +148,7 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | conflux — install, two members exchanging data through a genesis node, renew, reboot, after the delegation lapsed, revocation | Verified with conflux built from its checkout |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
-| Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
+| Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
 | The whole product, sealed — a production-chained credential, the pinned pair, conflux's release on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 

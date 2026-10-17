@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.22.0 --push   # release job
-# NODE_BASE=guardian/node-fips:24.22.0                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.22.0                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -100,19 +100,21 @@ Three options were considered:
 | Minimus | Catalog opened free June 2026 | Viable, but a vendor in the supply chain |
 | **Build our own** | Apache 2.0 | **Chosen** |
 
-`node-fips/Dockerfile` is roughly 30 lines of real content, has no vendor in the
+`node-fips/Dockerfile` is four short stages, has no vendor in the
 supply chain, and we control the pin. It takes 30–60 minutes to build because it
 compiles OpenSSL and Node from source — which is why `build-node-fips.sh` is a
 release job rather than a deployment step. Build it once, push it to your
 registry, and reference it by digest.
 
-That script verifies before it pushes, and the check it makes is the only one
-that means anything: `crypto.getFips()` returns 0 on a stock image *and* on this
-one, and `crypto.setFips(true)` succeeds on both — Node flips OpenSSL's flag
-whether or not a validated provider is behind it. What distinguishes the image
-is `process.config.variables.node_shared_openssl`, false in every official build
-and true only when Node was configured against a shared OpenSSL, which is what
-makes loading `fips.so` possible at all. An image failing that check is refused
+That script verifies before it pushes. `crypto.getFips()` is 1 on this image —
+its own build refuses to finish otherwise — but `crypto.setFips(true)` succeeds on
+a stock image too, since Node flips OpenSSL's flag whether or not a validated
+provider is behind it, so the check that means something is
+`process.config.variables.node_shared_openssl`: false in every official build and
+true only when Node was configured against a shared OpenSSL, which is what makes
+loading `fips.so` possible at all. (The provider reaches Node through the
+`nodejs_conf` section of `openssl.cnf`; Node reads no other unless started with
+`--openssl-shared-config`.) An image failing that check is refused
 rather than pushed: an ordinary Node image wearing the `node-fips` name is worse
 than not having one.
 
