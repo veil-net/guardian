@@ -32,9 +32,7 @@ import { ConfluxNodeService } from './conflux-node.service';
  * design assumes.
  *
  * And what is stored is not a password. It is 256 bits of CSPRNG output, so
- * there is no dictionary to run and nothing to guess — the same argument this
- * codebase already made for storing a node token as a plain SHA-256 with no
- * KDF. The file is 0600 in a volume exactly two containers see, and the same
+ * there is no dictionary to run and nothing to guess. The file is 0600 in a volume exactly two containers see, and the same
  * value exists in plaintext in the node's own manifest and in the `conflux.json`
  * on its disk. An attacker who can read this volume has the collector, and the
  * collector is the thing these credentials authenticate to.

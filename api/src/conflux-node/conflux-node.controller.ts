@@ -86,8 +86,12 @@ export class ConfluxNodeController {
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: ListNodesDto,
   ): Promise<NodeView[]> {
-    await this.realms.findOne(realmId);
-    const rows = await this.nodes.findAll(realmId, query.status);
+    // Side by side: the realm's 404 still wins, and a realm that exists costs
+    // one round trip rather than two.
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findAll(realmId, query.status),
+    ]);
 
     return rows.map(toNodeView);
   }
