@@ -210,6 +210,7 @@ export class KeycloakAdmin {
     // not-before pushed, the client's secret reset -- is dropped and asked
     // for again, once, rather than kept for the rest of its lifetime.
     if (response.status === 401) {
+      await response.body?.cancel();
       this.token = undefined;
       response = await send();
     }
@@ -217,7 +218,10 @@ export class KeycloakAdmin {
     if (!response.ok) throw await refusal(response);
 
     const location = response.headers.get('location');
-    if (method === 'POST' && location) return location as T;
+    if (method === 'POST' && location) {
+      await response.body?.cancel();
+      return location as T;
+    }
 
     const text = await response.text();
     return (text ? JSON.parse(text) : undefined) as T;
@@ -253,6 +257,7 @@ export class KeycloakAdmin {
       },
     );
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak refused the ${clientId} client (${response.status}). Run ./setup.sh, ` +
           'which creates it and sets its secret; see docs/identity.md#accounts-in-the-console.',

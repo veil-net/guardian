@@ -65,7 +65,8 @@ interface Inspected {
  * sign-in through FORCE-synced mappers, so a role set here would be overwritten
  * at the next one and an account made here would be one the agency's
  * joiner-leaver process never sees. Only disabling a federated account -- an
- * emergency lock the IdP cannot undo -- is allowed there.
+ * emergency lock the IdP cannot undo -- lifting that lock, and signing one out
+ * are allowed there.
  *
  * Every change revokes the holder's current tokens (TokenRevocations), so it
  * applies at their next request, and is recorded in `account_events` with the
@@ -191,7 +192,11 @@ export class AccountsService {
               'most likely -- and is changed in Keycloak itself, deliberately, not here',
           );
         }
-        if (!body.enabled && inspected.role === GuardianRole.Admin) {
+        // The role as it now stands: one demoted above needs no second check.
+        if (
+          !body.enabled &&
+          (body.role ?? inspected.role) === GuardianRole.Admin
+        ) {
           await this.assertAnotherAdmin(id);
         }
         await this.keycloak.setEnabled(id, body.enabled);
