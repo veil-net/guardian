@@ -92,6 +92,17 @@ describe('loadGuardianConfig', () => {
     ).toThrow(/origin/);
   });
 
+  it('refuses an API URL carrying a user or a password, which every manifest would repeat', () => {
+    for (const url of [
+      'https://ops@guardian.example.gov',
+      'https://:secret@guardian.example.gov',
+    ]) {
+      expect(() =>
+        loadGuardianConfig({ ...base(), GUARDIAN_API_URL: url }),
+      ).toThrow(/origin/);
+    }
+  });
+
   it('refuses a node window longer than this guardian allows', () => {
     // Ninety days is Guardian's ceiling on revocation latency. anchor no longer
     // has one, so this is the only thing that stops a longer window.

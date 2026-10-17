@@ -11,7 +11,10 @@ import { destroySession, readSession, SESSION_COOKIE } from "@/lib/server/sessio
 export async function POST(request: NextRequest) {
   const { appUrl } = liveConfig()
   if (request.headers.get("origin") !== new URL(appUrl).origin) {
-    return NextResponse.json({ message: "Cross-origin sign-out refused." }, { status: 403 })
+    return NextResponse.json(
+      { message: "Cross-origin sign-out refused." },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    )
   }
   const id = request.cookies.get(SESSION_COOKIE)?.value
   const idToken = readSession(id)?.tokens.idToken

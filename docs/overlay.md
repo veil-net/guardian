@@ -65,7 +65,7 @@ and the powers an order or a block needs on top in `orders.go` and `block.go`:
 
 | | Rule |
 |---|---|
-| **Connect** | same realm, or one is *anywhere above* the other on one line of descent |
+| **Connect** | same realm, or one is *anywhere above* the other on one line of descent, and never across a lapsed delegation |
 | **Relay** — carry a circuit | same realm, or I am anywhere above it, and never across a lapsed delegation |
 | **Data** — an end-to-end session | **same realm and nothing else** |
 | **Telemetry** — read another member's status and metrics | same realm, as an order — **and** a credential whose whole chain carries `CAPABILITY_TELEMETRY`, which guardian issues to one holder per realm: its own admin node ([observability.md](observability.md)) |

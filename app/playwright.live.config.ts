@@ -27,8 +27,11 @@ export default defineConfig({
     baseURL: APP_URL,
     // caddy's certificate is from the stack's own CA, which this browser does not trust.
     ignoreHTTPSErrors: true,
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    // Neither, as the system suite: a failed journey's trace or screenshot keeps
+    // what the deployment answered -- a manifest with its identity seed, the
+    // tree's telemetry secret -- under test-results/.
+    trace: "off",
+    screenshot: "off",
     reducedMotion: "reduce",
   },
   projects: [{ name: "live", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } }],

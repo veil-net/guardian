@@ -27,8 +27,8 @@ import { accountEvents, type AccountAction } from '../database/schema';
  *  - once it has passed, tokens from it are refused too. A refresh then carries
  *    a later second, so a holder is asked to refresh once more at most.
  *
- * Accepting the change's own second for good, as this did, left a token issued
- * a moment before the change working for its whole fifteen minutes.
+ * Accepting the change's own second for good would leave a token issued a
+ * moment before the change working for its whole fifteen minutes.
  *
  * In memory, because the API is one instance (see the throttler in
  * app.module.ts), and seeded at boot from `account_events` so a restart does

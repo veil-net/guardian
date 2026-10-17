@@ -5,10 +5,9 @@ import { registerAs } from '@nestjs/config';
 /**
  * How the API reaches Keycloak's admin API for account management.
  *
- * **Absent is a supported state.** A deployment set up before account
- * management has no `guardian-accounts` secret until `./setup.sh` runs again,
- * and the API e2e harness never mounts one; the accounts routes then answer 503
- * naming the fix, and everything else runs as it did.
+ * **Absent is a supported state.** The API e2e harness never mounts the
+ * `guardian-accounts` secret; the accounts routes then answer 503 naming the
+ * fix, and everything else runs as it does.
  */
 export interface AccountsConfig {
   /** Keycloak's base, `https://keycloak:8443/auth`: the internal network. */

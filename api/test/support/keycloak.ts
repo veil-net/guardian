@@ -11,16 +11,11 @@ import type { Deployment } from './deployment';
  * verifies issuer, audience, algorithm and expiry, and `RolesGuard` decides.
  * Injecting a principal would leave half of that unasserted.
  *
- * **They are users, and that is a correction rather than a preference.** This
- * fixture used to mint a confidential client per tier and take a
- * `client_credentials` token for its service account. Those tokens were signed,
- * audience-mapped and role-bearing, so every test passed — but they carried no
- * `guardian_roles` claim, because the protocol mapper that emits it is declared
- * on the shipped `guardian-app` client and nothing put it on the fixture's
- * clients. The suite was therefore exercising `jwt.strategy.ts`'s fallback to
- * `realm_access.roles` on every single request, and never once the claim a real
- * operator's token actually carries. A mapper that silently stopped resolving
- * composites would have been invisible.
+ * **They are users**, not service accounts of fixture clients: a token from a
+ * client without the shipped `guardian-app` client's protocol mappers carries no
+ * `guardian_roles` claim, authorises only through `jwt.strategy.ts`'s fallback
+ * to `realm_access.roles`, and would leave a mapper that stopped resolving
+ * composites invisible.
  *
  * So the login client below **copies its protocol mappers off `guardian-app`**
  * rather than declaring its own. It cannot drift from what ships: whatever the

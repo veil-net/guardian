@@ -43,7 +43,7 @@ through a validated module. Two free, validated modules cover this stack:
 
 | Module | Certificate | Covers | Licence |
 |---|---|---|---|
-| OpenSSL FIPS Provider 3.1.2 | **#4985** (140-3), valid to **2030-03-10** | Node, Postgres | Apache 2.0 |
+| OpenSSL FIPS Provider 3.1.2 | **#4985** (140-3), valid to **2030-03-10** | Node, on the opt-in FIPS base (Postgres is not covered: [compliance.md](compliance.md), gap 15) | Apache 2.0 |
 | Bouncy Castle BC-FJA | FIPS 140-3 certified | Keycloak (JVM) | **MIT** |
 
 BC-FIPS being MIT was the single biggest risk to the no-commercial-limitations
@@ -226,9 +226,10 @@ and cryptographic operations **fail outright**. This is documented breakage, not
 silent non-compliance.
 
 So "the host isn't our concern" is true for the kernel and false for the images.
-Every image in this stack either carries its own validated provider or must be
-explicitly opted out with `OPENSSL_FORCE_FIPS_MODE=0` and a documented
-justification.
+Of the images this stack ships, only Keycloak (BC-FIPS) and, on the opt-in base,
+the api and app carry a validated provider ([compliance.md](compliance.md), gap 15);
+any image added to it must carry its own or be explicitly opted out with
+`OPENSSL_FORCE_FIPS_MODE=0` and a documented justification.
 
 **Test on a FIPS-mode host before declaring the stack deployable.** An untested
 stack will not start there.
@@ -253,7 +254,7 @@ compliant and is not.
 At runtime:
 
 ```bash
-docker compose exec api node -e "console.log(require('crypto').getFips())"   # 1
+docker compose exec api node -e "console.log(require('crypto').getFips())"   # 1 on the FIPS base, 0 on stock Node
 docker compose logs keycloak | grep -i "fips"                                 # strict mode
 ```
 

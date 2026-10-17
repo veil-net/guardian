@@ -35,8 +35,9 @@ E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up 
 The e2e suite needs `../secrets/` and the stack's TLS volumes
 (`./setup.sh --no-start` stages both), Docker, `bin/`, and for
 `test/conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` (`CONFLUX_SRC`,
-default `../../conflux`). It mints its own realm credential, never reads
-`secrets/guardian_credential`, and renews against a stub built from traveller's
+default `../../conflux`). It runs on the given `guardian.credentials` (unsigned
+fields changed in the run's own copy), never reads `secrets/guardian_credential`,
+and renews against a stub built from traveller's
 contract (`test/support/traveller-stub.mjs`). Everything it builds or starts is
 named `guardian-e2e-*`.
 

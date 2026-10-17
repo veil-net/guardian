@@ -20,8 +20,8 @@ import { provision, type Keycloak } from './support/keycloak';
  * What this drives, in order, is the whole life of a small fleet:
  *
  *   commission → install → up → two members exchange data through a genesis
- *   node → renew → reboot → still the same anchor → the delegation above
- *   lapses → renew onto the cut chain → still exchanging data → revoke
+ *   node → telemetry (OTLP, in-band, flows) → renew → reboot → still the same
+ *   anchor → revoke → refused a renewal
  *
  * Three machines, on the e2e network with no egress: one genesis node in the
  * guardian realm, dialled at the `publicAddr` it was commissioned with, and two
@@ -31,9 +31,10 @@ import { provision, type Keycloak } from './support/keycloak';
  * different anchor has silently orphaned every peer that knew it. Restarting
  * the container is the reboot.
  *
- * conflux is built from the sibling checkout against an **unpinned** anchor,
- * because the tree here is minted for the run (see the skill's reference,
- * Binaries).
+ * conflux is the sibling checkout's own pinned build (its `bin/conflux`), and
+ * guardian signs with the production-pinned pair beneath the given
+ * `guardian.credentials`: nothing here is minted or unpinned (see the skill's
+ * reference, Binaries).
  */
 jest.setTimeout(900_000);
 

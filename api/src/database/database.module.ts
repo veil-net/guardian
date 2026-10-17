@@ -41,11 +41,8 @@ const MIGRATIONS_FOLDER = join(__dirname, '..', '..', 'drizzle');
  * way libpq does, so relying on it would produce a connection that looks
  * verified and is not -- exactly the failure mode SC-8 exists to prevent.
  *
- * The pool is still exported alongside Drizzle. The address allocator and the
- * callout's token lookup are Postgres `inet`/`cidr` work that no ORM models, so
- * they are written as SQL and run through Drizzle's `sql` template -- but a
- * transaction that has to hold a row lock across several statements wants a
- * dedicated client, and that comes from the pool.
+ * The pool is exported alongside Drizzle for the readiness probe, which asks
+ * Postgres itself (`SELECT 1`) rather than through the ORM.
  */
 @Global()
 @Module({

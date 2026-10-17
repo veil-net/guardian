@@ -63,7 +63,7 @@ Every named volume holds something that must be encrypted at rest:
 |---|---|
 | `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns |
 | `pgaudit` | Audit records |
-| `keycloak-data` | Keycloak's working directory, including the copy of the rendered realm it imports — client secrets among it |
+| `keycloak-data` | Keycloak's working directory. The rendered realm it imports, client secrets among it, is staged on a tmpfs and never lands here |
 | `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
 | `guardian_collector` | The collector's per-node credentials (unhashed, by design — compliance gap 8) |
 | `promdata` | Every node's metrics and flow records — traffic metadata |
@@ -349,10 +349,11 @@ too. Keycloak runs in strict FIPS regardless of this choice.
    (`--no-start` stops before this), then, as the bootstrap admin, brings
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
-   client exists, with the secret in `./secrets/`; its service account holds
-   exactly `view-users`, `query-users`, `manage-users` and `view-clients`; both
-   realms sign in through guardian's login theme with the profile's banner. Each
-   is changed only when it differs. With `--first-admin <name>` it then creates
+   client holds the secret in `./secrets/`; its service account holds exactly
+   `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
+   sign in through guardian's login theme with the profile's banner; and the
+   master realm holds the profile's lockout, password, session and event
+   settings. Each is changed only when it differs. With `--first-admin <name>` it then creates
    that guardian admin, if there is no account by that name, with a temporary
    password in `./secrets/first-admin.env` (0400) — never printed
 
@@ -452,8 +453,9 @@ Smartcard sign-in is not available behind caddy yet; see
 ## Air-gapped install
 
 The stack is built to run with no outbound network, but **the build is not**.
-Building pulls base images, BC-FIPS jars from Maven Central, and OpenSSL and Node
-tarballs.
+Building pulls base images, BC-FIPS jars from Maven Central, packages from the npm
+registry, the console's two typefaces from Google Fonts (`next/font/google`, at
+`next build`), and, for the FIPS base, OpenSSL and Node tarballs.
 
 Build on a connected host, then transfer:
 
@@ -473,15 +475,17 @@ docker save \
 it is the base `guardian/api` and `guardian/app` are built on, so it travels inside
 them, and nothing is built on the target.
 
-Nothing else is needed on the target: with `--skip-build` setup checks every one of
-these is loaded before it changes anything, stages the TLS volumes with the loaded
+On the target, with `--skip-build`, setup checks every one of these is loaded before
+it changes anything, stages the TLS volumes with the loaded
 `guardian/postgres` image rather than pulling a helper, and starts the stack with
 `--no-build --pull never`.
 
 **The anchor binaries travel inside `guardian/api`**, baked in at build time from
-`./bin`. Nothing is fetched on the target host — which was already the rule, and
-is why the credential's `release` block (a manifest URL and a digest per binary)
-is carried for an operator to read rather than acted on.
+`./bin`, and the same pair goes to the target in `./bin` as well: setup checks the
+pair is there and that `anchorctl` is the lockdown build before it does anything,
+`--skip-build` or not. Nothing is fetched on the target host, which is why the
+credential's `release` block (a manifest URL and a digest per binary) is carried
+for an operator to read rather than acted on.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
@@ -558,13 +562,13 @@ recreates the roles and databases the first start already made, so psql's
 
 > ### Re-run `./setup.sh` before `docker compose up`
 >
-> A release may add a secret — account management added
-> `keycloak_accounts_client_secret` — and compose refuses to start a stack whose
-> secret file is missing. `./setup.sh` generates what is new, keeps everything
-> already in `./secrets/`, and applies to Keycloak what its realm, imported once,
-> does not carry: the account-management client and its service account's
-> roles, and the login theme and banner. With `bootstrap-admin` disabled that
-> last step is done by hand, and setup names each setting.
+> A release may add a secret, and compose refuses to start a stack whose secret
+> file is missing. `./setup.sh` generates what is new, keeps everything already in
+> `./secrets/`, and applies to Keycloak what its realm, imported once, does not
+> take from a re-render: the app client's address, the account-management
+> client's secret and its service account's roles, the login theme and banner, and
+> the master realm's policy. With `bootstrap-admin` disabled that last step is
+> done by hand, and setup names each setting.
 
 > ### A schema change starts guardian's database over
 >
@@ -597,6 +601,20 @@ recreates the roles and databases the first start already made, so psql's
 > every sub-realm, node, renewal record, account and control event, and the
 > telemetry secret — so every machine in the fleet is commissioned again.
 
+> ### A database's audit settings are set when it is created
+>
+> `postgres/init/01-init-databases.sh` runs on a first boot only, so what pgaudit
+> records for each database — its `ALTER DATABASE … SET pgaudit.*` lines — reaches
+> a deployment set up before a change to them only when those lines are run by
+> hand. A Keycloak database set up before its bound values were kept out of the
+> audit log goes on writing client secrets and password hashes into it until this
+> is run:
+>
+> ```bash
+> docker compose exec -T postgres psql -U postgres -c \
+>   "ALTER DATABASE keycloak SET pgaudit.log_parameter = off"
+> ```
+
 > ### Changing the Keycloak realm needs its database dropped
 >
 > `--import-realm` imports **once**, into an empty Keycloak store, and does
@@ -621,6 +639,8 @@ recreates the roles and databases the first start already made, so psql's
 > CREATE DATABASE keycloak OWNER keycloak ENCODING 'UTF8';
 > REVOKE ALL ON DATABASE keycloak FROM PUBLIC;
 > GRANT CONNECT ON DATABASE keycloak TO keycloak;
+> ALTER DATABASE keycloak SET pgaudit.log = 'write, ddl, role';
+> ALTER DATABASE keycloak SET pgaudit.log_parameter = off;
 > SQL
 > docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d keycloak <<'SQL'
 > REVOKE ALL ON SCHEMA public FROM PUBLIC;
@@ -630,9 +650,9 @@ recreates the roles and databases the first start already made, so psql's
 > ```
 >
 > Those are the statements `postgres/init/01-init-databases.sh` runs on a first
-> boot, minus the `pgaudit.log` setting, which is per-database and survives the
-> drop only if the `ALTER DATABASE` at the end of that script is re-run too.
-> Keycloak rebuilds its schema with Liquibase on the next start.
+> boot, the database's audit settings included: they belong to the database, and a
+> drop takes them with it. Keycloak rebuilds its schema with Liquibase on the next
+> start.
 >
 > **That database is the local user store.** Brokered deployments keep no users
 > in it — the agency identity provider is the store — so there this costs a

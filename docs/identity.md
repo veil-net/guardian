@@ -208,10 +208,10 @@ realm-management `view-users`, `query-users`, `manage-users` and `view-clients`
 — the last because without it Keycloak hides every client-role mapping from it,
 and a `realm-admin` would look like anybody else. It cannot list the Keycloak
 realm's roles, so a role is mapped from the user's own `available` list, and
-Keycloak refuses to let it grant any admin role it does not hold. `./setup.sh`
-creates the client on a stack whose Keycloak realm predates it and puts its roles
-back to exactly these four on every run, signing in as the bootstrap admin; with
-that account disabled, setup names what to set by hand.
+Keycloak refuses to let it grant any admin role it does not hold. The realm
+template carries the client; `./setup.sh` gives it the secret in `./secrets/` and
+puts its roles back to exactly these four on every run, signing in as the bootstrap
+admin; with that account disabled, setup names what to set by hand.
 
 **The record.** Every change is a row in `account_events` — when, which admin,
 what, whose account, from where, and the role before and after — and a log

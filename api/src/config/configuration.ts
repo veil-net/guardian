@@ -42,8 +42,9 @@ function required(name: string): string {
 
 /**
  * The API's own settings -- how it listens, whom it trusts, where its database
- * is. Not the deployment's VeilNet enrolment, which is `GuardianConfig` in
- * config/guardian.config.ts and is loaded as its own namespace.
+ * is. Not the deployment's realm credential and the settings around it, which
+ * are `GuardianConfig` in config/guardian.config.ts, loaded as their own
+ * namespace.
  */
 export interface ApiConfig {
   oidc: {

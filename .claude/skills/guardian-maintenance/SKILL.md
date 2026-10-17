@@ -36,7 +36,8 @@ pair), gitignored and 0600. It is what every test that needs a realm credential
 runs on, because every binary here is the pinned build (below) and a pinned
 `anchord` issues only beneath its own genesis. Never print it, copy it into
 `secrets/`, commit it, or use it as a deployment's credential. If it is missing
-or expired, stop and ask for one.
+or expired, stop and ask for one (`reference.md` says what a run does when the
+user says CI covers it instead).
 
 ## Hazards
 

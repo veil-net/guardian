@@ -193,9 +193,12 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Query() query: ListControlEventsDto,
   ): Promise<ControlEventView[]> {
-    await this.realms.findOne(realmId);
+    const [, events] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.events.list(realmId, query.limit),
+    ]);
 
-    return this.events.list(realmId, query.limit);
+    return events;
   }
 }
 

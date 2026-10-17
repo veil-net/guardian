@@ -16,7 +16,7 @@ tabulated before anything is configured.
 | | **In-band telemetry** | **OTLP export** |
 |---|---|---|
 | What | one anchor orders a **member of its realm** to report on itself | `anchord` ships metrics to a collector |
-| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters. **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
+| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters, which name a peer only where a metric does (`anchor_frames_dropped_total`, by the peer's short id). **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
 | Path | over the **overlay**, on a connection the asker holds or along a relayed route | over the **IP network**, straight out of the daemon |
 | Gate | a signed **order**, same realm only, from a credential whose whole chain grants `CAPABILITY_TELEMETRY`. The member asked cannot opt out | none from the realm policy. The operator configures it |
 | History | none: a snapshot of now | Prometheus, 90 days as shipped |
@@ -36,8 +36,7 @@ was given control as well; it is the same anchor, and kept its identity.
 
 - **It is made with its realm.** `RealmService` admits a realm's admin node in the
   transaction that creates the realm — the guardian realm's at adoption — and the API
-  starts every one when it boots and keeps it running. A realm from before admin nodes
-  existed is given one at the next boot.
+  starts every one when it boots and keeps it running.
 - **It is nobody's machine.** It has no manifest, no address, no renewal bearer and no
   collector credential, it is in no bootstrap list, and it lives in its own
   `observers` table rather than among the nodes.
@@ -83,8 +82,7 @@ chain, so the guardian realm can grant telemetry only if its own delegation does
 traveller delegates every power; a credential handed over for an offline deployment
 carries what its minter chose — and a sub-realm only if its delegation does.
 Sub-realms are delegated every power — telemetry, block, taint and subnets — so each
-realm's admin node can be given them, and a delegation stored with less is re-signed
-once at boot (same root, same `pathLen`). Members are still issued with no power at
+realm's admin node can be given them. Members are still issued with no power at
 all. If the guardian's own delegation withholds telemetry, the admin nodes run on a
 credential carrying no power, the console says telemetry is withheld, and the fleet is
 read over OTLP only.
@@ -205,10 +203,10 @@ node's line disappears and the collector refuses it on its next export. That is
 the half of revocation that bites immediately; the other half — its anchor
 credential — lapses on its own schedule.
 
-`basicauth`, the obvious choice and the one used until 2026-10, reads its htpasswd
-once at start. Under it every node commissioned after the collector started was
-refused, and every node revoked after it went on reporting, until something
-restarted the collector — and nothing in this stack does.
+`basicauth`, the obvious choice, reads its htpasswd once at start. Under it every
+node commissioned after the collector started would be refused, and every node
+revoked after it would go on reporting, until something restarted the collector —
+and nothing in this stack does.
 
 **The secrets are stored unhashed, and that is a decision rather than an omission.**
 The hashes htpasswd-style collectors understand are bcrypt, md5crypt and SHA-1. In
@@ -278,8 +276,7 @@ relays the traffic took, which the collector drops (below).
 - **On by default.** Every node guardian commissions carries the export block with
   `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
   block is seeded on the machine at enrolment and never again, so turning flows on or off
-  later is `export.flows` in that machine's `conflux.json` and a restart — and a node
-  enrolled before flows existed exports none until then.
+  later is `export.flows` in that machine's `conflux.json` and a restart.
 - **Into Prometheus, as counters.** The collector's `logs/flows` pipeline sums each
   record's bytes and packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
   `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by

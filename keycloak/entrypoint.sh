@@ -39,7 +39,7 @@ resolve_secret KC_HTTPS_KEY_STORE_PASSWORD
 resolve_secret KC_HTTPS_TRUST_STORE_PASSWORD
 
 # Realm selection is a deployment decision, not a build one. setup.sh renders
-# both into secrets/realms/, mounted at import-available; exactly one is staged
+# the mode's template into secrets/realms/, mounted at import-available; one is staged
 # for import here, into a tmpfs, so the copy -- every client secret in it --
 # never lands on the data volume. See docs/identity.md for brokered vs standalone.
 if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
@@ -57,14 +57,16 @@ if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
   echo "entrypoint: staged ${KC_IMPORT_REALM_FILE} for import"
 fi
 
-# Refuse to start in a configuration that claims FIPS but has not loaded the
-# BouncyCastle FIPS provider. A silent fallback to the default provider would
-# produce a system that looks compliant and is not.
-if [ "${KC_FIPS_MODE:-strict}" = "strict" ]; then
-  if ! ls /opt/keycloak/providers/bc-fips-*.jar >/dev/null 2>&1; then
-    echo "FATAL: strict FIPS mode requested but no bc-fips jar in providers/" >&2
-    exit 1
-  fi
+# Refuse to start in anything but strict FIPS, or in strict FIPS without the
+# BouncyCastle FIPS provider. A setting that relaxed it, or a silent fallback to
+# the default provider, would produce a system that looks compliant and is not.
+if [ "${KC_FIPS_MODE:-strict}" != "strict" ]; then
+  echo "FATAL: KC_FIPS_MODE=${KC_FIPS_MODE}: this Keycloak runs strict FIPS only" >&2
+  exit 1
+fi
+if ! ls /opt/keycloak/providers/bc-fips-*.jar >/dev/null 2>&1; then
+  echo "FATAL: strict FIPS mode requested but no bc-fips jar in providers/" >&2
+  exit 1
 fi
 
 exec /opt/keycloak/bin/kc.sh "$@"

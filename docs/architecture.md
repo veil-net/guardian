@@ -171,6 +171,7 @@ necessity — Next.js server components cannot read `localStorage`.
 | @grpc/grpc-js | Apache 2.0 | No |
 | OpenTelemetry Collector (contrib) | Apache 2.0 | No |
 | Prometheus | Apache 2.0 | No |
+| Caddy | Apache 2.0 | No |
 | Docker Engine + Compose | Apache 2.0 | No |
 
 No copyleft, no feature gates, no forks, no paid tiers. Every component shipped
@@ -186,9 +187,9 @@ Two things were explicitly rejected on licensing grounds:
 ## Trust boundaries
 
 ```
-browser ──TLS──> app (BFF)  ──http, internal net──> api
-   │                                                 │
-   └────────────TLS─────────> keycloak <──TLS(verify-full)──┘
+browser ──TLS──> caddy ──http──> app (BFF) ──http, internal net──> api
+                   │                                                │
+                   └──TLS (internal CA)──> keycloak <──TLS(verify-full)──┘
                                   │
                                   └──TLS(verify-full)──> postgres
 
@@ -200,8 +201,9 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
 admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
           outbound only; telemetry, taint and subnets orders and blocks, same realm only
 
-node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
-node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus
+node ──TLS, Bearer <nodeId>.<secret>──> caddy ──http──> api      renew a credential
+node ──OTLP/gRPC, TLS, Basic per node──> caddy ──h2c──> collector ──internal──> prometheus
+        TLS ends at caddy; the hops behind it are plaintext (compliance.md, gap 1)
 
 api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
         the one outbound call off the overlay, and it is allowed to fail

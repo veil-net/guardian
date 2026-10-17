@@ -86,8 +86,12 @@ export class ConfluxNodeController {
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: ListNodesDto,
   ): Promise<NodeView[]> {
-    await this.realms.findOne(realmId);
-    const rows = await this.nodes.findAll(realmId, query.status);
+    // Side by side: the realm's 404 still wins, and a realm that exists costs
+    // one round trip rather than two.
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findAll(realmId, query.status),
+    ]);
 
     return rows.map(toNodeView);
   }
@@ -137,7 +141,7 @@ export class ConfluxNodeController {
    * actually been doing, as opposed to what it was authorised to do.
    * Commissioning and revocation already carry the Keycloak subject that
    * performed them; this is the other half, and without it a node refused every
-   * six hours for a week and a node renewing normally look identical through one
+   * minute for a week and a node renewing normally look identical through one
    * timestamp.
    *
    * Not `user`. Somebody deploying a machine needs to know whether it came up,

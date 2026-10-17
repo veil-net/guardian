@@ -173,8 +173,9 @@ export class RenewNodeDto {
 /**
  * A node as an operator sees it, built **field by field**.
  *
- * Four sealed columns exist on this row — the identity seed, the renewal secret,
- * the collector secret — and the credential chain besides. None of them is
+ * Five sealed columns exist on this row — the identity seed, the renewal
+ * secret, the collector secret, the taints and the taint grant — and the
+ * credential chain besides. None of them is
  * listed below, and the way that stays true is that this never starts from the
  * row. A spread with deletions would leak the next sealed column somebody adds,
  * silently, on every list request.
@@ -235,9 +236,7 @@ export function toNodeView(row: NodeRow): NodeView {
  * why it is logged every time.
  *
  * `manager` rather than `user` because this is the tier that *hands credentials
- * out*; a user is who receives one. (This sentence said "both are `admin`" while
- * commissioning was in fact open to `user` — the kind of drift a tier model with
- * no hierarchy invites, and one reason there is one now.)
+ * out*; a user is who receives one.
  */
 export interface CommissionedNodeView {
   node: NodeView;

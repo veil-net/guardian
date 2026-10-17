@@ -66,7 +66,9 @@ describe('RealmService delegation renewal', () => {
         set: (values: Record<string, unknown>) => ({
           where: () => {
             updates.push(values);
-            return Promise.resolve();
+            return Object.assign(Promise.resolve(), {
+              returning: () => Promise.resolve([{ ...root, ...values }]),
+            });
           },
         }),
       }),
@@ -134,6 +136,13 @@ describe('RealmService delegation renewal', () => {
     }
     await expect(service.renewDelegations()).resolves.toBe(1);
     expect(resigned().at(-1)).toBe('b');
+  });
+
+  it('leaves a renamed realm as due as it was: a name is not a signature', async () => {
+    const { service, updates } = setup();
+
+    await service.rename('root', { name: 'renamed' }, 'subject-1');
+    expect(updates).toEqual([{ name: 'renamed', description: undefined }]);
   });
 
   it('adopts a renewal that changes nothing material as nothing at all', async () => {

@@ -32,6 +32,7 @@ import {
   buildManifest,
   dialPort,
   encodeManifest,
+  isPeer,
   renewalUrl,
 } from './conflux-node.manifest';
 
@@ -113,6 +114,7 @@ export class ConfluxNodeService {
    * This guardian's own first, so a fleet cut from the tree above still
    * bootstraps from the nodes that are always its own; the issuer's after, so
    * while the link above holds the fleet can also reach the tree through them.
+   * Ours were checked when commissioned; the issuer's are checked here.
    */
   async bootstrap(upstream?: string[]): Promise<string[]> {
     const [own, issuer] = await Promise.all([
@@ -125,7 +127,7 @@ export class ConfluxNodeService {
           .then(([row]) => row?.bootstrap ?? []),
     ]);
 
-    return [...new Set([...own, ...issuer])];
+    return [...new Set([...own, ...issuer.filter(isPeer)])];
   }
 
   /**
@@ -488,8 +490,10 @@ export class ConfluxNodeService {
      *
      * The answer is the same status and the same body whatever went wrong:
      * which nodes exist, and whether one was revoked rather than never created,
-     * are not things a token holder learns from it. The operator does need to
-     * know -- a node refused every six hours for a week and a node renewing
+     * are not things a token holder learns from it. (An unknown id is answered
+     * sooner, with no unseal or record behind it; ids are random v4 UUIDs, so
+     * there is nothing to probe for.) The operator does need to
+     * know -- a node refused every minute for a week and a node renewing
      * normally are the two states that most need telling apart, and one
      * overwritten timestamp cannot.
      *
@@ -836,7 +840,7 @@ export class ConfluxNodeService {
   /**
    * The address an operator asked for, if the realm can give it.
    *
-   * Two refusals, both 409 and both naming what is wrong, because the two ways
+   * Two refusals, a 400 and a 409, each naming what is wrong, because the two ways
    * of getting this wrong look identical from the caller's side and have
    * different fixes: an address outside the realm's range is a caller who has
    * the wrong realm, and one already held is a caller who has the wrong machine.

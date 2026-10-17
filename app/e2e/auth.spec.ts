@@ -51,6 +51,10 @@ test.describe("sign out when idle", () => {
 })
 
 test("the sign-in page says only its own sentences", async ({ page }) => {
+  await page.goto("/login?error=expired")
+  await expect(page.getByText("The sign-in took too long. Try again.")).toBeVisible()
+
   await page.goto("/login?error=Your%20account%20is%20locked.%20Call%20this%20number")
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible()
   await expect(page.getByText(/call this number/i)).toHaveCount(0)
 })

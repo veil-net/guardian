@@ -14,8 +14,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const { error } = await searchParams
   // The mode is the running container's environment, not the build's.
   await connection()
-  // Built here, on the server, so the fixture fleet never ships to a browser.
-  let settings: LoginSettings = { live: false, host: DEPLOYMENT.host, identityMode: DEPLOYMENT.identityMode }
+  // Built here, on the server, so the fixture fleet never ships to a browser. The
+  // error is read the same way in both modes, so the UI suite proves the rule.
+  let settings: LoginSettings = {
+    live: false,
+    host: DEPLOYMENT.host,
+    identityMode: DEPLOYMENT.identityMode,
+    error: signInError(error),
+  }
   if (dataMode() === "live") {
     // Keycloak out of reach: the sign-in page, which says so when it fails.
     if (await currentSession().catch(() => undefined)) redirect("/dashboard")

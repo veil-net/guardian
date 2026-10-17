@@ -21,15 +21,16 @@ import { Reason, reasonFromJSON } from './gen/anchor/v1/common';
  * translation lives here rather than at each call site because most of these
  * conditions have exactly one right answer, and a second copy of this switch is
  * one route away from disagreeing with the first about what a caller should be
- * told. Traveller's `anchor.errors.ts` is the same mapping for a daemon that
- * also hosts an anchor; guardian's only ever signs.
+ * told. Traveller's `anchor.errors.ts` is the same mapping. Orders an admin
+ * node sends are mapped in `realm-control/control.errors.ts` first, and what it
+ * leaves comes here.
  */
 export function mapGrpcError(error: ServiceError): HttpException {
   switch (error.code) {
     /**
      * A state a retry reaches again, and the daemon's message names it. Only
-     * `REASON_NOT_RUNNING` is temporary by nature, and a signer that hosts no
-     * anchor should never see it.
+     * `REASON_NOT_RUNNING` is temporary by nature: the signer hosts no anchor
+     * and never sees it, but an admin node's daemon can, between its starts.
      */
     case status.FAILED_PRECONDITION:
       if (anchorReason(error) === Reason.REASON_NOT_RUNNING) {

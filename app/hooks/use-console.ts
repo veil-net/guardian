@@ -104,7 +104,7 @@ export function useConsole() {
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
   const rank = role ? ROLES.indexOf(role) : -1
 
-  const guardian = useGuardian()
+  const guardian = useGuardian({ poll: false })
   const health = useHealth({ poll: false })
   const realmsQ = useRealms()
   const allRealms = Object.values(realmsQ.data ?? {})
@@ -298,15 +298,16 @@ export function useConsole() {
  * would be asked two or three times every 15 s — from one tab, against a
  * throttle of 120 requests a minute.
  *
- * Who the operator is and whether the API is ready, whenever the console is
- * live; what each node reports and the blocks in force only while something on
- * screen shows them (`fleet`). Fixtures never change, so they are never polled.
+ * Who the operator is, whether the API is ready, and how the delegation above
+ * stands (renewal, the cut), whenever the console is live; what each node
+ * reports and the blocks in force only while something on screen shows them
+ * (`fleet`). Fixtures never change, so they are never polled.
  */
 export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const live = useSessionStore((s) => s.mode === "live")
   useMe(live, { poll: live })
   useHealth({ poll: live })
-  const guardian = useGuardian()
+  const guardian = useGuardian({ poll: live })
   const realms = useRealms()
   const activeIds = activeIdsOf(Object.values(realms.data ?? {}))
   const adopted = !!guardian.data?.adopted

@@ -326,6 +326,11 @@ export const realms = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /**
+     * When `chain` was last signed, and written by nothing else: a sub-realm
+     * older than its parent's is re-signed (`renewDelegations`), so a rename
+     * that moved it would re-sign every child, or hide one that is due.
+     */
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -649,7 +654,7 @@ export const nodes = pgTable(
  * the question an assessor actually asks, which is what happened and when.
  *
  * What it buys is the difference between "this node is renewing normally" and
- * "this node has been refused every six hours for a week", which are the two
+ * "this node has been refused every minute for a week", which are the two
  * states an operator most needs to tell apart and which look identical through
  * a single timestamp.
  *

@@ -4,6 +4,7 @@ import {
   controlManifest,
   dialPort,
   encodeManifest,
+  isPeer,
 } from './conflux-node.manifest';
 
 /**
@@ -124,6 +125,36 @@ describe('manifests', () => {
       'gen1.example.gov',
     ]) {
       expect(dialPort(bad)).toBeNull();
+    }
+  });
+
+  it('passes on an issuer entry only as conflux keeps a bootstrap entry', () => {
+    const id = `anchor${'a'.repeat(51)}q`;
+    for (const good of [
+      'genesis.example.gov:4700',
+      `${id}@genesis.example.gov:4700`,
+      `${id.toUpperCase()}@203.0.113.7:0`,
+      '[2001:db8::1]:4700',
+    ]) {
+      expect(isPeer(good)).toBe(true);
+    }
+    for (const bad of [
+      '',
+      'genesis.example.gov',
+      'genesis.example.gov:65536',
+      'genesis.example.gov:47a0',
+      ':4700',
+      '[]:4700',
+      '2001:db8::1:4700',
+      'a.example.gov:4700,b.example.gov:4700',
+      'someone@genesis.example.gov:4700',
+      // A last character setting bits past the 256 an AnchorID holds, and one
+      // character short.
+      `anchor${'a'.repeat(51)}b@genesis.example.gov:4700`,
+      `anchor${'a'.repeat(51)}@genesis.example.gov:4700`,
+      `${id}@`,
+    ]) {
+      expect(isPeer(bad)).toBe(false);
     }
   });
 });

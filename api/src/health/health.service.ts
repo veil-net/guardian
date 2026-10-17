@@ -115,21 +115,16 @@ export class HealthService {
         signal: AbortSignal.timeout(3_000),
       });
 
+      // Every way down goes through the catch, so each one is logged: the
+      // answer to an unauthenticated caller carries no error string.
       if (!response.ok) {
-        return {
-          status: 'down',
-          latencyMs: Date.now() - started,
-          error: `JWKS endpoint returned ${response.status}`,
-        };
+        await response.body?.cancel();
+        throw new Error(`JWKS endpoint returned ${response.status}`);
       }
 
       const body = (await response.json()) as { keys?: unknown[] };
       if (!Array.isArray(body.keys) || body.keys.length === 0) {
-        return {
-          status: 'down',
-          latencyMs: Date.now() - started,
-          error: 'JWKS document contains no keys',
-        };
+        throw new Error('JWKS document contains no keys');
       }
 
       return { status: 'up', latencyMs: Date.now() - started };

@@ -129,7 +129,8 @@ async function fetchShelf() {
   for (const name of WANT) {
     const entry = manifest.binaries.find((b) => b.name === name)
     if (!entry) fail(`${name} is not in the manifest`)
-    if (!attached.has(name)) fail(`${name} is in the manifest but not attached to the release`)
+    // Mid-republish, as a missing upload is: asked again rather than failed.
+    if (!attached.has(name)) throw new Republishing(`${name} is in the manifest but not attached to the release yet`)
     const bytes = Buffer.from(await (await asset(attached, name)).arrayBuffer())
     if (bytes.length !== entry.bytes) fail(`${name} is ${bytes.length} bytes; the manifest says ${entry.bytes}`)
     const sha256 = createHash("sha256").update(bytes).digest("hex")

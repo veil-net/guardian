@@ -142,10 +142,12 @@ export class RealmControlService {
    * member nobody here knows — is listed with no node.
    */
   async blocks(realmId: string): Promise<BlockView[]> {
-    await this.realms.findOne(realmId);
+    const found = this.realms.findOne(realmId);
 
     const client = this.adminNodes.adminNodeFor(realmId);
     if (!client) {
+      // A realm that does not exist is a 404, not a missing admin node.
+      await found;
       const { reason } = this.adminNodes.stateOf({
         id: realmId,
         status: 'active',
@@ -156,7 +158,8 @@ export class RealmControlService {
       );
     }
 
-    const [{ blocks }, rows] = await Promise.all([
+    const [, { blocks }, rows] = await Promise.all([
+      found,
       // A daemon that went down under it is a 503 like any other order's,
       // not a 500.
       client.listBlocks().catch((error: unknown) => {

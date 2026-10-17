@@ -80,15 +80,17 @@ export class RealmController {
   async update(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateRealmDto,
+    @CurrentUser('subject') subject: string,
   ): Promise<RealmView> {
-    return toRealmView(await this.realms.rename(id, body));
+    return toRealmView(await this.realms.rename(id, body, subject));
   }
 
   @Delete(':id')
   @Roles(GuardianRole.Admin)
   async archive(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser('subject') subject: string,
   ): Promise<RealmView> {
-    return toRealmView(await this.realms.archive(id));
+    return toRealmView(await this.realms.archive(id, subject));
   }
 }
