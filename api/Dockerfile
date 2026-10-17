@@ -82,8 +82,10 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
 # --frozen-lockfile fails rather than silently resolving a different tree. In an
 # accredited build the lockfile is the manifest the SBOM is generated from; a
-# build that can drift from it is not reproducible.
-RUN pnpm install --frozen-lockfile
+# build that can drift from it is not reproducible. The store in a build cache,
+# as the app's is, so a rebuild after a lockfile change fetches only what changed.
+RUN --mount=type=cache,id=guardian-api-pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
 
 # ---------------------------------------------------------------------------
 # Stage 2: build
