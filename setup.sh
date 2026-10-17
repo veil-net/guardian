@@ -1624,9 +1624,28 @@ attributes = {k: realm.get("attributes", {}).get(k, "")
 print("BANNER=%s" % shlex.quote(json.dumps({"loginTheme": realm["loginTheme"], "attributes": attributes})))
 print("BANNER_TITLE=%s" % shlex.quote(attributes["guardianLoginBannerTitle"]))
 print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
+# The profile's lockout, password rules, session lifetimes and events, for the
+# master realm too -- where bootstrap-admin and the break-glass administrator
+# sign in, at /auth/admin, and which Keycloak's defaults leave with none of
+# them. Less the password's forced expiry: setup signs in there itself, with
+# no person to choose a new one.
+import re
+keys = ("bruteForceProtected", "permanentLockout", "maxFailureWaitSeconds",
+        "minimumQuickLoginWaitSeconds", "waitIncrementSeconds",
+        "quickLoginCheckMilliSeconds", "maxDeltaTimeSeconds", "failureFactor",
+        "ssoSessionIdleTimeout", "ssoSessionMaxLifespan", "eventsEnabled",
+        "eventsExpiration", "adminEventsEnabled", "adminEventsDetailsEnabled")
+master = {k: realm[k] for k in keys if k in realm}
+policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswordChange\(\d+\)\s*and\s*", "",
+                realm.get("passwordPolicy", ""))
+if policy:
+    master["passwordPolicy"] = policy
+print("MASTER=%s" % shlex.quote(json.dumps(master)))
+print("MASTER_CHECK=%s" % shlex.quote("\n".join(
+    "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -1638,9 +1657,10 @@ BANNER
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
+       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e ACCOUNTS_CLIENT \
          -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT keycloak bash -s) <<'KCADM'
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
@@ -1715,6 +1735,20 @@ for realm in guardian master; do
   fi
 done
 
+# The master realm held to the profile's lockout, password rules, session
+# lifetimes and events (AC-7, IA-5, AC-11/12, AU-2): set when any one differs.
+master_moved=0
+while IFS='=' read -r key want; do
+  [ -n "$key" ] || continue
+  [ "$(field master "$key")" = "$want" ] || master_moved=1
+done <<<"$MASTER_CHECK"
+if [ "$master_moved" -eq 1 ]; then
+  printf '%s' "$MASTER" | kc update realms/master --merge -f - >/dev/null
+  echo "master_policy=set"
+else
+  echo "master_policy=unchanged"
+fi
+
 # The first admin, if asked for and not there yet. The default required action
 # adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
 if [ -n "$FIRST_ADMIN" ]; then
@@ -1786,6 +1820,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=created*) info "created Keycloak's guardian-accounts client, for the console's Accounts page" ;; esac
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
+    case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in
       *banner_guardian=set*|*banner_master=set*)
         if [ "$BANNER_ON" -eq 1 ]; then

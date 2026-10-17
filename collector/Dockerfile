@@ -26,11 +26,4 @@ COPY config.yaml /etc/otelcol-contrib/config.yaml
 # on the internal network only.
 EXPOSE 4317 8889
 
-# The upstream image runs as uid 10001 and has no shell, so the healthcheck is
-# the collector's own extension rather than a probe of the receive path: an OTLP
-# receiver answers nothing to a caller with no credential, which is correct and
-# makes it useless as a liveness signal.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD ["/otelcol-contrib", "--help"]
-
 CMD ["--config", "/etc/otelcol-contrib/config.yaml"]

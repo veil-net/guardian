@@ -49,7 +49,10 @@ USER postgres
 # server that listens on the socket alone, and a probe that took that for ready
 # would let Keycloak and the API start against a port still refusing them.
 # pg_isready counts any answer as up, pg_hba's refusal included.
-HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=10s --start-interval=1s --timeout=5s --start-period=30s --retries=5 \
   CMD pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -d postgres || exit 1
 
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]

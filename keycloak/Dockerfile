@@ -97,24 +97,18 @@ FROM ${KEYCLOAK_IMAGE} AS builder
 USER root
 COPY --from=bcfips /tmp/bcfips/*.jar /opt/keycloak/providers/
 
-ENV KC_DB=postgres
-ENV KC_FEATURES=fips
-ENV KC_HEALTH_ENABLED=true
-ENV KC_METRICS_ENABLED=true
-
 # kc.sh build bakes the provider set and DB dialect into the image so startup
 # does no augmentation -- required for a read-only container filesystem.
 #
 # Served under /auth, because Caddy puts Keycloak and the console on one name:
 # the console owns /, Keycloak /auth. Both paths are build-time options. The
-# management interface (health and metrics, port 9000, never proxied) stays at /
+# management interface (health, port 9000, never proxied) stays at /
 # -- it would otherwise inherit /auth and the HEALTHCHECK below would miss it.
 RUN /opt/keycloak/bin/kc.sh build \
       --db=postgres \
       --features=fips \
       --fips-mode=strict \
       --health-enabled=true \
-      --metrics-enabled=true \
       --http-relative-path=/auth \
       --http-management-relative-path=/
 
@@ -129,9 +123,10 @@ COPY --from=builder /opt/keycloak/ /opt/keycloak/
 # realm's loginTheme: guardian, in both realm templates.
 COPY --from=theme /themes/ /opt/keycloak/themes/
 
-# Realm definitions. Which one is imported is chosen at deploy time by
-# KC_IMPORT_REALM_FILE -- see docs/identity.md for brokered vs standalone.
-COPY realms/ /opt/keycloak/data/import-available/
+# No realm here: the templates in realms/ are rendered by setup.sh, per profile
+# and mode, into secrets/realms/, which is mounted at import-available. The raw
+# ones would not import. KC_IMPORT_REALM_FILE picks one at deploy time -- see
+# docs/identity.md for brokered vs standalone.
 COPY entrypoint.sh /opt/keycloak/bin/guardian-entrypoint.sh
 
 USER root
@@ -149,7 +144,10 @@ ENV KC_HTTPS_TRUST_STORE_TYPE=bcfks
 # with bash's /dev/tcp against the management port (9000), which is where
 # KC_HEALTH_ENABLED exposes /health/ready. start-period is generous because the
 # first boot runs Liquibase migrations and the realm import.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=8 \
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=120s --retries=8 \
   CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
 
 ENTRYPOINT ["/opt/keycloak/bin/guardian-entrypoint.sh"]

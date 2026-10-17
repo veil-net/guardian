@@ -48,7 +48,10 @@ USER edge
 EXPOSE 8443
 
 # The admin endpoint answers on the container's own loopback only.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=4 \
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=10s --retries=4 \
   CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
 
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

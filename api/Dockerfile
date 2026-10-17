@@ -162,9 +162,13 @@ EXPOSE 3001
 # `condition: service_healthy`, and a liveness probe would report healthy while
 # the database or JWKS endpoint was still unreachable, letting dependents start
 # against an API that cannot serve a single authenticated request.
-# A longer start-period than the HTTP-only version needed: booting now means
-# spawning anchord and waiting for a socket that answers.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+# The start period covers Keycloak's first boot as well as this one's: the API
+# starts beside Keycloak rather than after it, and is not ready until Keycloak's
+# keys are -- a first boot runs its migrations and the realm import.
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=180s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "dist/main"]

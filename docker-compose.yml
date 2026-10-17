@@ -147,14 +147,14 @@ services:
       # port from outside the stack, so the headers are caddy's.
       KC_PROXY_HEADERS: xforwarded
 
-      # --- health / metrics on the management port (9000) ---
-      KC_HEALTH_ENABLED: "true"
-      KC_METRICS_ENABLED: "true"
-      # The management interface would otherwise inherit HTTPS from the main
+      # --- health on the management port (9000) ---
+      # Health only: metrics are off, since nothing scrapes them and they would
+      # be served unauthenticated to every container on both networks. The
+      # management interface would otherwise inherit HTTPS from the main
       # listener, and the container healthcheck (bash /dev/tcp, since the image
-      # has no curl) cannot speak TLS. Port 9000 is never published and is
-      # reachable only from inside this container, so plain HTTP here does not
-      # widen exposure.
+      # has no curl) cannot speak TLS. Port 9000 is never published, and what it
+      # tells another container on these networks is whether Keycloak is up.
+      KC_HEALTH_ENABLED: "true"
       KC_HTTP_MANAGEMENT_SCHEME: http
 
       # --- bootstrap admin ---
@@ -181,6 +181,10 @@ services:
       # overrides the template baked into the image.
       - ./secrets/realms:/opt/keycloak/data/import-available:ro
     command: ["start", "--optimized", "--import-realm"]
+    # Read-only, as the image is built for (kc.sh build bakes everything in): it
+    # writes to its data volume, /tmp, and the import directory, a tmpfs so the
+    # staged realm and its client secrets never reach a disk.
+    read_only: true
     tmpfs:
       # 'exec' is required, not incidental. BouncyCastle FIPS 2.x extracts a
       # native JNI probe library (libbc-probe.so) into /tmp and dlopen()s it
@@ -188,6 +192,7 @@ services:
       # makes strict FIPS fail at startup with "failed to map segment from
       # shared object". Removing 'exec' here disables FIPS mode entirely.
       - /tmp:mode=1777,exec
+      - /opt/keycloak/data/import:mode=0700,uid=1000,gid=0
     deploy:
       resources:
         limits:
@@ -217,10 +222,11 @@ services:
     # it is killed. Docker's default of 10s would kill the container out from
     # under that, and an admin node would never say goodbye to its realm.
     stop_grace_period: 30s
+    # Started beside Keycloak, not after it: nothing at boot asks Keycloak, and
+    # its readiness, which waits on Keycloak's keys, is what the services after
+    # it wait on.
     depends_on:
       postgres:
-        condition: service_healthy
-      keycloak:
         condition: service_healthy
     networks:
       - guardian-internal
@@ -281,8 +287,9 @@ services:
       # that talks to it -- Prometheus has no authentication of its own and
       # holds every node's operational detail. Empty is supported: the telemetry
       # routes then say a store is not configured, which is a different answer
-      # from a fleet that is silent.
-      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL:-http://prometheus:9090}"
+      # from a fleet that is silent. `-` rather than `:-`, so an empty value
+      # stays empty rather than becoming the default.
+      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL-http://prometheus:9090}"
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
@@ -404,6 +411,8 @@ services:
       - guardian-internal
     volumes:
       - promdata:/prometheus
+    # It writes its TSDB to the volume and nothing else.
+    read_only: true
     user: "65534:65534"
     deploy:
       resources:
@@ -493,13 +502,9 @@ services:
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/caddy:0.1.0
     <<: *hardening
     logging: *logging
-    depends_on:
-      app:
-        condition: service_healthy
-      keycloak:
-        condition: service_healthy
-      api:
-        condition: service_healthy
+    # Waits on nothing: it needs none of what it proxies to start, and answers
+    # 502 for a route whose service is not up yet rather than holding the rest
+    # of the stack's start behind its own.
     networks:
       - guardian-edge
     ports:

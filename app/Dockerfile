@@ -63,7 +63,10 @@ ENV HOSTNAME=0.0.0.0
 USER node
 EXPOSE 3000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=4 \
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=40s --retries=4 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "server.js"]

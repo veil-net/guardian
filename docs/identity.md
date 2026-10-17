@@ -350,7 +350,11 @@ Both modes keep one local administrative account for IdP-outage recovery. This
 is an accepted exception, documented as such — not the primary mechanism.
 
 - PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
-- Forced rotation on the profile's schedule
+- Forced rotation on the profile's schedule in the guardian realm. The master
+  realm takes the profile's lockout, password rules, session lifetimes and events
+  from every `setup.sh` run, but not the forced expiry — setup signs in there
+  itself, with nobody to choose a new password — so an administrator kept there
+  is rotated by hand on that schedule
 - Its own audit stream — every use should be individually noticed
 - Credential held under whatever split-knowledge or sealed-envelope procedure
   the site uses
@@ -373,7 +377,7 @@ The break-glass path is only real if it has been exercised. In brokered mode:
 
 ```bash
 # Simulate the upstream IdP being unreachable
-docker compose exec keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
+docker compose exec -u 0 keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
 ```
 
 Then confirm the break-glass account can still authenticate and reach the
