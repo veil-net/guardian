@@ -25,6 +25,10 @@
 	# Port 80 is not published, so there is nothing to redirect from.
 	auto_https disable_redirects
 	admin localhost:2019
+	# No OCSP stapling: it fetches from the responder a certificate names, and an
+	# agency's own (GUARDIAN_TLS=own) usually names one outside the deployment.
+	# Asking it is egress an offline install must not have.
+	ocsp_stapling off
 	servers {
 		# HTTP/2 for gRPC. HTTP/3 would want UDP 443, which is not published.
 		protocols h1 h2
@@ -48,7 +52,14 @@
 	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
 }
 (tls-acme) {
-	tls {$GUARDIAN_ACME_EMAIL}
+	tls {
+		issuer acme {
+			email {$GUARDIAN_ACME_EMAIL}
+			# TLS-ALPN on 443 only: port 80 is not published, so HTTP-01 on 8080
+			# could only fail, and spend a failed validation doing it.
+			disable_http_challenge
+		}
+	}
 }
 
 {$GUARDIAN_HOST} {
