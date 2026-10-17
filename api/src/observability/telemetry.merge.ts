@@ -28,13 +28,6 @@ export interface NodeTelemetryView extends NodeTelemetry {
 }
 
 /**
- * How old an in-band answer may be and still count as now: three missed
- * rounds of the poller, at its default 30 s. `InBandTelemetry.freshMs` is the
- * same three rounds at the interval this deployment runs.
- */
-export const FRESH_MS = 90_000;
-
-/**
  * One node's view, from whatever each source has.
  *
  * Field by field rather than all-or-nothing on the fallbacks: anchor answers
@@ -44,8 +37,9 @@ export const FRESH_MS = 90_000;
 export function mergeTelemetry(
   otlp: NodeTelemetry | null,
   report: InBandReport | null,
-  now = Date.now(),
-  freshMs = FRESH_MS,
+  now: number,
+  /** How old an answer may be and still count: `InBandTelemetry.freshMs`. */
+  freshMs: number,
 ): NodeTelemetryView {
   const inBand = {
     askedAt: report?.askedAt.toISOString() ?? null,

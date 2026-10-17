@@ -30,3 +30,9 @@
 # the primary context to this directory, which would sweep ./secrets into every
 # build upload. See docs/deployment.md.
 /bin/
+
+# CI checks anchor out here (.github/actions/anchor-bins) to build the test pair.
+/.ci/
+
+# Python bytecode, written when ci/system/redact.py runs.
+__pycache__/

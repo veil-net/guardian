@@ -19,6 +19,7 @@ import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  guardian,
   nodes,
   observers,
   realms,
@@ -34,7 +35,17 @@ import {
   toNanos,
   type Grants,
   type Power,
+  type VerifiedChain,
 } from './realm.chain';
+
+/** What a credential's own chain was verified to say: its realm, and the rest. */
+export type Verified = Omit<VerifiedChain, 'realmPath'> & { realmId: string };
+
+/** An admin node, signed and sealed, before its row is written. */
+type AdminNodeAdmission = Pick<
+  ObserverRow,
+  'anchorId' | 'identitySeed' | 'taint' | 'chain' | 'notAfter'
+>;
 
 /**
  * Realms: the operator's own subtree of the anchor realm tree.
@@ -45,12 +56,13 @@ import {
  * asked to follow. That is the whole of what changed, and most of this file is
  * the consequences.
  *
- * Three rules from `anchor/internal/realm/policy.go` shape everything here, and
- * an operator designing a tree has to know all three:
+ * Three rules from anchor (`internal/realm/policy.go`, and `orders.go` for the
+ * last) shape everything here, and an operator designing a tree has to know
+ * all three:
  *
- *  - **Serving and collecting run the whole length of a line of descent.** A
- *    node in the guardian's own realm relays circuits for, and may ask after,
- *    every anchor in every sub-realm beneath it, at any depth.
+ *  - **Serving runs the whole length of a line of descent.** A node in the
+ *    guardian's own realm relays circuits for every anchor in every sub-realm
+ *    beneath it, at any depth, until a cut.
  *  - **Data moves one realm and no further.** So a genesis node carries a
  *    sub-realm's traffic without being able to read it or send any — and so
  *    **every sub-realm is flat**: a device and the gateway that connects its
@@ -65,7 +77,7 @@ export class RealmService {
   private readonly logger = new Logger(RealmService.name);
 
   /** What the guardian realm's chain grants, kept for as long as the chain is. */
-  private granted?: { chain: string; grants: Grants };
+  private granted?: { chain: string; grants: Promise<Grants> };
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -139,7 +151,7 @@ export class RealmService {
   }
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
-  rootSeed(realm: RealmRow): Buffer {
+  rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
     return this.sealer.open(realm.rootSeed);
   }
 
@@ -158,15 +170,26 @@ export class RealmService {
    * An expired delegation verifies, as a cut tree. That is a state this realm
    * runs in, not a reason to refuse it.
    */
-  async verifyCredential(
-    credential: GuardianCredential,
-  ): Promise<{ realmId: string; pathLen: number; grants: Grants }> {
+  async verifyCredential(credential: GuardianCredential): Promise<Verified> {
     const verified = await this.verifyOwn({
       chain: credential.chain,
       rootSeed: Buffer.from(credential.key, 'hex'),
       genesis: credential.genesis,
       realmId: credential.realmId,
     });
+
+    // The signed date is the one kept; a document that says otherwise is
+    // told, as a tier that disagrees is.
+    if (
+      Math.abs(Date.parse(credential.notAfter) - verified.notAfter.getTime()) >=
+      1000
+    ) {
+      this.logger.warn(
+        `The credential says its delegation lasts until ${credential.notAfter}, ` +
+          `and the signed one until ${verified.notAfter.toISOString()}. The ` +
+          'signature is what anchor enforces, and is what is kept.',
+      );
+    }
 
     const expected = credential.tier
       ? TIER_PATH_LEN[credential.tier]
@@ -199,7 +222,7 @@ export class RealmService {
   async insertRoot(
     tx: Pick<Database, 'insert'>,
     credential: GuardianCredential,
-    verified: { realmId: string; pathLen: number },
+    verified: Verified,
     options: { name: string; cidr: string; createdBy: string },
   ): Promise<RealmRow> {
     const [row] = await tx
@@ -214,7 +237,7 @@ export class RealmService {
         rootPublicKey: credential.pub,
         rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
         chain: credential.chain,
-        notAfter: new Date(credential.notAfter),
+        notAfter: verified.notAfter,
         pathLen: verified.pathLen,
         cidr: options.cidr,
         createdBy: options.createdBy,
@@ -234,28 +257,49 @@ export class RealmService {
    */
   async readopt(
     credential: GuardianCredential,
-    verified: { realmId: string; pathLen: number },
+    verified: Verified,
   ): Promise<void> {
     const root = await this.root();
+    this.assertSameRealm(root, verified.realmId, credential.pub);
 
-    if (
-      verified.realmId !== root.realmId ||
-      credential.pub.toLowerCase() !== root.rootPublicKey.toLowerCase()
-    ) {
-      throw new ConflictException(
-        `The mounted credential is for realm ${verified.realmId} and this ` +
-          `guardian runs ${root.realmId}. A credential for another realm is ` +
-          'another tree, and adopting it would orphan every sub-realm and node ' +
-          'here. Mount a credential for this realm, or deploy a new guardian.',
-      );
-    }
+    // A fresh document can carry the chain already held -- a re-download -- and
+    // then nothing beneath needs re-signing.
+    if (credential.chain === root.chain) return;
 
     await this.replaceRootChain(
       root,
       credential.chain,
-      new Date(credential.notAfter),
+      verified.notAfter,
       verified.pathLen,
     );
+  }
+
+  /**
+   * Refuses a credential for another realm by what it says, before anything is
+   * signed or compared: its root key, and its realm id when it gives one. The
+   * realm id is the key's, so the two cannot disagree in a genuine document.
+   */
+  async refuseAnotherRealm(credential: GuardianCredential): Promise<void> {
+    this.assertSameRealm(await this.root(), credential.realmId, credential.pub);
+  }
+
+  private assertSameRealm(
+    root: RealmRow,
+    realmId: string | null,
+    pub: string,
+  ): void {
+    if (
+      (realmId !== null && realmId !== root.realmId) ||
+      pub.toLowerCase() !== root.rootPublicKey.toLowerCase()
+    ) {
+      throw new ConflictException(
+        `The mounted credential is for realm ${realmId ?? `with root key ${pub.slice(0, 16)}…`} ` +
+          `and this guardian runs ${root.realmId}. A credential for another ` +
+          'realm is another tree, and adopting it would orphan every sub-realm ' +
+          'and node here. Mount a credential for this realm, or deploy a new ' +
+          'guardian.',
+      );
+    }
   }
 
   // --- minting -------------------------------------------------------------
@@ -266,8 +310,8 @@ export class RealmService {
    * The depth budget is checked against the **parent's** signed `pathLen`, and
    * the child is delegated at one less. A realm delegated at 0 may admit anchors
    * and delegate no further, so a child of it cannot exist — and refusing here
-   * with the tier named is better than signing something anchor will reject at
-   * the first handshake beneath it.
+   * with the tier named says more than the refusal anchor gives when asked to
+   * sign past the budget (`CanDelegate`).
    */
   async mint(options: {
     name: string;
@@ -287,12 +331,17 @@ export class RealmService {
       );
     }
 
-    await this.assertUsable(options.cidr);
+    const [, guardianRow, child, grants] = await Promise.all([
+      this.assertUsable(options.cidr),
+      this.guardianRow(),
+      this.anchor.generateRealmRoot(),
+      // What the guardian realm's chain grants, and so this one: it is delegated
+      // every power, and a power withheld above is withheld beneath.
+      this.grants(parent),
+    ]);
 
-    const guardianRow = await this.guardianRow();
-    const child = await this.anchor.generateRealmRoot();
-
-    const now = new Date();
+    // Whole seconds, as anchor signs them, so the row says what the chain does.
+    const now = new Date(Math.floor(Date.now() / 1000) * 1000);
     const days = this.config.getOrThrow<GuardianConfig['delegationDays']>(
       'guardian.delegationDays',
     );
@@ -309,15 +358,28 @@ export class RealmService {
       caps: SUB_REALM_CAPS,
     });
 
+    const realmLike = {
+      chain: Buffer.from(chain).toString('base64'),
+      notAfter,
+      parentRealmId: parent.id,
+      rootSeed: this.sealer.seal(child.seed),
+    };
+
+    // Its admin node, signed before anything is written: no anchord call inside
+    // the transaction below, which would hold a pooled connection and the
+    // realm's name across the signer's deadlines.
+    const adminNode = await this.prepareAdminNode(realmLike, grants);
+
     // Verified before it is stored, against the same genesis every anchor in the
-    // tree pins. A delegation this guardian just signed and cannot then verify
-    // is one no node beneath it will accept either, and finding that out now
-    // costs one signature rather than a fleet that will not come up.
-    const verified = await this.verifier.verify({
-      chain: Buffer.from(chain),
-      rootSeed: child.seed,
-      genesis: guardianRow.genesis,
-    });
+    // tree pins -- through the admin node's own credential, which ends in an
+    // anchor and so checks the whole chain, the new delegation included, with
+    // no probe to sign. A delegation this guardian just signed and cannot then
+    // verify is one no node beneath it will accept either, and finding that
+    // out now costs one call rather than a fleet that will not come up.
+    await this.verifier.read(
+      Buffer.from(adminNode.chain, 'base64'),
+      guardianRow.genesis,
+    );
 
     try {
       // The realm and its admin node arrive together or not at all, so every
@@ -333,8 +395,8 @@ export class RealmService {
             description: options.description,
             realmId: child.realmId,
             rootPublicKey: child.publicKey.toString('hex'),
-            rootSeed: this.sealer.seal(child.seed),
-            chain: Buffer.from(chain).toString('base64'),
+            rootSeed: realmLike.rootSeed,
+            chain: realmLike.chain,
             notAfter,
             pathLen: parent.pathLen - 1,
             cidr: options.cidr,
@@ -342,7 +404,7 @@ export class RealmService {
           })
           .returning();
 
-        await this.admitAdminNode(tx, row, verified.grants);
+        await this.insertAdminNode(tx, row, adminNode);
 
         return row;
       });
@@ -354,19 +416,20 @@ export class RealmService {
   // --- admin nodes -----------------------------------------------------------
 
   /**
-   * Admits a realm's admin node: an identity of its own, sealed; a compartment
-   * no member's taints contain, so it exchanges data with nothing; and its
-   * standing credential, carrying telemetry when the chain grants it and no
-   * power otherwise. `AdminNodeService` runs it from this row.
+   * Admits a realm's admin node, signing half: an identity of its own, sealed;
+   * a compartment no member's taints contain, so it exchanges data with
+   * nothing; and its standing credential, carrying telemetry when the chain
+   * grants it and no power otherwise. Nothing is stored: the realm is written
+   * in a transaction with `insertAdminNode`, and this is done first so no
+   * signer call is made inside it. `AdminNodeService` runs it from that row.
    *
-   * Here rather than in `AdminNodeService` because realms are created here, in
-   * a transaction the row joins, and that service already depends on this one.
+   * Here rather than in `AdminNodeService` because realms are created here, and
+   * that service already depends on this one.
    */
-  async admitAdminNode(
-    tx: Pick<Database, 'insert'>,
-    realm: RealmRow,
+  async prepareAdminNode(
+    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
     grants: Grants,
-  ): Promise<ObserverRow> {
+  ): Promise<AdminNodeAdmission> {
     const identity = await this.anchor.generateIdentity();
     const taint = `guardian-admin-${randomBytes(16).toString('hex')}`;
     const credential = await this.issueAdminCred(realm, {
@@ -376,16 +439,24 @@ export class RealmService {
       days: ADMIN_NODE_DAYS,
     });
 
+    return {
+      anchorId: identity.id,
+      identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+      taint,
+      chain: credential.chain,
+      notAfter: credential.notAfter,
+    };
+  }
+
+  /** The writing half: the admin node's row, in the caller's transaction. */
+  async insertAdminNode(
+    tx: Pick<Database, 'insert'>,
+    realm: Pick<RealmRow, 'id' | 'name'>,
+    admission: AdminNodeAdmission,
+  ): Promise<ObserverRow> {
     const [row] = await tx
       .insert(observers)
-      .values({
-        realmId: realm.id,
-        anchorId: identity.id,
-        identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
-        taint,
-        chain: credential.chain,
-        notAfter: credential.notAfter,
-      })
+      .values({ realmId: realm.id, ...admission })
       .returning();
 
     this.logger.log(`Admitted the admin node of ${realm.name}`);
@@ -432,7 +503,7 @@ export class RealmService {
    * so a credential in any other would be refused by the node it is for.
    */
   async issueAdminCred(
-    realm: RealmRow,
+    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
     options: { anchorId: string; taint: string; powers: Power[]; days: number },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
     const window = credentialWindow({ realm, days: options.days });
@@ -467,63 +538,29 @@ export class RealmService {
    * Verified once per chain and kept: a verification is a signature, and the
    * answer changes only when the chain does.
    */
-  async grants(): Promise<Grants> {
-    const root = await this.root();
-    if (this.granted?.chain === root.chain) return this.granted.grants;
-
-    const guardianRow = await this.guardianRow();
-    const verified = await this.verifier.verify({
-      chain: Buffer.from(root.chain, 'base64'),
-      rootSeed: this.rootSeed(root),
-      genesis: guardianRow.genesis,
-    });
-    this.granted = { chain: root.chain, grants: verified.grants };
-
-    return verified.grants;
-  }
-
-  /**
-   * Re-signs every sub-realm delegation once any of them grants less than it
-   * could.
-   *
-   * Sub-realms were delegated with telemetry alone until admin nodes needed
-   * the powers that act on members, and a delegation stored before that
-   * withholds them from its whole subtree until it is replaced. "Could" is
-   * what the guardian realm's own chain grants: a power withheld above is
-   * withheld below whatever this signs, and asking for it would re-sign every
-   * sub-realm at every boot. Same roots, same pathLen, a fresh window: the
-   * realm and everything in it are untouched, and its nodes pick the new chain
-   * up at their next renewal like any other. Returns how many were re-signed.
-   */
-  async grantPowersToSubRealms(): Promise<number> {
-    const above = await this.grants();
-    const wanted = POWERS.filter(
-      (power) => above[power] && SUB_REALM_CAPS.includes(CAPABILITY[power]),
-    );
-
-    const guardianRow = await this.guardianRow();
-    const children = (await this.findAll('active')).filter(
-      (realm) => realm.parentRealmId !== null,
-    );
-
-    for (const child of children) {
-      const verified = await this.verifier.verify({
-        chain: Buffer.from(child.chain, 'base64'),
-        rootSeed: this.rootSeed(child),
-        genesis: guardianRow.genesis,
+  async grants(root?: RealmRow): Promise<Grants> {
+    const held = root ?? (await this.root());
+    if (this.granted?.chain !== held.chain) {
+      // The promise, not its answer, so callers that miss at once -- the admin
+      // nodes' first round and a status route at boot -- verify once between
+      // them. Forgotten if it fails, so the next caller asks again.
+      const grants = this.guardianRow()
+        .then((guardianRow) =>
+          this.verifier.verify({
+            chain: Buffer.from(held.chain, 'base64'),
+            rootSeed: this.rootSeed(held),
+            genesis: guardianRow.genesis,
+          }),
+        )
+        .then((verified) => verified.grants);
+      const entry = { chain: held.chain, grants };
+      this.granted = entry;
+      grants.catch(() => {
+        if (this.granted === entry) this.granted = undefined;
       });
-      const missing = wanted.filter((power) => !verified.grants[power]);
-      if (missing.length === 0) continue;
-
-      this.logger.log(
-        `Sub-realm ${child.name} was delegated without ${missing.join(', ')}; ` +
-          're-signing every sub-realm delegation with it.',
-      );
-
-      return this.renewDelegations({ all: true });
     }
 
-    return 0;
+    return this.granted.grants;
   }
 
   /**
@@ -540,14 +577,16 @@ export class RealmService {
    * ordinary case need no `OfferRealmLinks` at all — which matters, because this
    * guardian's daemon hosts no anchor and has nothing to offer a link *to*.
    *
-   * **`pathLen` is never narrowed.** A replacement carrying a smaller number is
-   * refused by any anchor offered it, which then keeps the one it has until it
-   * lapses — a cut subtree with nothing in a log connecting it to the renewal
-   * that caused it.
+   * **`pathLen` is never narrowed** unless the delegation above narrowed first.
+   * anchor refuses a renewed link that narrows what the realms beneath it need
+   * (`ErrLinkNarrows`), and the one it holds then lapses on schedule — a cut
+   * subtree with nothing in a log connecting it to the renewal that caused it.
    */
   async renewDelegations(options: { all?: boolean } = {}): Promise<number> {
-    const parent = await this.root();
-    const guardianRow = await this.guardianRow();
+    const [parent, guardianRow] = await Promise.all([
+      this.root(),
+      this.guardianRow(),
+    ]);
 
     const days = this.config.getOrThrow<GuardianConfig['delegationDays']>(
       'guardian.delegationDays',
@@ -575,81 +614,114 @@ export class RealmService {
       return 0;
     }
 
-    let renewed = 0;
+    // Due: coming up, or signed under a chain of ours that has since been
+    // replaced -- every sub-realm's stored chain embeds the guardian realm's,
+    // so one re-signed before the last replacement still carries the old link.
+    // That second rule is what re-signs one that failed when the replacement
+    // was adopted, on the next pass rather than at its own expiry.
+    const stale = children.filter(
+      (child) =>
+        options.all ||
+        child.notAfter <= due ||
+        child.updatedAt < parent.updatedAt,
+    );
+    const rootSeed = this.rootSeed(parent);
+    const parentChain = Buffer.from(parent.chain, 'base64');
 
-    for (const child of children) {
-      // `all` for the case where nothing is due but every chain is stale
-      // anyway: the guardian's own delegation was just replaced, and each
-      // sub-realm's stored chain still embeds the link it replaced.
-      if (!options.all && child.notAfter > due) continue;
+    // Side by side, and each on its own: one that fails is logged and left due,
+    // and stops none of the others.
+    const results = await Promise.allSettled(
+      stale.map(async (child) => {
+        // Whole seconds, as anchor signs them (see `mint`).
+        const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+        const notAfter = new Date(now.getTime() + days * 86_400_000);
 
-      const now = new Date();
-      const notAfter = new Date(now.getTime() + days * 86_400_000);
+        // Narrowed only when the delegation above narrowed first. A child signed
+        // wider than its parent leaves would only be clamped by anchor
+        // (`pathBudget`), and its stored `pathLen` would then overstate it.
+        const pathLen = Math.min(child.pathLen, parent.pathLen - 1);
+        if (pathLen < child.pathLen) {
+          this.logger.warn(
+            `Sub-realm ${child.name} is re-signed at pathLen ${pathLen}, down from ` +
+              `${child.pathLen}, because the delegation above it narrowed.`,
+          );
+        }
 
-      // Narrowed only when the delegation above narrowed first, which a signed
-      // child wider than its parent would be refused for anyway.
-      const pathLen = Math.min(child.pathLen, parent.pathLen - 1);
-      if (pathLen < child.pathLen) {
-        this.logger.warn(
-          `Sub-realm ${child.name} is re-signed at pathLen ${pathLen}, down from ` +
-            `${child.pathLen}, because the delegation above it narrowed.`,
+        const { chain } = await this.anchor.issueRealmCred({
+          root: inline(rootSeed),
+          rootPassphrase: undefined,
+          parentChain,
+          subjectPublicKey: Buffer.from(child.rootPublicKey, 'hex'),
+          pathLen,
+          notBeforeUnixNanos: toNanos(now),
+          notAfterUnixNanos: toNanos(notAfter),
+          caps: SUB_REALM_CAPS,
+        });
+
+        await this.verifier.verify({
+          chain: Buffer.from(chain),
+          rootSeed: this.rootSeed(child),
+          genesis: guardianRow.genesis,
+        });
+
+        await this.db
+          .update(realms)
+          .set({
+            chain: Buffer.from(chain).toString('base64'),
+            notAfter,
+            pathLen,
+            updatedAt: new Date(),
+          })
+          .where(eq(realms.id, child.id));
+
+        this.logger.log(
+          `Renewed the delegation for sub-realm ${child.name} until ${notAfter.toISOString()}`,
+        );
+      }),
+    );
+
+    results.forEach((result, i) => {
+      if (result.status === 'rejected') {
+        this.logger.error(
+          `Could not re-sign sub-realm ${stale[i].name}; it is tried again on ` +
+            `the next pass: ${(result.reason as Error)?.message ?? String(result.reason)}`,
         );
       }
+    });
 
-      const { chain } = await this.anchor.issueRealmCred({
-        root: inline(this.rootSeed(parent)),
-        rootPassphrase: undefined,
-        parentChain: Buffer.from(parent.chain, 'base64'),
-        subjectPublicKey: Buffer.from(child.rootPublicKey, 'hex'),
-        pathLen,
-        notBeforeUnixNanos: toNanos(now),
-        notAfterUnixNanos: toNanos(notAfter),
-        caps: SUB_REALM_CAPS,
-      });
-
-      await this.verifier.verify({
-        chain: Buffer.from(chain),
-        rootSeed: this.rootSeed(child),
-        genesis: guardianRow.genesis,
-      });
-
-      await this.db
-        .update(realms)
-        .set({
-          chain: Buffer.from(chain).toString('base64'),
-          notAfter,
-          pathLen,
-          updatedAt: new Date(),
-        })
-        .where(eq(realms.id, child.id));
-
-      renewed += 1;
-      this.logger.log(
-        `Renewed the delegation for sub-realm ${child.name} until ${notAfter.toISOString()}`,
-      );
-    }
-
-    return renewed;
+    return results.filter((result) => result.status === 'fulfilled').length;
   }
 
   /**
    * Replaces the guardian realm's own chain with a freshly delegated one, after
-   * the one outbound renewal succeeds. Returns whether anything changed.
+   * the one outbound renewal succeeds. Returns whether it was replaced.
    *
    * **Verified as an ingested credential is**, against the genesis this tree
-   * pins and with the root key held here: the chain must end in this realm, and
-   * the `pathLen` is read back from the signature. A renewal answered with
-   * somebody else's chain, or a narrower delegation after a downgrade, is
-   * caught here rather than discovered by the fleet.
+   * pins and with the root key held here: the chain must end in this realm,
+   * and its window and `pathLen` are read back from the signature. A renewal
+   * answered with somebody else's chain is refused here rather than discovered
+   * by the fleet. A narrower one, after a downgrade, is adopted with a warning
+   * -- it is what the realm above now grants -- and leaves sub-realms it can no
+   * longer carry to lapse as cut (`renewDelegations`).
    *
-   * An answer carrying the chain already held changes nothing and re-signs
-   * nothing, which is the ordinary answer to a renewal asked for early.
+   * **Replaced only for a material change**: a later end, a different budget
+   * or set of powers, or a different date the link above is severed. Before a
+   * paid period rolls over traveller answers every renewal with the same date
+   * in a new signature, and adopting each would re-sign every sub-realm every
+   * six hours for nothing; the chain held is as good for as long.
    */
-  async adoptRenewedChain(chain: string, notAfter: Date): Promise<boolean> {
+  async adoptRenewedChain(
+    chain: string,
+    notAfter: Date,
+    severedAt: Date | null,
+  ): Promise<boolean> {
     const root = await this.root();
     if (chain === root.chain) return false;
 
-    const guardianRow = await this.guardianRow();
+    const [guardianRow, held] = await Promise.all([
+      this.guardianRow(),
+      this.grants(root),
+    ]);
     const verified = await this.verifyOwn({
       chain,
       rootSeed: this.rootSeed(root),
@@ -657,7 +729,34 @@ export class RealmService {
       realmId: root.realmId,
     });
 
-    await this.replaceRootChain(root, chain, notAfter, verified.pathLen);
+    if (Math.abs(verified.notAfter.getTime() - notAfter.getTime()) >= 1000) {
+      this.logger.warn(
+        `The renewal says its delegation lasts until ${notAfter.toISOString()}, ` +
+          `and the signed one until ${verified.notAfter.toISOString()}; the ` +
+          'signed date is the one kept.',
+      );
+    }
+
+    const material =
+      verified.notAfter.getTime() !== root.notAfter.getTime() ||
+      verified.pathLen !== root.pathLen ||
+      POWERS.some((power) => verified.grants[power] !== held[power]) ||
+      (severedAt?.getTime() ?? null) !==
+        (guardianRow.severedAt?.getTime() ?? null);
+    if (!material) {
+      this.logger.log(
+        'The renewal answered the delegation already held, in a new signature; ' +
+          'nothing beneath it is re-signed.',
+      );
+      return false;
+    }
+
+    await this.replaceRootChain(
+      root,
+      chain,
+      verified.notAfter,
+      verified.pathLen,
+    );
 
     return true;
   }
@@ -694,7 +793,16 @@ export class RealmService {
       .set({ chain, notAfter, pathLen, updatedAt: new Date() })
       .where(eq(realms.id, root.id));
 
-    await this.renewDelegations({ all: true });
+    // Adopted either way: a sub-realm that could not be re-signed now is due
+    // on the next pass, signed under a chain since replaced.
+    try {
+      await this.renewDelegations({ all: true });
+    } catch (error) {
+      this.logger.error(
+        `Adopted the new delegation; re-signing the sub-realms beneath it failed ` +
+          `and is tried again on the next pass: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -706,7 +814,7 @@ export class RealmService {
     rootSeed: Buffer;
     genesis: string;
     realmId: string | null;
-  }): Promise<{ realmId: string; pathLen: number; grants: Grants }> {
+  }): Promise<Verified> {
     const verified = await this.verifier.verify({
       chain: Buffer.from(options.chain, 'base64'),
       rootSeed: options.rootSeed,
@@ -726,7 +834,13 @@ export class RealmService {
       );
     }
 
-    return { realmId, pathLen: verified.pathLen, grants: verified.grants };
+    return {
+      realmId,
+      pathLen: verified.pathLen,
+      grants: verified.grants,
+      notBefore: verified.notBefore,
+      notAfter: verified.notAfter,
+    };
   }
 
   /** Renaming. The range is not editable: nodes already hold addresses from it. */
@@ -736,23 +850,49 @@ export class RealmService {
   ): Promise<RealmRow> {
     const realm = await this.findActive(id);
 
-    const [row] = await this.db
-      .update(realms)
-      .set({
-        name: changes.name ?? realm.name,
-        description: changes.description ?? realm.description,
-        updatedAt: new Date(),
-      })
-      .where(eq(realms.id, id))
-      .returning();
+    try {
+      const [row] = await this.db
+        .update(realms)
+        .set({
+          name: changes.name ?? realm.name,
+          description: changes.description ?? realm.description,
+          updatedAt: new Date(),
+        })
+        .where(eq(realms.id, id))
+        .returning();
 
-    return row;
+      return row;
+    } catch (error) {
+      // Another active realm's name is a 409, as it is when minting.
+      throw this.translate(error, changes.name ?? realm.name, realm.cidr);
+    }
   }
 
   // --- archiving -----------------------------------------------------------
 
+  /**
+   * In one transaction, holding the realm's row: commissioning takes the same
+   * lock before it adds a node, so no node can arrive between the count below
+   * and the archive, and leave an active machine in a realm nothing renews.
+   */
   async archive(id: string): Promise<RealmRow> {
-    const realm = await this.findOne(id);
+    return this.db.transaction(async (tx) => {
+      const [realm] = await tx
+        .select()
+        .from(realms)
+        .where(eq(realms.id, id))
+        .for('update');
+      if (!realm) throw new NotFoundException('Realm not found');
+
+      return this.archiveLocked(tx, realm);
+    });
+  }
+
+  private async archiveLocked(
+    tx: Pick<Database, 'select' | 'update'>,
+    realm: RealmRow,
+  ): Promise<RealmRow> {
+    const id = realm.id;
 
     if (realm.parentRealmId === null) {
       throw new ConflictException(
@@ -766,7 +906,7 @@ export class RealmService {
       throw new ConflictException('Realm is already archived');
     }
 
-    const [{ count }] = await this.db
+    const [{ count }] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(nodes)
       .where(and(eq(nodes.realmId, id), eq(nodes.status, 'active')));
@@ -779,7 +919,7 @@ export class RealmService {
     }
 
     const now = new Date();
-    const [row] = await this.db
+    const [row] = await tx
       .update(realms)
       .set({ status: 'archived', archivedAt: now, updatedAt: now })
       .where(eq(realms.id, id))
@@ -816,22 +956,21 @@ export class RealmService {
   }
 
   /**
-   * Refuses a range Postgres will not take, and one too small to be useful.
-   *
-   * The cast is what rejects a range with host bits set -- `10.31.0.1/24` is
-   * the most common way an operator gets one wrong -- and it raises 22P02
-   * rather than returning false, so it is translated here. It escaped as a 500
-   * before, which told the operator nothing about the one character they had to
-   * change.
+   * Refuses a range Postgres will not take, one too small to be useful, and
+   * one holding addresses conflux will not put on a machine
+   * (`ParseOverlayIPv4`): anything a host does not send from, and anchor's
+   * translation pool. Refused here, once, rather than as every manifest in the
+   * realm failing `conflux enrol`.
    */
   private async assertUsable(cidr: string): Promise<void> {
     try {
       const result = await this.db.execute<{
         usable: boolean;
-        translated: boolean;
+        reserved: string | null;
       }>(sql`
         SELECT family(${cidr}::cidr) = 4 AND masklen(${cidr}::cidr) <= 30 AS usable,
-               ${cidr}::cidr && '198.18.0.0/15'::cidr AS translated
+               (SELECT r FROM unnest(${UNUSABLE_RANGES}::cidr[]) AS r
+                 WHERE ${cidr}::cidr && r LIMIT 1)::text AS reserved
       `);
 
       const row = result.rows?.[0];
@@ -840,15 +979,21 @@ export class RealmService {
           `${cidr} needs at least two host addresses: an IPv4 /30 or larger.`,
         );
       }
-      if (row.translated) {
+      if (row.reserved) {
         throw new BadRequestException(
-          `${cidr} overlaps 198.18.0.0/15, where anchor answers the IPv4 peers ` +
-            'it translates for. conflux refuses an address there, so choose ' +
-            'another range.',
+          row.reserved === '198.18.0.0/15'
+            ? `${cidr} overlaps 198.18.0.0/15, where anchor answers the IPv4 ` +
+                'peers it translates for. conflux refuses an address there, ' +
+                'so choose another range.'
+            : `${cidr} overlaps ${row.reserved}, which holds no address a ` +
+                'machine sends from (this network, loopback, link-local, ' +
+                'multicast or broadcast). conflux refuses one there, so ' +
+                'choose another range.',
         );
       }
     } catch (error) {
-      // The cast is what rejects a range with host bits set, and it raises
+      // The cast is what rejects a range with host bits set -- `10.31.0.1/24`
+      // is the most common way an operator gets one wrong -- and it raises
       // 22P02 rather than returning false. It escaped as a 500 before, which
       // told an operator nothing about the one character they had to change.
       if (pgErrorCode(error) === INVALID_TEXT_REPRESENTATION) {
@@ -867,12 +1012,15 @@ export class RealmService {
     return (await this.guardianRow()).genesis;
   }
 
-  private async guardianRow(): Promise<{ genesis: string }> {
-    const result = await this.db.execute<{ genesis: string }>(
-      sql`SELECT genesis FROM guardian LIMIT 1`,
-    );
+  private async guardianRow(): Promise<{
+    genesis: string;
+    severedAt: Date | null;
+  }> {
+    const [row] = await this.db
+      .select({ genesis: guardian.genesis, severedAt: guardian.severedAt })
+      .from(guardian)
+      .limit(1);
 
-    const row = result.rows?.[0];
     if (!row) {
       throw new ServiceUnavailableException(
         'This guardian has not been given a realm credential.',
@@ -948,6 +1096,14 @@ export function standingPowers(grants: Grants): Power[] {
 
 const UNIQUE_VIOLATION = '23505';
 const INVALID_TEXT_REPRESENTATION = '22P02';
+
+/**
+ * What no realm's range may overlap, as one Postgres array literal: this
+ * network, loopback, link-local, multicast and broadcast, which conflux refuses
+ * as no address a host sends from, and the pool anchor translates IPv4 peers in.
+ */
+const UNUSABLE_RANGES =
+  '{0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,198.18.0.0/15}';
 
 function pgErrorCode(error: unknown): string | undefined {
   const e = error as { code?: string; cause?: { code?: string } };

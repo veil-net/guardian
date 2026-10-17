@@ -60,6 +60,7 @@ describe('RealmControlService', () => {
       status?: string;
       consoleActs?: boolean;
       grants?: Partial<Record<string, boolean>>;
+      realmStatus?: string;
     } = {},
   ) => {
     // Every block connects first: a connection is what proves the target's
@@ -108,9 +109,13 @@ describe('RealmControlService', () => {
     );
     const service = new RealmControlService(
       {
-        findOne: jest.fn(() => Promise.resolve({ id: 'realm-1' })),
-        findActive: jest.fn(() =>
-          Promise.resolve({ id: 'realm-1', name: 'office', realmId: 'realm9' }),
+        findOne: jest.fn(() =>
+          Promise.resolve({
+            id: 'realm-1',
+            name: 'office',
+            realmId: 'realm9',
+            status: options.realmStatus ?? 'active',
+          }),
         ),
         grants: jest.fn(() =>
           Promise.resolve({
@@ -420,7 +425,30 @@ describe('RealmControlService', () => {
       service.setSubnets('realm-1', 'node-1', [], ACTOR),
     ).rejects.toThrow(ConflictException);
     expect(withPower).not.toHaveBeenCalled();
-    expect(recorded).toEqual([]);
+    // Refusals, on the record like any other (AU-2).
+    expect(recorded).toEqual([
+      expect.objectContaining({ action: 'taints-moved', outcome: 'refused' }),
+      expect.objectContaining({ action: 'subnets-set', outcome: 'refused' }),
+    ]);
+  });
+
+  it('issues no control credential for an archived realm, and records the refusal', async () => {
+    const { service, recorded } = setup(
+      {},
+      { consoleActs: false, realmStatus: 'archived' },
+    );
+
+    await expect(
+      service.issueCredential('realm-1', { powers: ['block'] }, ACTOR, [
+        GuardianRole.Admin,
+      ]),
+    ).rejects.toThrow(/archived/);
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        action: 'credential-issued',
+        outcome: 'refused',
+      }),
+    ]);
   });
 
   it('reads what a node serves, and whose list it is', async () => {
@@ -608,7 +636,7 @@ describe('RealmControlService', () => {
 
       expect(issued.taint).toMatch(/^guardian-cli-[0-9a-f]{32}$/);
       expect(mintControlAnchor).toHaveBeenCalledWith(
-        { id: 'realm-1', name: 'office', realmId: 'realm9' },
+        { id: 'realm-1', name: 'office', realmId: 'realm9', status: 'active' },
         { taint: issued.taint, powers: ['block'], days: 2 / 24 },
       );
       expect(issued).toEqual({

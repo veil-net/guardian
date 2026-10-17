@@ -26,22 +26,25 @@ only when the user says so.
    coordinated release across the repositories involved. Accepting an absent
    renewal pair (offline credentials) and an expired delegation are the only
    relaxations guardian applies on its own.
-4. **Deployed data is preserved.**
-   - Postgres schema changes go through a new Drizzle migration that keeps
-     existing rows. Never edit or regenerate an applied migration.
-   - Never lose, re-generate, or re-seal in an incompatible way: the sealed realm
-     root, sealed renewal tokens, the telemetry secret, node records, or
-     sub-realm chains.
-   - `setup.sh` keeps never overwriting `secrets/` without `--force`.
-   - If a data-breaking change seems needed, don't make it: flag it with a
-     data-preserving path.
+4. **No backward compatibility, unless the user asks for it.** Guardian is in
+   development:
+   - Nothing exists to carry something from an earlier version: no legacy
+     support code for old rows, files, settings, routes or behaviour, no
+     shim, no deprecation path, no upgrade note. Remove any that is found.
+   - The schema is one migration, `api/drizzle/0000_initial_schema.sql`,
+     regenerated whenever `schema.ts` changes. A database built by an earlier
+     schema is started over, not migrated (`docs/deployment.md#upgrades`).
+   - Say in the summary, and in `docs/deployment.md`, what a change costs an
+     existing deployment.
+   - `setup.sh` still never overwrites `secrets/` without `--force`: it holds a
+     realm credential that can't be re-derived.
 5. **Offline and expiry are first-class.** Never add a network dependency to
    setup, boot, issuance, sub-realm delegation, node renewal, revocation, or
    telemetry. Never make any of them stop, refuse, or degrade because guardian's
    own delegation has expired, was severed, or can't be renewed.
-6. **Other breaking changes:** Apart from Rules 3 to 5, breaking changes are
+6. **Other breaking changes:** Apart from Rules 3 and 5, breaking changes are
    allowed without shims or deprecation paths: guardian's own HTTP routes, DTOs,
-   console behaviour, env variables, and `setup.sh` flags. Mention them in the
+   console behaviour, env variables, `setup.sh` flags, and its database (Rule 4). Mention them in the
    end-of-run summary. No version bumps unless told.
 7. Don't fix defects in dependencies unless critical (security issue, crash, or
    data corruption on our main paths).
@@ -66,15 +69,19 @@ only when the user says so.
 14. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
       or `secrets/` contents.
-    - Never mint a production genesis, a pin, or a production realm credential.
-      Tests mint throwaway trees with a real `anchord`, as the e2e support does.
+    - Never mint a genesis, a pin, or a realm credential: no throwaway trees
+      either. Every build and test runs the production-pinned pair and
+      conflux's pinned build, never an unpinned one, and every test that needs a
+      realm credential runs on `guardian.credentials`, which the user gives at
+      the repository root: dedicated, offline, under the production genesis,
+      never a deployment's, never printed, copied into `secrets/` or committed.
     - Never contact the live traveller API or any production service from tests.
       Online renewal is tested against a local stub built from traveller's
       contract.
-    - **One exception, agreed 2026-10-09:** the system suite (`ci/system/`, CI
-      job `system`) runs the real stack on one dedicated, offline realm
-      credential, held only as the repository secret `GUARDIAN_SYSTEM_CREDENTIAL`
-      (refused if it carries a renewal pair). It is sealed: every network is
+    - The system suite (`ci/system/`, CI job `system`) runs the real stack on
+      that credential: `guardian.credentials` locally, and in CI the same one
+      held as the repository secret `GUARDIAN_SYSTEM_CREDENTIAL` (refused if it
+      carries a renewal pair). It is sealed: every network is
       internal and no container can reach anything outside its host, so the
       production chain is never presented anywhere. It runs the production-pinned
       pair and conflux's release checked against `ci/system/conflux.lock.json`,

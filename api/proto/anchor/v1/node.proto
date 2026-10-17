@@ -274,11 +274,15 @@ enum EventKind {
   EVENT_KIND_REALM_REJOINED = 13;
 
   // A block on peer has taken force on this anchor: the realm's knowledge says it is an
-  // outsider, and this anchor has ended whatever it held with it. detail is the block's
-  // reason. On every member a block reaches, the one that issued it included.
+  // outsider, and this anchor has ended whatever it held with it. detail is the reason of the
+  // block in force on it. On every member a block reaches, the one that issued it included;
+  // and for an anchor a block of another member brought back, since what a blocked member
+  // signed after its block counts for nothing, its unblocks included.
   EVENT_KIND_BLOCKED = 14;
 
-  // A block on peer has been lifted on this anchor: it is a member again.
+  // peer, said blocked on this anchor, is a member again: its block was lifted, reached the
+  // end it was given, or stopped counting because its issuer was blocked from before it signed
+  // it. Never for a block that was not in force on this anchor.
   EVENT_KIND_UNBLOCKED = 15;
 
   // The entries of what this anchor offers that match nothing on its host have changed:

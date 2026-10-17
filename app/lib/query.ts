@@ -58,11 +58,13 @@ function putEntry<T extends { id: string }>(client: QueryClient, collectionKey: 
 }
 
 /**
- * A 503, 401, 403 or 429 is an answer; anything else is worth one more try. A
- * throttled request asked again a second later is throttled again, and adds to
- * what tripped it.
+ * Worth one more try, twice at most: a request that never reached the API, or
+ * a 500 that may not happen again. Anything under 500 is the API's answer — a
+ * 400, a 404 or a 409 says the same the second time, and a 429 asked again a
+ * second later is throttled again and adds to what tripped it — and so is a
+ * 503, a state the console shows.
  */
 const retryUnlessAnswered = (count: number, error: Error) =>
-  !(error instanceof ApiError && [401, 403, 429, 503].includes(error.status)) && count < 2
+  count < 2 && !(error instanceof ApiError && (error.status < 500 || error.status === 503))
 
 export { ApiError, byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById }

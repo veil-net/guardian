@@ -34,9 +34,10 @@ export enum GuardianRole {
    * Runs the fleet: commissions, re-issues and revokes node credentials.
    *
    * **No overlay realm changes at all** — not creating, not renaming, not
-   * archiving. Minting an overlay sub-realm spends a `pathLen` level signed
-   * into a chain that archiving does not give back and this guardian cannot
-   * re-sign, so creating one is closer to irreversible than deleting one.
+   * archiving. Minting an overlay sub-realm signs a delegation this guardian
+   * cannot take back — archiving only stops renewing it, and anchor honours it
+   * until it lapses — so creating one is closer to irreversible than deleting
+   * one.
    */
   Manager = 'guardian-manager',
 

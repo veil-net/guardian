@@ -1,5 +1,5 @@
 <#--
-  Keycloak 26.8.0's keycloak.v2 login.ftl, with the system-use notice (AC-8)
+  Keycloak 26.8.1's keycloak.v2 login.ftl, with the system-use notice (AC-8)
   added: the guardian-marked blocks below and the guardian-gated class on
   kc-form, and nothing else.
 

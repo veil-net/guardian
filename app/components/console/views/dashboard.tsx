@@ -1,7 +1,6 @@
 "use client"
 
 import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { PlusIcon } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, XAxis } from "recharts"
 import { cn } from "cn"
@@ -35,7 +34,6 @@ export function DashboardView() {
 
 function Dashboard() {
   const g = useConsole()
-  const router = useRouter()
   const { deployment } = g
   const genesisActive = g.active.filter(g.isGenesis).length
 
@@ -61,26 +59,26 @@ function Dashboard() {
           label="Realms"
           value={g.realms.length}
           note={g.pathLen ? `1 guardian · ${g.realms.length - 1} sub-realms` : `guardian realm only · ${tierLabel(g.deployment.tier)}`}
-          onClick={() => router.push("/realms")}
+          href="/realms"
         />
         <StatTile
           label="Active nodes"
           value={g.active.length}
           note={`${genesisActive} genesis · ${g.active.length - genesisActive} member`}
-          onClick={() => router.push("/nodes")}
+          href="/nodes"
         />
         <StatTile
           label="Renewals · 24h"
           value={g.renewed24}
           note={`${g.refused24} refused`}
-          onClick={() => router.push("/renewals")}
+          href="/renewals"
         />
         <StatTile
           label="Expiring ≤ 7 days"
           value={g.expiring.length}
           note="incl. expired, still renewable"
           tone={g.expiring.length ? "warn" : "default"}
-          onClick={() => router.push("/nodes?filter=expiring")}
+          href="/nodes?filter=expiring"
         />
       </StatGrid>
 
@@ -241,20 +239,27 @@ function RunwayCard() {
   )
 }
 
+/** One dependency as the readiness probe last reported it: up with how long it took, down, or not reported. */
+function check(c: { status: string; latencyMs?: number } | undefined): { ver: string; tone: Tone } {
+  if (!c) return { ver: "—", tone: "muted" }
+  if (c.status !== "up") return { ver: "down", tone: "bad" }
+  return { ver: c.latencyMs === undefined ? "up" : `${c.latencyMs} ms`, tone: "ok" }
+}
+
 function HealthCard() {
   const g = useConsole()
   const signerDown = g.signerDown
   const store = g.store
+  const checks = g.health?.checks ?? {}
   const services: { name: string; note: string; ver: string; tone: Tone }[] = [
-    { name: "postgres", ver: "3 ms", note: "realms, nodes, renewal records and sealed keys", tone: "ok" },
-    { name: "keycloak", ver: "14 ms", note: "authentication — sign-in, MFA and the four operator roles", tone: "ok" },
+    { name: "postgres", ...check(checks.database), note: "realms, nodes, renewal records and sealed keys" },
+    { name: "keycloak", ...check(checks.jwks), note: "authentication — sign-in, MFA and the four operator roles" },
     {
       name: "anchord",
-      ver: signerDown ? "down" : "up",
+      ...check(checks.anchord),
       note: signerDown
         ? "the signer — failing, and being restarted"
         : "the signer — issues every credential here, hosts no anchor",
-      tone: signerDown ? "bad" : "ok",
     },
     {
       name: "metrics",
@@ -263,12 +268,14 @@ function HealthCard() {
       tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
     },
   ]
+  // What the probe itself answered: 200 only when every check is up.
+  const answered = !g.health ? "no answer" : g.health.status === "up" ? "200" : "503"
 
   return (
     <Card className="gap-0 py-0">
       <PanelHeader
         title="System health"
-        meta={<span className="font-mono">GET /health/ready · {signerDown ? "503" : "200"}</span>}
+        meta={<span className="font-mono">GET /health/ready · {answered}</span>}
         action={
           <Link href="/deployment" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
             Details

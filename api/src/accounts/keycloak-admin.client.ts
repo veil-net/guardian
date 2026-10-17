@@ -195,18 +195,24 @@ export class KeycloakAdmin {
     body?: unknown,
   ): Promise<T> {
     const base = this.base();
-    const token = await this.serviceToken();
-    const response = await this.fetch(
-      `${base}/admin/realms/${this.config.realm}${path}`,
-      {
+    const send = async () =>
+      this.fetch(`${base}/admin/realms/${this.config.realm}${path}`, {
         method,
         headers: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${await this.serviceToken()}`,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-      },
-    );
+      });
+
+    let response = await send();
+    // A token Keycloak has stopped honouring before its expiry -- a realm's
+    // not-before pushed, the client's secret reset -- is dropped and asked
+    // for again, once, rather than kept for the rest of its lifetime.
+    if (response.status === 401) {
+      this.token = undefined;
+      response = await send();
+    }
 
     if (!response.ok) throw await refusal(response);
 

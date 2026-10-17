@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
-import { secret, type Deployment } from './deployment';
+import type { Deployment } from './deployment';
 
 /**
  * Four seeded operators in the deployment's own Keycloak realm, and the tokens
@@ -69,13 +69,9 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
 
   // kcadm cannot read the server's BCFKS truststore -- it does not register the
   // BC-FIPS provider -- so setup.sh also emits a PKCS12 copy holding the CA.
-  kc(
-    'config',
-    'truststore',
-    '--trustpass',
-    secret('keycloak_truststore_password') ?? '',
-    '/opt/keycloak/tls/truststore.p12',
-  );
+  // Its password, and the bootstrap admin's below, reach kcadm by environment
+  // (`Deployment.kcadm`), so neither is on a command line.
+  kc('config', 'truststore', '/opt/keycloak/tls/truststore.p12');
   kc(
     'config',
     'credentials',
@@ -86,8 +82,6 @@ export async function provision(deployment: Deployment): Promise<Keycloak> {
     'master',
     '--user',
     process.env.KC_BOOTSTRAP_ADMIN_USERNAME ?? 'bootstrap-admin',
-    '--password',
-    secret('keycloak_bootstrap_password')!,
   );
 
   // A Keycloak realm is imported once, on first boot, from the copy setup.sh

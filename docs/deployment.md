@@ -57,13 +57,18 @@ preventing the container from starting at all. If your host or runtime enforces
 
 ### 2. Encrypted volumes (SC-28)
 
-Three volumes hold data that must be encrypted at rest:
+Every named volume holds something that must be encrypted at rest:
 
 | Volume | Contents |
 |---|---|
-| `pgdata` | Both databases — identity store and control-plane state |
+| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns |
 | `pgaudit` | Audit records |
-| `keycloak-data` | Realm state, keys |
+| `keycloak-data` | Keycloak's working directory, including the copy of the rendered realm it imports — client secrets among it |
+| `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
+| `guardian_collector` | The collector's per-node credentials (unhashed, by design — compliance gap 8) |
+| `promdata` | Every node's metrics and flow records — traffic metadata |
+| `caddy-data` | caddy's certificates and their keys, an ACME account's included |
+| `guardian_{pg,kc,ca,edge}tls` | The internal PKI's keys and Keycloak's BCFKS keystores, staged from `secrets/tls/` |
 
 LUKS/dm-crypt with AES-XTS satisfies SC-28 and runs through the kernel's
 validated crypto module. This is the normal way the control is met, and the
@@ -98,7 +103,7 @@ terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
 | Path | To | Reached by |
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
-| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: it cannot come over the overlay, because every peer it can still reach is equally stale |
+| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the machine has no overlay to come over |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
@@ -144,7 +149,7 @@ commissioned keep renewing against the old address until they are given a fresh
 manifest.
 
 **Smartcard sign-in does not pass through caddy yet** — see
-[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
+[compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
 **Outbound**: one call to the credential's `renewalUrl`, to renew the delegation,
 over HTTPS with no redirect followed. It is allowed to fail, and a credential with
@@ -160,7 +165,10 @@ revokes and collects telemetry.
 
 - **Online** — the credential carries a renewal pair. Guardian renews its
   delegation in the background as it nears `notAfter`; a failure is recorded on
-  the status route and stops nothing.
+  the status route and stops nothing. A credential traveller issues before the
+  guardian is subscribed is `tier0`, already expired as it is issued: the stack
+  deploys and runs its own tree, and renewal is refused (`403`) until a
+  subscription is in place, then picked up by the next attempt.
 - **Offline** — it carries none. Guardian never calls out, and the status route
   reports renewal as `offline`, which is a state rather than an error. A fresh
   credential is handed over before the old one lapses.
@@ -172,8 +180,9 @@ revokes and collects telemetry.
   expired credential is still ingested, with a warning.
 
 **A fresh credential** for the same realm — renewed, or re-issued for an offline
-deployment — replaces `secrets/guardian_credential`, and is adopted at the API's
-next start: `docker compose restart api`. Nothing is re-commissioned: sub-realms,
+deployment — replaces `secrets/guardian_credential`; `./setup.sh` checks it as it
+checked the first, and it is adopted at the API's next start:
+`docker compose restart api`. Nothing is re-commissioned: sub-realms,
 nodes and the telemetry secret stay as they are. One for another realm is refused,
 and the realm already held goes on running.
 
@@ -191,6 +200,7 @@ outbound. See [overlay.md](overlay.md#ports).
 | app | 256M | 1G |
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
+| caddy | 64M | 256M |
 
 The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
 budget: they are set well above each service's working set, so they contain a
@@ -221,9 +231,8 @@ cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
 # 2. The settings. GUARDIAN_HOST -- the one address operators and nodes use --
-#    has no default; the profile, who holds the operators' accounts, where the
-#    certificate comes from and whether nodes export telemetry do. Each is
-#    explained where it is set.
+#    has no default; the profile, who holds the operators' accounts and where
+#    the certificate comes from do. Each is explained where it is set.
 $EDITOR .env.example
 
 # 3. Setup. It checks every setting and the credential, and stops naming every
@@ -240,11 +249,13 @@ from the host there, beside the credential:
 | In `secrets/` | What it is |
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
-| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the `node` uid) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
-| `postgres_superuser_password` … `guardian_seal_key` | eight generated secrets and the database URL, mounted as docker secrets |
+| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
+| `postgres_superuser_password` … `guardian_seal_key` | nine generated secrets and the database URL, mounted as docker secrets |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
 | `test-users.env` | only with `--seed-test-users` |
+| `first-admin.env` | only with `--first-admin`: that admin's temporary password, 0400 |
+| `<name>.<time>.bak` | only after `--force`: each secret, and the settings, it replaced |
 
 From the first run on, `secrets/.env` is the configuration and `.env.example`
 is not read again. **To change a setting, edit `secrets/.env` and run
@@ -258,9 +269,10 @@ without `--force`: a run fills in what is missing, re-derives what follows from
 the settings — a certificate that no longer names the address, the rendered
 realm, the derived block — and leaves the rest byte for byte as it was.
 `--force` regenerates every secret and the PKI and rebuilds `secrets/.env` from
-`.env.example`, keeping the settings it replaces as `secrets/.env.<time>.bak`; on
-a deployment that has run, that strands the databases on the passwords they were
-created with, so it is for starting over. Either way `secrets/.env` is written
+`.env.example`, keeping each secret and the settings it replaces beside them as
+`<name>.<time>.bak`; on a deployment that has run, that strands the databases on
+the passwords they were created with, and leaves everything sealed unreadable
+until `guardian_seal_key` is put back, so it is for starting over. Either way `secrets/.env` is written
 beside itself and renamed into place, so an interrupted run leaves the old file or
 the new one, never half of either.
 
@@ -272,12 +284,15 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
+./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
 and re-run setup.sh. It checks the image is present or pullable and stops if it
-is not; it never builds one, so a deployment can be timed. Keycloak runs in strict FIPS regardless of this choice.
+is not — and pulls only a name with a registry host in it, since one without is
+Docker Hub's; it never builds one, so a deployment can be timed. On the host that
+built it, the local name (`--tag guardian/node-fips:24.22.0`, no `--push`) does
+too. Keycloak runs in strict FIPS regardless of this choice.
 
 ### What setup.sh does
 
@@ -432,7 +447,7 @@ come back with it.
 5. Exercise the break-glass path with the IdP unreachable
 
 Smartcard sign-in is not available behind caddy yet; see
-[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
+[compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
 
 ## Air-gapped install
 
@@ -444,19 +459,24 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.8.0 \
+  guardian/keycloak:26.8.1 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.162.0 \
+  guardian/collector:0.163.1 \
   guardian/prometheus:3.15.0 \
-  guardian/node-fips:24.21.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
-Include `guardian/node-fips` only where the deployment opts into FIPS; it is not
-built by default.
+`guardian/node-fips` is not among them even where the deployment opts into FIPS:
+it is the base `guardian/api` and `guardian/app` are built on, so it travels inside
+them, and nothing is built on the target.
+
+Nothing else is needed on the target: with `--skip-build` setup checks every one of
+these is loaded before it changes anything, stages the TLS volumes with the loaded
+`guardian/postgres` image rather than pulling a helper, and starts the stack with
+`--no-build --pull never`.
 
 **The anchor binaries travel inside `guardian/api`**, baked in at build time from
 `./bin`. Nothing is fetched on the target host — which was already the rule, and
@@ -476,7 +496,7 @@ expiring, never the key. See
 [overlay.md](overlay.md#the-credential-this-guardian-is-given).
 
 Generate an SBOM per image at build time and transfer it with the credential —
-`docker sbom` or `syft`. An air-gapped site cannot regenerate it later.
+`syft` (or `docker buildx build --sbom=true`). An air-gapped site cannot regenerate it later.
 
 ## Verifying a deployment
 
@@ -518,9 +538,21 @@ in the database unreadable. A backup that contains both the database and the
 keys protecting it is a single point of compromise.
 
 **Restoring** onto a fresh host is a checkout, the anchor pair in `./bin`,
-`./secrets/` copied back, and `./setup.sh`. Setup finds `secrets/.env` and
-every secret in place, overwrites none of them, stages the TLS volumes, and
-brings the stack up; `.env.example` is not read. Then restore the database dump.
+`./secrets/` copied back, and the dump loaded **before** anything else starts —
+an API that boots on an empty database ingests the credential afresh and
+generates a telemetry secret, and Keycloak imports its realm, both of which the
+dump would then land on top of:
+
+```bash
+./setup.sh --no-start                      # finds every secret in place, stages the TLS volumes
+docker compose up -d --wait postgres
+gunzip -c backup.sql.gz | docker compose exec -T postgres psql -U postgres -d postgres
+./setup.sh                                 # brings the rest up on the restored databases
+```
+
+Setup overwrites nothing in `secrets/` and does not read `.env.example`. The dump
+recreates the roles and databases the first start already made, so psql's
+`already exists` for those is expected.
 
 ## Upgrades
 
@@ -534,18 +566,36 @@ brings the stack up; `.env.example` is not read. Then restore the database dump.
 > roles, and the login theme and banner. With `bootstrap-admin` disabled that
 > last step is done by hand, and setup names each setting.
 
-> ### Guardian's own schema migrates in place, keeping every row
+> ### A schema change starts guardian's database over
 >
-> Migrations accumulate in `api/drizzle/` — `0000_initial_schema.sql`, then
-> `0001_*` onward — and are applied at the API's start, in order, each once.
-> An applied migration is never edited or regenerated, and every new one keeps
-> the rows already there: the sealed realm root, the sealed renewal token, the
-> telemetry secret, every sub-realm chain and every node record survive an
-> upgrade, so no machine in the fleet is re-commissioned.
+> Guardian is in development and keeps no upgrade path. Its schema is one
+> migration, `api/drizzle/0000_initial_schema.sql`, regenerated whenever the
+> schema changes; an API whose image carries a different one than the database
+> was built from fails at start. Nothing is migrated: start the guardian
+> database over, keeping Keycloak's, and the API ingests
+> `secrets/guardian_credential` again at its next start.
 >
-> drizzle records a hash per applied file in `__drizzle_migrations`, so an edited
-> one would be applied again over tables that already exist and fail. That is why
-> they are frozen.
+> ```bash
+> docker compose stop api
+> docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+> DROP DATABASE guardian WITH (FORCE);
+> CREATE DATABASE guardian OWNER guardian ENCODING 'UTF8';
+> REVOKE ALL ON DATABASE guardian FROM PUBLIC;
+> GRANT CONNECT ON DATABASE guardian TO guardian;
+> ALTER DATABASE guardian SET pgaudit.log = 'write, ddl, role, function';
+> \c guardian
+> CREATE EXTENSION IF NOT EXISTS pgcrypto;
+> CREATE EXTENSION IF NOT EXISTS pgaudit;
+> REVOKE ALL ON SCHEMA public FROM PUBLIC;
+> GRANT ALL ON SCHEMA public TO guardian;
+> SQL
+> ./setup.sh
+> ```
+>
+> **What it costs:** the realm root comes back from the credential, and people's
+> accounts are Keycloak's, so both stay. Everything else guardian held is gone —
+> every sub-realm, node, renewal record, account and control event, and the
+> telemetry secret — so every machine in the fleet is commissioned again.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

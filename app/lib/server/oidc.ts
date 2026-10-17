@@ -42,6 +42,14 @@ export function endSessionUrl(idToken: string | undefined) {
   return url.toString()
 }
 
+/**
+ * Keycloak answered the token request and said no: a code already used, a
+ * refresh token revoked, an account disabled or reset. Only this ends a
+ * session. Anything else -- Keycloak restarting, unreachable, answering 5xx --
+ * is an outage, and the session waits it out.
+ */
+export class TokenRefused extends Error {}
+
 interface TokenResponse {
   access_token: string
   expires_in: number
@@ -63,7 +71,8 @@ async function tokenRequest(params: Record<string, string>): Promise<Tokens> {
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
-    throw new Error(`Keycloak refused the token request: ${body.error_description ?? body.error ?? res.status}`)
+    const reason = `Keycloak refused the token request: ${body.error_description ?? body.error ?? res.status}`
+    throw res.status === 400 || res.status === 401 ? new TokenRefused(reason) : new Error(reason)
   }
   const t = (await res.json()) as TokenResponse
   const now = Date.now()

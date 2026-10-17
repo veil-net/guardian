@@ -7,7 +7,9 @@
  * needs derived in one place: the overlay realms the chain allows, each node's
  * credential state, the role gates.
  *
- * It only reads. Writes are the mutation hooks in `use-realms.ts` and `use-nodes.ts`.
+ * It only reads. Writes are the mutation hooks in `use-realms.ts`, `use-nodes.ts`,
+ * `use-control.ts` and `use-accounts.ts`. Nor does it poll: `useFleetPolling`
+ * does, once for the whole console.
  */
 import { useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
@@ -22,12 +24,12 @@ import { useRealmNodes } from "@/hooks/use-nodes"
 import { useRealms } from "@/hooks/use-realms"
 import { useRenewals } from "@/hooks/use-renewals"
 import { useRealmTelemetry } from "@/hooks/use-telemetry"
-import { REFUSED_BY_HOUR, RENEWED_BY_HOUR } from "@/lib/guardian/fixtures"
-import { ago, barPct, daysLeft, fdate, getNow, h32, p2, short } from "@/lib/guardian/format"
+import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
+import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock } from "@/lib/guardian/api-types"
-import type { ConfluxNode, NodeTelemetry, OverlayRealm, RenewalRecord, Role } from "@/lib/guardian/types"
+import type { ConfluxNode, NodeTelemetry, OverlayRealm, Role } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
@@ -71,28 +73,8 @@ export interface RealmView extends OverlayRealm {
   sharesRangeWith: string[]
 }
 
-/** The last 24 hours of the renewal record, by hour, oldest first. */
-function byHour(renewals: RenewalRecord[]) {
-  const end = getNow()
-  const start = end - 24 * 3_600_000
-  const buckets = Array.from({ length: 24 }, (_, i) => {
-    const at = new Date(start + (i + 1) * 3_600_000)
-    return { hour: `${p2(at.getUTCHours())}:00`, renewed: 0, refused: 0 }
-  })
-  for (const r of renewals) {
-    const t = new Date(r.at).getTime()
-    if (t <= start || t > end) continue
-    buckets[Math.min(23, Math.floor((t - start) / 3_600_000))][r.outcome]++
-  }
-  return buckets
-}
-
-/** The design's hourly counts, which the fixture record is too sparse to produce. */
-const FIXTURE_HOURS = RENEWED_BY_HOUR.map((renewed, i) => ({
-  hour: `${p2((6 + i) % 24)}:00`,
-  renewed,
-  refused: REFUSED_BY_HOUR[i],
-}))
+/** The overlay realms whose fleet is read: every one not archived. */
+const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
 
 export function useConsole() {
   const { mode, session, settings } = useSessionStore(
@@ -110,6 +92,7 @@ export function useConsole() {
       openModal: s.openModal,
       closeModal: s.closeModal,
       closeModalIf: s.closeModalIf,
+      replaceModalIf: s.replaceModalIf,
       dismissBanner: s.dismissBanner,
     }))
   )
@@ -117,19 +100,19 @@ export function useConsole() {
   const live = mode === "live"
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const me = useMe(live)
+  const me = useMe(live, { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
   const rank = role ? ROLES.indexOf(role) : -1
 
   const guardian = useGuardian()
-  const health = useHealth(live)
+  const health = useHealth({ poll: false })
   const realmsQ = useRealms()
   const allRealms = Object.values(realmsQ.data ?? {})
-  const activeIds = allRealms.filter((r) => r.status !== "archived").map((r) => r.id)
+  const activeIds = activeIdsOf(allRealms)
   const nodesQ = useRealmNodes(activeIds)
   const renewalsQ = useRenewals(activeIds, rank >= 1)
-  const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
-  const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: live })
+  const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
+  const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
   const deployment = deploymentFrom(
     guardian.data ?? { adopted: false },
@@ -149,8 +132,8 @@ export function useConsole() {
   const nodes = allNodes.filter((n) => realmIds.has(n.realm))
   const active = nodes.filter((n) => n.status === "active")
 
-  const realmById = (id: string) => allRealms.find((r) => r.id === id)
-  const nodeById = (id: string) => allNodes.find((n) => n.id === id)
+  const realmById = (id: string): OverlayRealm | undefined => realmsQ.data?.[id]
+  const nodeById = (id: string): ConfluxNode | undefined => nodesQ.byId[id]
   const nodeCount = (id: string) => active.filter((n) => n.realm === id).length
   const realmLabel = (r: OverlayRealm) => (r.depth === 0 ? "guardian realm" : r.name)
   const rootRealm = realms.find((r) => r.depth === 0)
@@ -185,7 +168,7 @@ export function useConsole() {
 
   const realmView = (r: OverlayRealm): RealmView => {
     const d = daysLeft(r.notAfter)
-    const full = r.anchorRealmId ?? `realm1${h32(r.id, 38)}`
+    const full = r.anchorRealmId
     return {
       ...r,
       title: r.depth === 0 ? "Guardian realm" : r.name,
@@ -213,7 +196,7 @@ export function useConsole() {
 
   const credNotAfter = deployment.credentialNotAfter
   const credLeft = credNotAfter ? daysLeft(credNotAfter) : 0
-  const renewalsByHour = live ? byHour(renewals) : FIXTURE_HOURS
+  const renewalsByHour = live ? renewalsQ.byHour : FIXTURE_HOURS
 
   return {
     live,
@@ -235,6 +218,12 @@ export function useConsole() {
     upstreamOffline: deployment.upstream === "offline",
     cut: deployment.cut,
     store: deployment.metricsStore,
+    /**
+     * `GET /health/ready` as it last answered — each dependency's state and how
+     * long it took to answer, and whether that made the API ready — or null
+     * when it has not answered.
+     */
+    health: health.data ?? null,
     /** The blocks in force in a realm, and why they cannot be read when they cannot. */
     blocksOf: (realmId: string) => ({
       blocks: blocksQ.byRealm[realmId] ?? [],
@@ -275,9 +264,10 @@ export function useConsole() {
     /** Whether the first read of the fleet is still coming in, or failed. */
     status: {
       pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
+      // Not health's: an API that is not ready answers 503 with what is down,
+      // which the console shows rather than going away.
       error:
         guardian.error ??
-        health.error ??
         realmsQ.error ??
         nodesQ.error ??
         renewalsQ.error ??
@@ -294,9 +284,34 @@ export function useConsole() {
     openModal: ui.openModal,
     closeModal: ui.closeModal,
     closeModalIf: ui.closeModalIf,
+    replaceModalIf: ui.replaceModalIf,
     dismissBanner: ui.dismissBanner,
     flash: (title: string) => toast.add({ title }),
   }
+}
+
+/**
+ * The one reader that polls, mounted once for the whole console as
+ * `FleetPoller`. Every other reader of these queries asks with no interval: an
+ * observer with an interval refetches on its own timer, and a page reads the
+ * fleet through some thirty components, so with an interval each, every realm
+ * would be asked two or three times every 15 s — from one tab, against a
+ * throttle of 120 requests a minute.
+ *
+ * Who the operator is and whether the API is ready, whenever the console is
+ * live; what each node reports and the blocks in force only while something on
+ * screen shows them (`fleet`). Fixtures never change, so they are never polled.
+ */
+export function useFleetPolling({ fleet }: { fleet: boolean }) {
+  const live = useSessionStore((s) => s.mode === "live")
+  useMe(live, { poll: live })
+  useHealth({ poll: live })
+  const guardian = useGuardian()
+  const realms = useRealms()
+  const activeIds = activeIdsOf(Object.values(realms.data ?? {}))
+  const adopted = !!guardian.data?.adopted
+  useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
+  useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

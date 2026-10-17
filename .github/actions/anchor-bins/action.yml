@@ -1,21 +1,14 @@
 name: anchor-bins
 description: >
-  Both anchor pairs this repository needs, once per run. The pinned pair the
-  API image bakes in -- anchord-linux-amd64 and anchorctl-linux-amd64 -- into
-  bin/, fetched from the `shelf` release of veil-net/anchor and verified against
-  its manifest (ci/anchor-bins.mjs). And the unpinned test pair the suites run
-  into api/bin/, built by anchor's own `make dist` at the commit
-  api/proto/anchor.lock.json names, as `pnpm anchor:build` builds it locally.
+  The pinned anchor pair, once per run: anchord-linux-amd64 and
+  anchorctl-linux-amd64 into bin/, fetched from the `shelf` release of
+  veil-net/anchor and verified against its manifest (ci/anchor-bins.mjs). The
+  API image bakes it in and every suite runs it, on the realm credential the
+  repository holds; nothing here is ever unpinned.
 
-# Two pairs because a pinned anchord refuses the throwaway genesis every test
-# mints, and the shelf carries only pinned builds. Both run in containers, so
-# the runner needs only Docker: the fetch in the Node image, the build in the Go
-# image anchor's go.mod names, with Go's module and build caches kept under the
-# runner's cache directory between runs.
-#
-# anchor is private, so both need a credential: the organisation's GitHub App,
-# exchanged for a one-hour token that can read anchor's contents and nothing
-# else.
+# The fetch runs in a container, so the runner needs only Docker. anchor is
+# private, so it needs a credential: the organisation's GitHub App, exchanged
+# for a one-hour token that can read anchor's contents and nothing else.
 
 inputs:
   client-id:
@@ -72,31 +65,3 @@ runs:
         docker run --rm --user "$(id -u):$(id -g)" --env ANCHOR_RELEASE_TOKEN \
           --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
           "$IMAGE" node ci/anchor-bins.mjs
-
-    - name: the anchor commit this repository is locked to
-      id: lock
-      shell: bash
-      run: echo "commit=$(jq -r .commit api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
-
-    - name: check out anchor at the lock
-      uses: actions/checkout@v7
-      with:
-        repository: veil-net/anchor
-        ref: ${{ steps.lock.outputs.commit }}
-        token: ${{ steps.by-client.outputs.token || steps.by-app.outputs.token }}
-        path: .ci/anchor
-        persist-credentials: false
-
-    - name: build the unpinned test pair into api/bin
-      shell: bash
-      run: |
-        go=$(awk '/^go /{print $2; exit}' .ci/anchor/go.mod)
-        cache="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}/go"
-        mkdir -p "$cache/mod" "$cache/build" api/bin
-        docker run --rm --user "$(id -u):$(id -g)" \
-          --env GOMODCACHE=/go-cache/mod --env GOCACHE=/go-cache/build \
-          --volume "$GITHUB_WORKSPACE/.ci/anchor:/anchor" --volume "$cache:/go-cache" \
-          "golang:${go}-trixie" \
-          make -C /anchor dist DIST=.bin/guardian-test DIST_TARGETS=linux/amd64
-        install -m 0755 .ci/anchor/.bin/guardian-test/anchord-linux-amd64 \
-          .ci/anchor/.bin/guardian-test/anchorctl-linux-amd64 api/bin/

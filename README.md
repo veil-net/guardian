@@ -12,7 +12,7 @@ key that never leaves this host — so a deployment goes on running its own flee
 whatever happens to the one edge that reaches upward.
 
 ```
-keycloak 26.8.0   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 11 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
@@ -76,8 +76,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag guardian/node-fips:24.21.0 --push
-# NODE_BASE=guardian/node-fips:24.21.0
+./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.0
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -148,7 +148,7 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | conflux — install, two members exchanging data through a genesis node, renew, reboot, after the delegation lapsed, revocation | Verified with conflux built from its checkout |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
-| Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
+| Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
 | The whole product, sealed — a production-chained credential, the pinned pair, conflux's release on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
@@ -156,8 +156,7 @@ Run it yourself — [api/README.md](api/README.md) has the prerequisites:
 
 ```bash
 cd api
-pnpm anchor:build   # the unpinned anchord pair every suite runs
-pnpm exec jest      # unit, including cases against a real anchord
+pnpm exec jest      # unit, including cases against the pinned anchord
 pnpm test:e2e       # the whole stack, and conflux, against real containers
 ```
 
@@ -165,18 +164,18 @@ The e2e suite deploys a **whole Guardian** to run against: Postgres, Keycloak in
 strict FIPS, the API with a real `anchord` inside it, Prometheus and the
 collector, on a private docker network that **publishes nothing and has no
 egress**, removed when the run ends. Postgres has no volume, so every run starts
-from an empty database and every migration is applied on each one. Everything is
+from an empty database and the schema's one migration is applied on each one. Everything is
 named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
 the next one.
 
-**The realm credential is minted with a real `anchord`** — a genesis root, a
-realm root, and genuine delegations between them — so what the API verifies is a
-chain that was actually signed rather than a document shaped like one. It never
-reads `secrets/guardian_credential`. Traveller is a stub built from its contract,
-which the suite drives through success, failure and a slow answer, and then the
-deployment is handed an expired credential, a fresh offline one, and one for
-another realm. Beside it, `conflux.e2e-spec.ts` runs three conflux machines
-against the same stack.
+**Everything runs the production-pinned pair, on `guardian.credentials`** — the
+dedicated offline realm credential the maintainers hold, put at the repository
+root — so what the API verifies is the production chain, signed by the realm
+above. It never reads `secrets/guardian_credential`. Traveller is a stub built
+from its contract, which the suite drives through failure, a slow answer and a
+renewal, and then the deployment is handed the credential re-issued for
+offline. Beside it, `conflux.e2e-spec.ts` runs three machines on conflux's own
+pinned build against the same stack.
 
 ## Layout
 
@@ -204,7 +203,7 @@ api/
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
-  src/database/         Drizzle schema; drizzle/ holds the one migration
+  src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
@@ -271,12 +270,11 @@ These are covered properly in the docs, but they surprise people:
 - **Two sub-realms may use the same address range.** An address is only ever
   resolved among anchors that may exchange data, and that set is one realm — so
   the same `10.20.0.5` in two sub-realms is two addresses that never meet.
-  Guardian used to forbid this with a database constraint and no longer does.
   → [overlay.md](docs/overlay.md#what-may-talk-to-what)
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
   distribute, so the credential window is the revocation latency. anchor has
-  something faster — a block order — and guardian sends it, but no machine it
+  something faster — a block — and guardian publishes it, but no machine it
   commissions ever carries that power: a realm's admin node holds it for ten
   minutes around the operator's action, or, with console control off, an
   operator's conflux holds it on a fixed-term credential of a day at most. A

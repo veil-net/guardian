@@ -14,7 +14,7 @@
 
 ARG CADDY_IMAGE=caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
 
-FROM ${CADDY_IMAGE}
+FROM ${CADDY_IMAGE} AS stage
 
 # /data holds what Caddy keeps between restarts -- ACME certificates when that
 # mode is chosen, OCSP staples, locks. A named volume takes the ownership of the
@@ -31,11 +31,27 @@ RUN install -m 0755 /usr/bin/caddy /usr/bin/caddy.plain \
  && mkdir -p /data/caddy /config/caddy \
  && chown -R edge:edge /data /config
 
+# One layer: the stock image's files with the plain binary in place of the one
+# carrying the capability. On top of the stock image instead, the replaced
+# binary would stay in the layer beneath and the image would carry both, about
+# 70 MB of it twice. What the stock image declares is declared again here.
+FROM scratch
+COPY --from=stage / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    XDG_CONFIG_HOME=/config \
+    XDG_DATA_HOME=/data
+WORKDIR /srv
+
 COPY Caddyfile /etc/caddy/Caddyfile
 
 USER edge
 EXPOSE 8443
 
 # The admin endpoint answers on the container's own loopback only.
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=4 \
+# Probed every second until it first passes (--start-interval, Docker 25 and
+# later; older engines ignore it), then at the interval: whatever waits on this
+# being healthy starts as soon as it is, not up to an interval later.
+HEALTHCHECK --interval=15s --start-interval=1s --timeout=5s --start-period=10s --retries=4 \
   CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

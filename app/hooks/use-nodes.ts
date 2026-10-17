@@ -37,12 +37,14 @@ const nodesQuery = (realmId: string) =>
 function combineNodes(results: UseQueryResult<ById<ConfluxNode>>[]) {
   return {
     data: results.flatMap((r) => (r.data ? Object.values(r.data) : [])),
+    /** The same nodes, every realm's map in one, for a lookup by id. */
+    byId: Object.assign({}, ...results.map((r) => r.data ?? {})) as ById<ConfluxNode>,
     pending: results.some((r) => r.isPending),
     error: results.find((r) => r.error)?.error ?? null,
   }
 }
 
-/** The nodes of every overlay realm given, flattened into one list. */
+/** The nodes of every overlay realm given, flattened into one list and joined into one map. */
 function useRealmNodes(realmIds: string[]) {
   return useQueries({ queries: realmIds.map(nodesQuery), combine: combineNodes })
 }

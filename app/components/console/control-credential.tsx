@@ -66,7 +66,7 @@ export function ControlCredentialDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === "control-credential" ? modal : null
-  const shown = useLatest(mine)
+  const [shown] = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
   const [issued, setIssued] = React.useState<ApiControlCredential | null>(null)
   // The dialog open now. A credential that lands after its dialog was closed,

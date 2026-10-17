@@ -4,16 +4,16 @@
  */
 import type { ApiGuardian, ApiHealth, ApiNode, ApiRealm, ApiRenewal, ApiTelemetry } from "./api-types"
 import { ago, uptime } from "./format"
-import type {
-  ConfluxNode,
-  Deployment,
-  MetricsStore,
-  NodeTelemetry,
-  OverlayRealm,
-  Reachability,
-  RenewalRecord,
-  Role,
-  Tier,
+import {
+  REACHABILITY,
+  type ConfluxNode,
+  type Deployment,
+  type MetricsStore,
+  type NodeTelemetry,
+  type OverlayRealm,
+  type RenewalRecord,
+  type Role,
+  type Tier,
 } from "./types"
 
 /** What the server knows about this deployment that no API route reports. */
@@ -46,8 +46,6 @@ export function realmFromApi(r: ApiRealm): OverlayRealm {
     depth: r.depth,
     cidr: r.cidr,
     notAfter: r.notAfter,
-    // The API does not say when a delegation was last signed; creation is the nearest it has.
-    issued: r.createdAt,
     anchorRealmId: r.realmId,
     createdBy: r.createdBy,
     createdAt: r.createdAt,
@@ -91,8 +89,6 @@ export function renewalFromApi(nodeId: string, r: ApiRenewal): RenewalRecord {
   }
 }
 
-const REACH: Record<number, Reachability> = { 1: "unknown", 2: "direct", 3: "cone NAT", 4: "symmetric NAT" }
-
 export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
   if (n.status === "revoked") return { silent: true, why: "revoked" }
   if (!t.reporting) {
@@ -110,7 +106,7 @@ export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
     conn: t.connections ?? 0,
     peers: t.peersKnown ?? 0,
     neigh: t.neighbours ?? 0,
-    reach: REACH[t.reachability ?? 1] ?? "unknown",
+    reach: REACHABILITY[t.reachability ?? 1] ?? "unknown",
     mtu: t.overlayMtuBytes,
     routes: t.routesServed ?? 0,
     relay: t.relayCircuits ?? 0,
@@ -131,7 +127,9 @@ export function deploymentFrom(
     guardianId: g.guardianId ?? "—",
     tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : null,
     credential: g.adopted ? "adopted" : "not ingested",
-    signer: health.checks.anchord?.status === "up" ? "up" : "degraded",
+    // Degraded only on the API's word: a readiness not yet read, or one that did
+    // not come back, says nothing about the signer.
+    signer: health.checks.anchord?.status === "down" ? "degraded" : "up",
     upstream: g.renewal === "offline" ? "offline" : g.renewal === "failed" ? "failing" : "online",
     cut: g.cut ?? false,
     metricsStore,

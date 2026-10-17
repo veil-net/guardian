@@ -66,12 +66,14 @@ export class ConfluxNodeMachineController {
    * Ten a minute per address.
    *
    * A machine renews at two thirds of its window — once every sixty days on the
-   * default — and on every start, and retries a failure once a minute
-   * (conflux's `MinSleep`, no backoff). So an honest machine asks once a minute
-   * at most while something is wrong, and ten leaves room for a NAT with a rack
-   * of machines behind it to come back together after an outage. More than ten
-   * machines behind one address all failing at once will be throttled and
-   * catch up a minute later, which is the cost of a bound on the one route an
+   * default — and, at a start, only when that is due or its clock was found
+   * off. A running machine retries a failure a minute later (conflux's
+   * `minSleep`). One starting on an expired credential renews before each try
+   * of its restart loop, which backs off from a second to thirty, so it asks
+   * about six times in its first half-minute and twice a minute after. Ten
+   * covers one machine's worst case with room over, and about five machines
+   * behind one NAT all failing at once; more are throttled and catch up on
+   * their next try, which is the cost of a bound on the one route an
    * unauthenticated caller can reach.
    */
   @Post()

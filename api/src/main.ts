@@ -1,4 +1,4 @@
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { ConsoleLogger, Logger, ValidationPipe } from '@nestjs/common';
 import { getFips } from 'node:crypto';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -9,8 +9,10 @@ async function bootstrap() {
   const logger = new Logger('Bootstrap');
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    // JSON logs so the deployer's SIEM can ingest them without a parser.
-    bufferLogs: false,
+    // One JSON object a line, so the deployer's SIEM takes them without a
+    // parser -- and with no colour codes, which the default logger writes
+    // whether or not anything is a terminal.
+    logger: new ConsoleLogger({ json: true }),
   });
 
   // Removes the framework's advertisement of itself. Free, and one less thing
@@ -24,10 +26,9 @@ async function bootstrap() {
   // header, so the value it passes on is the address it saw.
   app.set('trust proxy', 1);
 
-  // The BFF is the only legitimate caller and it is server-side, so it presents
-  // no Origin. Leaving CORS disabled means a browser cannot call this API
-  // directly even if a token leaked into one.
-  app.enableCors({ origin: false });
+  // No CORS, so no Access-Control-Allow-Origin: the BFF is the only legitimate
+  // caller and it is server-side, and a browser cannot call this API directly
+  // even if a token leaked into one. Nest sends none unless it is enabled.
 
   // Nothing this API answers may be kept by a browser or anything between: a
   // manifest carries a machine's identity seed and an operator's control
@@ -49,7 +50,16 @@ async function bootstrap() {
   app.enableShutdownHooks();
 
   const port = Number.parseInt(process.env.PORT ?? '3001', 10);
-  await app.listen(port, '0.0.0.0');
+  // `listen` is what initialises the modules, so a refusal at boot — the
+  // database, a migration, the signer — surfaces here, after the signing
+  // `anchord` may already have been spawned. Closing on the way out runs the
+  // shutdown hooks, which stop it rather than leave it to outlive the process.
+  try {
+    await app.listen(port, '0.0.0.0');
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
 
   logger.log(`Guardian API listening on ${port}`);
   logger.log(`FIPS mode: ${getFips() ? 'enabled' : 'disabled'}`);

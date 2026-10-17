@@ -149,11 +149,19 @@ effect on a stack that has already booted; see
 [deployment.md](deployment.md#upgrades). To remove them later:
 
 ```bash
+# kcadm signs in first, with both passwords by environment, never on a command line.
+KC_CLI_PASSWORD="$(cat secrets/keycloak_bootstrap_password)" \
+KC_CLI_TRUSTSTORE_PASSWORD="$(cat secrets/keycloak_truststore_password)" \
+docker compose exec -T -e KC_CLI_PASSWORD -e KC_CLI_TRUSTSTORE_PASSWORD keycloak bash -s <<'EOF'
+kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+trap 'rm -f /tmp/kcadm.config' EXIT
+kc config truststore /opt/keycloak/tls/truststore.p12
+kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin
 for u in test-admin test-manager test-auditor test-user; do
-  docker compose exec keycloak /opt/keycloak/bin/kcadm.sh delete \
-    "users/$(docker compose exec keycloak /opt/keycloak/bin/kcadm.sh get users \
-      -r guardian -q username=$u --fields id --format csv --noquotes)" -r guardian
+  id="$(kc get users -r guardian -q "username=$u" --fields id --format csv --noquotes)"
+  [ -z "$id" ] || kc delete "users/$id" -r guardian
 done
+EOF
 ```
 
 ## Accounts in the console
@@ -161,7 +169,8 @@ done
 Standalone, the people who may sign in are made and changed in the console's
 **Accounts** page, by admins. Auditors read it — who holds which role, who has
 not finished signing in for the first time, who is disabled, and every change
-and who made it — which is the access review. Users and managers do not see it.
+and who made it — which is the access review, and so do managers and admins,
+whose roles include the auditor's. Users do not see it.
 
 The first admin comes from setup, once: `./setup.sh --first-admin <name>`
 creates it with a temporary password in `./secrets/first-admin.env`. Everyone
@@ -212,8 +221,11 @@ Keycloak's console can be told apart.
 
 **Limits.** Token revocation lives in the API's memory, seeded from
 `account_events` at start, which assumes one API instance (as the throttle
-does). A token issued in the same second as a change is still accepted, so a
-refresh landing in that second cannot be refused into a loop.
+does). Revocation is by second, as a token's `iat` is: while the second of a
+change lasts, a token issued in it is accepted, so a refresh landing in it is not
+refused into a loop; once that second is over it is refused too, since it may
+have been issued a moment before the change. A holder is asked to refresh once
+more at most.
 
 ## Roles
 
@@ -262,15 +274,22 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 | **download a node's manifest** | ✓ | ✓ | | |
 | revoke a node | ✓ | ✓ | | |
 | mint, rename or archive an overlay realm | ✓ | | | |
+| block, unblock; read or move a node's compartments | ✓ | | | |
+| set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
+| read flow records and control activity | ✓ | ✓ | ✓ | |
+| read accounts and their change record | ✓ | ✓ | ✓ | |
+| create, re-role, disable, reset or delete an account | ✓ | | | |
 
 Two of those are worth the sentence they cost.
 
 **Every overlay realm write is `admin`, including the rename.** Minting an
-overlay sub-realm spends a `pathLen` level that archiving does not give back —
-`pathLen` is signed into a chain this guardian cannot re-sign, and on tier2 there
-is exactly one to spend. So creating is closer to irreversible than deleting, and
-a tier boundary an operator can state in one sentence is worth more than a
-route-by-route judgement about how much damage each does.
+overlay sub-realm signs a delegation into the tree that this guardian cannot take
+back: archiving only stops renewing it, and until it lapses anchor honours it as a
+realm. So creating is closer to irreversible than deleting, and a tier boundary an
+operator can state in one sentence is worth more than a route-by-route judgement
+about how much damage each does. (`pathLen` limits how deep the tree goes, not how
+many sub-realms there are: on tier2 there is one level of them, as many as the
+operator mints.)
 
 **The manifest is `manager`, not `user`.** It carries the identity seed and the
 renewal bearer, so whoever holds it *is* that anchor and can keep it current. A
@@ -309,11 +328,24 @@ gets an audience mapper so tokens it obtains are valid for `guardian-api`.
 `guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
 mounted into the API alone.
 
+### A console session
+
+`guardian-app`'s tokens never reach the browser: the console's server holds
+them, and the browser holds a random id in an httpOnly cookie with no lifetime
+of its own. The session ends when its refresh token lapses — the profile's
+maximum lifespan — when Keycloak refuses a refresh (the account was disabled,
+reset or deleted), or when nobody has used the console for the idle period
+Keycloak gave the sign-in: the console polls, and a poll that refreshes the
+token would otherwise keep an unattended tab signed in to the maximum, so the
+console itself watches for a key, a click, a scroll or a touch in any of its
+tabs and signs out without one. A Keycloak that cannot be reached ends nothing:
+the console says so and tries again.
+
 ## x509 / CAC / PIV / smartcard
 
 **Not available behind caddy yet**: the TLS handshake that carries the card's
 certificate now ends at caddy, and nothing forwards it to Keycloak. See
-[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)
+[compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)
 for what closing it takes. What follows is the Keycloak half, for when it is.
 
 ```bash
@@ -348,7 +380,11 @@ Both modes keep one local administrative account for IdP-outage recovery. This
 is an accepted exception, documented as such — not the primary mechanism.
 
 - PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
-- Forced rotation on the profile's schedule
+- Forced rotation on the profile's schedule in the guardian realm. The master
+  realm takes the profile's lockout, password rules, session lifetimes and events
+  from every `setup.sh` run, but not the forced expiry — setup signs in there
+  itself, with nobody to choose a new password — so an administrator kept there
+  is rotated by hand on that schedule
 - Its own audit stream — every use should be individually noticed
 - Credential held under whatever split-knowledge or sealed-envelope procedure
   the site uses
@@ -371,7 +407,7 @@ The break-glass path is only real if it has been exercised. In brokered mode:
 
 ```bash
 # Simulate the upstream IdP being unreachable
-docker compose exec keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
+docker compose exec -u 0 keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
 ```
 
 Then confirm the break-glass account can still authenticate and reach the

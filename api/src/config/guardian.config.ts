@@ -29,7 +29,7 @@ export interface GuardianConfig {
    * Null is *not* a supported state for anything that mints. See
    * `crypto/seal.service.ts` for the refusal.
    */
-  sealKey: SealKey | null;
+  sealKey: SealKey;
 
   /**
    * This API's base URL, as a node reaches it: `GUARDIAN_API_URL`.
@@ -157,7 +157,16 @@ function readOptionalFile(path: string | undefined): string | null {
 export function loadGuardianConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): GuardianConfig {
+  // Required: setup.sh always generates it and compose always mounts it, and
+  // nothing this API keeps can be written without it. Refused at boot rather
+  // than as a 503 at the first thing that needed it.
   const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
+  if (!sealKeyRaw) {
+    throw new Error(
+      'SEAL_KEY_FILE names no sealing key. setup.sh generates one at ' +
+        'secrets/guardian_seal_key and compose mounts it; re-run setup.sh.',
+    );
+  }
 
   const apiUrl = (env.GUARDIAN_API_URL ?? '').replace(/\/+$/, '');
   if (!apiUrl) {
@@ -206,34 +215,68 @@ export function loadGuardianConfig(
     );
   }
 
+  const nodeCredentialDays = boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
+    fallback: 90,
+    min: 1,
+    max: 90,
+    unit: 'days',
+  });
+  const delegationDays = boundedInt('GUARDIAN_DELEGATION_DAYS', env, {
+    fallback: 180,
+    min: 1,
+    max: 3650,
+    unit: 'days',
+  });
+  const renewalLeadDays = boundedInt('GUARDIAN_RENEWAL_LEAD_DAYS', env, {
+    fallback: 14,
+    min: 1,
+    max: 365,
+    unit: 'days',
+  });
+  // Against each other too, as setup.sh checks them. Each pairing runs, and
+  // neither does what it says: a lead as long as the delegation has every
+  // sub-realm due, and re-signed, at every pass; a delegation shorter than the
+  // node window clamps every member credential to it, so the window never
+  // applies.
+  if (renewalLeadDays >= delegationDays) {
+    throw new Error(
+      `GUARDIAN_RENEWAL_LEAD_DAYS is ${renewalLeadDays} and must be shorter ` +
+        `than GUARDIAN_DELEGATION_DAYS, ${delegationDays}, or every sub-realm ` +
+        'is due, and re-signed, at every pass.',
+    );
+  }
+  if (delegationDays < nodeCredentialDays) {
+    throw new Error(
+      `GUARDIAN_DELEGATION_DAYS is ${delegationDays}, shorter than ` +
+        `GUARDIAN_NODE_CREDENTIAL_DAYS, ${nodeCredentialDays}: every member ` +
+        'credential would be clamped to the delegation, and the node window ' +
+        'would never apply.',
+    );
+  }
+
   return {
     credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
-    sealKey: sealKeyRaw
-      ? toSealKey(sealKeyRaw, Number.parseInt(env.SEAL_KEY_VERSION ?? '1', 10))
-      : null,
+    // The version every value is sealed under. Rotation is not implemented
+    // (docs/compliance.md, gap 17), so anything but the version the database
+    // was sealed under leaves every sealed value unopenable; a typo here used
+    // to seal new ones under no version at all.
+    sealKey: toSealKey(
+      sealKeyRaw,
+      boundedInt('SEAL_KEY_VERSION', env, {
+        fallback: 1,
+        min: 1,
+        max: 2_147_483_647,
+        unit: 'version',
+      }),
+    ),
     apiUrl,
     otlpEndpoint,
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorTokens: env.GUARDIAN_COLLECTOR_TOKENS ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
-    nodeCredentialDays: boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
-      fallback: 90,
-      min: 1,
-      max: 90,
-      unit: 'days',
-    }),
-    delegationDays: boundedInt('GUARDIAN_DELEGATION_DAYS', env, {
-      fallback: 180,
-      min: 1,
-      max: 3650,
-      unit: 'days',
-    }),
-    renewalLeadDays: boundedInt('GUARDIAN_RENEWAL_LEAD_DAYS', env, {
-      fallback: 14,
-      min: 1,
-      max: 365,
-      unit: 'days',
-    }),
+    nodeCredentialDays,
+    delegationDays,
+    renewalLeadDays,
     inBandIntervalSeconds: boundedInt('GUARDIAN_INBAND_INTERVAL_SECONDS', env, {
       fallback: 30,
       min: 5,

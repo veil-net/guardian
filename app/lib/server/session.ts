@@ -30,14 +30,29 @@ export interface SessionUser {
 export interface Session {
   tokens: Tokens
   user: SessionUser
+  /**
+   * The idle period Keycloak gave this sign-in: what the refresh token had
+   * left when it was issued. The console signs out after that long with nobody
+   * at it, since its own polling refreshes the token and Keycloak never sees
+   * the operator leave.
+   */
+  idleSeconds: number
 }
 
 interface PendingLogin {
   verifier: string
   nonce: string
-  returnTo: string
   expiresAt: number
 }
+
+/**
+ * The most sign-ins this server holds open at once. Starting one needs no
+ * session, so without a bound anyone could fill this process's memory with
+ * them, and the restart that followed would sign every operator out (SC-5).
+ * Far more than a deployment's operators ever start in ten minutes; past it the
+ * oldest is dropped, and that browser is asked to start again.
+ */
+const MAX_PENDING = 10_000
 
 const g = globalThis as unknown as {
   __guardianBff?: {
@@ -56,14 +71,9 @@ export const randomToken = () => randomBytes(32).toString("base64url")
 /** The map is keyed by a hash, so a heap dump alone does not hand over live cookies. */
 const key = (id: string) => createHash("sha256").update(id).digest("base64url")
 
-function sweep() {
+export function createSession(session: Session): string {
   const now = Date.now()
   for (const [k, s] of store.sessions) if (s.tokens.refreshExpiresAt <= now) store.sessions.delete(k)
-  for (const [k, p] of store.pending) if (p.expiresAt <= now) store.pending.delete(k)
-}
-
-export function createSession(session: Session): string {
-  sweep()
   const id = randomToken()
   store.sessions.set(key(id), session)
   return id
@@ -107,7 +117,15 @@ export function refreshOnce(id: string, work: () => Promise<Session | undefined>
 }
 
 export function savePending(state: string, pending: PendingLogin) {
-  sweep()
+  // Every pending sign-in lasts as long as every other, so the map's insertion
+  // order is expiry order: the expired ones are at the front, and the sweep
+  // stops at the first that is not, rather than walking the whole map on a
+  // request anyone can send.
+  const now = Date.now()
+  for (const [k, p] of store.pending) {
+    if (p.expiresAt > now && store.pending.size < MAX_PENDING) break
+    store.pending.delete(k)
+  }
   store.pending.set(state, pending)
 }
 
@@ -116,11 +134,6 @@ export function takePending(state: string): PendingLogin | undefined {
   const p = store.pending.get(state)
   store.pending.delete(state)
   return p && p.expiresAt > Date.now() ? p : undefined
-}
-
-/** A same-origin path to come back to, or the dashboard. Never an absolute URL. */
-export function safeReturnTo(value: string | null) {
-  return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") ? value : "/dashboard"
 }
 
 export function cookieOptions(maxAgeSeconds?: number) {

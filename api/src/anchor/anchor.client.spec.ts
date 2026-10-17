@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
 import { AnchorClient } from './anchor.client';
 import { type AnchorConfig, loadAnchorConfig } from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
@@ -17,15 +18,20 @@ import { CredentialLink_Kind } from './gen/anchor/v1/credentials';
  * read back from a signed structure. A mock would be this file asserting what
  * it had just been told to return.
  *
- * It needs the unpinned test pair in `api/bin/` (`pnpm anchor:build`), not the
- * pinned release pair in `bin/`: every case mints a throwaway genesis, which a
- * pinned `anchord` refuses to issue under. Missing, this fails rather than
- * skips: a suite that silently covers nothing on the machine where the binary
- * is absent is a suite that covers nothing on CI the day somebody forgets it.
+ * The pinned pair, issuing beneath the given credential's realm as a
+ * deployment does: a pinned `anchord` signs beneath its own genesis and no
+ * other (`src/testing/credential.ts`).
  */
 jest.setTimeout(60_000);
 
-const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
+const given = givenCredential();
+/** The given realm as a signer: its seed, beneath the delegation it holds. */
+const realm = {
+  root: { source: { $case: 'inline' as const, inline: given.key } },
+  rootPassphrase: undefined,
+  parentChain: given.chain,
+};
+const genesis = { source: { $case: 'inline' as const, inline: given.genesis } };
 
 describe('AnchorClient against a real anchord', () => {
   let runtimeDir: string;
@@ -37,7 +43,7 @@ describe('AnchorClient against a real anchord', () => {
 
     const config: AnchorConfig = {
       ...loadAnchorConfig({}),
-      binary: BINARY,
+      binary: PINNED_ANCHORD,
       runtimeDir,
       credentialsDir: join(runtimeDir, 'creds'),
       socketPath: join(runtimeDir, 'd.sock'),
@@ -72,14 +78,11 @@ describe('AnchorClient against a real anchord', () => {
   });
 
   it('signs a chain that verifies against its root and not against another', async () => {
-    const root = await client.generateRealmRoot();
     const other = await client.generateRealmRoot();
     const member = await client.generateIdentity();
 
     const { chain } = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: root.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
+      ...realm,
       member: member.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(30),
@@ -87,9 +90,7 @@ describe('AnchorClient against a real anchord', () => {
       taints: [],
     });
 
-    const good = await client.inspectCredential(Buffer.from(chain), {
-      source: { $case: 'inline', inline: root.publicKey },
-    });
+    const good = await client.inspectCredential(Buffer.from(chain), genesis);
     expect(good.verified).toBe(true);
 
     // The point of passing a root at all. Without one the daemon parses and
@@ -119,24 +120,7 @@ describe('AnchorClient against a real anchord', () => {
    * parse, and it costs one signature at ingestion.
    */
   it('cannot verify a delegation chain until an anchor is appended to it', async () => {
-    const genesis = await client.generateRealmRoot();
-    const guardianRealm = await client.generateRealmRoot();
-
-    const delegation = await client.issueRealmCred({
-      root: { source: { $case: 'inline', inline: genesis.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
-      subjectPublicKey: guardianRealm.publicKey,
-      pathLen: 1,
-      notBeforeUnixNanos: now(),
-      notAfterUnixNanos: inDays(30),
-      caps: [],
-    });
-
-    const parsedOnly = await client.inspectCredential(
-      Buffer.from(delegation.chain),
-      { source: { $case: 'inline', inline: genesis.publicKey } },
-    );
+    const parsedOnly = await client.inspectCredential(given.chain, genesis);
 
     expect(parsedOnly.verified).toBe(false);
     expect(parsedOnly.verifyReason).toContain(
@@ -145,14 +129,13 @@ describe('AnchorClient against a real anchord', () => {
 
     // And yet it reports a pathLen. Reading this one would be reading the
     // document rather than the tree.
-    expect(parsedOnly.links.at(-1)?.pathLen).toBe(1);
+    const claimed = parsedOnly.links.at(-1)?.pathLen;
+    expect(claimed).toBeGreaterThan(0);
 
-    // The probe: one throwaway anchor under the delegated realm.
+    // The probe: one anchor under the delegated realm.
     const probe = await client.generateIdentity();
     const probed = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: guardianRealm.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.from(delegation.chain),
+      ...realm,
       member: probe.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(30),
@@ -160,24 +143,23 @@ describe('AnchorClient against a real anchord', () => {
       taints: [],
     });
 
-    const verified = await client.inspectCredential(Buffer.from(probed.chain), {
-      source: { $case: 'inline', inline: genesis.publicKey },
-    });
+    const verified = await client.inspectCredential(
+      Buffer.from(probed.chain),
+      genesis,
+    );
 
     expect(verified.verified).toBe(true);
-    expect(verified.realmPath).toEqual([
-      genesis.realmId,
-      guardianRealm.realmId,
-    ]);
+    // The genesis, the realm above, and this one.
+    expect(verified.realmPath.at(-2)).toBe(given.credential.parent);
     expect(verified.cutDepth).toBe(0);
 
     // The signed budget, now read off a chain that was actually checked. This
     // is the number guardian enforces sub-realm minting against -- not `tier`,
     // which is a field in a JSON document guardian was handed.
-    const delegationLink = verified.links.find(
+    const delegationLink = verified.links.findLast(
       (l) => l.kind === CredentialLink_Kind.KIND_REALM,
     );
-    expect(delegationLink?.pathLen).toBe(1);
+    expect(delegationLink?.pathLen).toBe(claimed);
   });
 
   /**
@@ -186,14 +168,11 @@ describe('AnchorClient against a real anchord', () => {
    * own delegation does not change a shorter link above it.
    */
   it('reports the earliest expiry in the chain rather than the last link', async () => {
-    const genesis = await client.generateRealmRoot();
-    const realm = await client.generateRealmRoot();
+    const sub = await client.generateRealmRoot();
 
     const delegation = await client.issueRealmCred({
-      root: { source: { $case: 'inline', inline: genesis.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
-      subjectPublicKey: realm.publicKey,
+      ...realm,
+      subjectPublicKey: sub.publicKey,
       pathLen: 0,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(10),
@@ -202,7 +181,7 @@ describe('AnchorClient against a real anchord', () => {
 
     const member = await client.generateIdentity();
     const { chain } = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: realm.seed } },
+      root: { source: { $case: 'inline', inline: sub.seed } },
       rootPassphrase: undefined,
       parentChain: Buffer.from(delegation.chain),
       member: member.id,
@@ -215,9 +194,7 @@ describe('AnchorClient against a real anchord', () => {
       taints: [],
     });
 
-    const read = await client.inspectCredential(Buffer.from(chain), {
-      source: { $case: 'inline', inline: genesis.publicKey },
-    });
+    const read = await client.inspectCredential(Buffer.from(chain), genesis);
 
     const earliest = Number(read.notAfterUnixNanos / 1_000_000n);
     const credential = Number(read.anchorCredNotAfterUnixNanos / 1_000_000n);
@@ -236,14 +213,11 @@ describe('AnchorClient against a real anchord', () => {
    * surprise at issuance.
    */
   it("signs a credential past ninety days: the lifetime is the issuer's", async () => {
-    const root = await client.generateRealmRoot();
     const member = await client.generateIdentity();
     const notAfter = inDays(91);
 
     const cred = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: root.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
+      ...realm,
       member: member.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: notAfter,
@@ -263,22 +237,17 @@ describe('AnchorClient against a real anchord', () => {
    * zero for the default compartment and not otherwise, and caps of 0.
    */
   it('commits a credential to its taints, with no capability', async () => {
-    const root = await client.generateRealmRoot();
     const issue = async (taints: string[]) => {
       const member = await client.generateIdentity();
       const { chain } = await client.issueAnchorCred({
-        root: { source: { $case: 'inline', inline: root.seed } },
-        rootPassphrase: undefined,
-        parentChain: Buffer.alloc(0),
+        ...realm,
         member: member.id,
         notBeforeUnixNanos: now(),
         notAfterUnixNanos: inDays(30),
         caps: [],
         taints,
       });
-      const read = await client.inspectCredential(Buffer.from(chain), {
-        source: { $case: 'inline', inline: root.publicKey },
-      });
+      const read = await client.inspectCredential(Buffer.from(chain), genesis);
       expect(read.verified).toBe(true);
       return read.links.at(-1)!;
     };
@@ -298,17 +267,15 @@ describe('AnchorClient against a real anchord', () => {
    * A delegation that has lapsed still signs: issuing beneath it succeeds, and
    * the result verifies against the genesis as a chain cut above the lapsed
    * link. This is what lets a guardian whose own delegation expired go on
-   * issuing every sub-realm and node credential beneath it.
+   * issuing every sub-realm and node credential beneath it. The lapsed link is
+   * a sub-realm here, delegated by the given realm with a window already over.
    */
   it('issues beneath a lapsed delegation, and the chain verifies as cut', async () => {
-    const genesis = await client.generateRealmRoot();
-    const realm = await client.generateRealmRoot();
+    const sub = await client.generateRealmRoot();
 
     const lapsed = await client.issueRealmCred({
-      root: { source: { $case: 'inline', inline: genesis.seed } },
-      rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
-      subjectPublicKey: realm.publicKey,
+      ...realm,
+      subjectPublicKey: sub.publicKey,
       pathLen: 1,
       notBeforeUnixNanos: inDays(-30),
       notAfterUnixNanos: inDays(-1),
@@ -317,7 +284,7 @@ describe('AnchorClient against a real anchord', () => {
 
     const member = await client.generateIdentity();
     const { chain } = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: realm.seed } },
+      root: { source: { $case: 'inline', inline: sub.seed } },
       rootPassphrase: undefined,
       parentChain: Buffer.from(lapsed.chain),
       member: member.id,
@@ -327,25 +294,20 @@ describe('AnchorClient against a real anchord', () => {
       taints: [],
     });
 
-    const read = await client.inspectCredential(Buffer.from(chain), {
-      source: { $case: 'inline', inline: genesis.publicKey },
-    });
+    const read = await client.inspectCredential(Buffer.from(chain), genesis);
 
     expect(read.verified).toBe(true);
     expect(read.cutDepth).toBeGreaterThan(0);
-    expect(read.realmPath.at(-1)).toBe(realm.realmId);
+    expect(read.realmPath.at(-1)).toBe(sub.realmId);
   });
 
   /** What anchor kept when it dropped the ceiling: an expiry after the start. */
   it('still refuses a credential that expires before it starts', async () => {
-    const root = await client.generateRealmRoot();
     const member = await client.generateIdentity();
 
     await expect(
       client.issueAnchorCred({
-        root: { source: { $case: 'inline', inline: root.seed } },
-        rootPassphrase: undefined,
-        parentChain: Buffer.alloc(0),
+        ...realm,
         member: member.id,
         notBeforeUnixNanos: now(),
         notAfterUnixNanos: inDays(-1),

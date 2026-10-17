@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
@@ -17,13 +17,26 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
   const NODE = {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
     realmId: 'realm',
+    name: 'gateway-1',
     anchorId: 'anchornode',
     status: 'active',
     renewalSecret: Buffer.from('secret'),
     taints: null,
+    notAfter: new Date(Date.now() + 86_400_000),
+  };
+  const REALM = {
+    id: 'realm',
+    name: 'office',
+    status: 'active',
+    parentRealmId: 'root',
+    notAfter: new Date(Date.now() + 30 * 86_400_000),
+    chain: Buffer.from('parent').toString('base64'),
   };
 
-  const setup = (written: { id: string }[]) => {
+  const setup = (
+    written: { id: string }[],
+    node: Record<string, unknown> = NODE,
+  ) => {
     const where = jest.fn(() => ({
       returning: jest.fn(() => Promise.resolve(written)),
     }));
@@ -31,7 +44,13 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     const db = {
       select: () => ({
         from: () => ({
-          where: () => ({ limit: () => Promise.resolve([NODE]) }),
+          // The renewal reads the node with its realm; the manifest, the node.
+          innerJoin: () => ({
+            where: () => ({
+              limit: () => Promise.resolve([{ node, realm: REALM }]),
+            }),
+          }),
+          where: () => ({ limit: () => Promise.resolve([node]) }),
         }),
       }),
       update: () => ({ set: () => ({ where }) }),
@@ -48,14 +67,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       ),
     };
     const realms = {
-      findOne: () =>
-        Promise.resolve({
-          name: 'office',
-          status: 'active',
-          parentRealmId: 'root',
-          notAfter: new Date(Date.now() + 30 * 86_400_000),
-          chain: Buffer.from('parent').toString('base64'),
-        }),
+      findActive: () => Promise.resolve(REALM),
       rootSeed: () => Buffer.alloc(32),
     };
     const service = new ConfluxNodeService(
@@ -69,6 +81,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
 
     return {
       renew: () => service.renew(NODE.id, 'secret', NODE.anchorId, '10.0.0.9'),
+      manifest: () => service.manifest(REALM.id, NODE.id),
       where,
       recorded,
     };
@@ -94,5 +107,17 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
         reason: 'the node was revoked while it renewed',
       }),
     ]);
+  });
+
+  it('hands no re-signed manifest over for a node a revoke reached while it signed', async () => {
+    // Lapsed, so the manifest is re-signed first; the revoke commits in
+    // between, and the guarded write finds nothing active.
+    const { manifest, recorded } = setup([], {
+      ...NODE,
+      notAfter: new Date(Date.now() - 86_400_000),
+    });
+
+    await expect(manifest()).rejects.toThrow(ConflictException);
+    expect(recorded).toEqual([]);
   });
 });

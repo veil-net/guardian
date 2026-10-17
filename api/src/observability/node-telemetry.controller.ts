@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  Query,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { IsIn, IsOptional } from 'class-validator';
 
 import { Roles } from '../auth/decorators';
@@ -26,6 +19,7 @@ import {
   type NodeHistoryView,
 } from './node-metrics.service';
 import { AdminNodeService, type InBandState } from './admin-node.service';
+import { fromStore, type StoreState as Store } from './prometheus.client';
 
 export class HistoryQueryDto {
   @IsOptional()
@@ -38,9 +32,6 @@ export class FlowsQueryDto {
   @IsIn(Object.keys(WINDOWS))
   window?: FlowWindow;
 }
-
-/** Where the store stands: see `TelemetrySources`. */
-type Store = 'ok' | 'down' | 'none';
 
 /**
  * One node's telemetry in full, for its panel: its own in-band answer, its
@@ -74,8 +65,10 @@ export class NodeTelemetryController {
     failure: string | null;
     answer: InBandAnswer | null;
   }> {
-    const realm = await this.realms.findOne(realmId);
-    const node = await this.nodes.findOne(realmId, id);
+    const [realm, node] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findOne(realmId, id),
+    ]);
     const report = this.inBand.reportOf(node.id);
 
     return {
@@ -94,12 +87,18 @@ export class NodeTelemetryController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Query() query: HistoryQueryDto,
   ): Promise<{ prometheus: Store } & Partial<NodeHistoryView>> {
-    const node = await this.nodes.findOne(realmId, id);
     const range = query.range ?? '1h';
 
-    return this.fromStore(this.metrics.configured(), () =>
-      this.metrics.history(node.id, range),
-    );
+    // By the id in the path, beside the lookup: a node in another realm is
+    // still a 404, and what the store said about it is dropped.
+    const [, history] = await Promise.all([
+      this.nodes.findOne(realmId, id),
+      fromStore(this.metrics.configured(), () =>
+        this.metrics.history(id, range),
+      ),
+    ]);
+
+    return history;
   }
 
   /** The node's flows, and the circuits it relayed. Auditor and above. */
@@ -116,11 +115,13 @@ export class NodeTelemetryController {
       total: number;
     }>
   > {
-    const node = await this.nodes.findOne(realmId, id);
     const window = query.window ?? '1h';
-    const answered = await this.fromStore(this.flowRecords.configured(), () =>
-      this.flowRecords.flows(node.id, window),
-    );
+    const [node, answered] = await Promise.all([
+      this.nodes.findOne(realmId, id),
+      fromStore(this.flowRecords.configured(), () =>
+        this.flowRecords.flows(id, window),
+      ),
+    ]);
 
     // Said rather than inferred from an empty table: a node whose manifest
     // asked for no flows is not a node with no traffic. The rows come back
@@ -137,26 +138,8 @@ export class NodeTelemetryController {
   ) {
     const realm = await this.realms.findOne(realmId);
 
-    return this.fromStore(this.metrics.configured(), () =>
+    return fromStore(this.metrics.configured(), () =>
       this.metrics.realmHour(realm.realmId),
     );
-  }
-
-  /** A store that is down or absent is a state to show, not a failure. */
-  private async fromStore<T extends object>(
-    configured: boolean,
-    read: () => Promise<T>,
-  ): Promise<{ prometheus: Store } & Partial<T>> {
-    if (!configured)
-      return { prometheus: 'none' } as { prometheus: Store } & Partial<T>;
-
-    try {
-      return { prometheus: 'ok', ...(await read()) };
-    } catch (error) {
-      if (error instanceof ServiceUnavailableException) {
-        return { prometheus: 'down' } as { prometheus: Store } & Partial<T>;
-      }
-      throw error;
-    }
   }
 }

@@ -30,7 +30,7 @@ export function RoleBadge({ role }: { role: NodeView["role"] }) {
  */
 export function NodeSheet() {
   const g = useConsole()
-  const shownId = useLatest(g.state.drawer)
+  const [shownId] = useLatest(g.state.drawer)
   const listed = shownId ? g.nodeById(shownId) : undefined
   // Its own key, seeded from its overlay realm's map, so the sheet never opens empty.
   const node = useNode(listed?.realm, listed?.id).data ?? listed
@@ -178,7 +178,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             </p>
           )}
           {g.can.commission && !n.revoked && (
-            <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", node: n, reissue: true })}>
+            <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
               <DownloadIcon />
               Download manifest again
             </Button>

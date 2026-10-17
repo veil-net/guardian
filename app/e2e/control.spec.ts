@@ -2,21 +2,10 @@ import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { cliMode, dialog, expect, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { cliMode, dialog, expect, expectRefusal, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
-
-/** Holds the API's answers on `url` until the test lets them through. */
-async function holdAnswers(page: Page, url: string) {
-  let release!: () => void
-  const held = new Promise<void>((r) => (release = r))
-  await page.route(url, async (route) => {
-    await held
-    await route.continue()
-  })
-  return release
-}
 
 /**
  * Realm control in the console: an admin blocks and unblocks a machine and

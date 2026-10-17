@@ -1,6 +1,7 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { SealService } from '../crypto/seal.service';
@@ -64,14 +65,22 @@ describe('GuardianService.renewDelegation', () => {
     link: Buffer.from('a link').toString('base64'),
     notAfter: '2027-01-01T00:00:00.000Z',
     severedAt: null,
-    bootstrap: ['alpha.example.com:4700'],
+    // An alpha fleet node by AnchorID, then an API instance bare, as traveller
+    // lists them.
+    bootstrap: [
+      'anchor1qxy8kd5l7qe3c9mz@alpha.example.com:4700',
+      'api.example.com:4700',
+    ],
   };
 
   /** The service, with a row holding `renewal` and a recorder for updates. */
   const service = (
     renewal: { url: string; token: string } | null,
-    adopt: (chain: string, notAfter: Date) => Promise<boolean> = () =>
-      Promise.resolve(true),
+    adopt: (
+      chain: string,
+      notAfter: Date,
+      severedAt: Date | null,
+    ) => Promise<boolean> = () => Promise.resolve(true),
     tier = 'tier2',
   ) => {
     const updates: Record<string, unknown>[] = [];
@@ -137,6 +146,7 @@ describe('GuardianService.renewDelegation', () => {
     expect(realms.adoptRenewedChain).toHaveBeenCalledWith(
       contract.chain,
       new Date(contract.notAfter),
+      null,
     );
     expect(updates.at(-1)).toMatchObject({
       severedAt: null,
@@ -174,6 +184,28 @@ describe('GuardianService.renewDelegation', () => {
       /^403 from .*Not renewable.* \(tier0: nothing is paying for this guardian/,
     );
   });
+
+  it.each([
+    [400, 'a malformed bearer, or a token naming another guardian', false],
+    [409, 'the alpha ghost realm is missing', true],
+    [500, 'a daemon, Firestore or Stripe error', true],
+    [503, 'the issuer down for a moment', true],
+  ])(
+    'records a %i — %s — as retryable: %s',
+    async (status, _what, retryable) => {
+      answer = json(status, { statusCode: status, message: 'no' });
+      const { guardian, updates, realms } = service(online());
+
+      await expect(guardian.renewDelegation()).resolves.toMatchObject({
+        renewed: false,
+        retryable,
+      });
+      expect(updates.at(-1)?.lastRenewalError).toMatch(
+        new RegExp(`^${status} from `),
+      );
+      expect(realms.adoptRenewedChain).not.toHaveBeenCalled();
+    },
+  );
 
   it('retries a rate limit when traveller says to', async () => {
     answer = json(429, { message: 'slow down' }, { 'retry-after': '30' });
@@ -241,8 +273,23 @@ describe('GuardianService.renewDelegation', () => {
     const outcome = await guardian.renewDelegation();
 
     expect(outcome.renewed).toBe(false);
+    expect(outcome.retryable).toBe(false);
     expect(updates).toHaveLength(1);
     expect(updates[0].lastRenewalError).toMatch(/admits another realm/);
+  });
+
+  it('retries soon when the signer could not verify the chain just then', async () => {
+    answer = json(200, contract);
+    const { guardian, updates } = service(online(), () =>
+      Promise.reject(new ServiceUnavailableException('anchord is restarting')),
+    );
+
+    const outcome = await guardian.renewDelegation();
+
+    expect(outcome).toMatchObject({ renewed: false, retryable: true });
+    expect(updates[0].lastRenewalError).toMatch(
+      /could not be verified just now/,
+    );
   });
 
   it('asks nobody when the credential carries no renewal pair', async () => {

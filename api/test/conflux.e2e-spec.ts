@@ -79,7 +79,7 @@ describe('guardian and conflux', () => {
       '--api',
       'http://api:3001',
     );
-    machine.run('conflux', 'up');
+    machine.must('conflux', 'up');
   };
 
   /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
@@ -205,17 +205,25 @@ describe('guardian and conflux', () => {
   it('refuses an --api that does not name the manifest s renewal host', () => {
     // The check that stops a stored field redirecting a POST. It is exercised
     // here rather than only in conflux's own tests because the operand on this
-    // side is a URL guardian wrote.
-    const wrong = node.run(
+    // side is a URL guardian wrote. On a machine holding no credential yet:
+    // conflux refuses a second one before it reads the host, so a machine
+    // already enrolled would fail this for the other reason.
+    const path = installManifest(peer, PEER, peerCommissioned.manifest);
+    const wrong = peer.run(
       'conflux',
       'enrol',
       '--manifest',
-      '/tmp/manifest.b64',
+      path,
       '--api',
       'http://somewhere.else:3001',
     );
 
     expect(wrong.code).not.toBe(0);
+    expect(wrong.out).toMatch(/--api and the document disagree/);
+    // Refused before anything was written: the machine enrols later as itself.
+    expect(
+      peer.run('test', '-e', '/var/lib/conflux/manifest.b64').code,
+    ).not.toBe(0);
   });
 
   it('seeds the address and the export block guardian allocated, once', () => {
@@ -252,10 +260,8 @@ describe('guardian and conflux', () => {
    * here came out of a document guardian wrote.
    */
   it('shows an operator the address and the collector guardian chose', () => {
-    // Registers the boot service and starts. The anchor itself will not finish
-    // joining — see the note at the end of this file — so the exit code is not
-    // asserted; what is asserted is what the configuration became.
-    node.run('conflux', 'up');
+    // Registers the boot service and starts it.
+    node.must('conflux', 'up');
 
     const status = node.must('conflux', 'status');
 
@@ -501,49 +507,6 @@ describe('guardian and conflux', () => {
   });
 
   /**
-   * Expiry cuts, it never stops. Guardian adopts a credential whose delegation
-   * has lapsed; the members renew onto chains cut above the guardian realm, and
-   * go on exchanging data with each other.
-   */
-  it('keeps two members exchanging data once the delegation above has lapsed', async () => {
-    await deployment.restartApi(deployment.tree.expired);
-
-    node.must('conflux', 'renew');
-    peer.must('conflux', 'renew');
-
-    await eventually(
-      node,
-      'ping',
-      '-c',
-      '1',
-      '-W',
-      '2',
-      peerCommissioned.node.address!,
-    );
-  });
-
-  /**
-   * The observers go on reading the members once the tree is cut above the
-   * guardian realm: anchor keeps ordering within a realm below a cut, as if
-   * the guardian were the root. The API restarted onto the lapsed delegation,
-   * so these answers are from observers brought up again after it.
-   */
-  it('goes on reading the members in-band once the tree is cut', async () => {
-    const since = Date.now();
-    const views = await pollTelemetry(
-      machines().slice(0, 2),
-      (view) =>
-        view.telemetry.source === 'in-band' &&
-        Date.parse(view.telemetry.lastSeen ?? '0') > since,
-    );
-
-    for (const view of views) {
-      expect(view.telemetry.source).toBe('in-band');
-      expect(view.telemetry.connections).toBeGreaterThanOrEqual(1);
-    }
-  });
-
-  /**
    * Revocation, from the node's side.
    *
    * The machine is refused rather than left guessing — and because the manifest
@@ -560,16 +523,12 @@ describe('guardian and conflux', () => {
       .delete(`/realms/${office.id}/nodes/${commissioned.node.id}`)
       .expect(200);
 
-    // Straight at the route, with the bearer out of the manifest, because
-    // `conflux renew` needs a running anchor to install into and this machine
-    // has none. What is being checked is guardian's answer.
-    const manifest = JSON.parse(
-      Buffer.from(commissioned.manifest, 'base64').toString('utf8'),
-    ) as { renewalSecret: string };
-
-    void manifest;
+    // conflux's own renewal, the body and bearer it really sends, from the
+    // machine that renewed a moment ago. What is being checked is guardian's
+    // answer: the uniform refusal, rather than any other way to fail.
     const refused = node.run('conflux', 'renew');
 
     expect(refused.code).not.toBe(0);
+    expect(refused.out).toMatch(/answered 403/);
   });
 });

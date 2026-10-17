@@ -8,7 +8,8 @@ import { defineConfig, devices } from "@playwright/test"
  * One spec per project, chained by dependencies, because each builds on the
  * last — the accounts, then the realms, then the machines in them — and a
  * failure skips everything downstream rather than failing it for the same
- * reason. The teardown project runs whatever happened.
+ * reason. ci/system/inside.sh removes the stack and the machines whatever
+ * happened.
  *
  * Trace, video and screenshots are off: the pages carry manifests, identity
  * seeds and temporary passwords, and the report is a CI artifact. A failing
@@ -37,6 +38,8 @@ const FILE: Record<string, string> = {
 export default defineConfig({
   testDir: "./e2e-system",
   fullyParallel: false,
+  // A stray .only would pass the run having run one test.
+  forbidOnly: !!process.env.CI,
   workers: 1,
   retries: 0,
   timeout: 5 * 60_000,
@@ -63,8 +66,6 @@ export default defineConfig({
       name,
       testMatch: new RegExp(`${FILE[name]}\\.spec\\.ts$`),
       dependencies: i === 0 ? [] : [ORDER[i - 1]],
-      ...(i === 0 ? { teardown: "teardown" } : {}),
     })),
-    { name: "teardown", testMatch: /99-teardown\.spec\.ts$/ },
   ],
 })

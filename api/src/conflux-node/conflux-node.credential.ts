@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { RealmRow } from '../database/schema';
 import { inline } from '../realm/realm.chain';
@@ -33,8 +34,11 @@ const DAY_MS = 86_400_000;
  *
  * ## A member node's sub-realm delegation — clamped, and correctly
  *
- * A chain is only as valid as its shortest link, so issuing past the delegation
- * above would record a `notAfter` the holder does not have.
+ * Past its sub-realm's delegation a node's credential still verifies, as cut:
+ * it keeps exchanging data with its realm and loses everything above it. So
+ * issuing past the delegation would record a `notAfter` that promises more
+ * than the holder has, and the clamp makes the node come back while the
+ * delegation still holds.
  *
  * `traveller/api/src/ghost/ghost.credential.ts` argues this one at length and
  * the argument carries over unchanged: the subject here is a **leaf credential**,
@@ -113,19 +117,25 @@ export function credentialWindow(options: {
   realm: Pick<RealmRow, 'parentRealmId' | 'notAfter'>;
   days: number;
 }): { notBefore: bigint; notAfter: bigint; notAfterIso: string } {
-  const now = Date.now();
+  // Whole seconds, which is all anchor signs: a window kept to the millisecond
+  // would put a `notAfter` in the manifest up to a second past the one in its
+  // chain.
+  const now = Math.floor(Date.now() / 1000) * 1000;
   const { realm } = options;
 
   // The guardian realm has no parent here, and its `notAfter` is the delegation
   // from above: never a clamp.
   const subRealm = realm.parentRealmId !== null;
-  const until = Math.min(
-    now + options.days * DAY_MS,
-    subRealm ? realm.notAfter.getTime() : Infinity,
-  );
+  const until =
+    Math.floor(
+      Math.min(
+        now + options.days * DAY_MS,
+        subRealm ? realm.notAfter.getTime() : Infinity,
+      ) / 1000,
+    ) * 1000;
 
   if (until <= now) {
-    throw new Error(
+    throw new ConflictException(
       "the window for this credential has already closed — the sub-realm's " +
         'delegation expired at ' +
         realm.notAfter.toISOString() +

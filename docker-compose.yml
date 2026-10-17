@@ -16,11 +16,12 @@
 #   guardian-edge      -- carries everything reached from outside the host: the
 #                         BFF a browser loads, Keycloak, and the API.
 #
-# **The API is published, and it did not used to be.** It is reachable from the
-# internet on purpose now, because provisioning, renewal and telemetry are all
-# inbound calls from machines in the field -- and a node whose credential has
-# already expired has no other route in: it cannot come over the overlay,
-# because every peer it can still reach is equally stale.
+# **The API is reachable from outside, through caddy, and it did not used to
+# be.** It has no published port of its own; caddy forwards it one route, on
+# purpose, because renewal and telemetry are inbound calls from machines in the
+# field -- and a node whose credential has already expired has no other route
+# in: anchor will not start on an expired credential, so the machine has no
+# overlay to come over.
 #
 # That costs the AC-6 claim this file used to carry ("API not published to
 # host") and widens SC-7. Both are rewritten rather than left standing; see
@@ -104,7 +105,7 @@ services:
   keycloak:
     build:
       context: ./keycloak
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.1
     <<: *hardening
     logging: *logging
     depends_on:
@@ -147,14 +148,14 @@ services:
       # port from outside the stack, so the headers are caddy's.
       KC_PROXY_HEADERS: xforwarded
 
-      # --- health / metrics on the management port (9000) ---
-      KC_HEALTH_ENABLED: "true"
-      KC_METRICS_ENABLED: "true"
-      # The management interface would otherwise inherit HTTPS from the main
+      # --- health on the management port (9000) ---
+      # Health only: metrics are off, since nothing scrapes them and they would
+      # be served unauthenticated to every container on both networks. The
+      # management interface would otherwise inherit HTTPS from the main
       # listener, and the container healthcheck (bash /dev/tcp, since the image
-      # has no curl) cannot speak TLS. Port 9000 is never published and is
-      # reachable only from inside this container, so plain HTTP here does not
-      # widen exposure.
+      # has no curl) cannot speak TLS. Port 9000 is never published, and what it
+      # tells another container on these networks is whether Keycloak is up.
+      KC_HEALTH_ENABLED: "true"
       KC_HTTP_MANAGEMENT_SCHEME: http
 
       # --- bootstrap admin ---
@@ -181,6 +182,10 @@ services:
       # overrides the template baked into the image.
       - ./secrets/realms:/opt/keycloak/data/import-available:ro
     command: ["start", "--optimized", "--import-realm"]
+    # Read-only, as the image is built for (kc.sh build bakes everything in): it
+    # writes to its data volume, /tmp, and the import directory, a tmpfs so the
+    # staged realm and its client secrets never reach a disk.
+    read_only: true
     tmpfs:
       # 'exec' is required, not incidental. BouncyCastle FIPS 2.x extracts a
       # native JNI probe library (libbc-probe.so) into /tmp and dlopen()s it
@@ -188,6 +193,7 @@ services:
       # makes strict FIPS fail at startup with "failed to map segment from
       # shared object". Removing 'exec' here disables FIPS mode entirely.
       - /tmp:mode=1777,exec
+      - /opt/keycloak/data/import:mode=0700,uid=1000,gid=0
     deploy:
       resources:
         limits:
@@ -212,10 +218,16 @@ services:
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging
+    # The API stops its anchord children on SIGTERM -- the signer and one admin
+    # node per realm, side by side, each given ANCHOR_SHUTDOWN_GRACE_MS before
+    # it is killed. Docker's default of 10s would kill the container out from
+    # under that, and an admin node would never say goodbye to its realm.
+    stop_grace_period: 30s
+    # Started beside Keycloak, not after it: nothing at boot asks Keycloak, and
+    # its readiness, which waits on Keycloak's keys, is what the services after
+    # it wait on.
     depends_on:
       postgres:
-        condition: service_healthy
-      keycloak:
         condition: service_healthy
     networks:
       - guardian-internal
@@ -223,8 +235,8 @@ services:
     # No published port. Nodes renew through caddy, which forwards exactly one
     # route here -- POST /nodes/<id>/credential -- and every operator route
     # arrives from the BFF. A node whose credential has already expired still
-    # has that way in: it cannot come over the overlay, because every peer it
-    # can still reach is equally stale, but it can always reach caddy.
+    # has that way in: anchor will not start on an expired credential, so it
+    # has no overlay to come over, but it can always reach caddy.
     environment:
       NODE_ENV: production
       PORT: "3001"
@@ -250,15 +262,13 @@ services:
 
       # --- the overlay ---
       #
-      # Absent when this deployment has not been given a realm credential, and
-      # that is a supported state: the API starts, Keycloak authenticates, the
-      # UI serves, and everything that would mint or renew something refuses
-      # with a reason. setup.sh writes an empty file when it has none, so the
-      # secret below always resolves.
+      # Always present: setup.sh refuses to run without one, and checks it
+      # first. The API reads it at every boot and adopts it only when it is
+      # fresher than the one it holds (docs/deployment.md).
       GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
 
-      # How a commissioned machine reaches this API -- the port published
-      # above, or whatever terminates TLS in front of it. It goes into the
+      # How a commissioned machine reaches this API -- caddy's 443, or
+      # whatever terminates TLS in front of it. It goes into the
       # renewalUrl of every manifest issued, and the node checks the host it
       # names against its own configuration -- so it is the address the operator
       # published, never a Host header. Not the app's address.
@@ -276,8 +286,9 @@ services:
       # that talks to it -- Prometheus has no authentication of its own and
       # holds every node's operational detail. Empty is supported: the telemetry
       # routes then say a store is not configured, which is a different answer
-      # from a fleet that is silent.
-      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL:-http://prometheus:9090}"
+      # from a fleet that is silent. `-` rather than `:-`, so an empty value
+      # stays empty rather than becoming the default.
+      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL-http://prometheus:9090}"
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
@@ -349,7 +360,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.162.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.163.1
     <<: *hardening
     logging: *logging
     depends_on:
@@ -399,6 +410,8 @@ services:
       - guardian-internal
     volumes:
       - promdata:/prometheus
+    # It writes its TSDB to the volume and nothing else.
+    read_only: true
     user: "65534:65534"
     deploy:
       resources:
@@ -488,13 +501,9 @@ services:
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/caddy:0.1.0
     <<: *hardening
     logging: *logging
-    depends_on:
-      app:
-        condition: service_healthy
-      keycloak:
-        condition: service_healthy
-      api:
-        condition: service_healthy
+    # Waits on nothing: it needs none of what it proxies to start, and answers
+    # 502 for a route whose service is not up yet rather than holding the rest
+    # of the stack's start behind its own.
     networks:
       - guardian-edge
     ports:

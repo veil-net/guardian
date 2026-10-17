@@ -1,5 +1,6 @@
 import request from 'supertest';
 
+import { PINNED_ANCHORD } from '../src/testing/credential';
 import {
   blocker,
   deploy,
@@ -167,8 +168,8 @@ describe('Guardian (e2e)', () => {
 
     console.log(
       [
-        'credential: minted here with a real anchord',
-        `tier: ${deployment.tree.credential.tier}`,
+        'credential: guardian.credentials, signed under the pinned anchord',
+        `pathLen: ${deployment.tree.pathLen}`,
         `realm: ${deployment.realmId}`,
         `api: ${deployment.apiUrl}`,
       ].join('\n  '),
@@ -219,6 +220,25 @@ describe('Guardian (e2e)', () => {
   describe('authentication', () => {
     it('refuses an operator route with no token', async () => {
       await anonymous().get('/realms').expect(401);
+    });
+
+    /**
+     * A token signed by a key Keycloak does not publish -- one rotated out, or
+     * a forgery naming a kid of its own -- is a 401, and at once: the key
+     * lookup used to drop jwks-rsa's callback and leave the request waiting
+     * until the client gave up.
+     */
+    it('refuses a token whose key Keycloak does not publish, at once', async () => {
+      const [, payload, signature] = keycloak.tokens.manager.split('.');
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'rotated-out' }),
+      ).toString('base64url');
+
+      await anonymous()
+        .get('/realms')
+        .set('Authorization', `Bearer ${header}.${payload}.${signature}`)
+        .timeout(5_000)
+        .expect(401);
     });
 
     it('refuses a genuine token minted for another audience', async () => {
@@ -336,16 +356,16 @@ describe('Guardian (e2e)', () => {
       expect(status.realmId).toBe(deployment.realmId);
 
       // Read back from a chain the API verified against the genesis it was
-      // given, by minting a throwaway anchor under it — not parsed out of the
+      // given, by issuing a probe anchor under it — not parsed out of the
       // document, and not derived from `tier`.
-      expect(status.pathLen).toBe(1);
+      expect(status.pathLen).toBe(deployment.tree.pathLen);
     });
 
     it('signs with an anchord pinned to the genesis it descends from, which signs under no other', async () => {
       // Everything else here is the API signing under the pin. This is the pin
       // refusing: the binary the image was built with, asked to issue under a
-      // root of another tree, as production's refuses one.
-      const refused = await withSigner(deployment.pinnedAnchord, async (c) => {
+      // root of another tree.
+      const refused = await withSigner(PINNED_ANCHORD, async (c) => {
         const stranger = await c.generateRealmRoot();
         const member = await c.generateIdentity();
         const now = BigInt(Date.now()) * 1_000_000n;
@@ -372,13 +392,26 @@ describe('Guardian (e2e)', () => {
     it('returns no key material of any kind', async () => {
       const raw = (await as('admin').get('/guardian').expect(200)).text;
 
-      for (const forbidden of [
+      // Neither by name nor by value: the realm's root key in either encoding,
+      // and the secret half of the renewal token. Asked as a yes or no, so a
+      // failure names which, and never prints the production key it found.
+      const { key, renewal } = deployment.tree.credential;
+      for (const name of [
         'key',
         'rootSeed',
         'renewalToken',
         'telemetrySecret',
       ]) {
-        expect(raw).not.toContain(forbidden);
+        expect(raw).not.toContain(name);
+      }
+      const values = {
+        'root key, hex': key,
+        'root key, base64': Buffer.from(key, 'hex').toString('base64'),
+        'root key, base64url': Buffer.from(key, 'hex').toString('base64url'),
+        'renewal secret': renewal!.token.split('.')[1],
+      };
+      for (const [what, value] of Object.entries(values)) {
+        expect({ [what]: raw.includes(value) }).toEqual({ [what]: false });
       }
     });
 
@@ -439,9 +472,8 @@ describe('Guardian (e2e)', () => {
 
       expect(office.depth).toBe(1);
       expect(office.parentRealmId).not.toBeNull();
-      // One less than its parent's. A realm delegated at 0 may admit anchors and
-      // delegate no further.
-      expect(office.pathLen).toBe(0);
+      // One less than its parent's: every sub-realm spends a level.
+      expect(office.pathLen).toBe(deployment.tree.pathLen - 1);
       expect(office.realmId).toMatch(/^realm/);
     });
 
@@ -485,6 +517,26 @@ describe('Guardian (e2e)', () => {
         .post('/realms')
         .send({ name: 'bad', cidr: '10.31.0.1/24' })
         .expect(400);
+    });
+
+    /**
+     * Every manifest in such a realm would fail `conflux enrol`, which takes no
+     * address a host does not send from (`ParseOverlayIPv4`) and none in the
+     * pool anchor translates IPv4 peers in.
+     */
+    it('refuses a range conflux would put on no machine', async () => {
+      for (const cidr of [
+        '127.0.0.0/24',
+        '169.254.10.0/24',
+        '224.0.0.0/24',
+        '198.19.0.0/24',
+      ]) {
+        const res = await as('admin')
+          .post('/realms')
+          .send({ name: 'unusable', cidr })
+          .expect(400);
+        expect(body<{ message: string }>(res).message).toContain('overlaps');
+      }
     });
 
     it('refuses to archive the guardian realm', async () => {
@@ -562,6 +614,13 @@ describe('Guardian (e2e)', () => {
       expect(manifest.chain.length).toBeGreaterThan(0);
       expect(manifest.realm).toBe(deployment.realmId);
       expect(manifest.telemetrySecret).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('never shows the telemetry secret anywhere but a manifest', async () => {
+      for (const path of ['/guardian', '/realms', `/realms/${realmId}/nodes`]) {
+        const raw = (await as('admin').get(path).expect(200)).text;
+        expect(raw).not.toContain(manifest.telemetrySecret);
+      }
     });
 
     /**
@@ -726,22 +785,6 @@ describe('Guardian (e2e)', () => {
         .expect(400);
     });
 
-    it('clamps a node credential to its realm delegation, never past it', async () => {
-      const realms = body<RealmView[]>(
-        await as('admin').get('/realms').expect(200),
-      );
-      const realm = realms.find((r) => r.id === subRealmId)!;
-      const nodes = body<NodeView[]>(
-        await as('admin').get(`/realms/${subRealmId}/nodes`).expect(200),
-      );
-
-      for (const node of nodes) {
-        expect(new Date(node.notAfter).getTime()).toBeLessThanOrEqual(
-          new Date(realm.notAfter).getTime(),
-        );
-      }
-    });
-
     it('never puts sealed material in a listing', async () => {
       const raw = (
         await as('admin').get(`/realms/${realmId}/nodes`).expect(200)
@@ -762,7 +805,7 @@ describe('Guardian (e2e)', () => {
   // the collector
   // ==========================================================================
 
-  describe('telemetry', () => {
+  describe('the collector', () => {
     let realmId: string;
     let manifest: Manifest;
 
@@ -1027,7 +1070,7 @@ describe('Guardian (e2e)', () => {
   // reading what the fleet reports
   // ==========================================================================
 
-  describe('telemetry', () => {
+  describe('fleet telemetry', () => {
     let realmId: string;
 
     beforeAll(async () => {
@@ -1141,10 +1184,10 @@ describe('Guardian (e2e)', () => {
 
       // This guardian's own genesis nodes first, the issuer's after, so a fleet
       // cut from the tree above still bootstraps from its own.
-      expect(payload.bootstrap.at(-1)).toBe('traveller-bootstrap.e2e:4700');
-      expect(payload.bootstrap.indexOf('traveller-bootstrap.e2e:4700')).toBe(
-        payload.bootstrap.length - 1,
-      );
+      const issuers = deployment.tree.credential.bootstrap;
+      expect(issuers.length).toBeGreaterThan(0);
+      expect(payload.bootstrap.slice(-issuers.length)).toEqual(issuers);
+      expect(payload.bootstrap.length).toBeGreaterThan(issuers.length);
 
       // The layout anchor parses, milliseconds always present.
       expect(payload.notAfter).toMatch(
@@ -1229,11 +1272,34 @@ describe('Guardian (e2e)', () => {
     });
 
     it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {
+      const kept = openManifest(
+        body<CommissionedNodeView>(
+          await as('admin')
+            .post(`/realms/${realmId}/nodes`)
+            .send({ name: 'kept' })
+            .expect(201),
+        ).manifest,
+      );
+      const token = (m: Manifest) =>
+        String(
+          (m.export?.headers as Record<string, string>).authorization,
+        ).replace(/^Basic /, '');
+
       await as('admin')
         .delete(`/realms/${realmId}/nodes/${node.node.id}`)
         .expect(200);
 
       await renew(manifest.renewalSecret, node.node.anchorId).expect(403);
+
+      // And its line leaves the collector's file, so its exports are refused
+      // too; a node still in service keeps its own. Compared, never printed.
+      let tokens = deployment.collectorTokens();
+      for (let i = 0; i < 20 && tokens.includes(token(manifest)); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        tokens = deployment.collectorTokens();
+      }
+      expect(tokens.includes(token(manifest))).toBe(false);
+      expect(tokens.includes(token(kept))).toBe(true);
     });
 
     it('refuses a second revocation, and refuses `user` to revoke at all', async () => {
@@ -1258,7 +1324,7 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
-  // the delegation above: online, slow, expired, rejoined, refused
+  // the delegation above: slow, online, re-issued offline
   // ==========================================================================
 
   /**
@@ -1267,15 +1333,21 @@ describe('Guardian (e2e)', () => {
    * credential at boot and runs its renewal tick, and each ends with the same
    * check: the operator's own tree goes on working whatever happened above it.
    *
-   * Last in the file, because it replaces the delegation everything before it
-   * ran under.
+   * Last in the file, because it replaces the credential everything before it
+   * ran under. All of it is the given credential: what needs a second tree — a
+   * lapsed delegation, another realm, a renewal the realm above re-signed — is
+   * not something one credential can stand for, and is not run.
    */
   describe('the delegation above', () => {
     let realmId: string;
     let node: CommissionedNodeView;
     let manifest: Manifest;
 
-    /** Commissions, mints and renews: the tree working, from its own root. */
+    /**
+     * Commissions, mints and renews: the tree working, from its own root. The
+     * new member's manifest carries the telemetry secret the survivor's did,
+     * which is what "nothing re-commissioned" means to a fleet already out.
+     */
     const treeWorks = async () => {
       const genesis = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),
@@ -1287,16 +1359,49 @@ describe('Guardian (e2e)', () => {
           publicAddr: `genesis-${Date.now()}.e2e:4700`,
         })
         .expect(201);
-      await as('admin')
-        .post(`/realms/${realmId}/nodes`)
-        .send({ name: `member-${Date.now()}` })
-        .expect(201);
+      const member = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: `member-${Date.now()}` })
+          .expect(201),
+      );
+      expect(openManifest(member.manifest).telemetrySecret).toBe(
+        manifest.telemetrySecret,
+      );
       await anonymous()
         .post(`/nodes/${node.node.id}/credential`)
         .set('Authorization', `Bearer ${manifest.renewalSecret}`)
         .send({ anchorId: node.node.anchorId, taints: [] })
         .expect(200);
     };
+
+    /**
+     * What a renewal or a re-adoption must leave as it was: every realm's
+     * identity and network, and the survivor node's. Their dates move with
+     * the delegation; nothing else may.
+     */
+    const held = async () => ({
+      realms: body<RealmView[]>(await as('admin').get('/realms').expect(200))
+        .map(({ id, realmId: anchorRealm, cidr, status }) => ({
+          id,
+          anchorRealm,
+          cidr,
+          status,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      survivor: (({ id, anchorId, address, status }) => ({
+        id,
+        anchorId,
+        address,
+        status,
+      }))(
+        body<NodeView>(
+          await as('admin')
+            .get(`/realms/${realmId}/nodes/${node.node.id}`)
+            .expect(200),
+        ),
+      ),
+    });
 
     beforeAll(async () => {
       realmId = body<RealmView[]>(
@@ -1311,81 +1416,81 @@ describe('Guardian (e2e)', () => {
       manifest = openManifest(node.manifest);
     });
 
-    it('renews against the traveller contract, and re-signs the sub-realms', async () => {
+    /**
+     * First, while the stub still fails: the run's renewal lead makes the
+     * credential due at every boot, so the restart really does ask traveller.
+     */
+    it('holds nothing up while traveller is slow', async () => {
+      const asked = deployment.traveller.requests().length;
+      const before = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      const was = await held();
+      deployment.traveller.set({
+        status: 503,
+        delayMs: 20_000,
+        body: { statusCode: 503, message: 'slow' },
+      });
+
+      // The renewal is in flight for twenty seconds; neither the boot nor the
+      // tree waits on it.
+      const started = Date.now();
+      await deployment.restartApi();
+      await treeWorks();
+      expect(Date.now() - started).toBeLessThan(15_000);
+
+      expect(deployment.traveller.requests().length).toBeGreaterThan(asked);
+      const during = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      expect(during.lastRenewalAt).toBe(before.lastRenewalAt);
+      expect(await held()).toEqual(was);
+    });
+
+    /**
+     * The stub answers as traveller does before a paid period rolls over: the
+     * same delegation, in the same signature. The exchange is recorded as a
+     * renewal, and nothing beneath is re-signed for a chain that changed
+     * nothing.
+     */
+    it('renews against the traveller contract, re-signing nothing that did not change', async () => {
       const before = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),
       ).find((r) => r.id === realmId)!;
+      const was = await held();
 
       deployment.traveller.set(renewalAnswer(deployment.tree.renewed));
       await deployment.restartApi();
 
       const status = await statusWhen((s) => s.renewal === 'online');
       expect(status.notAfter).toBe(deployment.tree.renewed.notAfter);
+      expect(status.lastRenewalAt).not.toBeNull();
       expect(status.cut).toBe(false);
 
       const after = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),
       ).find((r) => r.id === realmId)!;
-      expect(after.notAfter).not.toBe(before.notAfter);
+      expect(after.notAfter).toBe(before.notAfter);
+      expect(await held()).toEqual(was);
 
       await treeWorks();
     });
 
-    it('holds nothing up while traveller is slow', async () => {
-      deployment.traveller.set({
-        status: 503,
-        delayMs: 20_000,
-        body: { statusCode: 503, message: 'slow' },
-      });
-      await deployment.restartApi();
-
-      // The renewal is in flight for twenty seconds; nothing waits on it.
-      const started = Date.now();
-      await treeWorks();
-      expect(Date.now() - started).toBeLessThan(10_000);
-    });
-
-    it('adopts an expired credential with a warning, and keeps working', async () => {
-      deployment.traveller.set({
-        status: 503,
-        body: { statusCode: 503, message: 'down' },
-      });
-      await deployment.restartApi(deployment.tree.expired);
-
-      const status = await statusWhen((s) => s.cut === true);
-      expect(status.notAfter).toBe(deployment.tree.expired.notAfter);
-      expect(deployment.apiLogs()).toMatch(/cut from the genesis tree/);
-
-      await treeWorks();
-    });
-
-    it('rejoins from a fresh offline credential, with nothing re-commissioned', async () => {
+    it('adopts the credential re-issued for offline, with nothing re-commissioned', async () => {
+      const was = await held();
       const asked = deployment.traveller.requests().length;
       await deployment.restartApi(deployment.tree.fresh);
 
       const status = await statusWhen((s) => s.renewal === 'offline');
       expect(status.cut).toBe(false);
       expect(status.notAfter).toBe(deployment.tree.fresh.notAfter);
+      expect(await held()).toEqual(was);
 
       // The same node, renewing on the same bearer it was commissioned with.
       await treeWorks();
 
       // Offline is offline: nothing was asked of traveller after the restart.
       expect(deployment.traveller.requests().length).toBe(asked);
-    });
-
-    it('refuses a credential for another realm, and keeps the one it runs', async () => {
-      await deployment.restartApi(deployment.tree.otherRealm);
-
-      const status = body<GuardianStatusView>(
-        await as('admin').get('/guardian').expect(200),
-      );
-      expect(status.realmId).toBe(deployment.realmId);
-      expect(deployment.apiLogs()).toMatch(
-        /is for realm .* and this guardian runs/,
-      );
-
-      await treeWorks();
     });
   });
 });

@@ -27,7 +27,7 @@ export function RevokeDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === "revoke" ? modal : null
-  const shown = useLatest(mine)
+  const [shown] = useLatest(mine)
   const node = shown ? g.nodeById(shown.nodeId) : undefined
   return (
     <Dialog open={mine !== null} onOpenChange={(o) => !o && g.closeModal()}>

@@ -39,12 +39,10 @@ import {
 } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
-import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand } from "@/lib/server/fixture-telemetry"
+import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
-const REACH_CODE = { direct: 2, "cone NAT": 3, "symmetric NAT": 4, unknown: 1 } as const
-
-function toApiRealm(r: OverlayRealm): ApiRealm {
+function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
   return {
     id: r.id,
     parentRealmId: r.parent,
@@ -150,6 +148,14 @@ class Refusal extends Error {
   ) {
     super(message)
   }
+}
+
+/** An answer with a status of its own and a body that is not an error's. */
+class Answer {
+  constructor(
+    readonly status: number,
+    readonly body: unknown
+  ) {}
 }
 
 /** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
@@ -259,6 +265,8 @@ function createFixtureBackend(): FixtureBackend {
         pathLen: DEPLOYMENT.pathLen,
         notAfter: DEPLOYMENT.credentialNotAfter ?? undefined,
         severedAt: DEPLOYMENT.severedAt,
+        renewal: DEPLOYMENT.upstream === "failing" ? "failed" : DEPLOYMENT.upstream,
+        cut: DEPLOYMENT.cut,
         lastRenewalAt: DEPLOYMENT.lastRenewalAt,
         lastRenewalError: DEPLOYMENT.lastRenewalError,
         control: DEPLOYMENT.control,
@@ -266,12 +274,14 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // Not ready is 503 with the same body, as the API answers it, so the console
+    // reads what is down off a failed answer here too.
     if (method === "GET" && a === "health" && id === "ready") {
       const up = DEPLOYMENT.signer === "up"
-      return {
+      return new Answer(up ? 200 : 503, {
         status: up ? "up" : "down",
         checks: { database: { status: "up", latencyMs: 3 }, jwks: { status: "up", latencyMs: 14 }, anchord: { status: up ? "up" : "down" } },
-      }
+      })
     }
 
     if (method === "GET" && a === "auth" && id === "me") {
@@ -289,7 +299,11 @@ function createFixtureBackend(): FixtureBackend {
 
     // /realms
     if (!id) {
-      if (method === "GET") return realms.filter((r) => r.status === (query.get("status") ?? "active"))
+      if (method === "GET") {
+        // Like the API: every realm unless a status is asked for.
+        const status = query.get("status")
+        return status ? realms.filter((r) => r.status === status) : realms
+      }
       if (method === "POST") {
         const input = body as { name: string; cidr: string; description?: string }
         // A name frees up when its sub-realm is archived; the id never does.
@@ -651,7 +665,8 @@ function createFixtureBackend(): FixtureBackend {
 
   return (method, path, query, body) => {
     try {
-      return { status: 200, body: route(method, path, query, body) }
+      const answer = route(method, path, query, body)
+      return answer instanceof Answer ? { status: answer.status, body: answer.body } : { status: 200, body: answer }
     } catch (e) {
       if (e instanceof Refusal) return { status: e.status, body: { statusCode: e.status, message: e.message } }
       throw e

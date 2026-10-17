@@ -24,14 +24,25 @@ describe('credentialWindow', () => {
   });
 
   it('clamps a member node to its sub-realm delegation when that is shorter', () => {
-    // A chain is only as valid as its shortest link, so issuing past the
-    // delegation above would record a notAfter the holder does not have. And
-    // the subject here is a leaf credential: the holder's only response to
+    // Past the delegation the credential verifies only as cut, so issuing
+    // past it would record a notAfter that promises more than the holder has.
+    // And the subject here is a leaf credential: the holder's only response to
     // either date is to renew, so one date tells it exactly when to come back
     // and hides nothing it could act on.
     const window = credentialWindow({ realm: subRealm(inDays(5)), days: 90 });
 
     expect(daysOf(window)).toBeCloseTo(5, 1);
+  });
+
+  it('is in whole seconds, as anchor signs it, so the manifest says what the chain does', () => {
+    const window = credentialWindow({
+      realm: subRealm(new Date(Date.now() + 5 * DAY + 123)),
+      days: 90,
+    });
+
+    expect(window.notAfterIso).toMatch(/\.000Z$/);
+    expect(window.notBefore % 1_000_000_000n).toBe(0n);
+    expect(window.notAfter % 1_000_000_000n).toBe(0n);
   });
 
   /**

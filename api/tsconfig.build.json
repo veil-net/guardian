@@ -21,6 +21,7 @@
     "dist",
     "drizzle.config.ts",
     "scripts",
+    "src/testing",
     "**/*spec.ts"
   ]
 }

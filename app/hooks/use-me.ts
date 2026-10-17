@@ -29,9 +29,18 @@ const meQuery = () =>
     staleTime: 15_000,
   })
 
-/** Live only: with fixtures the session is the fixture's, and never changes. */
-function useMe(live: boolean) {
-  return useQuery({ ...meQuery(), enabled: live, refetchInterval: live ? 30_000 : false, refetchOnWindowFocus: true })
+/**
+ * Live only: with fixtures the session is the fixture's, and never changes.
+ * Polled every 30 s with `poll`, which only the fleet poller sets: every reader
+ * with an interval of its own would ask again on its own timer.
+ */
+function useMe(live: boolean, { poll }: { poll: boolean }) {
+  return useQuery({
+    ...meQuery(),
+    enabled: live,
+    refetchInterval: live && poll ? 30_000 : false,
+    refetchOnWindowFocus: true,
+  })
 }
 
 export { meKeys, meQuery, useMe }

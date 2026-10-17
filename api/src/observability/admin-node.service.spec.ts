@@ -1,4 +1,8 @@
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ConflictException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { AnchorConfig } from '../anchor/anchor.config';
@@ -203,14 +207,12 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
   };
   const WEEK = 7 * 86_400_000;
 
-  const setup = (options: { officeEnds?: number } = {}) => {
+  const setup = (options: { officeEnds?: Date } = {}) => {
     let chain = 'root-1';
     const signed: { realm: string; under: string }[] = [];
     const realms = {
-      adopted: jest.fn(() => Promise.resolve(true)),
       root: jest.fn(() => Promise.resolve({ chain })),
       grants: jest.fn(() => Promise.resolve(EVERY)),
-      grantPowersToSubRealms: jest.fn(() => Promise.resolve()),
       // The rows as they stand now: the guardian realm's chain is the root's.
       findAll: jest.fn(() =>
         Promise.resolve([
@@ -226,9 +228,8 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
             name: 'office',
             parentRealmId: 'guardian',
             chain: 'office-1',
-            notAfter: new Date(
-              Date.now() + (options.officeEnds ?? 90 * 86_400_000),
-            ),
+            notAfter:
+              options.officeEnds ?? new Date(Date.now() + 90 * 86_400_000),
           },
         ]),
       ),
@@ -255,7 +256,7 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
         genesisAddresses: jest.fn(() => Promise.resolve([])),
       } as unknown as ConfluxNodeService,
       { ready: () => Promise.resolve() } as unknown as GuardianService,
-      { available: () => true } as unknown as SealService,
+      {} as unknown as SealService,
       new ConfigService({
         guardian: { inBandIntervalSeconds: 30, consoleControl: true },
       }),
@@ -276,7 +277,11 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
           chain: 'c3RhbmRpbmc=',
           notAfter: new Date(Date.now() + WEEK),
         },
-        client: { setRealmCred: jest.fn(() => Promise.resolve({})) },
+        client: {
+          setRealmCred: jest.fn(() => Promise.resolve({})),
+          close: jest.fn(),
+        },
+        daemon: { onApplicationShutdown: () => Promise.resolve() },
         state: 'running',
         reason: null,
         bootstrap: [],
@@ -310,22 +315,53 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     expect(signed).toHaveLength(1);
   });
 
-  it('tries the sub-realms’ re-grant again at the next round when it fails', async () => {
+  it('puts the standing credential back at the next round when putting it back failed', async () => {
+    const { service, running } = setup();
+    const office = running.get('office') as {
+      row: { chain: string };
+      client: { setRealmCred: jest.Mock<Promise<unknown>, [Buffer]> };
+    };
+    const install = office.client.setRealmCred;
+    install
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('anchord is restarting'))
+      .mockRejectedValueOnce(new Error('anchord is restarting'));
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    // The action's credential went on; the standing one did not come back.
+    await service.withPower('office', 'block', () => Promise.resolve());
+    expect(install).toHaveBeenCalledTimes(2);
+
+    // Tried every round, and still owed after a round where it failed again.
+    await service.sync();
+    await service.sync();
+    expect(install).toHaveBeenCalledTimes(4);
+    expect(install.mock.calls[3][0].toString('base64')).toBe(office.row.chain);
+
+    // Back on it: nothing left to put back.
+    await service.sync();
+    expect(install).toHaveBeenCalledTimes(4);
+  });
+
+  it('settles its first round once the admin nodes have been brought in line', async () => {
     const { service, realms } = setup();
-    realms.grantPowersToSubRealms.mockRejectedValueOnce(new Error('busy'));
 
-    await service.sync();
-    await service.sync();
+    service.onApplicationBootstrap();
+    await service.firstRound;
+    expect(realms.findAll).toHaveBeenCalledTimes(1);
 
-    expect(realms.grantPowersToSubRealms).toHaveBeenCalledTimes(2);
+    await service.onApplicationShutdown();
   });
 
   it('leaves a standing credential alone once it already reaches its sub-realm’s end', async () => {
     // The office delegation ends within the renewal window, and the standing
     // credential already ends with it: there is nothing longer to sign.
-    const { service, signed, running } = setup({ officeEnds: 2 * 86_400_000 });
+    const ends = new Date(
+      Math.floor(Date.now() / 1000) * 1000 + 2 * 86_400_000,
+    );
+    const { service, signed, running } = setup({ officeEnds: ends });
     const office = running.get('office') as { row: { notAfter: Date } };
-    office.row.notAfter = new Date(Date.now() + 2 * 86_400_000);
+    office.row.notAfter = ends;
 
     await service.sync();
     await service.sync();

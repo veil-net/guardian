@@ -31,3 +31,26 @@ test.describe("sign in", () => {
     expect((await page.request.get("/signup")).status()).toBe(404)
   })
 })
+
+test.describe("sign out when idle", () => {
+  test("after the session's idle period with nobody at the console, and not before", async ({ page }) => {
+    await page.clock.install()
+    await page.goto("/dashboard")
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+
+    // Fourteen minutes of nothing, then somebody: the clock starts again.
+    await page.clock.runFor("14:00")
+    await page.mouse.wheel(0, 100)
+    await page.clock.runFor("14:00")
+    await expect(page).toHaveURL(/\/dashboard$/)
+
+    // Then fifteen with nobody at all.
+    await page.clock.runFor("15:30")
+    await expect(page).toHaveURL(/\/login$/)
+  })
+})
+
+test("the sign-in page says only its own sentences", async ({ page }) => {
+  await page.goto("/login?error=Your%20account%20is%20locked.%20Call%20this%20number")
+  await expect(page.getByText(/call this number/i)).toHaveCount(0)
+})

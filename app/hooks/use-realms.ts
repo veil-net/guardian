@@ -1,6 +1,6 @@
 "use client"
 
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
 
 import type { ApiRealm } from "@/lib/guardian/api-types"
 import { realmFromApi } from "@/lib/guardian/map"
@@ -21,35 +21,17 @@ const realmKeys = {
 
 const enc = encodeURIComponent
 
-/** `GET /realms?status=active` and `?status=archived`, as one map. */
+/** `GET /realms`: every overlay realm, active and archived, as one map. */
 const realmsQuery = () =>
   queryOptions({
     queryKey: realmKeys.realms,
-    queryFn: async (): Promise<ById<OverlayRealm>> => {
-      const [active, archived] = await Promise.all([
-        fetch("/api/guardian/realms?status=active").then(read<ApiRealm[]>),
-        fetch("/api/guardian/realms?status=archived").then(read<ApiRealm[]>),
-      ])
-      return byId([...active, ...archived].map(realmFromApi))
-    },
+    queryFn: async (): Promise<ById<OverlayRealm>> =>
+      byId((await read<ApiRealm[]>(await fetch("/api/guardian/realms"))).map(realmFromApi)),
     retry: retryUnlessAnswered,
   })
 
 function useRealms() {
   return useQuery(realmsQuery())
-}
-
-/** One overlay realm, fresh from `GET /realms/:id`, seeded from the map so it never opens empty. */
-function useRealm(realmId: string | undefined) {
-  const client = useQueryClient()
-  return useQuery({
-    queryKey: realmKeys.realm(realmId ?? ""),
-    queryFn: async () => realmFromApi(await read<ApiRealm>(await fetch(`/api/guardian/realms/${enc(realmId!)}`))),
-    enabled: !!realmId,
-    initialData: () => (realmId ? client.getQueryData<ById<OverlayRealm>>(realmKeys.realms)?.[realmId] : undefined),
-    initialDataUpdatedAt: () => client.getQueryState(realmKeys.realms)?.dataUpdatedAt,
-    retry: retryUnlessAnswered,
-  })
 }
 
 /** Mints a sub-realm of the guardian realm. `POST /realms`. Requires admin. */
@@ -83,4 +65,4 @@ function useArchiveRealm() {
   })
 }
 
-export { realmKeys, realmsQuery, useArchiveRealm, useMintRealm, useRealm, useRealms, useRenameRealm }
+export { realmKeys, realmsQuery, useArchiveRealm, useMintRealm, useRealms, useRenameRealm }

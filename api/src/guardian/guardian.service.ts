@@ -1,4 +1,5 @@
 import {
+  GatewayTimeoutException,
   Inject,
   Injectable,
   Logger,
@@ -193,6 +194,19 @@ export class GuardianService implements OnApplicationBootstrap {
     const name =
       credential.guardianName ?? `Realm ${verified.realmId.slice(5, 13)}`;
 
+    // The guardian realm's admin node -- telemetry from the genesis tier, and
+    // control over it -- signed before the transaction, which then makes no
+    // signer call.
+    const adminNode = await this.realms.prepareAdminNode(
+      {
+        chain: credential.chain,
+        notAfter: verified.notAfter,
+        parentRealmId: null,
+        rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
+      },
+      verified.grants,
+    );
+
     const { row, realm } = await this.db.transaction(async (tx) => {
       const [inserted] = await tx
         .insert(guardian)
@@ -214,9 +228,8 @@ export class GuardianService implements OnApplicationBootstrap {
         createdBy: 'setup.sh',
       });
 
-      // The guardian realm's admin node, with the realm, as every sub-realm's
-      // is: telemetry from the genesis tier, and control over it.
-      await this.realms.admitAdminNode(tx, root, verified.grants);
+      // With the realm, as every sub-realm's is.
+      await this.realms.insertAdminNode(tx, root, adminNode);
 
       return { row: inserted, realm: root };
     });
@@ -234,16 +247,23 @@ export class GuardianService implements OnApplicationBootstrap {
   /**
    * Adopts a fresh credential for the realm already held.
    *
-   * **Fresh means issued later than the one held.** The mounted file is read at
-   * every boot, and after an online renewal it is older than what the database
-   * holds: adopting it again would put an older chain back. A renewed or
-   * re-issued credential carries a later `issuedAt`, and is adopted whole —
-   * chain, renewal pair, bootstrap and release — while the root seed, the
+   * **Fresh means issued later than the one last adopted.** The mounted file is
+   * read at every boot, and after an online renewal it is still the file
+   * adopted at setup: adopting it again would put an older chain back. A
+   * re-issued credential carries a later `issuedAt`, and is adopted whole even
+   * when an online renewal has since given a later chain, because mounting it is
+   * an operator's decision — going offline, for one: chain, renewal pair,
+   * bootstrap and release, while the root seed, the
    * telemetry secret, every sub-realm and every node stay as they are. One for
    * another realm is refused, and the realm already held goes on running.
    */
   async readopt(credential: GuardianCredential): Promise<boolean> {
     const held = await this.row();
+
+    // Another realm's is refused whenever it was issued, before freshness is
+    // asked: one older than the held one would otherwise be passed over
+    // without a word, rather than named for what it is.
+    await this.realms.refuseAnotherRealm(credential);
 
     if (new Date(credential.issuedAt) <= held.issuedAt) {
       this.logger.log(
@@ -338,10 +358,12 @@ export class GuardianService implements OnApplicationBootstrap {
    * than leaked by default.
    */
   async status(): Promise<GuardianStatus> {
-    const [found] = await this.db.select().from(guardian).limit(1);
-    if (!found) return { adopted: false };
+    const [[found], realm] = await Promise.all([
+      this.db.select().from(guardian).limit(1),
+      this.realms.root().catch(() => null),
+    ]);
+    if (!found || !realm) return { adopted: false };
 
-    const realm = await this.realms.root();
     const now = new Date();
 
     return {
@@ -373,7 +395,7 @@ export class GuardianService implements OnApplicationBootstrap {
         : 'cli',
       // Verified once per chain and kept (`RealmService.grants`), so this is a
       // signature at the first status after a boot or a renewal, and none after.
-      powers: await this.realms.grants().catch(() => null),
+      powers: await this.realms.grants(realm).catch(() => null),
     };
   }
 
@@ -468,21 +490,31 @@ export class GuardianService implements OnApplicationBootstrap {
     try {
       // Adopted before anything is recorded as a success, so a chain that does
       // not verify is a failed renewal rather than half of one.
-      await this.realms.adoptRenewedChain(renewal.chain, renewal.notAfter);
+      await this.realms.adoptRenewedChain(
+        renewal.chain,
+        renewal.notAfter,
+        renewal.severedAt,
+      );
     } catch (error) {
+      // A signer restarting or slow to answer says nothing about the chain,
+      // which is asked about again soon rather than at the next six-hourly tick.
+      const transient =
+        error instanceof ServiceUnavailableException ||
+        error instanceof GatewayTimeoutException;
       return this.recordFailure(
         row.id,
-        `the renewed delegation was refused: ${describe(error)}`,
-        false,
+        `the renewed delegation ${transient ? 'could not be verified just now' : 'was refused'}: ${describe(error)}`,
+        transient,
       );
     }
 
+    const now = new Date();
     await this.db
       .update(guardian)
       .set({
         severedAt: renewal.severedAt,
         bootstrap: renewal.bootstrap,
-        lastRenewalAt: new Date(),
+        lastRenewalAt: now,
         lastRenewalError: null,
       })
       .where(eq(guardian.id, row.id));
@@ -575,8 +607,9 @@ async function readCapped(response: Response, limit: number): Promise<string> {
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.byteLength;
+    // Leaving the loop by throwing cancels the stream, through the iterator's
+    // return(); the rest of the answer is never read.
     if (size > limit) {
-      await response.body.cancel().catch(() => undefined);
       throw new Error(`the renewal answer is larger than ${limit} bytes`);
     }
     chunks.push(chunk);

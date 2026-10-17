@@ -72,11 +72,15 @@ const MIGRATIONS_FOLDER = join(__dirname, '..', '..', 'drizzle');
           );
         }
 
+        // Fifty, and kept open: a client closed after idling pays a TLS
+        // handshake and a SCRAM exchange at the next burst, and ten queued
+        // everything past ten statements at once. Postgres takes 200
+        // connections, Keycloak's pool up to 100 of them.
         const pool = new Pool({
           connectionString: url,
           ssl,
-          max: 10,
-          idleTimeoutMillis: 30_000,
+          max: 50,
+          idleTimeoutMillis: 0,
           connectionTimeoutMillis: 5_000,
         });
 
@@ -103,9 +107,10 @@ export class DatabaseModule implements OnModuleInit, OnModuleDestroy {
   /**
    * Applies the committed migrations before anything can serve a request.
    *
-   * Drizzle records what it has applied in its own table and takes an advisory
-   * lock while it does, so two instances starting together do not both run the
-   * same file. Failing here fails the boot, which is the intent: an API
+   * Drizzle records what it has applied in its own table and applies every
+   * later file in one transaction. It takes no lock, which is safe because this
+   * stack runs one API (compliance gap 13). Failing here fails the boot, which
+   * is the intent: an API
    * answering 500s because a table is missing is harder to diagnose than one
    * that never came up.
    *

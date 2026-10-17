@@ -1,5 +1,6 @@
 import type { MetricUnit } from "./api-types"
 import { p2 } from "./format"
+import { REACHABILITY } from "./types"
 
 /**
  * How the node panel names and formats anchor's metrics.
@@ -7,9 +8,6 @@ import { p2 } from "./format"
  * Computed by hand rather than through `Intl`, like the rest of `format.ts`, so
  * a server render and the browser agree to the character.
  */
-
-/** anchor's reachability classes, as `anchor_reachability` reports them. */
-export const REACH_LABEL: Record<number, string> = { 1: "unknown", 2: "public", 3: "cone NAT", 4: "symmetric NAT" }
 
 /** A count with at most three significant figures: 7, 0.25, 12.4, 3.1k, 4.2M. */
 export function compact(n: number) {
@@ -51,7 +49,7 @@ export function formatMetric(unit: MetricUnit, v: number) {
     case "seconds":
       return v < 1 ? `${trim(v * 1000)} ms` : `${trim(v)} s`
     case "reachability":
-      return REACH_LABEL[Math.round(v)] ?? "—"
+      return REACHABILITY[Math.round(v)] ?? "—"
     default:
       return compact(v)
   }
@@ -104,6 +102,22 @@ export const METRIC_GROUPS = [
   "Other",
 ] as const
 
+/** Each group by the names it takes, first match wins: see `groupOfMetric`. */
+const GROUP_RULES: [RegExp, (typeof METRIC_GROUPS)[number]][] = [
+  [/^(flows|flow_)/, "Flow table"],
+  [/^lan_/, "LAN discovery"],
+  [/^(rtt|path_cost)/, "Latency"],
+  [/^resource_/, "Resources"],
+  [/^(orders|knowledge)/, "Orders & knowledge"],
+  [/^(relay|circuit|circuits|frames_relayed|stale_circuit)/, "Relay"],
+  [/^(handshake|knock|gate|dial|duplicate|bootstrap|inbound_introductions)/, "Handshakes & admission"],
+  [/^(punch|paths|reach_changed|peers_moved)/, "NAT traversal & recovery"],
+  [/^(route|host|forward|translat|searches|router)/, "Routing & host"],
+  [/(dropped|blackholed|refused|errors|lost|forgotten|receivers_ended|reports_failed)/, "Drops & errors"],
+  [/^(messages|frames|switch)/, "Traffic"],
+  [/^(connections|peers|neighbors|segment|reachability|overlay_mtu)/, "Connectivity"],
+]
+
 /**
  * Which group a metric belongs to, by its name. Rules rather than a list, so a
  * name a later anchor adds still lands somewhere sensible — and in `Other` if
@@ -111,21 +125,7 @@ export const METRIC_GROUPS = [
  */
 export function groupOfMetric(name: string): (typeof METRIC_GROUPS)[number] {
   const n = name.replace(/^anchor_/, "")
-  const rules: [RegExp, (typeof METRIC_GROUPS)[number]][] = [
-    [/^(flows|flow_)/, "Flow table"],
-    [/^lan_/, "LAN discovery"],
-    [/^(rtt|path_cost)/, "Latency"],
-    [/^resource_/, "Resources"],
-    [/^(orders|knowledge)/, "Orders & knowledge"],
-    [/^(relay|circuit|circuits|frames_relayed|stale_circuit)/, "Relay"],
-    [/^(handshake|knock|gate|dial|duplicate|bootstrap|inbound_introductions)/, "Handshakes & admission"],
-    [/^(punch|paths|reach_changed|peers_moved)/, "NAT traversal & recovery"],
-    [/^(route|host|forward|translat|searches|router)/, "Routing & host"],
-    [/(dropped|blackholed|refused|errors|lost|forgotten|receivers_ended|reports_failed)/, "Drops & errors"],
-    [/^(messages|frames|switch)/, "Traffic"],
-    [/^(connections|peers|neighbors|segment|reachability|overlay_mtu)/, "Connectivity"],
-  ]
-  return rules.find(([re]) => re.test(n))?.[1] ?? "Other"
+  return GROUP_RULES.find(([re]) => re.test(n))?.[1] ?? "Other"
 }
 
 /** A chart's time axis, in UTC: `14:05` within a day, `8 Oct` beyond. */

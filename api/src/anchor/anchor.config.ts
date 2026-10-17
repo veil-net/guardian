@@ -46,18 +46,19 @@ export interface AnchorConfig {
   /**
    * Where the socket, the token and the pid file live.
    *
-   * Also the daemon's working directory, because `anchord` resolves a
-   * `Secret{path}` against its *own* cwd — pinning it makes "the daemon's
-   * filesystem" a knowable thing rather than whatever this process inherited.
+   * Also the daemon's working directory, so nothing about it depends on
+   * whatever this process inherited. A path a caller names resolves inside
+   * `credentialsDir`, not here.
    */
   runtimeDir: string;
 
   /**
    * `-credentials-dir`: the one directory a control-socket caller may name.
    *
-   * Guardian passes every key inline and names no path, so nothing should ever
-   * resolve against this. It is set so that a mistake here cannot ask the
-   * daemon to read or write anywhere else.
+   * Guardian passes every key inline. The one path it names is an admin node's
+   * state `dir`, relative, which `anchord` resolves inside this directory; every
+   * path is confined to it, so a mistake here cannot ask the daemon to read or
+   * write anywhere else.
    */
   credentialsDir: string;
 
@@ -65,16 +66,26 @@ export interface AnchorConfig {
   tokenFile: string;
   pidFile: string;
 
-  /** Always true here. Named rather than assumed, so the flag is greppable. */
+  /**
+   * On for the signer, off for an admin node's daemon, which signs nothing.
+   * Named rather than assumed, so the flag is greppable.
+   */
   allowCredentials: boolean;
 
-  /** How long a spawn has to reach a socket that answers. */
+  /**
+   * How long a spawn has to reach a socket that answers, and an admin node's
+   * anchor has to start or close: those do real work, and a call does not.
+   */
   startTimeoutMs: number;
 
   /** How long SIGTERM has before SIGKILL. */
   shutdownGraceMs: number;
 
-  /** Deadline on every unary call. Signing is local and fast; hanging is not. */
+  /**
+   * Deadline on every other unary call that names none of its own. Signing is
+   * local and takes milliseconds; a daemon that has not answered in seconds is
+   * wedged, and the caller is told so then rather than half a minute later.
+   */
   callTimeoutMs: number;
 
   verbose: boolean;
@@ -106,25 +117,35 @@ export function loadAnchorConfig(
     allowCredentials: true,
     startTimeoutMs: positiveInt(env.ANCHOR_START_TIMEOUT_MS) ?? 15_000,
     shutdownGraceMs: positiveInt(env.ANCHOR_SHUTDOWN_GRACE_MS) ?? 5_000,
-    callTimeoutMs: positiveInt(env.ANCHOR_CALL_TIMEOUT_MS) ?? 30_000,
+    callTimeoutMs: positiveInt(env.ANCHOR_CALL_TIMEOUT_MS) ?? 5_000,
     verbose: env.ANCHOR_VERBOSE === 'true',
   };
 
-  // Checked at boot rather than at the first signature. A path over the limit
-  // fails inside bind(2) with a message about the address family, which is one
-  // of the less helpful ways to learn that a directory name was too long.
-  if (config.socketPath.length > MAX_SOCKET_PATH) {
-    throw new Error(
-      `ANCHOR_SOCKET is ${config.socketPath.length} bytes and the platform limit ` +
-        `is ${MAX_SOCKET_PATH}: ${config.socketPath}`,
-    );
-  }
+  // Checked at boot rather than at the first signature.
+  assertSocketPath(config.socketPath, 'ANCHOR_SOCKET');
 
   return config;
 }
 
-/** Linux's `sun_path`, less the NUL. macOS is 104; this is the smaller. */
-const MAX_SOCKET_PATH = 104;
+/**
+ * Refuses a socket path `bind(2)` would: one over `sun_path` less its NUL,
+ * counted in bytes. Over the limit it fails inside bind with a message about
+ * the address family, which is one of the less helpful ways to learn that a
+ * directory name was too long.
+ */
+export function assertSocketPath(socketPath: string, what: string): void {
+  const bytes = Buffer.byteLength(socketPath);
+
+  if (bytes > MAX_SOCKET_PATH) {
+    throw new Error(
+      `${what} is ${bytes} bytes and the platform limit is ` +
+        `${MAX_SOCKET_PATH}: ${socketPath}`,
+    );
+  }
+}
+
+/** `sun_path` less its NUL: 107 bytes on Linux, 103 on macOS; this is the smaller. */
+const MAX_SOCKET_PATH = 103;
 
 /**
  * gRPC's spelling of a Unix socket.

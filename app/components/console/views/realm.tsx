@@ -20,6 +20,7 @@ import {
   Page,
   PanelHeader,
   StatusDot,
+  RowOpenButton,
   rowOpenProps,
   tableCell,
   tableHead,
@@ -143,7 +144,8 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                   </TableHeader>
                   <TableBody>
                     {pageRows.map((n) => {
-                      const open = rowOpenProps(() => g.openNode(n.id))
+                      const openIt = () => g.openNode(n.id)
+                      const open = rowOpenProps(openIt)
                       return (
                         <TableRow
                           key={n.id}
@@ -155,7 +157,9 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                               <StatusDot tone={n.dotTone} />
                               <div className="min-w-0">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="truncate font-medium">{n.name}</span>
+                                  <RowOpenButton name={n.name} onOpen={openIt} className="font-medium">
+                                    {n.name}
+                                  </RowOpenButton>
                                   {n.block && <Badge variant="destructive">blocked</Badge>}
                                 </div>
                                 <div className="truncate font-mono text-xs text-muted-foreground">{n.anchorShort}</div>

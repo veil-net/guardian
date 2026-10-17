@@ -58,9 +58,12 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         cacheMaxAge: 10 * 60 * 1000,
         rateLimit: true,
         jwksRequestsPerMinute: 10,
-        // The signing key must come from JWKS. Never fall back to an
-        // embedded certificate or a shared secret.
-        handleSigningKeyError: (err) => err,
+        // The signing key comes from JWKS and nowhere else: jwks-rsa's own
+        // error handling gives no key for a kid Keycloak does not publish and
+        // passes on any other failure, and either ends the request as a 401.
+        // A handler of our own would have to call jwks-rsa's callback -- one
+        // that only returned the error left the request hanging, on a rotated
+        // key or a Keycloak that was down.
       }),
     } as StrategyOptionsWithSecret);
   }

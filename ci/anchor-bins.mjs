@@ -58,15 +58,29 @@ const MIN_BYTES = 5_000_000
  */
 const BACKOFF = [0, 20, 40, 80, 160]
 
+/**
+ * How long one request has, its body included: a binary is a few tens of
+ * megabytes. A request that runs out is tried again with the rest, as a
+ * republish is, rather than holding the job to its own timeout.
+ */
+const REQUEST_MS = 300_000
+
 async function get(path, accept = "application/vnd.github+json") {
-  const res = await fetch(`${API}${path}`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: accept,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "guardian-anchor-bins",
-    },
-  })
+  let res
+  try {
+    res = await fetch(`${API}${path}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "guardian-anchor-bins",
+      },
+      signal: AbortSignal.timeout(REQUEST_MS),
+    })
+  } catch (error) {
+    if (error.name === "TimeoutError") throw new Republishing(`${path} did not answer within ${REQUEST_MS / 1000}s`)
+    throw error
+  }
   // Absent while anchor republishes it -- or never readable by this token,
   // which is said once the retries are spent.
   if (res.status === 404) throw new Republishing(`404 from ${path}`)
@@ -133,7 +147,8 @@ for (const [i, wait] of BACKOFF.entries()) {
     shelf = await fetchShelf()
     break
   } catch (error) {
-    if (!(error instanceof Republishing)) {
+    // A body that outlasted REQUEST_MS is retried too, as its request would be.
+    if (!(error instanceof Republishing) && error.name !== "TimeoutError") {
       // fetch's own failures say only "fetch failed"; the cause is the reason.
       const cause = error.cause ? ` (${error.cause.message ?? error.cause})` : ""
       fail(`${error.message}${cause}`)

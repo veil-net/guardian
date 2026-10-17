@@ -96,8 +96,8 @@ FROM ${DEBIAN_BASE} AS node-build
 #
 #   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.lts))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.21.0
-ARG NODE_SHA256=a6f54defb6fd7c84f41dba13d61e78e9b4e0961712cf61f29715c05f5ced94fc
+ARG NODE_VERSION=24.22.0
+ARG NODE_SHA256=41f97cff2c666f1f8293dc5f85c65e8dd605c16b43fd9febd49ede32ee1e0329
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -121,9 +121,15 @@ RUN /opt/openssl/bin/openssl fipsinstall \
 
 # Wire the FIPS provider into openssl.cnf. base provider stays active because
 # non-cryptographic services (encoders, PEM handling) live there.
+#
+# Under both section names: the openssl CLI reads `openssl_conf`, and Node reads
+# `nodejs_conf` and nothing else unless started with --openssl-shared-config.
+# With `openssl_conf` alone the provider reaches the CLI and never Node, which
+# runs the default provider and fails the getFips() check below.
 RUN cat > /opt/openssl/ssl/openssl.cnf <<'EOF'
 config_diagnostics = 1
 openssl_conf = openssl_init
+nodejs_conf = openssl_init
 
 .include /opt/openssl/ssl/fipsmodule.cnf
 

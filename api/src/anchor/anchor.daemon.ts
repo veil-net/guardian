@@ -315,8 +315,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
 
+    // Cleared by `onExit` the moment it exits, so one still here is running.
     const child = this.child;
-    if (!child || child.exitCode !== null) {
+    if (!child) {
       rmSync(this.config.pidFile, { force: true });
       rmSync(this.config.tokenFile, { force: true });
       return;
@@ -381,6 +382,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     } catch {
       try {
         process.kill(pid, 'SIGKILL');
+        // Waited for too: it holds the socket's lock until it is gone, and a
+        // spawn that found the lock still held would fail the boot.
+        await waitForExit(pid, 2_000).catch(() => undefined);
       } catch {
         // Already gone between the check and the signal, which is the outcome
         // we wanted anyway.

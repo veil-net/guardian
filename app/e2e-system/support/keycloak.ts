@@ -10,6 +10,21 @@ import { freshCode } from "./totp"
  */
 const REFUSAL = "#input-error, [id^=input-error], .kc-feedback-text, .pf-v5-c-alert:not(#guardian-banner)"
 
+/**
+ * Types a secret — a password, a one-time code — without putting it in the
+ * report. Playwright titles a fill step `Fill "<value>"`, the HTML report keeps
+ * every title, and the report leaves the run as an artifact. Set through the
+ * page instead, with the events typing raises, the step is a bare "Evaluate".
+ */
+async function fillSecret(page: Page, selector: string, value: string): Promise<void> {
+  await page.locator(selector).evaluate((el, v) => {
+    const input = el as HTMLInputElement
+    input.value = v
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+  }, value)
+}
+
 /** What a person ticks under the system-use notice (keycloak/themes/guardian). */
 export const CONSENT = "I have read this notice and consent to its conditions"
 
@@ -31,7 +46,7 @@ export async function signIn(
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await consent(page)
   await page.fill("#username", person.username)
-  await page.fill("#password", person.password)
+  await fillSecret(page, "#password", person.password)
   if (opts.shots) await evidence(page, `${opts.shots}-a-sign-in`)
   await page.click("#kc-login")
 
@@ -46,15 +61,15 @@ export async function signIn(
       const secret = ((await page.locator("#kc-totp-secret-key").textContent()) ?? "").replace(/\s+/g, "")
       person.totp = secret
       const { code, step } = await freshCode(person)
-      await page.fill("#totp", code)
+      await fillSecret(page, "#totp", code)
       await page.fill("#userLabel", "system suite")
       await page.click("#saveTOTPBtn")
       person.step = step
       record(person)
     } else if (await page.locator("#password-new").count()) {
       const chosen = choosePassword()
-      await page.fill("#password-new", chosen)
-      await page.fill("#password-confirm", chosen)
+      await fillSecret(page, "#password-new", chosen)
+      await fillSecret(page, "#password-confirm", chosen)
       if (opts.shots) await evidence(page, `${opts.shots}-c-new-password`)
       await page.click("#kc-submit")
       person.password = chosen
@@ -69,7 +84,7 @@ export async function signIn(
         continue
       }
       const { code, step } = await freshCode(person)
-      await page.fill("#otp", code)
+      await fillSecret(page, "#otp", code)
       await page.click("#kc-login")
       person.step = step
       record(person)
@@ -95,7 +110,7 @@ export async function refusedSignIn(page: Page, username: string, password: stri
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await consent(page)
   await page.fill("#username", username)
-  await page.fill("#password", password)
+  await fillSecret(page, "#password", password)
   await page.click("#kc-login")
   await page.waitForLoadState("domcontentloaded")
   expect(page.url()).toContain("/auth/")

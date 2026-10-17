@@ -18,5 +18,6 @@ export async function POST(request: NextRequest) {
   destroySession(id)
   const res = NextResponse.redirect(endSessionUrl(idToken), 303)
   res.cookies.delete(SESSION_COOKIE)
+  res.headers.set("Cache-Control", "no-store")
   return res
 }

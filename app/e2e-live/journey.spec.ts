@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { API_URL } from "./env"
+import { API_URL, envFile } from "./env"
 import { expect, RUN, shot, signIn, sweep, test } from "./live"
 
 test.describe.configure({ mode: "serial" })
@@ -25,13 +25,24 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   const nodeName = `node-${RUN}`
 
   await signIn(page, "admin")
-  await expect(page.getByText("Local Guardian").first()).toBeVisible()
-  await expect(page.getByText("1 — read from the verified chain")).toBeVisible()
+  // Whatever this deployment holds, read from it rather than assumed.
+  const held = (await (await page.request.get("/api/guardian/guardian")).json()) as {
+    guardianName: string
+    pathLen: number
+  }
+  const realms = (await (await page.request.get("/api/guardian/realms")).json()) as {
+    parentRealmId: string | null
+    cidr: string
+  }[]
+  expect(held.pathLen, "a credential with pathLen 0 (tier0) can mint no sub-realm, which this journey does").toBeGreaterThan(0)
+  await expect(page.getByText(held.guardianName).first()).toBeVisible()
+  await expect(page.getByText(`${held.pathLen} — read from the verified chain`)).toBeVisible()
   await shot(page, "01-dashboard")
 
   await page.getByRole("link", { name: "Realms", exact: true }).first().click()
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
-  await expect(page.locator("main").getByText("10.0.0.0/24").first()).toBeVisible()
+  const guardianCidr = realms.find((r) => r.parentRealmId === null)!.cidr
+  await expect(page.locator("main").getByText(guardianCidr).first()).toBeVisible()
   await shot(page, "02-realms")
 
   // Mint a sub-realm: one signature against the pinned genesis, by the API's anchord.
@@ -71,10 +82,15 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   expect(doc.renewalUrl).toMatch(new RegExp(`^${API_URL.replace(/[.]/g, "\\.")}/nodes/[0-9a-f-]{36}/credential$`))
   await manifest.getByRole("button", { name: "I have stored it" }).click()
 
-  // It is listed with a fresh credential and an address from the range. Days
-  // left floor, so a 30-day credential signed seconds ago reads 29.
+  // It is listed with a fresh credential and an address from the range: the
+  // node window, or the sub-realm's delegation if that is shorter. Days left
+  // floor, so a 30-day credential signed seconds ago reads 29.
+  const days = Math.min(
+    Number(envFile("GUARDIAN_NODE_CREDENTIAL_DAYS", "90")),
+    Number(envFile("GUARDIAN_DELEGATION_DAYS", "180"))
+  )
   const row = page.locator("table tbody tr").filter({ hasText: nodeName })
-  await expect(row.getByRole("cell").filter({ hasText: /^(29|30) days/ })).toHaveCount(1)
+  await expect(row.getByRole("cell").filter({ hasText: new RegExp(`^(${days - 1}|${days}) days`) })).toHaveCount(1)
   await expect(row.getByRole("cell", { name: address, exact: true })).toHaveCount(1)
   await row.click()
   const sheet = page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name: nodeName }) })

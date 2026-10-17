@@ -13,7 +13,6 @@ import {
   LifecycleClient,
   type Config,
   type StartResponse,
-  type StatusResponse,
   type StopResponse,
 } from '../anchor/gen/anchor/v1/lifecycle';
 import {
@@ -103,7 +102,7 @@ export class AdminNodeClient {
 
   /** Builds and starts the admin node's anchor. */
   start(config: Config): Promise<StartResponse> {
-    return unary<StartResponse>(this.config.callTimeoutMs, (md, opts, cb) =>
+    return unary<StartResponse>(this.config.startTimeoutMs, (md, opts, cb) =>
       this.lifecycle.start({ config }, md, opts, cb),
     );
   }
@@ -114,14 +113,8 @@ export class AdminNodeClient {
    * changed bootstrap list: anchor reads it at start and nowhere else.
    */
   stop(): Promise<StopResponse> {
-    return unary<StopResponse>(this.config.callTimeoutMs, (md, opts, cb) =>
+    return unary<StopResponse>(this.config.startTimeoutMs, (md, opts, cb) =>
       this.lifecycle.stop({}, md, opts, cb),
-    );
-  }
-
-  status(): Promise<StatusResponse> {
-    return unary<StatusResponse>(this.config.callTimeoutMs, (md, opts, cb) =>
-      this.lifecycle.status({}, md, opts, cb),
     );
   }
 

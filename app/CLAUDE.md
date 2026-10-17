@@ -8,7 +8,9 @@ Five rules, and nothing else talks to the API:
    `mutationFn` of a TanStack Query hook, and nowhere else in the browser.
 2. **Stores are Zustand `create` stores**, never vanilla stores.
 3. **Query keys are hierarchical**: `[collection, id, subCollection, subId, …]`.
-4. **A collection is cached as a map keyed by id.**
+4. **A collection is cached as a map keyed by id.** A log — renewals, control
+   and account events — stays an ordered array, newest first: its order is the
+   record, and nothing looks an entry up by id.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -52,6 +54,13 @@ const nodesQuery = (realmId: string) =>
   so `useQuery`, `useQueries` and `setQueryData` share one typed key.
 - Name hooks for what they do: `useThing` / `useThings` to read,
   `useCreateThing`-style verbs — `useMintRealm`, `useRevokeNode` — to write.
+- **A shared read is polled from one place.** Every observer with a
+  `refetchInterval` refetches on its own timer, and a page reads the fleet
+  through dozens of components. So the reads `useConsole` composes take a
+  `poll` flag: it passes `false`, and `useFleetPolling` — mounted once, as
+  `FleetPoller` in the `(console)` layout — is the one reader that passes
+  `true`. A read only one panel makes, a node's history say, polls from that
+  panel. With fixtures nothing polls.
 
 ## Keys — hierarchical, along the resource path
 
@@ -91,7 +100,7 @@ flatten the maps for the page.
 
 A document query seeds itself from its collection's map, with
 `initialDataUpdatedAt` so staleness counts from when the map was fetched
-(`useNode`, `useRealm`).
+(`useNode`).
 
 ## Mutations — write the response back, invalidate only what it cannot say
 
@@ -114,7 +123,10 @@ come first; invalidation is for what the response does not contain.
   `staleTime: Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus — the
   API logs every fetch of it.
 - A mutation whose answer carries a secret — a manifest, a password — is
-  `gcTime: 0`, so the mutation cache lets go of it with the dialog.
+  `gcTime: 0`, so the mutation cache lets go of it with the dialog. The dialog
+  that shows it opens only if the one that asked is still open
+  (`replaceModalIf`), and forgets it once it has closed (`useLatest`'s
+  `forget`, from `onOpenChangeComplete`).
 
 ## Stores — Zustand `create`, in `stores/`
 
@@ -165,10 +177,21 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   operator through the API's `/auth/me`, one refresh per session at a time —
   the refresh token is single-use, and a page fires a dozen queries at once.
   When the API refuses a token (401) because an admin changed the account, the
-  BFF refreshes once and asks again as whoever the account is now; a refresh
-  Keycloak refuses ends the session. In the browser `useMe()` polls the same,
-  and a 403 on any write re-asks it (`lib/query-client.ts`), so an open page
-  follows a role change within seconds.
+  BFF refreshes and asks again as whoever the account is now — twice at most,
+  since a refresh in the very second of the change carries that second, which
+  the API accepts only while it lasts (`docs/identity.md`, Limits); a refresh
+  Keycloak refuses ends the session, and one it cannot answer — Keycloak
+  restarting — is a 503 that ends nothing. In the browser `useMe()` polls the
+  same, and a 403 on any write re-asks it (`lib/query-client.ts`), so an open
+  page follows a role change within seconds.
+- **The cookie has no lifetime; presence does.** The session lasts as long as
+  its refresh token, and the console signs out after the idle period Keycloak
+  gave the sign-in with no key, click, scroll or touch in any tab
+  (`components/console/idle-sign-out.tsx`, AC-11). Polls never count: they
+  refresh the token, which to Keycloak is a session in use.
+- **Nothing is held for a caller with no session** beyond a bounded set of
+  sign-ins in progress (`lib/server/session.ts`), and a request body is read
+  only after its session is checked, up to the API's own 100 KB.
 - **In the stack it sits behind caddy**, on one address with Keycloak at `/auth`.
   `GUARDIAN_APP_URL` is where the browser reaches it and what Keycloak's redirect
   URIs name; the back channel — token exchange, refresh, the API — runs on the

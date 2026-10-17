@@ -11,19 +11,20 @@
 # checkout is owned by root (which would break the next checkout on a machine
 # that outlives the job).
 #
-# The anchor pairs are never committed, and are got once per run by the
-# `anchor` job (.github/actions/anchor-bins) and handed to the jobs that need
-# them as artifacts: the pinned pair the API image bakes in, from anchor's
-# `shelf` release, verified against its manifest; and the unpinned test pair the
-# unit suite runs, built by anchor's `make dist` at the commit the proto lock
-# names -- a pinned anchord refuses the throwaway genesis every test mints. A
-# failed fetch is a red run.
+# The anchor pair is never committed. The `anchor` job gets it once per run
+# (.github/actions/anchor-bins) and hands it to the jobs that need it as an
+# artifact: the pinned pair from anchor's `shelf` release, verified against its
+# manifest, which the API image bakes in and every suite runs. Nothing here is
+# ever unpinned: a pinned anchord issues only beneath its own genesis, so the
+# suites issue beneath the realm credential below rather than minting a tree.
+# A failed fetch is a red run.
 #
 # Two credentials, no more: the anchor GitHub App's one-hour read token (secrets
 # ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), and GUARDIAN_SYSTEM_CREDENTIAL, the
-# offline realm credential the system suite runs its sealed stack on. Anybody who
-# can push a branch to this repository can read both, as with any repository
-# secret; neither goes near a fork.
+# dedicated offline realm credential the unit suite signs beneath and the system
+# suite runs its sealed stack on -- `guardian.credentials` on a maintainer's
+# machine. Anybody who can push a branch to this repository can read both, as
+# with any repository secret; neither goes near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
@@ -61,12 +62,14 @@ env:
 
 jobs:
   anchor:
-    name: Anchor · pinned and test pairs
+    name: Anchor · pinned pair
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/anchor-bins
         with:
           client-id: ${{ vars.ANCHOR_APP_CLIENT_ID }}
@@ -78,32 +81,37 @@ jobs:
           path: bin/
           retention-days: 1
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: anchor-test
-          path: api/bin/
-          retention-days: 1
-          if-no-files-found: error
 
+  # The build itself is image-api's: the Dockerfile runs the same `nest build`
+  # over the same sources, so building here too would only build it twice.
   api:
-    name: API · build, unit
+    name: API · unit
     needs: anchor
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      # The unit suite drives a real anchord (src/anchor/anchor.client.spec.ts).
+        with:
+          persist-credentials: false
+      # The unit suite drives the pinned anchord (src/testing/credential.ts),
+      # signing beneath the repository's realm credential. Without either it
+      # fails rather than skips.
       - uses: actions/download-artifact@v8
         with:
-          name: anchor-test
-          path: api/bin
+          name: anchor-pinned
+          path: bin
       # An artifact keeps no file modes.
-      - run: chmod 0755 api/bin/*
-      - name: Build
-        run: ci/run.sh "$NODE_IMAGE" api pnpm run build
+      - run: chmod 0755 bin/*
+      - name: the realm credential, for this job only
+        env:
+          GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
+        run: (umask 077 && printf '%s' "$GUARDIAN_SYSTEM_CREDENTIAL" > guardian.credentials)
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm exec jest
+      - name: the credential goes with the job
+        if: always()
+        run: rm -f guardian.credentials
 
   app:
     name: App · typecheck
@@ -112,6 +120,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Route types (PageProps, LayoutProps, typed links) are generated, not committed.
       - name: Typecheck
         run: ci/run.sh "$NODE_IMAGE" app sh -c 'pnpm exec next typegen && pnpm exec tsc --noEmit'
@@ -123,6 +133,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # In Playwright's own image, where the screenshot baselines are recorded,
       # so they match whatever machine the runner is. Builds the app, then runs
       # every project: desktop, mobile and dark -- behaviour, axe WCAG 2.2 AA,
@@ -146,8 +158,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # `bash -n` reads the whole file; --help alone exits before most of it.
       - name: setup.sh parses and answers --help
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash ./setup.sh --help >/dev/null
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash -n setup.sh && bash ./setup.sh --help >/dev/null'
       # Against what setup.sh would write into secrets/.env: the template with an
       # address filled in, and the block setup derives from it. A variable that
       # neither sets is a failure here, not a warning -- compose would start the
@@ -189,13 +204,16 @@ jobs:
             | docker run --rm -i "$NODE_IMAGE" node -e '
                 let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
                   const c = JSON.parse(s), bad = []
-                  for (const [n, v] of Object.entries(c.services)) if ((v.ports ?? []).length) bad.push(`${n} publishes ${JSON.stringify(v.ports)}`)
+                  for (const [n, v] of Object.entries(c.services)) {
+                    if ((v.ports ?? []).length) bad.push(`${n} publishes ${JSON.stringify(v.ports)}`)
+                    if (v.network_mode) bad.push(`${n} has network_mode ${v.network_mode}, around the internal networks`)
+                  }
                   for (const [n, v] of Object.entries(c.networks)) if (!v.internal) bad.push(`network ${n} is not internal`)
                   if (bad.length) { console.error(bad.join("\n")); process.exit(1) }
                   console.log(`sealed: ${Object.keys(c.services).length} services, ${Object.keys(c.networks).length} internal networks, nothing published`)
                 })'
       - name: The system suite's scripts parse
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash ./ci/system/run.sh --help >/dev/null && bash -n ci/system/inside.sh ci/system/sweep.sh'
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'for f in ci/system/run.sh ci/system/inside.sh ci/system/sweep.sh; do bash -n "$f" || exit 1; done && bash ./ci/system/run.sh --help >/dev/null'
       - name: Caddyfile adapts in each certificate mode
         run: |
           for tls in internal own acme; do
@@ -220,6 +238,8 @@ jobs:
       TAG: guardian-ci/api:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: anchor-pinned
@@ -246,6 +266,8 @@ jobs:
       TAG: guardian-ci/${{ matrix.service }}:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build
         run: docker build --tag "$TAG" "${{ matrix.service }}"
       - name: Remove
@@ -280,6 +302,8 @@ jobs:
           fi
       - if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: steps.gate.outputs.run == 'true'
         uses: actions/download-artifact@v8
         with:
@@ -292,6 +316,15 @@ jobs:
         env:
           GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
         run: ci/system/run.sh --artifacts "${RUNNER_TEMP}/system-report"
+      # A cancelled job -- a superseded push, the timeout -- stops the docker
+      # CLI, not the runner container it started, which would go on running the
+      # suite and holding this host's lock. This removes it and what it made.
+      - name: Clean up a cancelled run
+        if: cancelled() && steps.gate.outputs.run == 'true'
+        run: |
+          run="guardian-system-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "${run}-runner" >/dev/null 2>&1 || true
+          ci/system/sweep.sh --only "$run"
       # The HTML report and the stack's and machines' logs, redacted before they
       # leave the run (ci/system/redact.py). No trace, video or unmasked screen.
       - name: Report

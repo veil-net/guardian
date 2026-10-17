@@ -4,11 +4,12 @@
 #
 # Resolves *_FILE secret references into their environment variables before
 # handing off to kc.sh. Secrets are mounted as files rather than passed as
-# environment variables because anything able to inspect the container -- or a
-# crash dump, or `docker inspect` -- can read env, but cannot read a file whose
-# mode is 0400 and whose lifetime is the container's.
+# environment variables, because `docker inspect` -- and anything else that can
+# inspect the container -- shows its configured environment, and a file mounted
+# from ./secrets/ (0444 inside a 0700 directory) is not in it.
 #
-# The variable is unset again after use where Keycloak has already consumed it.
+# Each *_FILE variable is unset once resolved; the value it names is what kc.sh
+# is handed, in this process's environment only.
 
 set -euo pipefail
 
@@ -37,18 +38,10 @@ resolve_secret KC_BOOTSTRAP_ADMIN_PASSWORD
 resolve_secret KC_HTTPS_KEY_STORE_PASSWORD
 resolve_secret KC_HTTPS_TRUST_STORE_PASSWORD
 
-# Compose has no way to conditionally omit an environment variable, and Keycloak
-# rejects an empty value for enum-typed options rather than treating it as
-# unset. These are optional, so an empty value means "not configured".
-for opt in KC_PROXY_HEADERS KC_HOSTNAME_ADMIN KC_HTTPS_CLIENT_AUTH; do
-  if [ -z "${!opt:-}" ]; then
-    unset "$opt" 2>/dev/null || true
-  fi
-done
-
-# Realm selection is a deployment decision, not a build one. The image carries
-# both realm definitions; exactly one is staged for import here.
-# See docs/identity.md for brokered vs standalone.
+# Realm selection is a deployment decision, not a build one. setup.sh renders
+# both into secrets/realms/, mounted at import-available; exactly one is staged
+# for import here, into a tmpfs, so the copy -- every client secret in it --
+# never lands on the data volume. See docs/identity.md for brokered vs standalone.
 if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
   src="/opt/keycloak/data/import-available/${KC_IMPORT_REALM_FILE}"
   if [ ! -r "$src" ]; then
@@ -57,12 +50,9 @@ if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
     ls -1 /opt/keycloak/data/import-available/ >&2 || true
     exit 1
   fi
+  # A tmpfs under compose, empty at every start, so the copy holding every
+  # client secret never outlives the container.
   mkdir -p /opt/keycloak/data/import
-  # Replaced, never written over. setup.sh renders the realm 0444 and cp keeps
-  # that mode on the copy, so the one staged at the first start is read-only to
-  # this uid -- and every later start, a host reboot included, would stop here
-  # on "Permission denied". The directory is this uid's, so removing is allowed.
-  rm -f /opt/keycloak/data/import/realm.json
   cp "$src" /opt/keycloak/data/import/realm.json
   echo "entrypoint: staged ${KC_IMPORT_REALM_FILE} for import"
 fi

@@ -1,4 +1,4 @@
-import { dialog, expect, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, holdAnswers, tableRows, test, toast } from "./fixtures"
 
 /**
  * The people who may sign in: listed with their role and state, created with a
@@ -57,6 +57,42 @@ test("creates an account and shows its temporary password once", async ({ page }
   await expect(row(page, "a.kim")).toContainText("guardian-auditor")
   await expect(row(page, "a.kim")).toContainText("Not signed in yet")
   await expect(page.getByText("r.okafor created a.kim")).toBeVisible()
+})
+
+test("a temporary password that lands after its dialog was closed is never shown", async ({ page }) => {
+  await page.goto("/accounts")
+  const release = await holdAnswers(page, "**/api/guardian/accounts", "POST")
+  await page.getByRole("button", { name: "Create account" }).click()
+  const form = dialog(page, "Create account")
+  await form.getByLabel("Username").fill("a.kim")
+  await form.getByLabel("First name").fill("Ari")
+  await form.getByLabel("Last name").fill("Kim")
+  await form.getByRole("button", { name: "Create account" }).click()
+  await expect(form.getByRole("button", { name: "Creating…" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
+  // The account is made all the same; the password it came with is dropped unseen.
+  release()
+  await expect(toast(page, "a.kim is created — reset their password to hand one over.")).toBeVisible()
+  await expect(dialog(page, "Temporary password for a.kim")).toHaveCount(0)
+  await expect(row(page, "a.kim")).toContainText("Not signed in yet")
+})
+
+test("a reset password that lands after its dialog was closed is never shown", async ({ page }) => {
+  await page.goto("/accounts")
+  const release = await holdAnswers(page, "**/api/guardian/accounts/*/password", "POST")
+  await row(page, "j.wren").getByRole("button", { name: "Change j.wren" }).click()
+  await page.getByRole("menuitem", { name: "Reset password…" }).click()
+  const confirm = dialog(page, "Reset j.wren’s password?")
+  await confirm.getByRole("button", { name: "Reset password" }).click()
+  await expect(confirm.getByRole("button", { name: "Reset password" })).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(confirm).toBeHidden()
+
+  release()
+  await expect(toast(page, "j.wren’s password is reset — reset it again to hand one over.")).toBeVisible()
+  await expect(dialog(page, "Temporary password for j.wren")).toHaveCount(0)
 })
 
 test("changes a role, disables, resets and deletes", async ({ page }) => {

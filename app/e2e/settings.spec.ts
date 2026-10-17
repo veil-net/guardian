@@ -42,9 +42,11 @@ test.describe("stack & compliance", () => {
 
   test("the checklist separates what the API verified from what is yours", async ({ page }) => {
     await expect(page.getByRole("img", { name: "Done", exact: true })).toHaveCount(3)
-    await expect(page.getByRole("img", { name: "Not done", exact: true })).toHaveCount(4)
+    await expect(page.getByRole("img", { name: "Not done", exact: true })).toHaveCount(3)
     await expect(page.getByText("verified by the API")).toHaveCount(3)
-    await expect(page.getByText("yours to confirm — the stack cannot see it")).toHaveCount(4)
+    await expect(page.getByText("yours to confirm — the stack cannot see it")).toHaveCount(3)
+    // Standalone: there is no upstream identity provider to lose.
+    await expect(page.getByText("Exercise the outage path")).toHaveCount(0)
   })
 
   test("Keycloak steps link out; the genesis step stays in the console", async ({ page }) => {

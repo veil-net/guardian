@@ -1,18 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 /**
- * AES-256-GCM sealing, for the few secrets this deployment holds at rest.
+ * AES-256-GCM sealing, for the secrets this deployment holds at rest (the list
+ * is `SealService`'s): sealed into the database, opened only to sign, to answer
+ * a manifest or to check a bearer — so a reader of the tables has ciphertext,
+ * and the key is a file Postgres never sees.
  *
- * Today that is one thing: a realm's secret, which is handed to every conflux
- * node in the realm and used to encrypt message headers between them. It is
- * generated here, sealed into the database, and unsealed only when credentials
- * are issued — so a reader of the `realms` table has ciphertext rather than the
- * key that reads a realm's traffic.
- *
- * **This is not how tokens are stored.** A conflux node's token is *hashed*,
- * because nothing needs to reproduce it. A realm secret is sealed because
- * everything in the realm has to be given the same value, so it must survive
- * the round trip — which is exactly the distinction between the two.
+ * Sealed rather than hashed even for the bearers a node presents, because each
+ * one must also be handed back whole in that node's manifest, which a hash
+ * could not reproduce.
  *
  * GCM rather than CBC: the tag authenticates the ciphertext, so a tampered row
  * fails to open rather than decrypting to something plausible. A fresh 96-bit
@@ -54,7 +50,7 @@ export function toSealKey(base64: string, version: number): SealKey {
   const key = Buffer.from(base64, 'base64');
   if (key.length !== 32) {
     throw new Error(
-      `Realm secret key must decode to 32 bytes, got ${key.length}. Generate one with: openssl rand -base64 32`,
+      `SEAL_KEY_FILE must decode to 32 bytes, got ${key.length}. setup.sh generates one; by hand: openssl rand -base64 32`,
     );
   }
 
@@ -63,7 +59,9 @@ export function toSealKey(base64: string, version: number): SealKey {
 
 export function seal(plaintext: Buffer, { key, version }: SealKey): Sealed {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, {
+    authTagLength: TAG_BYTES,
+  });
   const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
 
   return {
@@ -81,10 +79,13 @@ export function unseal(sealed: Sealed, { key, version }: SealKey): Buffer {
     );
   }
 
+  // The tag's whole length, required: without it a tag cut short to as few as
+  // four bytes still opens a value, which is a forgery's work cut to match.
   const decipher = createDecipheriv(
     'aes-256-gcm',
     key,
     Buffer.from(sealed.iv, 'base64'),
+    { authTagLength: TAG_BYTES },
   );
   decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
 
@@ -93,3 +94,6 @@ export function unseal(sealed: Sealed, { key, version }: SealKey): Buffer {
     decipher.final(),
   ]);
 }
+
+/** GCM's full tag. */
+const TAG_BYTES = 16;

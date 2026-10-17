@@ -87,10 +87,12 @@ export interface AnchorManifest {
 
   /**
    * Whether this machine sends its own internet traffic over the overlay
-   * through an exit. **Always false here, and conflux reads neither exit field
-   * from a document anyway** — it passes both exit flags explicitly, because an
+   * through an exit. **Always false here, and conflux obeys neither exit field
+   * in a document anyway** — it passes both exit flags explicitly, because an
    * anchor whose routing changed because a document said so is the worst kind
-   * of surprise. Written because the field is part of anchor's shape.
+   * of surprise; `exit` it reads only to tell whoever runs `conflux enrol` that
+   * `up` needs `--serve-exit`, and guardian never writes it. Written because
+   * the field is part of anchor's shape.
    */
   useExit: false;
 }
@@ -239,9 +241,9 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     manifest.ipv4 = `${inputs.node.address}/${prefixLength(inputs.realm.cidr)}`;
   }
 
-  const port = inputs.node.publicAddr?.match(/:(\d{1,5})$/)?.[1];
+  const port = inputs.node.publicAddr ? dialPort(inputs.node.publicAddr) : null;
   if (inputs.node.role === 'genesis' && port) {
-    manifest.listenPort = Number(port);
+    manifest.listenPort = port;
   }
 
   if (inputs.exportConfig) {
@@ -260,6 +262,22 @@ export function controlManifest(
     relay: false,
     useExit: false,
   };
+}
+
+/**
+ * The port in a genesis node's `host:port`, or null when it is not one anchor
+ * dials and conflux keeps.
+ *
+ * Every manifest's bootstrap list carries these, and conflux validates a renewed
+ * list as a whole (`ValidatePeer`): one entry with a comma, an `@` that is not
+ * an AnchorID, or a port that is not 1 to 65535 and it keeps the list it had,
+ * for every machine. The same port is the genesis node's `listenPort`, which
+ * anchord refuses past 65535. No IPv6 literal: the host takes no `:`.
+ */
+export function dialPort(publicAddr: string): number | null {
+  const port = Number(/^[^\s:,@]+:(\d{1,5})$/.exec(publicAddr)?.[1]);
+
+  return port >= 1 && port <= 65_535 ? port : null;
 }
 
 /**

@@ -29,7 +29,13 @@ export type Unit =
   | 'bytes'
   | 'bytes_per_second'
   | 'seconds'
-  /** anchor's reachability class: 1 unknown, 2 public, 3 cone NAT, 4 symmetric NAT. */
+  /**
+   * anchor's reachability class, numbered as the proto's `Reachability` is: 1
+   * unknown, 2 public, 3 cone NAT, 4 symmetric NAT. The `anchor_reachability`
+   * gauge counts from 0 (the daemon's own enum), so it is moved up one where it
+   * is read, and every answer here uses the one numbering an in-band reading
+   * carries.
+   */
   | 'reachability';
 
 export const GROUPS = [
@@ -193,7 +199,8 @@ export const CATALOGUE: ChartSpec[] = [
     'Connectivity',
     'Reachability',
     'reachability',
-    (s) => `max(anchor_reachability${s})`,
+    // The gauge counts from 0; the unit counts from 1. See `Unit`.
+    (s) => `max(anchor_reachability${s}) + 1`,
   ),
 
   // --- traffic --------------------------------------------------------------

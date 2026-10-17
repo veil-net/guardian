@@ -24,17 +24,14 @@ import type { Sealed } from '../crypto/seal';
  * than trusting a generator, and a diff between the two is a review finding
  * rather than a mystery.
  *
- * **Every change is a new migration that keeps the rows already there.** Edit
- * this, run `pnpm db:generate <what_changed>`, and commit the new file beside
- * the old. An applied migration is never edited or regenerated: drizzle
- * records a hash per file, and a rewritten one is applied again over tables
- * that already exist and fails. See docs/deployment.md.
+ * **One migration, the initial schema.** Guardian is in development and keeps
+ * no upgrade path: a change here regenerates `0000_initial_schema.sql`
+ * (`rm -rf drizzle && pnpm db:generate initial_schema`), and a database built
+ * by an earlier schema is started over, not migrated. See docs/deployment.md.
  *
  * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
- * indexes over active rows, all of which Drizzle emits. The one thing that used
- * to be hand-written into the migration — a gist exclusion constraint keeping
- * realm ranges disjoint — has been **removed rather than regenerated**; see
- * `realms.cidr`.
+ * indexes over active rows, all of which Drizzle emits; nothing in the SQL is
+ * written by hand.
  */
 
 /**
@@ -310,17 +307,11 @@ export const realms = pgTable(
      * of.
      *
      * **Two realms may use the same range, and there is deliberately no
-     * constraint stopping them.** This used to carry
-     * `EXCLUDE USING gist (cidr inet_ops WITH &&) WHERE (status = 'active')`,
-     * hand-written into the migration, under a comment arguing that two virtual
-     * networks sharing addresses would make an address ambiguous. It is not: an
-     * anchor only ever resolves the addresses of anchors it may exchange data
-     * with, and that set is one realm — so the same 10.20.0.5 in two sub-realms
-     * is two addresses that never meet. anchor's own container tests exercise
-     * exactly that, on purpose.
-     *
-     * Keeping the constraint would have forbidden an arrangement the overlay
-     * supports, which is a worse failure than the one it prevented.
+     * constraint stopping them.** An anchor only ever resolves the addresses of
+     * anchors it may exchange data with, and that set is one realm — so the
+     * same 10.20.0.5 in two sub-realms is two addresses that never meet.
+     * anchor's own container tests exercise exactly that, on purpose. A
+     * disjointness constraint would forbid an arrangement the overlay supports.
      */
     cidr: cidr('cidr').notNull(),
 
@@ -554,10 +545,9 @@ export const nodes = pgTable(
     /**
      * Whether this node's export block turns flow records on.
      *
-     * On unless the operator unticked it at commissioning. False for every row
-     * from before flows existed, because their manifests asked for none — and
-     * the block is seeded on the machine at enrolment and never again, so this
-     * records what the node was told rather than what it does now.
+     * On unless the operator unticked it at commissioning. The block is seeded
+     * on the machine at enrolment and never again, so this records what the
+     * node was told rather than what it does now.
      */
     flows: boolean('flows').notNull().default(true),
 
@@ -640,6 +630,12 @@ export const nodes = pgTable(
       .where(sql`${table.status} = 'active' AND ${table.address} IS NOT NULL`),
 
     index('nodes_realm_issued_at').on(table.realmId, table.issuedAt.desc()),
+
+    // The genesis tier in the order every manifest lists it: read at each
+    // node's renewal and each admin-node round, so not a scan of the fleet.
+    index('nodes_active_genesis')
+      .on(table.issuedAt)
+      .where(sql`${table.role} = 'genesis' AND ${table.status} = 'active'`),
   ],
 );
 
@@ -698,12 +694,10 @@ export const nodeRenewals = pgTable(
     reason: text('reason'),
 
     /**
-     * Where the request came from, as the API saw it.
-     *
-     * Behind a reverse proxy this is the proxy unless it sets a forwarded
-     * header and the deployment trusts it — which is a decision this code
-     * cannot make for an operator, so what is recorded is what was observed
-     * rather than what was claimed.
+     * Where the request came from, as the edge saw it: the API trusts exactly
+     * one proxy hop (`trust proxy` in `main.ts`), and caddy, that hop, replaces
+     * any `X-Forwarded-For` a client sent with the address it observed. What
+     * is recorded is what was observed rather than what was claimed.
      */
     sourceAddr: text('source_addr'),
 
@@ -848,10 +842,10 @@ export const accountEvents = pgTable(
       'account_events_action_valid',
       sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out')`,
     ),
+    // The history, newest first, and the window TokenRevocations reads back at
+    // boot. Nothing asks for one account's alone, so nothing is indexed for it:
+    // an index nothing reads is a cost on every write to an append-only table.
     index('account_events_at').on(table.at.desc()),
-    // Which changes revoke whose tokens, read back at boot (TokenRevocations),
-    // and one account's history.
-    index('account_events_target_at').on(table.targetSubject, table.at.desc()),
   ],
 );
 
@@ -929,9 +923,9 @@ export const controlEvents = pgTable(
       'control_events_outcome_valid',
       sql`${table.outcome} IN ('done', 'refused', 'failed')`,
     ),
-    // A realm's history, newest first, and one node's.
+    // A realm's history, newest first. Nothing asks for one node's alone, so
+    // nothing is indexed for it (see account_events_at).
     index('control_events_realm_at').on(table.realmId, table.at.desc()),
-    index('control_events_node_at').on(table.nodeId, table.at.desc()),
   ],
 );
 

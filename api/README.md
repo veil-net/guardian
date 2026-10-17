@@ -12,21 +12,24 @@ Run commands the way CI does, in a container, from the repository root:
 
 ## The anchor binaries
 
-Two pairs, never committed:
-
-| | where | what for |
-|---|---|---|
-| pinned `anchord` and lockdown `anchorctl` | `../bin/` | the image a deployment runs; from anchor's `make release` or its `shelf` release ([docs/deployment.md](../docs/deployment.md)) |
-| the same pair, **unpinned** | `bin/` | every test suite, which mints a throwaway genesis a pinned `anchord` refuses. `pnpm anchor:build`, from the anchor checkout beside this repository at the commit `proto/anchor.lock.json` names |
-| `anchord` pinned to a test run's genesis | the e2e's own scratch directory | the API image `pnpm test:e2e` deploys, so it signs under a pin as production's does: `node scripts/anchor-build.mjs --pin <realm id> <out>`, relinked from the same checkout, which needs Go on the host |
+One pair, never committed: the production-pinned `anchord` and lockdown
+`anchorctl` in `../bin/`, from anchor's `make release` or its `shelf` release
+([docs/deployment.md](../docs/deployment.md)). The image a deployment runs bakes
+it in, and every suite runs it — there is no unpinned build.
 
 ## Tests
 
+A pinned `anchord` issues only beneath its own genesis, so the suites sign
+beneath a realm credential under it: `guardian.credentials` at the repository
+root (or `GUARDIAN_TEST_CREDENTIAL`), the dedicated offline credential the
+maintainers hold, gitignored and never a deployment's. Without it, or without
+`../bin/`, they fail rather than skip (`src/testing/credential.ts`).
+
 ```bash
-pnpm exec jest                    # unit, including src/anchor/anchor.client.spec.ts against a real anchord (needs bin/)
-pnpm test:e2e                     # the whole stack on a private network with no egress, and conflux
-pnpm test:e2e -- -t '<describe>'  # one area
-E2E_KEEP=1 pnpm test:e2e          # leave guardian-e2e-* up to inspect; the next run sweeps them
+pnpm exec jest                                        # unit, including cases against the pinned anchord
+pnpm test:e2e                                         # the whole stack on a private network with no egress, and conflux
+pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) '   # one area, with the describes it builds on
+E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up to inspect; the next run sweeps them
 ```
 
 The e2e suite needs `../secrets/` and the stack's TLS volumes
@@ -40,7 +43,9 @@ named `guardian-e2e-*`.
 ## The anchor contract
 
 `proto/` is a verbatim copy of what guardian uses of anchor's `proto/` — the
-Credentials service and what it imports — recorded in `proto/anchor.lock.json`.
+Credentials service the signer answers, the Lifecycle and Node services the
+admin nodes are driven through, and the common types they share — recorded in
+`proto/anchor.lock.json`.
 `src/anchor/gen/` is generated from it and committed.
 
 ```bash
@@ -49,11 +54,13 @@ pnpm proto         # regenerate src/anchor/gen with the pinned protoc
 pnpm proto:check   # fail if the copy, the lock or the generated client drifted
 ```
 
-## Migrations
+## Schema
 
-Applied at start from `drizzle/`, in order. An applied migration is never edited
-or regenerated; a schema change is a new one that keeps existing rows:
+One migration, `drizzle/0000_initial_schema.sql`, applied at start. Guardian is
+in development and keeps no upgrade path: a change to `src/database/schema.ts`
+regenerates it, and a database built by an earlier schema is started over
+([deployment.md](../docs/deployment.md#upgrades)).
 
 ```bash
-pnpm db:generate <what_changed>
+rm -rf drizzle && pnpm db:generate initial_schema
 ```

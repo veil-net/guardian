@@ -10,7 +10,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 ```
 [ host: FIPS mode, encrypted volumes, PKI, time sync, log sink ]
 │                                          (deployer's responsibility)
-├── keycloak     26.8.0, upstream + BC-FIPS jars, --fips-mode=strict
+├── keycloak     26.8.1, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                its sign-in page carries the profile's AC-8 notice
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
@@ -35,8 +35,8 @@ Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 is behind it, by path — the console, Keycloak at `/auth`, the machine renewal
 route, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every machine this deployment commissions renews over it, and a node
-whose credential has already expired has no other route in: it cannot come over
-the overlay, because every peer it can still reach is equally stale. The
+whose credential has already expired has no other route in: anchor will not start
+on an expired credential, so the machine has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
 unauthenticated surface is two health probes and exactly one machine route, which
@@ -102,9 +102,12 @@ upstream's, and muddying the applicability of the Crunchy Data PostgreSQL STIG �
 which is written against community PostgreSQL — for a control satisfiable
 elsewhere.
 
-`pgcrypto` covers the residual case: column-level encryption for the few fields
-that genuinely need protection from a privileged OS reader, which volume
-encryption does not provide.
+The residual case — the few fields that genuinely need protection from a
+privileged OS reader, which volume encryption does not give — is the API's
+rather than the database's: it seals the realm root, every bearer and secret,
+and node compartments with AES-256-GCM before they reach Postgres
+(`api/src/crypto/seal.ts`), under a key Postgres never holds. `pgcrypto` is
+installed, and nothing calls it.
 
 Percona would only become correct if an accreditor rules **in writing** that
 LUKS is insufficient and database-level TDE is required. Ask that question early;
@@ -140,13 +143,13 @@ The API drives that daemon over gRPC rather than by running `anchorctl`, and
 there was no choice to make: every `anchorctl` credential subcommand takes
 `-socket`, because `anchorctl` is itself a client of the same interface.
 
-Persistence is **Drizzle**: the schema is TypeScript, the migrations it
-generates are plain SQL, and both are committed. That pairing is the reason for
+Persistence is **Drizzle**: the schema is TypeScript, the one migration it
+generates is plain SQL, and both are committed. That pairing is the reason for
 the choice — an accreditation reviewer reads the SQL that will run rather than
 trusting a generator, and a drift between the two files is a review finding
 rather than a mystery. The Postgres-specific work the schema leans on —
-`cidr`/`inet` columns, an exclusion constraint, partial indexes over active rows
-— is written as SQL either way; no ORM models it.
+`cidr`/`inet` columns and partial indexes over active rows — is plain SQL in
+the generated migration, which is what a reviewer reads.
 
 The frontend is a backend-for-frontend: it terminates the authorization-code +
 PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never
@@ -192,10 +195,10 @@ browser ──TLS──> app (BFF)  ──http, internal net──> api
                                                  api ──unix 0600──> anchord
                                                        (signs; hosts no anchor)
                                                  api ──unix 0600──> admin node anchord ×realms
-                                                       (Lifecycle + Node only)
+                                                       (no Credentials service)
 
 admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
-          outbound only; telemetry, block, taint and subnets orders, same realm only
+          outbound only; telemetry, taint and subnets orders and blocks, same realm only
 
 node ──TLS, Bearer <nodeId>.<secret>──> api           renew a credential
 node ──OTLP/gRPC, Basic per node─────> collector ──internal──> prometheus

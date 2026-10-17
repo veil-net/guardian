@@ -39,30 +39,36 @@ done
 # Read, not sourced: compose's env format is not shell.
 ADMIN_USER="$(sed -n 's/^KC_BOOTSTRAP_ADMIN_USERNAME=//p' "${ROOT}/secrets/.env" | tail -n 1)"
 ADMIN_USER="${ADMIN_USER:-bootstrap-admin}"
-ADMIN_PASS="$(cat "${ROOT}/secrets/keycloak_bootstrap_password")"
+# The passwords reach kcadm through its own environment variables, passed to
+# `docker compose exec` by name: never an argument, which every user on the host
+# can read, here or inside the container. The session kcadm keeps is a file of
+# its own, removed on the way out.
+KC_CLI_PASSWORD="$(cat "${ROOT}/secrets/keycloak_bootstrap_password")"
+KC_CLI_TRUSTSTORE_PASSWORD="$(cat "${ROOT}/secrets/keycloak_truststore_password")"
+export KC_CLI_PASSWORD KC_CLI_TRUSTSTORE_PASSWORD
+KC_CONFIG=/tmp/kcadm-x509.config
 
 kc() {
-  docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"
+  (cd "$ROOT" && docker compose exec -T -e KC_CLI_PASSWORD -e KC_CLI_TRUSTSTORE_PASSWORD \
+    keycloak /opt/keycloak/bin/kcadm.sh "$@" --config "$KC_CONFIG")
 }
+trap '(cd "$ROOT" && docker compose exec -T keycloak rm -f "$KC_CONFIG") >/dev/null 2>&1 || true' EXIT
 
 echo "warn: behind caddy the card's certificate does not reach Keycloak yet, so this" >&2
-echo "      configures Keycloak's half only. See docs/compliance.md, gap 8." >&2
+echo "      configures Keycloak's half only. See docs/compliance.md, gap 14." >&2
 
 echo "==> Configuring CLI truststore"
 # kcadm does not register the BC-FIPS provider and cannot read the server's
 # BCFKS truststore, so setup.sh also emits a PKCS12 copy holding just the public
 # CA certificate. Without this, every kcadm call fails PKIX validation against
 # the internal CA.
-TRUSTSTORE_PASS="$(cat "${ROOT}/secrets/keycloak_truststore_password")"
-kc config truststore --trustpass "$TRUSTSTORE_PASS" \
-  /opt/keycloak/tls/truststore.p12 >/dev/null
+kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null
 
 echo "==> Authenticating to Keycloak"
 kc config credentials \
   --server https://localhost:8443/auth \
   --realm master \
-  --user "$ADMIN_USER" \
-  --password "$ADMIN_PASS" >/dev/null
+  --user "$ADMIN_USER" >/dev/null
 
 echo "==> Creating '${FLOW}' flow"
 if kc get "authentication/flows" -r "$REALM" --fields alias 2>/dev/null | grep -q "\"${FLOW}\""; then

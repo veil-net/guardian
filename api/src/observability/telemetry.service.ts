@@ -26,9 +26,11 @@ export interface NodeTelemetry {
   neighbours: number | null;
 
   /**
-   * anchor's reachability classification, as a number. Carried through rather
-   * than named here, because anchor documents the values and a second mapping
-   * in this file is one that drifts from it.
+   * anchor's reachability classification, numbered as the proto's
+   * `Reachability` is (1 unknown … 4 symmetric NAT), which is what an in-band
+   * reading carries. The `anchor_reachability` gauge counts from 0 — the
+   * daemon's own enum — so a Prometheus reading is moved up one to match, and
+   * the merge (`telemetry.merge.ts`) never mixes the two numberings.
    */
   reachability: number | null;
 
@@ -40,11 +42,12 @@ export interface NodeTelemetry {
 /**
  * The gauges guardian reads, and no others.
  *
- * anchor exports sixty-six metrics — its own documentation says fifty-one and
- * its operations guide says fifty-six, which is why no number is asserted
- * anywhere in this repository. Almost all of them are counters that answer
- * "how often" and belong on a graph. These seven answer "what is this machine
- * doing now", which is the question a fleet listing and a node page ask.
+ * anchor exports every metric `metrics.go` names, and the node panel charts
+ * each one (`node-metrics.catalogue.ts`); no count of them is asserted here,
+ * since the number moves with anchor. Almost all of them are counters that
+ * answer "how often" and belong on a graph. These seven answer "what is this
+ * machine doing now", which is the question a fleet listing and a node page
+ * ask.
  *
  * Everything else is in Prometheus and reachable with PromQL. Guardian does not
  * proxy it, and adding a passthrough query endpoint would put an unauthenticated
@@ -59,6 +62,16 @@ const GAUGES = {
   routesServed: 'anchor_routes_served',
   relayCircuits: 'anchor_relay_circuits',
 } as const;
+
+/** Each gauge's field, by the gauge's name. */
+const FIELDS = new Map(
+  (Object.entries(GAUGES) as [keyof typeof GAUGES, string][]).map(
+    ([field, name]) => [name, field],
+  ),
+);
+
+/** Every gauge at once, as a `__name__` alternation. The names are fixed. */
+const NAMES = Object.values(GAUGES).join('|');
 
 /** The label the export block stamps on every series. See `exportConfig`. */
 const NODE_LABEL = 'guardian_node';
@@ -79,30 +92,25 @@ export class TelemetryService {
    * trips to answer one screen, and the N is the size of the fleet.
    */
   async forRealm(realmId: string): Promise<Map<string, NodeTelemetry>> {
-    return this.collect(`{guardian_realm="${escape(realmId)}"}`);
+    return this.collect(`guardian_realm="${escape(realmId)}"`);
   }
 
   /** One node, for its own page. */
   async forNode(nodeId: string): Promise<NodeTelemetry> {
-    const all = await this.collect(`{${NODE_LABEL}="${escape(nodeId)}"}`);
+    const all = await this.collect(`${NODE_LABEL}="${escape(nodeId)}"`);
 
     return all.get(nodeId) ?? empty();
   }
 
-  private async collect(selector: string): Promise<Map<string, NodeTelemetry>> {
-    const names = Object.values(GAUGES);
-
+  /** Two queries, whatever the fleet: when each node was seen, and its gauges. */
+  private async collect(matcher: string): Promise<Map<string, NodeTelemetry>> {
     // `timestamp()` rather than the value's own timestamp, which for an instant
     // query is the evaluation time and would read as "seen just now" for a
     // machine that stopped reporting an hour ago.
-    const queries = [
-      `timestamp(${GAUGES.connections}${selector})`,
-      ...names.map((name) => `${name}${selector}`),
-    ];
-
-    const [seen, ...gauges] = await Promise.all(
-      queries.map((q) => this.prometheus.instant(q)),
-    );
+    const [seen, gauges] = await Promise.all([
+      this.prometheus.instant(`timestamp(${GAUGES.connections}{${matcher}})`),
+      this.prometheus.instant(`{__name__=~"${NAMES}",${matcher}}`),
+    ]);
 
     const out = new Map<string, NodeTelemetry>();
 
@@ -119,18 +127,16 @@ export class TelemetryService {
       });
     }
 
-    names.forEach((name, index) => {
-      const field = (Object.keys(GAUGES) as (keyof typeof GAUGES)[])[index];
+    for (const sample of gauges) {
+      const node = at(sample);
+      const field = FIELDS.get(sample.labels.__name__);
+      if (!node || !field) continue;
 
-      for (const sample of gauges[index]) {
-        const node = at(sample);
-        if (!node) continue;
-
-        const entry = out.get(node) ?? { ...empty(), reporting: true };
-        entry[field] = sample.value;
-        out.set(node, entry);
-      }
-    });
+      const entry = out.get(node) ?? { ...empty(), reporting: true };
+      // The gauge counts from 0, the field from 1: see `reachability`.
+      entry[field] = field === 'reachability' ? sample.value + 1 : sample.value;
+      out.set(node, entry);
+    }
 
     return out;
   }

@@ -8,6 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Spinner } from "@/components/ui/spinner"
 import { ApiError } from "@/lib/query"
 import { useConsole, useRetryConsole } from "@/hooks/use-console"
+import { FleetPoller } from "@/components/console/fleet-poller"
 import { NoRole } from "@/components/console/no-role"
 
 /**
@@ -58,8 +59,15 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
     )
   }
 
-  // An admin took this account's role away while it was signed in.
-  if (g.noRole) return <NoRole username={g.session.username} />
+  // An admin took this account's role away while it was signed in. Who it is
+  // is still asked, so the console comes back if an admin gives it a role again.
+  if (g.noRole)
+    return (
+      <>
+        <FleetPoller fleet={false} />
+        <NoRole username={g.session.username} />
+      </>
+    )
 
   if (pending) {
     return (

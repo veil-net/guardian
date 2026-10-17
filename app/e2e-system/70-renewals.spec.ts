@@ -7,8 +7,8 @@ import { node } from "./support/state"
 
 /**
  * A machine coming back for a fresh credential -- conflux renews on its own
- * timer and at every start; `conflux renew` asks now -- and the record of it,
- * which auditors read and users do not.
+ * timer, and at a start when that is due; `conflux renew` asks now -- and the
+ * record of it, which auditors read and users do not.
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.

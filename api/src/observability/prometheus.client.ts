@@ -13,6 +13,34 @@ export interface Sample {
   value: number;
 }
 
+/**
+ * Where the store stands, beside what a route read from it: `ok`, `down` when
+ * it did not answer, `none` when no store is configured.
+ */
+export type StoreState = 'ok' | 'down' | 'none';
+
+/**
+ * A read from the store as a route answers it: a store that is down or absent
+ * is a state to show beside whatever else the route has, not a failure of it.
+ * Only the client's own 503 counts as down; anything else is still an error.
+ */
+export async function fromStore<T extends object>(
+  configured: boolean,
+  read: () => Promise<T>,
+): Promise<{ prometheus: StoreState } & Partial<T>> {
+  type Stored = { prometheus: StoreState } & Partial<T>;
+  if (!configured) return { prometheus: 'none' } as Stored;
+
+  try {
+    return { prometheus: 'ok', ...(await read()) };
+  } catch (error) {
+    if (error instanceof ServiceUnavailableException) {
+      return { prometheus: 'down' } as Stored;
+    }
+    throw error;
+  }
+}
+
 /** One series over a window: `[unix seconds, value]` per step. */
 export interface Series {
   labels: Record<string, string>;
@@ -130,12 +158,22 @@ export class PrometheusClient {
       );
     }
 
-    const payload = (await response.json()) as {
-      status?: string;
-      data?: { result?: Row[] };
-    };
+    // The body is read under the same deadline, and a store cut off halfway
+    // through it, or a proxy answering in HTML, is as unreachable as one that
+    // never answered: still a 503, never the 500 a raw parse error would be.
+    let payload: { status?: string; data?: { result?: Row[] } };
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch (error) {
+      this.logger.warn(
+        `Prometheus sent an unreadable answer: ${(error as Error).message}`,
+      );
+      throw new ServiceUnavailableException(
+        'The metrics store sent an answer that could not be read.',
+      );
+    }
 
-    if (payload.status !== 'success') {
+    if (payload?.status !== 'success') {
       throw new ServiceUnavailableException(
         'The metrics store refused the query.',
       );

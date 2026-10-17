@@ -130,11 +130,18 @@ export class InBandTelemetry
     return this.tickMs * 3;
   }
 
+  /**
+   * The first round once the admin nodes' first has brought them up, so the
+   * first readings arrive at boot rather than a round later.
+   */
   onApplicationBootstrap(): void {
-    void this.guardian.ready().then(
-      () => this.run(),
-      () => undefined,
-    );
+    void this.guardian
+      .ready()
+      .then(() => this.adminNodes.firstRound)
+      .then(
+        () => this.run(),
+        () => undefined,
+      );
   }
 
   onApplicationShutdown(): void {
@@ -161,24 +168,30 @@ export class InBandTelemetry
    * realms on its own. Never throws.
    */
   async tick(): Promise<void> {
-    for (const { realm, client } of this.adminNodes.observing()) {
-      try {
-        const nodes = await this.nodes.findAll(realm.id, 'active');
-        await inBatches(nodes, CONCURRENCY, (node) =>
-          this.ask(client, node.id, node.anchorId),
-        );
+    // Every realm, and every node in it, at once. Asked in turns, a round
+    // waits out the order's deadline for each member it cannot reach, and a
+    // realm with enough of those outlasts the freshness window, flipping the
+    // healthy members to their OTLP figures.
+    await Promise.allSettled(
+      this.adminNodes.observing().map(async ({ realm, client }) => {
+        try {
+          const nodes = await this.nodes.findAll(realm.id);
+          const active = nodes.filter((node) => node.status === 'active');
+          await Promise.all(
+            active.map((node) => this.ask(client, node.id, node.anchorId)),
+          );
 
-        // Forget the nodes that are no longer active in this realm.
-        const active = new Set(nodes.map((node) => node.id));
-        for (const node of await this.nodes.findAll(realm.id)) {
-          if (!active.has(node.id)) this.reports.delete(node.id);
+          // Forget the nodes that are no longer active in this realm.
+          for (const node of nodes) {
+            if (node.status !== 'active') this.reports.delete(node.id);
+          }
+        } catch (error) {
+          this.logger.error(
+            `Could not ask the nodes in ${realm.name}: ${describe(error)}`,
+          );
         }
-      } catch (error) {
-        this.logger.error(
-          `Could not ask the nodes in ${realm.name}: ${describe(error)}`,
-        );
-      }
-    }
+      }),
+    );
   }
 
   private async ask(
@@ -217,9 +230,6 @@ export class InBandTelemetry
 
 /** An order's lifetime: the call's deadline. */
 const ORDER_MS = 10_000;
-
-/** Orders in flight at once, per realm. */
-const CONCURRENCY = 8;
 
 /**
  * An answer as the console reads it.
@@ -337,16 +347,6 @@ function failureOf(reason: Reason | null, error: unknown): string {
       return `it answered with an error: ${describe(error)}`;
     default:
       return describe(error);
-  }
-}
-
-async function inBatches<T>(
-  items: T[],
-  size: number,
-  each: (item: T) => Promise<void>,
-): Promise<void> {
-  for (let i = 0; i < items.length; i += size) {
-    await Promise.all(items.slice(i, i + size).map(each));
   }
 }
 

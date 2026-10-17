@@ -46,7 +46,6 @@ function required(name: string): string {
  * config/guardian.config.ts and is loaded as its own namespace.
  */
 export interface ApiConfig {
-  port: number;
   oidc: {
     /**
      * Expected `iss` claim. This is the *public* Keycloak URL, because that is
@@ -75,7 +74,6 @@ export function loadConfiguration(): ApiConfig {
   const issuer = required('OIDC_ISSUER_URL').replace(/\/$/, '');
 
   return {
-    port: Number.parseInt(process.env.PORT ?? '3001', 10),
     oidc: {
       issuer,
       audience: required('OIDC_AUDIENCE'),

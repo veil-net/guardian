@@ -132,7 +132,13 @@ class FakeKeycloak {
     this.entry(id).user.enabled = enabled;
     return Promise.resolve();
   };
+  /** The next logout fails, as Keycloak restarting would make it. */
+  logoutFails = false;
   logout = (id: string): Promise<void> => {
+    if (this.logoutFails) {
+      this.logoutFails = false;
+      return Promise.reject(new Error('Keycloak is restarting'));
+    }
     this.loggedOut.push(id);
     return Promise.resolve();
   };
@@ -398,6 +404,27 @@ describe('AccountsService', () => {
       expect(revocations.refuses(id, Math.floor(Date.now() / 1000) - 1)).toBe(
         true,
       );
+    });
+
+    it('refuses the token and records the change even when ending the sessions fails', async () => {
+      const { keycloak, recorded, revocations, service, actor } = setup();
+      const before = Math.floor(Date.now() / 1000) - 1;
+      const disabled = keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+      const reset = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+
+      keycloak.logoutFails = true;
+      await expect(
+        service.update(disabled, { enabled: false }, actor),
+      ).rejects.toThrow(/restarting/);
+      expect(revocations.refuses(disabled, before)).toBe(true);
+      expect(recorded.at(-1)).toMatchObject({ action: 'disabled' });
+
+      keycloak.logoutFails = true;
+      await expect(service.resetPassword(reset, actor)).rejects.toThrow(
+        /restarting/,
+      );
+      expect(revocations.refuses(reset, before)).toBe(true);
+      expect(recorded.at(-1)).toMatchObject({ action: 'password-reset' });
     });
 
     it('a reset answers a fresh temporary password and signs the person out', async () => {

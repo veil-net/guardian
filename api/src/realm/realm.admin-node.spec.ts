@@ -11,21 +11,24 @@ import {
   CredentialLink_Kind,
 } from '../anchor/gen/anchor/v1/credentials';
 import type { SealService } from '../crypto/seal.service';
+import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
 import type { Database } from '../database/database.module';
 import type { RealmRow } from '../database/schema';
 import { RealmChainVerifier, type Grants } from './realm.chain';
 import { RealmService } from './realm.service';
 
 /**
- * What `admitAdminNode` signs and stores for a realm's admin node, against a
- * real signer: an identity of its own, a compartment of its own, and a
- * standing credential carrying telemetry when the chain grants it and no power
- * otherwise — never a power that acts on members. And what `mintControlAnchor`
- * signs for an operator in CLI mode: the powers asked for and no others.
+ * What `prepareAdminNode` signs and `insertAdminNode` stores for a realm's
+ * admin node, against a real signer: an identity of its own, a compartment of
+ * its own, and a standing credential carrying telemetry when the chain grants
+ * it and no power otherwise — never a power that acts on members. And what
+ * `mintControlAnchor` signs for an operator in CLI mode: the powers asked for
+ * and no others. The pinned pair, beneath the given credential's realm
+ * (`src/testing/credential.ts`).
  */
 jest.setTimeout(60_000);
 
-const BINARY = join(__dirname, '..', '..', 'bin', 'anchord-linux-amd64');
+const given = givenCredential();
 const inline = (value: Uint8Array) => ({
   source: { $case: 'inline' as const, inline: Buffer.from(value) },
 });
@@ -34,7 +37,7 @@ const TELEMETRY = 1n << 16n;
 const SUBNETS = 1n << 17n;
 const BLOCK = 1n << 18n;
 
-describe('RealmService.admitAdminNode against a real signer', () => {
+describe('RealmService admitting an admin node, against a real signer', () => {
   let runtimeDir: string;
   let daemon: AnchorDaemon;
   let signer: AnchorClient;
@@ -43,7 +46,7 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-realm-'));
     const config = {
       ...loadAnchorConfig({}),
-      binary: BINARY,
+      binary: PINNED_ANCHORD,
       runtimeDir,
       credentialsDir: join(runtimeDir, 'creds'),
       socketPath: join(runtimeDir, 'd.sock'),
@@ -61,14 +64,13 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     rmSync(runtimeDir, { recursive: true, force: true });
   });
 
-  /** A sub-realm delegated with every power, as `mint` delegates one. */
+  /** A sub-realm of the given realm, delegated every power as `mint` does. */
   const subRealm = async () => {
-    const genesis = await signer.generateRealmRoot();
     const sub = await signer.generateRealmRoot();
     const { chain } = await signer.issueRealmCred({
-      root: inline(genesis.seed),
+      root: inline(given.key),
       rootPassphrase: undefined,
-      parentChain: Buffer.alloc(0),
+      parentChain: given.chain,
       subjectPublicKey: sub.publicKey,
       pathLen: 0,
       notBeforeUnixNanos: nanos(Date.now()),
@@ -90,7 +92,7 @@ describe('RealmService.admitAdminNode against a real signer', () => {
       rootSeed: { sealed: sub.seed.toString('base64') },
     } as unknown as RealmRow;
 
-    return { genesis, realm };
+    return { realm };
   };
 
   /** A sealer that only wraps, and an insert that returns what it was given. */
@@ -129,10 +131,14 @@ describe('RealmService.admitAdminNode against a real signer', () => {
   });
 
   it('admits it in a compartment of its own, holding telemetry and nothing that acts', async () => {
-    const { genesis, realm } = await subRealm();
+    const { realm } = await subRealm();
     const { realms, tx, inserted } = service();
 
-    const row = await realms.admitAdminNode(tx, realm, grantsWith(true));
+    const row = await realms.insertAdminNode(
+      tx,
+      realm,
+      await realms.prepareAdminNode(realm, grantsWith(true)),
+    );
 
     expect(inserted).toHaveLength(1);
     expect(row.realmId).toBe('realm-1');
@@ -141,7 +147,7 @@ describe('RealmService.admitAdminNode against a real signer', () => {
 
     const read = await signer.inspectCredential(
       Buffer.from(row.chain, 'base64'),
-      inline(genesis.publicKey),
+      inline(given.genesis),
     );
     expect(read.verified).toBe(true);
     const leaf = read.links.find(
@@ -154,7 +160,7 @@ describe('RealmService.admitAdminNode against a real signer', () => {
   });
 
   it('mints an operator’s control anchor holding exactly the powers asked, for the hours asked', async () => {
-    const { genesis, realm } = await subRealm();
+    const { realm } = await subRealm();
     const { realms } = service();
 
     const minted = await realms.mintControlAnchor(realm, {
@@ -166,7 +172,7 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     expect(minted.identitySeed).toHaveLength(32);
     const read = await signer.inspectCredential(
       Buffer.from(minted.chain, 'base64'),
-      inline(genesis.publicKey),
+      inline(given.genesis),
     );
     expect(read.verified).toBe(true);
     const leaf = read.links.find(
@@ -184,14 +190,18 @@ describe('RealmService.admitAdminNode against a real signer', () => {
   });
 
   it('holds no power at all when the chain withholds telemetry', async () => {
-    const { genesis, realm } = await subRealm();
+    const { realm } = await subRealm();
     const { realms, tx } = service();
 
-    const row = await realms.admitAdminNode(tx, realm, grantsWith(false));
+    const row = await realms.insertAdminNode(
+      tx,
+      realm,
+      await realms.prepareAdminNode(realm, grantsWith(false)),
+    );
 
     const read = await signer.inspectCredential(
       Buffer.from(row.chain, 'base64'),
-      inline(genesis.publicKey),
+      inline(given.genesis),
     );
     expect(read.verified).toBe(true);
     expect(

@@ -5,45 +5,11 @@ import {
   GatewayTimeoutException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { BinaryWriter } from '@bufbuild/protobuf/wire';
-import { Metadata, status, type ServiceError } from '@grpc/grpc-js';
+import { status } from '@grpc/grpc-js';
 
-import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
+import { Reason } from '../anchor/gen/anchor/v1/common';
+import { refusal } from '../testing/anchord.errors';
 import { controlError } from './control.errors';
-
-/** anchord's `ErrorInfo` detail, encoded as in anchor.errors.spec.ts. */
-function reasonMetadata(reason: Reason): Metadata {
-  const info = new BinaryWriter()
-    .uint32(10)
-    .string(reasonToJSON(reason))
-    .uint32(18)
-    .string('anchor.v1')
-    .finish();
-  const any = new BinaryWriter()
-    .uint32(10)
-    .string('type.googleapis.com/google.rpc.ErrorInfo')
-    .uint32(18)
-    .bytes(info)
-    .finish();
-  const metadata = new Metadata();
-  metadata.set(
-    'grpc-status-details-bin',
-    Buffer.from(new BinaryWriter().uint32(26).bytes(any).finish()),
-  );
-
-  return metadata;
-}
-
-const refusal = (
-  code: number,
-  details: string,
-  reason?: Reason,
-): ServiceError =>
-  Object.assign(new Error(details), {
-    code,
-    details,
-    metadata: reason === undefined ? new Metadata() : reasonMetadata(reason),
-  });
 
 describe('controlError', () => {
   it.each([

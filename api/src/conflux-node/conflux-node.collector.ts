@@ -70,7 +70,25 @@ export class CollectorCredentials implements OnApplicationBootstrap {
     await this.rewrite();
   }
 
-  async rewrite(): Promise<void> {
+  /** The last write asked for, which the next one waits behind. */
+  private queue: Promise<void> = Promise.resolve();
+
+  /**
+   * Rewrites the file, after every write already asked for.
+   *
+   * One at a time, because each reads the table and then writes: two that
+   * overlapped could finish in the other order, and a commissioning's snapshot
+   * taken before a revoke committed would put the revoked node's line back
+   * after the revoke's own write had taken it out. Every caller asks after its
+   * own change has committed, so the last write reads after the last change.
+   */
+  rewrite(): Promise<void> {
+    const next = this.queue.then(() => this.write());
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  private async write(): Promise<void> {
     const path = this.config.get<string>('guardian.collectorTokens');
     if (!path) return;
 
@@ -78,8 +96,8 @@ export class CollectorCredentials implements OnApplicationBootstrap {
     try {
       tokens = await this.nodes.collectorTokens();
     } catch (error) {
-      // A guardian with no sealing key, or none ingested yet. Neither is a
-      // reason to fail a boot: there are no nodes to authenticate either.
+      // None ingested yet, say. Not a reason to fail a boot: there are no
+      // nodes to authenticate either.
       this.logger.warn(
         `Could not read the collector credentials: ${(error as Error).message}`,
       );
@@ -87,26 +105,21 @@ export class CollectorCredentials implements OnApplicationBootstrap {
       return;
     }
 
+    // Written beside and renamed over, so the collector never reads a file
+    // that is half a fleet. A rename is atomic on the same filesystem; a
+    // truncate-and-write is a window in which every node is refused.
+    const staging = join(dirname(path), `.${Date.now()}.tokens`);
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-
-      // Written beside and renamed over, so the collector never reads a file
-      // that is half a fleet. A rename is atomic on the same filesystem; a
-      // truncate-and-write is a window in which every node is refused.
-      const staging = join(dirname(path), `.${Date.now()}.tokens`);
       writeFileSync(
         staging,
         (tokens.length ? tokens : [unissued()]).map((t) => `${t}\n`).join(''),
-        {
-          mode: 0o600,
-        },
+        { mode: 0o600 },
       );
       renameSync(staging, path);
-
-      // The htpasswd the `basicauth` collector read, from before the switch: a
-      // second copy of every node's secret that nothing reads any more.
-      rmSync(join(dirname(path), 'nodes.htpasswd'), { force: true });
     } catch (error) {
+      // Not left behind: it holds every node's secret.
+      rmSync(staging, { force: true });
       // Logged rather than thrown, and the caller is a commissioning request
       // that has already succeeded. A node that cannot yet report is a smaller
       // failure than a node that was never created but whose manifest was

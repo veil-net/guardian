@@ -19,10 +19,16 @@ import { accountEvents, type AccountAction } from '../database/schema';
  * the change, and goes on -- which is how a role change applies at once
  * without signing anybody out.
  *
- * Seconds, as `iat` is, and **strictly before**: a token issued in the same
- * second as the change is accepted, so a refresh that lands in that second
- * cannot be refused into a loop. The cost is one second in which a token from
- * just before the change still works.
+ * Seconds, as `iat` is, and **in two steps**, because a token issued earlier
+ * in the second of a change carries the same `iat` as one issued after it:
+ *
+ *  - while that second lasts, tokens from before it are refused and tokens
+ *    from it are not, so a refresh that lands in it is not refused into a loop;
+ *  - once it has passed, tokens from it are refused too. A refresh then carries
+ *    a later second, so a holder is asked to refresh once more at most.
+ *
+ * Accepting the change's own second for good, as this did, left a token issued
+ * a moment before the change working for its whole fifteen minutes.
  *
  * In memory, because the API is one instance (see the throttler in
  * app.module.ts), and seeded at boot from `account_events` so a restart does
@@ -32,8 +38,15 @@ import { accountEvents, type AccountAction } from '../database/schema';
 export class TokenRevocations implements OnModuleInit {
   private readonly logger = new Logger(TokenRevocations.name);
 
-  /** Keycloak subject, to the epoch second before which its tokens are refused. */
-  private readonly notBefore = new Map<string, number>();
+  /**
+   * Keycloak subject, to its line: `settled`, the last second whose tokens are
+   * refused; `pending`, the second of a change not yet over, before which they
+   * are.
+   */
+  private readonly lines = new Map<
+    string,
+    { settled?: number; pending?: number }
+  >();
 
   constructor(@Inject(DRIZZLE) private readonly db: Database) {}
 
@@ -63,20 +76,42 @@ export class TokenRevocations implements OnModuleInit {
     }
   }
 
-  /** Refuses the subject's tokens issued before `at`. */
+  /** Refuses the subject's tokens issued before `at`, and in its second once that is over. */
   revoke(subject: string, at: Date = new Date()): void {
     const second = Math.floor(at.getTime() / 1000);
-    if (second > (this.notBefore.get(subject) ?? 0)) {
-      this.notBefore.set(subject, second);
+    const line = this.settle(subject) ?? {};
+    if (Date.now() >= (second + 1) * 1000) {
+      line.settled = Math.max(line.settled ?? second, second);
+    } else {
+      line.pending = Math.max(line.pending ?? second, second);
     }
+    this.lines.set(subject, line);
   }
 
   /** Whether a token for `subject` issued at `iat` (epoch seconds) was revoked. */
   refuses(subject: string, iat: number | undefined): boolean {
-    const notBefore = this.notBefore.get(subject);
-    if (notBefore === undefined) return false;
+    const line = this.settle(subject);
+    if (!line) return false;
     // A token without `iat` cannot show it postdates the change.
-    return iat === undefined || iat < notBefore;
+    if (iat === undefined) return true;
+
+    return (
+      (line.settled !== undefined && iat <= line.settled) ||
+      (line.pending !== undefined && iat < line.pending)
+    );
+  }
+
+  /** The subject's line, with a change whose second has passed folded into it. */
+  private settle(subject: string) {
+    const line = this.lines.get(subject);
+    if (
+      line?.pending !== undefined &&
+      Date.now() >= (line.pending + 1) * 1000
+    ) {
+      line.settled = Math.max(line.settled ?? line.pending, line.pending);
+      line.pending = undefined;
+    }
+    return line;
   }
 }
 

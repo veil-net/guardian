@@ -46,7 +46,12 @@ FIRST_ADMIN=""
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
+# Service certificates last 825 days and are reissued under the same CA once
+# they have 30 left. The CA lasts ten years: replacing it means handing its
+# public half to every node and browser again, so it is not on a leaf's clock.
 CERT_DAYS=825
+CA_DAYS=3650
+RENEW_SECONDS=$((30 * 86400))
 
 # --------------------------------------------------------------------------
 # output helpers
@@ -89,13 +94,13 @@ Options:
   --no-start           Populate ./secrets/ only; do not build and start the stack.
   --force              Overwrite what setup put in ./secrets/: regenerate every
                        secret and the PKI, and rebuild secrets/.env from
-                       .env.example, keeping the one it replaces beside it as
-                       secrets/.env.<time>.bak. The realm credential is never
-                       touched.
+                       .env.example, keeping each secret and the settings it
+                       replaces beside them as <name>.<time>.bak. The realm
+                       credential is never touched.
                        DESTRUCTIVE on a deployment that has run: the databases
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
-                       unreadable.
+                       unreadable until guardian_seal_key is put back.
   --skip-build         Build nothing, and pull nothing: use the images already
                        loaded, as an air-gapped install does
                        (docker load). Every image the stack runs must be
@@ -190,7 +195,7 @@ done
 # unrestricted build failing to dial a socket that is not there, a placeholder,
 # a help text laid out differently -- is refused. Only on the platform the pair
 # is for; elsewhere the image build asks the same question.
-if [ "$(uname -m)" = x86_64 ]; then
+if [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
   lockdown_status=0
   lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
     -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
@@ -306,7 +311,12 @@ case "$HOST" in
     HOST_KIND=local ;;
   *)
     if printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-      HOST_KIND=ip
+      IFS=. read -r o1 o2 o3 o4 <<<"$HOST"
+      if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
+        HOST_KIND=ip
+      else
+        problem "GUARDIAN_HOST=${HOST} is not an IPv4 address: each of its four parts is 0-255"
+      fi
     else
       HOST_KIND=dns
     fi ;;
@@ -334,10 +344,14 @@ case "$TLS_MODE" in
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
         if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
-        if openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
-          INSTALL_EDGE=1
-        else
+        if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
           problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
+        elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
+          problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
+        else
+          INSTALL_EDGE=1
+          openssl x509 -in "$TLS_CERT" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
+            || warn "GUARDIAN_TLS_CERT ${TLS_CERT} expires within 30 days ($(openssl x509 -in "$TLS_CERT" -noout -enddate | cut -d= -f2)); put its renewal at the same path and run setup again"
         fi
       fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
@@ -356,29 +370,41 @@ case "$TLS_MODE" in
 esac
 
 # Every manifest carries an export block: the collector is part of the stack,
-# so there is nothing to turn off. GUARDIAN_TELEMETRY was the switch and is
-# retired; an old secrets/.env that still says off is told so rather than obeyed.
+# so there is nothing to turn off.
 OTLP_ENDPOINT="${HOST}:443"
-[ "${CONF[GUARDIAN_TELEMETRY]:-on}" = on ] ||
-  warn "GUARDIAN_TELEMETRY=${CONF[GUARDIAN_TELEMETRY]} is retired and ignored: every manifest carries the export block now. Flow records are on by default and can be turned off per node at commissioning."
 
 
-for key in GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
-  value="${CONF[$key]:-}"
-  [ -z "$value" ] || [[ "$value" =~ ^[1-9][0-9]*$ ]] || problem "${key}=${value} must be a whole number of days"
-done
-
-# Telemetry intervals, optional. The API refuses a value out of range at boot;
-# said here first, where nobody has to read a restarting container's log.
-check_seconds() {
-  local key="$1" min="$2" max="$3" value="${CONF[$1]:-}"
+# The windows and intervals, each optional, in the ranges the API takes. It
+# refuses a value outside one at boot; said here first, where nobody has to read
+# a restarting container's log.
+check_range() {
+  local key="$1" min="$2" max="$3" unit="$4" value="${CONF[$1]:-}"
   [ -z "$value" ] && return 0
   if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
-    problem "${key}=${value} must be a whole number of seconds between ${min} and ${max}"
+    problem "${key}=${value} must be a whole number of ${unit} between ${min} and ${max}"
   fi
 }
-check_seconds GUARDIAN_INBAND_INTERVAL_SECONDS 5 300
-check_seconds GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600
+check_range GUARDIAN_NODE_CREDENTIAL_DAYS 1 90 days
+check_range GUARDIAN_DELEGATION_DAYS 1 3650 days
+check_range GUARDIAN_RENEWAL_LEAD_DAYS 1 365 days
+check_range GUARDIAN_INBAND_INTERVAL_SECONDS 5 300 seconds
+check_range GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600 seconds
+
+# And against each other, at the API's defaults where unset. Both are settings
+# that run, and neither does what it says: a lead as long as the delegation has
+# every sub-realm due, and re-signed, at every pass; a delegation shorter than
+# the node window clamps every member credential to it, so the node window
+# never applies. The API refuses both at boot; setup says so first, before
+# anything changes.
+node_days="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
+delegation_days="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+lead_days="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+if [[ "${node_days}${delegation_days}${lead_days}" =~ ^[0-9]+$ ]]; then
+  [ "$lead_days" -lt "$delegation_days" ] \
+    || problem "GUARDIAN_RENEWAL_LEAD_DAYS=${lead_days} must be shorter than GUARDIAN_DELEGATION_DAYS=${delegation_days}, or every sub-realm is due, and re-signed, at every pass"
+  [ "$delegation_days" -ge "$node_days" ] \
+    || problem "GUARDIAN_DELEGATION_DAYS=${delegation_days} is shorter than GUARDIAN_NODE_CREDENTIAL_DAYS=${node_days}: every member credential would be clamped to the delegation, and the node window would never apply"
+fi
 
 # Console control, optional and on unless turned off. The API refuses anything
 # else at boot, as it does a bad interval.
@@ -461,7 +487,7 @@ SUMMARY=""
 if [ ! -s "$CREDENTIAL" ]; then
   problem "no realm credential at secrets/guardian_credential. Put the one issued for this guardian there -- it is the one file in ./secrets/ that is yours to provide."
 elif ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
-import base64, json, sys
+import base64, json, re, sys
 
 path = 'secrets/guardian_credential'
 raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'replace').strip()
@@ -523,6 +549,18 @@ if bool(url) != bool(token):
 if url and not url.startswith('https://'):
     sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
 
+# traveller takes the bearer as <guardianId>.<secret> and refuses one naming
+# another guardian than the path does (a 400). Warned, never refused: the stack
+# runs its own tree whatever the renewal pair says.
+mismatch = ''
+if url and token:
+    named = token.split('.', 1)[0]
+    in_path = re.search(r'/guardians/([^/]+)/delegation$', url)
+    if not in_path or in_path.group(1) != named:
+        mismatch = f'its renewalToken names guardian {named}, and renewalUrl does not'
+    elif doc.get('guardianId') and doc['guardianId'] != named:
+        mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
+
 now = datetime.now(timezone.utc)
 not_after, severed = when('notAfter'), when('severedAt')
 when('issuedAt')
@@ -533,7 +571,8 @@ elif severed and severed <= now:
     cut = f'the link above it was severed at {doc["severedAt"]}'
 
 print('|'.join([
-    doc.get('guardianName') or 'a realm credential',
+    # The one field anyone can type, so it cannot carry the separator.
+    (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
     tier or 'no tier named',
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
@@ -542,6 +581,7 @@ print('|'.join([
     # A hint only: the signed pathLen is what binds, and the API reads it from
     # the verified chain at ingestion.
     str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    mismatch,
 ]))
 PYEOF
 )"; then
@@ -564,6 +604,7 @@ GUARDIAN_RENEWAL="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
 GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
 GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
 GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
+GUARDIAN_PAIR_MISMATCH="$(printf '%s' "$SUMMARY" | cut -d'|' -f8)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -571,7 +612,10 @@ GUARDIAN_APP_URL="https://${HOST}"
 GUARDIAN_API_URL="https://${HOST}"
 KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
 KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
-NODE_BASE_IMAGE="${CONF[NODE_BASE]}"
+# An exported NODE_BASE wins over the settings', as it does for compose itself
+# when it builds, so `NODE_BASE=... ./setup.sh` checks and measures the base the
+# images are then built on.
+NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
 
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
@@ -595,6 +639,7 @@ info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}
 # Adopted, never refused for expiry alone: a cut realm keeps running everything
 # beneath it, and a fresh credential rejoins it without re-commissioning.
 [ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
+[ -z "$GUARDIAN_PAIR_MISMATCH" ] || warn "the credential's renewal pair disagrees with itself: ${GUARDIAN_PAIR_MISMATCH}. The issuer will refuse every renewal until it is re-issued; nothing else here is affected."
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
@@ -627,16 +672,36 @@ fi
 step "Node base image"
 
 # With --skip-build nothing is built on it, so it is neither needed nor pulled;
-# the uid below is read off the loaded API image instead.
+# the uid below is read off the loaded API image instead. And every image the
+# stack runs must be loaded already, checked here before anything on disk
+# changes: the stack is started with --no-build, a TLS volume is staged by one
+# of them, and an image missing on a host with no egress is one compose could
+# neither build nor pull.
 UID_IMAGE="$NODE_BASE_IMAGE"
+# Named from the settings being set up, which on a first run are not yet in
+# secrets/.env for compose to read.
+STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" docker compose config --images 2>/dev/null || true)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  UID_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/api:' || true)"
+  missing=()
+  while IFS= read -r image; do
+    [ -z "$image" ] || docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
+  done <<<"$STACK_IMAGES"
+  [ -n "$STACK_IMAGES" ] || die "docker compose config names no images; run docker compose config to see why"
+  [ "${#missing[@]}" -eq 0 ] \
+    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
+  UID_IMAGE="$(grep '/api:' <<<"$STACK_IMAGES" || true)"
   skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
 else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*)
+    # Pulled only from a registry the name says: one without a host is Docker
+    # Hub's, and guardian/node-fips there is a namespace this project does not
+    # own -- the base of the process that holds the realm root.
+    registry="${NODE_BASE_IMAGE%%/*}"
     if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
       skip "${NODE_BASE_IMAGE} (present)"
+    elif ! case "$registry" in *.* | *:* | localhost) true ;; *) false ;; esac; then
+      die "${NODE_BASE_IMAGE} is not loaded here, and its name has no registry host, so pulling it would fetch whatever Docker Hub holds under that name. Build it on this host with ./build-node-fips.sh --tag ${NODE_BASE_IMAGE}, or name the registry you pushed it to (NODE_BASE=registry.example/node-fips:<v>)."
     elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
       info "pulled ${NODE_BASE_IMAGE}"
     else
@@ -677,6 +742,11 @@ if [ -n "$UID_IMAGE" ] \
    && NODE_UID="$(docker run --rm --pull never --entrypoint id "$UID_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
   info "node runs as uid ${NODE_UID} in ${UID_IMAGE}"
+elif [ "$SKIP_BUILD" -eq 0 ] && [[ "$UID_IMAGE" == node:* ]]; then
+  # The stock base, not pulled yet on a fresh host: its node is uid 1000, as
+  # every official image's is, and the build about to run pulls it.
+  NODE_UID=1000
+  info "node runs as uid 1000 in ${UID_IMAGE}"
 else
   NODE_UID=""
   warn "could not read the 'node' uid from ${UID_IMAGE:-the API image}; compose will assume 1000"
@@ -840,16 +910,32 @@ step "Secrets"
 # user on the host cannot traverse into ./secrets at all. Inside a container,
 # "world" is that single-purpose container's own processes.
 gen_secret() {
-  local name="$1" path="${SECRETS}/$1"
+  local name="$1" path="${SECRETS}/$1" value
   if [ -s "$path" ] && [ "$FORCE" -eq 0 ]; then
     skip "${name} (exists)"
     return 0
   fi
-  # Removed first: the one there is 0444, which its owner cannot write either.
-  rm -f "$path"
-  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$path"
+  value="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" || value=""
+  [ "${#value}" -ge 43 ] || die "could not generate ${name}: openssl rand gave nothing usable"
+  keep_replaced "$path"
+  printf '%s' "$value" > "$path"
   chmod 444 "$path"
   info "generated ${name}"
+}
+
+# What --force replaces is moved aside rather than lost, as secrets/.env is:
+# the seal key above all, without which every sealed column -- the realm root
+# among them -- is unreadable, and the old database passwords, which the
+# databases keep. Moving also clears the way: the file there is 0444, which its
+# owner cannot write either.
+FORCE_STAMP="$(date +%Y%m%dT%H%M%S)"
+keep_replaced() {
+  local path="$1" backup n=0
+  [ -e "$path" ] || return 0
+  backup="${path}.${FORCE_STAMP}.bak"
+  while [ -e "$backup" ]; do n=$((n + 1)); backup="${path}.${FORCE_STAMP}-${n}.bak"; done
+  mv "$path" "$backup"
+  info "kept the one it replaces as ${backup#"${SECRETS}/"}"
 }
 
 # A deployment set up before account management has no client secret yet: the
@@ -879,7 +965,7 @@ done
 GUARDIAN_DB_PASSWORD="$(cat "${SECRETS}/guardian_db_password")"
 DSN="postgresql://guardian:${GUARDIAN_DB_PASSWORD}@postgres:5432/guardian?sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt"
 if [ ! -s "${SECRETS}/guardian_database_url" ] || [ "$FORCE" -eq 1 ]; then
-  rm -f "${SECRETS}/guardian_database_url"
+  keep_replaced "${SECRETS}/guardian_database_url"
   printf '%s' "$DSN" > "${SECRETS}/guardian_database_url"
   chmod 444 "${SECRETS}/guardian_database_url"
   info "generated guardian_database_url"
@@ -896,6 +982,10 @@ mkdir -p "${TLS}/ca" "${TLS}/postgres" "${TLS}/keycloak"
 
 if [ -s "${TLS}/ca/ca.crt" ] && [ "$FORCE" -eq 0 ]; then
   skip "CA (exists)"
+  # Not replaced here: a new CA has to reach every node and browser that trusts
+  # this one, which is an operator's job, not setup's.
+  openssl x509 -in "${TLS}/ca/ca.crt" -noout -checkend $((90 * 86400)) >/dev/null 2>&1 \
+    || warn "the internal CA expires $(openssl x509 -in "${TLS}/ca/ca.crt" -noout -enddate | cut -d= -f2): every service certificate under it, and the edge's in internal mode, stops verifying then. Replacing it is --force, and handing secrets/tls/ca-public/ca.crt to every node and browser again"
 else
   # P-384 rather than RSA: smaller, faster, and unambiguously in the
   # FIPS-approved set. pathlen:0 stops this CA from minting sub-CAs.
@@ -905,13 +995,13 @@ else
   openssl ecparam -name secp384r1 -genkey -noout -out "${TLS}/ca/ca.key"
   chmod 400 "${TLS}/ca/ca.key"
   openssl req -x509 -new -key "${TLS}/ca/ca.key" \
-    -sha384 -days "$CERT_DAYS" \
+    -sha384 -days "$CA_DAYS" \
     -subj "/O=Guardian Control Plane/OU=Internal PKI/CN=Guardian Internal CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -out "${TLS}/ca/ca.crt"
   chmod 444 "${TLS}/ca/ca.crt"
-  info "generated internal CA (P-384, ${CERT_DAYS}d)"
+  info "generated internal CA (P-384, ${CA_DAYS}d)"
 fi
 
 # covers <crt> <SAN list> -- whether a certificate already names every entry.
@@ -928,15 +1018,24 @@ covers() {
 # issue_cert <dir> <basename> <CN> <SAN list>
 #
 # An existing certificate is kept unless it is missing a name it now needs --
-# the host in KEYCLOAK_PUBLIC_URL changing is the case that happens.
+# the host in KEYCLOAK_PUBLIC_URL changing is the case that happens -- or has
+# less than 30 days left, when it is reissued under the same CA. Either way the
+# service holding it is told to load it once the stack is up (TLS_RELOAD).
+TLS_RELOAD=()
 issue_cert() {
-  local dir="$1" base="$2" cn="$3" san="$4"
+  local dir="$1" base="$2" cn="$3" san="$4" service="$5"
+  # A running service holds only a certificate that existed before this run.
+  [ ! -s "${dir}/${base}.crt" ] || TLS_RELOAD+=("$service")
   if [ -s "${dir}/${base}.crt" ] && [ "$FORCE" -eq 0 ]; then
-    if covers "${dir}/${base}.crt" "$san"; then
+    if ! covers "${dir}/${base}.crt" "$san"; then
+      info "reissuing ${base} certificate: it does not name all of ${san}"
+    elif ! openssl x509 -in "${dir}/${base}.crt" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1; then
+      info "reissuing ${base} certificate: it expires within 30 days"
+    else
       skip "${base} certificate (exists)"
+      unset 'TLS_RELOAD[-1]'
       return 0
     fi
-    info "reissuing ${base} certificate: it does not name all of ${san}"
   fi
   # Removed first: 0400 and 0444, which their owner cannot write either.
   rm -f "${dir}/${base}.key" "${dir}/${base}.crt"
@@ -957,8 +1056,8 @@ issue_cert() {
 
 # SANs cover the compose service name, which is how peers inside the stack
 # resolve it. Neither is reachable from outside: the browser sees caddy's.
-issue_cert "${TLS}/postgres" "server"   "postgres" "DNS:postgres,DNS:localhost,IP:127.0.0.1"
-issue_cert "${TLS}/keycloak" "keycloak" "keycloak" "DNS:keycloak,DNS:localhost,IP:127.0.0.1"
+issue_cert "${TLS}/postgres" "server"   "postgres" "DNS:postgres,DNS:localhost,IP:127.0.0.1" postgres
+issue_cert "${TLS}/keycloak" "keycloak" "keycloak" "DNS:keycloak,DNS:localhost,IP:127.0.0.1" keycloak
 
 # The one certificate a browser or a node ever sees: caddy's, for the address
 # every manifest carries. Issued by the stack's CA, or the deployer's own, or
@@ -972,7 +1071,7 @@ case "$TLS_MODE" in
       local) EDGE_SANS="DNS:localhost,IP:127.0.0.1" ;;
       *)     EDGE_SANS="DNS:${HOST}" ;;
     esac
-    issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS"
+    issue_cert "${TLS}/edge" "server" "$HOST" "$EDGE_SANS" caddy
     ;;
   own)
     # Copied into ./secrets/ so the backup carries it. Replaced only when the
@@ -983,6 +1082,7 @@ case "$TLS_MODE" in
     elif cmp -s "$TLS_CERT" "${TLS}/edge/server.crt" && cmp -s "$TLS_KEY" "${TLS}/edge/server.key"; then
       skip "edge certificate (yours, installed)"
     else
+      [ ! -s "${TLS}/edge/server.crt" ] || TLS_RELOAD+=(caddy)
       rm -f "${TLS}/edge/server.crt" "${TLS}/edge/server.key"
       install -m 444 "$TLS_CERT" "${TLS}/edge/server.crt"
       install -m 400 "$TLS_KEY" "${TLS}/edge/server.key"
@@ -1005,14 +1105,27 @@ step "Staging TLS into volumes"
 # not match, so the material is copied into named volumes by a throwaway
 # container that can chown. This is why the compose file mounts volumes rather
 # than ./secrets/tls directly.
+#
+# The throwaway container is one of the stack's own images on an air-gapped
+# install, where --skip-build has found every one loaded and nothing may be
+# pulled; otherwise the Debian every image here is built on, pinned by digest.
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
+  STAGE_PULL=never
+else
+  STAGE_IMAGE="debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+  STAGE_PULL=missing
+fi
 stage_volume() {
   local vol="$1" src="$2" uid="$3" gid="$4"
   docker volume create "$vol" >/dev/null
-  docker run --rm \
+  # As root, whatever the image's own user (postgres's is uid 999): it reads the
+  # host-owned sources and chowns. Nothing it does needs a network.
+  docker run --rm --pull "$STAGE_PULL" --user 0:0 --network none \
     -v "${vol}:/dst" \
     -v "${src}:/src:ro" \
     --entrypoint /bin/sh \
-    docker.io/library/alpine:3.22 -c "
+    "$STAGE_IMAGE" -c "
       set -e
       rm -rf /dst/* 2>/dev/null || true
       cp -a /src/. /dst/
@@ -1071,19 +1184,10 @@ step "Keycloak image"
 KC_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/keycloak:' || true)"
 [ -n "$KC_IMAGE" ] || die "docker compose config names no keycloak image; run docker compose config to see why"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  # Every image, not only Keycloak's: the stack is started with --no-build, and
-  # an image missing on a host with no egress is one compose could neither
-  # build nor pull.
-  missing=()
-  while IFS= read -r image; do
-    docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
-  done < <(cd "$ROOT" && docker compose config --images 2>/dev/null)
-  [ "${#missing[@]}" -eq 0 ] \
-    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
   skip "build (--skip-build: every image is loaded)"
 else
   info "building ${KC_IMAGE} (fetches and verifies BC-FIPS jars)"
-  docker compose build keycloak
+  (cd "$ROOT" && docker compose build keycloak)
 fi
 
 # --------------------------------------------------------------------------
@@ -1473,11 +1577,10 @@ fi
 # is not the host user's. 0444 inside a 0700 directory, like every secret above.
 step "Realm credential"
 
+# Readable by the API's user, as every file the stack mounts is: what it holds was
+# printed at the start, and is again in the summary at the end.
 chmod 444 "$CREDENTIAL"
-info "guardian     ${GUARDIAN_NAME}"
-info "tier         ${GUARDIAN_TIER}"
-info "realm        ${GUARDIAN_REALM}"
-info "delegation   until ${GUARDIAN_NOTAFTER}"
+info "secrets/guardian_credential is read-only (0444), as every secret here is"
 
 # --------------------------------------------------------------------------
 # start
@@ -1518,9 +1621,28 @@ attributes = {k: realm.get("attributes", {}).get(k, "")
 print("BANNER=%s" % shlex.quote(json.dumps({"loginTheme": realm["loginTheme"], "attributes": attributes})))
 print("BANNER_TITLE=%s" % shlex.quote(attributes["guardianLoginBannerTitle"]))
 print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
+# The profile's lockout, password rules, session lifetimes and events, for the
+# master realm too -- where bootstrap-admin and the break-glass administrator
+# sign in, at /auth/admin, and which Keycloak's defaults leave with none of
+# them. Less the password's forced expiry: setup signs in there itself, with
+# no person to choose a new one.
+import re
+keys = ("bruteForceProtected", "permanentLockout", "maxFailureWaitSeconds",
+        "minimumQuickLoginWaitSeconds", "waitIncrementSeconds",
+        "quickLoginCheckMilliSeconds", "maxDeltaTimeSeconds", "failureFactor",
+        "ssoSessionIdleTimeout", "ssoSessionMaxLifespan", "eventsEnabled",
+        "eventsExpiration", "adminEventsEnabled", "adminEventsDetailsEnabled")
+master = {k: realm[k] for k in keys if k in realm}
+policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswordChange\(\d+\)\s*and\s*", "",
+                realm.get("passwordPolicy", ""))
+if policy:
+    master["passwordPolicy"] = policy
+print("MASTER=%s" % shlex.quote(json.dumps(master)))
+print("MASTER_CHECK=%s" % shlex.quote("\n".join(
+    "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -1532,15 +1654,20 @@ BANNER
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
+       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e ACCOUNTS_CLIENT \
          -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT keycloak bash -s) <<'KCADM'
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
-kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null
+# The two passwords through kcadm's own environment variables, never its
+# arguments: a process's arguments are readable by every user on the host, the
+# container's processes included. Nor does the truststore's go into the config.
+export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"
+kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null
 kc config credentials --server https://localhost:8443/auth --realm master \
-  --user "$KC_ADMIN" --password "$KC_PW" >/dev/null 2>&1
+  --user "$KC_ADMIN" >/dev/null 2>&1
 
 # The app's client, at the current address.
 id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
@@ -1605,6 +1732,20 @@ for realm in guardian master; do
   fi
 done
 
+# The master realm held to the profile's lockout, password rules, session
+# lifetimes and events (AC-7, IA-5, AC-11/12, AU-2): set when any one differs.
+master_moved=0
+while IFS='=' read -r key want; do
+  [ -n "$key" ] || continue
+  [ "$(field master "$key")" = "$want" ] || master_moved=1
+done <<<"$MASTER_CHECK"
+if [ "$master_moved" -eq 1 ]; then
+  printf '%s' "$MASTER" | kc update realms/master --merge -f - >/dev/null
+  echo "master_policy=set"
+else
+  echo "master_policy=unchanged"
+fi
+
 # The first admin, if asked for and not there yet. The default required action
 # adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
 if [ -n "$FIRST_ADMIN" ]; then
@@ -1641,6 +1782,21 @@ if [ "$START" -eq 1 ]; then
     || die "the stack did not come up healthy. See: docker compose ps; docker compose logs <service>"
   info "every service is up"
 
+  # A certificate this run reissued or installed over one a running service
+  # holds is in its volume now, and compose recreates nothing whose
+  # configuration did not change: so the service is told. caddy and Keycloak
+  # restart; Postgres re-reads its TLS files on SIGHUP, connections and all.
+  if [ "${#TLS_RELOAD[@]}" -gt 0 ]; then
+    for svc in $(printf '%s\n' "${TLS_RELOAD[@]}" | sort -u); do
+      case "$svc" in
+        postgres) (cd "$ROOT" && docker compose kill -s HUP postgres >/dev/null) ;;
+        # Healthy again before anything below talks to it.
+        *) (cd "$ROOT" && docker compose restart "$svc" >/dev/null && docker compose up -d --no-build --wait "$svc" >/dev/null) ;;
+      esac
+      info "${svc} loaded its new certificate"
+    done
+  fi
+
   # Drawn here, and written down only if the account is created by this run.
   FIRST_ADMIN_PW=""
   if [ -n "$FIRST_ADMIN" ]; then
@@ -1661,6 +1817,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=created*) info "created Keycloak's guardian-accounts client, for the console's Accounts page" ;; esac
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
+    case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in
       *banner_guardian=set*|*banner_master=set*)
         if [ "$BANNER_ON" -eq 1 ]; then

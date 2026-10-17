@@ -23,6 +23,6 @@ import { TelemetryService } from './telemetry.service';
     NodeMetricsService,
     FlowsService,
   ],
-  exports: [TelemetryService, AdminNodeService],
+  exports: [AdminNodeService],
 })
 export class ObservabilityModule {}
