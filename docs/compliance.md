@@ -87,6 +87,15 @@ defines none — and the API's for `write, ddl, role, function`. Where a baselin
 wants reads of the identity store, which *are* forensically interesting, enable
 them per database: `ALTER DATABASE keycloak SET pgaudit.log = 'read, write, ddl, role'`.
 
+The Keycloak database's statements are audited **without the values they bind**
+(`pgaudit.log_parameter = off` on that database). Its writes bind client secrets,
+which Keycloak keeps in a form it can give back, and password hashes and salts; an
+audit log is shipped off-host and must not carry them. That record still says what
+was written, to which table, by which role and when, and Keycloak's own admin
+events say who changed what. The API's statements are audited with their values,
+since what it binds that is secret is sealed first. No statement's values reach the
+server log either (`log_parameter_max_length = 0`).
+
 ### System and communications protection
 
 | Control | Implementation | Where |

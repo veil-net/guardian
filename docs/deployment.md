@@ -597,6 +597,20 @@ recreates the roles and databases the first start already made, so psql's
 > every sub-realm, node, renewal record, account and control event, and the
 > telemetry secret — so every machine in the fleet is commissioned again.
 
+> ### A database's audit settings are set when it is created
+>
+> `postgres/init/01-init-databases.sh` runs on a first boot only, so what pgaudit
+> records for each database — its `ALTER DATABASE … SET pgaudit.*` lines — reaches
+> a deployment set up before a change to them only when those lines are run by
+> hand. A Keycloak database set up before its bound values were kept out of the
+> audit log goes on writing client secrets and password hashes into it until this
+> is run:
+>
+> ```bash
+> docker compose exec -T postgres psql -U postgres -c \
+>   "ALTER DATABASE keycloak SET pgaudit.log_parameter = off"
+> ```
+
 > ### Changing the Keycloak realm needs its database dropped
 >
 > `--import-realm` imports **once**, into an empty Keycloak store, and does
@@ -621,6 +635,8 @@ recreates the roles and databases the first start already made, so psql's
 > CREATE DATABASE keycloak OWNER keycloak ENCODING 'UTF8';
 > REVOKE ALL ON DATABASE keycloak FROM PUBLIC;
 > GRANT CONNECT ON DATABASE keycloak TO keycloak;
+> ALTER DATABASE keycloak SET pgaudit.log = 'write, ddl, role';
+> ALTER DATABASE keycloak SET pgaudit.log_parameter = off;
 > SQL
 > docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d keycloak <<'SQL'
 > REVOKE ALL ON SCHEMA public FROM PUBLIC;
@@ -630,9 +646,9 @@ recreates the roles and databases the first start already made, so psql's
 > ```
 >
 > Those are the statements `postgres/init/01-init-databases.sh` runs on a first
-> boot, minus the `pgaudit.log` setting, which is per-database and survives the
-> drop only if the `ALTER DATABASE` at the end of that script is re-run too.
-> Keycloak rebuilds its schema with Liquibase on the next start.
+> boot, the database's audit settings included: they belong to the database, and a
+> drop takes them with it. Keycloak rebuilds its schema with Liquibase on the next
+> start.
 >
 > **That database is the local user store.** Brokered deployments keep no users
 > in it — the agency identity provider is the store — so there this costs a

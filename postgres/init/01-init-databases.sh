@@ -97,9 +97,12 @@ SQL
 
 # Per database, so either can be tuned alone. Neither audits reads by default
 # (docs/compliance.md says how to add them for the identity store); Keycloak's
-# drops `function`, since it defines none.
+# drops `function`, since it defines none, and the values its statements bind:
+# client secrets it keeps recoverable, and password hashes, which an audit log
+# shipped to a SIEM must not carry.
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<-SQL
 	ALTER DATABASE ${KEYCLOAK_DB_NAME} SET pgaudit.log = 'write, ddl, role';
+	ALTER DATABASE ${KEYCLOAK_DB_NAME} SET pgaudit.log_parameter = off;
 	ALTER DATABASE ${GUARDIAN_DB_NAME} SET pgaudit.log = 'write, ddl, role, function';
 SQL
 
