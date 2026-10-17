@@ -67,6 +67,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/anchor-bins
         with:
           client-id: ${{ vars.ANCHOR_APP_CLIENT_ID }}
@@ -93,6 +95,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # The unit suite drives a real anchord (src/anchor/anchor.client.spec.ts).
       - uses: actions/download-artifact@v8
         with:
@@ -112,6 +116,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Route types (PageProps, LayoutProps, typed links) are generated, not committed.
       - name: Typecheck
         run: ci/run.sh "$NODE_IMAGE" app sh -c 'pnpm exec next typegen && pnpm exec tsc --noEmit'
@@ -123,6 +129,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # In Playwright's own image, where the screenshot baselines are recorded,
       # so they match whatever machine the runner is. Builds the app, then runs
       # every project: desktop, mobile and dark -- behaviour, axe WCAG 2.2 AA,
@@ -146,6 +154,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: setup.sh parses and answers --help
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash ./setup.sh --help >/dev/null
       # Against what setup.sh would write into secrets/.env: the template with an
@@ -220,6 +230,8 @@ jobs:
       TAG: guardian-ci/api:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: anchor-pinned
@@ -246,6 +258,8 @@ jobs:
       TAG: guardian-ci/${{ matrix.service }}:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build
         run: docker build --tag "$TAG" "${{ matrix.service }}"
       - name: Remove
@@ -280,6 +294,8 @@ jobs:
           fi
       - if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: steps.gate.outputs.run == 'true'
         uses: actions/download-artifact@v8
         with:

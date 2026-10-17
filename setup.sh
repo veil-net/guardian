@@ -89,13 +89,13 @@ Options:
   --no-start           Populate ./secrets/ only; do not build and start the stack.
   --force              Overwrite what setup put in ./secrets/: regenerate every
                        secret and the PKI, and rebuild secrets/.env from
-                       .env.example, keeping the one it replaces beside it as
-                       secrets/.env.<time>.bak. The realm credential is never
-                       touched.
+                       .env.example, keeping each secret and the settings it
+                       replaces beside them as <name>.<time>.bak. The realm
+                       credential is never touched.
                        DESTRUCTIVE on a deployment that has run: the databases
                        keep the passwords they were created with, sessions are
                        invalidated, and whatever was sealed with the old key is
-                       unreadable.
+                       unreadable until guardian_seal_key is put back.
   --skip-build         Build nothing, and pull nothing: use the images already
                        loaded, as an air-gapped install does
                        (docker load). Every image the stack runs must be
@@ -190,7 +190,7 @@ done
 # unrestricted build failing to dial a socket that is not there, a placeholder,
 # a help text laid out differently -- is refused. Only on the platform the pair
 # is for; elsewhere the image build asks the same question.
-if [ "$(uname -m)" = x86_64 ]; then
+if [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
   lockdown_status=0
   lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
     -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
@@ -461,7 +461,7 @@ SUMMARY=""
 if [ ! -s "$CREDENTIAL" ]; then
   problem "no realm credential at secrets/guardian_credential. Put the one issued for this guardian there -- it is the one file in ./secrets/ that is yours to provide."
 elif ! SUMMARY="$(python3 - "$CREDENTIAL" <<'PYEOF'
-import base64, json, sys
+import base64, json, re, sys
 
 path = 'secrets/guardian_credential'
 raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'replace').strip()
@@ -523,6 +523,18 @@ if bool(url) != bool(token):
 if url and not url.startswith('https://'):
     sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
 
+# traveller takes the bearer as <guardianId>.<secret> and refuses one naming
+# another guardian than the path does (a 400). Warned, never refused: the stack
+# runs its own tree whatever the renewal pair says.
+mismatch = ''
+if url and token:
+    named = token.split('.', 1)[0]
+    in_path = re.search(r'/guardians/([^/]+)/delegation$', url)
+    if not in_path or in_path.group(1) != named:
+        mismatch = f'its renewalToken names guardian {named}, and renewalUrl does not'
+    elif doc.get('guardianId') and doc['guardianId'] != named:
+        mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
+
 now = datetime.now(timezone.utc)
 not_after, severed = when('notAfter'), when('severedAt')
 when('issuedAt')
@@ -533,7 +545,8 @@ elif severed and severed <= now:
     cut = f'the link above it was severed at {doc["severedAt"]}'
 
 print('|'.join([
-    doc.get('guardianName') or 'a realm credential',
+    # The one field anyone can type, so it cannot carry the separator.
+    (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
     tier or 'no tier named',
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
@@ -542,6 +555,7 @@ print('|'.join([
     # A hint only: the signed pathLen is what binds, and the API reads it from
     # the verified chain at ingestion.
     str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    mismatch,
 ]))
 PYEOF
 )"; then
@@ -564,6 +578,7 @@ GUARDIAN_RENEWAL="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
 GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
 GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
 GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
+GUARDIAN_PAIR_MISMATCH="$(printf '%s' "$SUMMARY" | cut -d'|' -f8)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -571,7 +586,10 @@ GUARDIAN_APP_URL="https://${HOST}"
 GUARDIAN_API_URL="https://${HOST}"
 KEYCLOAK_PUBLIC_URL="https://${HOST}/auth"
 KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
-NODE_BASE_IMAGE="${CONF[NODE_BASE]}"
+# An exported NODE_BASE wins over the settings', as it does for compose itself
+# when it builds, so `NODE_BASE=... ./setup.sh` checks and measures the base the
+# images are then built on.
+NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
 
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
@@ -595,6 +613,7 @@ info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}
 # Adopted, never refused for expiry alone: a cut realm keeps running everything
 # beneath it, and a fresh credential rejoins it without re-commissioning.
 [ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
+[ -z "$GUARDIAN_PAIR_MISMATCH" ] || warn "the credential's renewal pair disagrees with itself: ${GUARDIAN_PAIR_MISMATCH}. The issuer will refuse every renewal until it is re-issued; nothing else here is affected."
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
 info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
@@ -627,10 +646,24 @@ fi
 step "Node base image"
 
 # With --skip-build nothing is built on it, so it is neither needed nor pulled;
-# the uid below is read off the loaded API image instead.
+# the uid below is read off the loaded API image instead. And every image the
+# stack runs must be loaded already, checked here before anything on disk
+# changes: the stack is started with --no-build, a TLS volume is staged by one
+# of them, and an image missing on a host with no egress is one compose could
+# neither build nor pull.
 UID_IMAGE="$NODE_BASE_IMAGE"
+# Named from the settings being set up, which on a first run are not yet in
+# secrets/.env for compose to read.
+STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" docker compose config --images 2>/dev/null || true)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  UID_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/api:' || true)"
+  missing=()
+  while IFS= read -r image; do
+    [ -z "$image" ] || docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
+  done <<<"$STACK_IMAGES"
+  [ -n "$STACK_IMAGES" ] || die "docker compose config names no images; run docker compose config to see why"
+  [ "${#missing[@]}" -eq 0 ] \
+    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
+  UID_IMAGE="$(grep '/api:' <<<"$STACK_IMAGES" || true)"
   skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
 else
 case "$NODE_BASE_IMAGE" in
@@ -840,16 +873,32 @@ step "Secrets"
 # user on the host cannot traverse into ./secrets at all. Inside a container,
 # "world" is that single-purpose container's own processes.
 gen_secret() {
-  local name="$1" path="${SECRETS}/$1"
+  local name="$1" path="${SECRETS}/$1" value
   if [ -s "$path" ] && [ "$FORCE" -eq 0 ]; then
     skip "${name} (exists)"
     return 0
   fi
-  # Removed first: the one there is 0444, which its owner cannot write either.
-  rm -f "$path"
-  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$path"
+  value="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" || value=""
+  [ "${#value}" -ge 43 ] || die "could not generate ${name}: openssl rand gave nothing usable"
+  keep_replaced "$path"
+  printf '%s' "$value" > "$path"
   chmod 444 "$path"
   info "generated ${name}"
+}
+
+# What --force replaces is moved aside rather than lost, as secrets/.env is:
+# the seal key above all, without which every sealed column -- the realm root
+# among them -- is unreadable, and the old database passwords, which the
+# databases keep. Moving also clears the way: the file there is 0444, which its
+# owner cannot write either.
+FORCE_STAMP="$(date +%Y%m%dT%H%M%S)"
+keep_replaced() {
+  local path="$1" backup n=0
+  [ -e "$path" ] || return 0
+  backup="${path}.${FORCE_STAMP}.bak"
+  while [ -e "$backup" ]; do n=$((n + 1)); backup="${path}.${FORCE_STAMP}-${n}.bak"; done
+  mv "$path" "$backup"
+  info "kept the one it replaces as ${backup#"${SECRETS}/"}"
 }
 
 # A deployment set up before account management has no client secret yet: the
@@ -879,7 +928,7 @@ done
 GUARDIAN_DB_PASSWORD="$(cat "${SECRETS}/guardian_db_password")"
 DSN="postgresql://guardian:${GUARDIAN_DB_PASSWORD}@postgres:5432/guardian?sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt"
 if [ ! -s "${SECRETS}/guardian_database_url" ] || [ "$FORCE" -eq 1 ]; then
-  rm -f "${SECRETS}/guardian_database_url"
+  keep_replaced "${SECRETS}/guardian_database_url"
   printf '%s' "$DSN" > "${SECRETS}/guardian_database_url"
   chmod 444 "${SECRETS}/guardian_database_url"
   info "generated guardian_database_url"
@@ -1005,14 +1054,27 @@ step "Staging TLS into volumes"
 # not match, so the material is copied into named volumes by a throwaway
 # container that can chown. This is why the compose file mounts volumes rather
 # than ./secrets/tls directly.
+#
+# The throwaway container is one of the stack's own images on an air-gapped
+# install, where --skip-build has found every one loaded and nothing may be
+# pulled; otherwise the Debian every image here is built on, pinned by digest.
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
+  STAGE_PULL=never
+else
+  STAGE_IMAGE="debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+  STAGE_PULL=missing
+fi
 stage_volume() {
   local vol="$1" src="$2" uid="$3" gid="$4"
   docker volume create "$vol" >/dev/null
-  docker run --rm \
+  # As root, whatever the image's own user (postgres's is uid 999): it reads the
+  # host-owned sources and chowns. Nothing it does needs a network.
+  docker run --rm --pull "$STAGE_PULL" --user 0:0 --network none \
     -v "${vol}:/dst" \
     -v "${src}:/src:ro" \
     --entrypoint /bin/sh \
-    docker.io/library/alpine:3.22 -c "
+    "$STAGE_IMAGE" -c "
       set -e
       rm -rf /dst/* 2>/dev/null || true
       cp -a /src/. /dst/
@@ -1071,19 +1133,10 @@ step "Keycloak image"
 KC_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/keycloak:' || true)"
 [ -n "$KC_IMAGE" ] || die "docker compose config names no keycloak image; run docker compose config to see why"
 if [ "$SKIP_BUILD" -eq 1 ]; then
-  # Every image, not only Keycloak's: the stack is started with --no-build, and
-  # an image missing on a host with no egress is one compose could neither
-  # build nor pull.
-  missing=()
-  while IFS= read -r image; do
-    docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
-  done < <(cd "$ROOT" && docker compose config --images 2>/dev/null)
-  [ "${#missing[@]}" -eq 0 ] \
-    || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
   skip "build (--skip-build: every image is loaded)"
 else
   info "building ${KC_IMAGE} (fetches and verifies BC-FIPS jars)"
-  docker compose build keycloak
+  (cd "$ROOT" && docker compose build keycloak)
 fi
 
 # --------------------------------------------------------------------------

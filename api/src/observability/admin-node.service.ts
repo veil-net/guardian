@@ -11,7 +11,11 @@ import { ConfigService } from '@nestjs/config';
 import { eq } from 'drizzle-orm';
 import { join } from 'node:path';
 
-import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
+import {
+  ANCHOR_CONFIG,
+  assertSocketPath,
+  type AnchorConfig,
+} from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
 import { anchorReason, isServiceError } from '../anchor/anchor.errors';
 import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
@@ -558,10 +562,13 @@ export class AdminNodeService
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
     // Clamped to a sub-realm's delegation, a standing credential can be no
     // longer than it already is until that delegation is renewed: signing it
-    // again would only write the same date, every round.
+    // again would only write the same date, every round. In whole seconds,
+    // which is all either is signed in; a delegation stored before that was so
+    // carries milliseconds its chain does not.
     if (
       running.realm.parentRealmId !== null &&
-      running.row.notAfter.getTime() >= running.realm.notAfter.getTime()
+      running.row.notAfter.getTime() >=
+        Math.floor(running.realm.notAfter.getTime() / 1000) * 1000
     ) {
       return;
     }
@@ -633,8 +640,12 @@ export class AdminNodeService
     await running.daemon.onApplicationShutdown();
   }
 
+  /**
+   * Side by side: each daemon is given its grace to say goodbye to its realm,
+   * and one realm after another would outlast the container's stop grace.
+   */
   private async stopAll(): Promise<void> {
-    for (const running of this.running.values()) await this.stop(running);
+    await Promise.all([...this.running.values()].map((r) => this.stop(r)));
     this.running.clear();
   }
 
@@ -678,13 +689,7 @@ export function adminNodeDaemonConfig(
     realm.id.replace(/-/g, '').slice(0, 12),
   );
   const socketPath = join(runtimeDir, 'anchord.sock');
-
-  if (socketPath.length > MAX_SOCKET_PATH) {
-    throw new Error(
-      `An admin node's socket would be ${socketPath.length} bytes and the ` +
-        `platform limit is ${MAX_SOCKET_PATH}: ${socketPath}`,
-    );
-  }
+  assertSocketPath(socketPath, "An admin node's socket");
 
   return {
     ...base,
@@ -697,9 +702,6 @@ export function adminNodeDaemonConfig(
     allowCredentials: false,
   };
 }
-
-/** Linux's `sun_path`, less the NUL, as `loadAnchorConfig` checks. */
-const MAX_SOCKET_PATH = 104;
 
 /** Whether two address lists hold the same addresses, in any order. */
 function sameMembers(a: string[], b: string[]): boolean {

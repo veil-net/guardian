@@ -17,10 +17,10 @@
 #                         BFF a browser loads, Keycloak, and the API.
 #
 # **The API is published, and it did not used to be.** It is reachable from the
-# internet on purpose now, because provisioning, renewal and telemetry are all
-# inbound calls from machines in the field -- and a node whose credential has
-# already expired has no other route in: it cannot come over the overlay,
-# because every peer it can still reach is equally stale.
+# internet on purpose now, because renewal and telemetry are inbound calls
+# from machines in the field -- and a node whose credential has
+# already expired has no other route in: anchor will not start on an expired
+# credential, so the machine has no overlay to come over.
 #
 # That costs the AC-6 claim this file used to carry ("API not published to
 # host") and widens SC-7. Both are rewritten rather than left standing; see
@@ -212,6 +212,11 @@ services:
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging
+    # The API stops its anchord children on SIGTERM -- the signer and one admin
+    # node per realm, side by side, each given ANCHOR_SHUTDOWN_GRACE_MS before
+    # it is killed. Docker's default of 10s would kill the container out from
+    # under that, and an admin node would never say goodbye to its realm.
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -223,8 +228,8 @@ services:
     # No published port. Nodes renew through caddy, which forwards exactly one
     # route here -- POST /nodes/<id>/credential -- and every operator route
     # arrives from the BFF. A node whose credential has already expired still
-    # has that way in: it cannot come over the overlay, because every peer it
-    # can still reach is equally stale, but it can always reach caddy.
+    # has that way in: anchor will not start on an expired credential, so it
+    # has no overlay to come over, but it can always reach caddy.
     environment:
       NODE_ENV: production
       PORT: "3001"

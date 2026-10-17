@@ -98,7 +98,7 @@ terminates TLS for the one address, `GUARDIAN_HOST`, and routes by path:
 | Path | To | Reached by |
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
-| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: it cannot come over the overlay, because every peer it can still reach is equally stale |
+| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the machine has no overlay to come over |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
@@ -160,7 +160,10 @@ revokes and collects telemetry.
 
 - **Online** — the credential carries a renewal pair. Guardian renews its
   delegation in the background as it nears `notAfter`; a failure is recorded on
-  the status route and stops nothing.
+  the status route and stops nothing. A credential traveller issues before the
+  guardian is subscribed is `tier0`, already expired as it is issued: the stack
+  deploys and runs its own tree, and renewal is refused (`403`) until a
+  subscription is in place, then picked up by the next attempt.
 - **Offline** — it carries none. Guardian never calls out, and the status route
   reports renewal as `offline`, which is a state rather than an error. A fresh
   credential is handed over before the old one lapses.
@@ -258,9 +261,10 @@ without `--force`: a run fills in what is missing, re-derives what follows from
 the settings — a certificate that no longer names the address, the rendered
 realm, the derived block — and leaves the rest byte for byte as it was.
 `--force` regenerates every secret and the PKI and rebuilds `secrets/.env` from
-`.env.example`, keeping the settings it replaces as `secrets/.env.<time>.bak`; on
-a deployment that has run, that strands the databases on the passwords they were
-created with, so it is for starting over. Either way `secrets/.env` is written
+`.env.example`, keeping each secret and the settings it replaces beside them as
+`<name>.<time>.bak`; on a deployment that has run, that strands the databases on
+the passwords they were created with, and leaves everything sealed unreadable
+until `guardian_seal_key` is put back, so it is for starting over. Either way `secrets/.env` is written
 beside itself and renamed into place, so an interrupted run leaves the old file or
 the new one, never half of either.
 
@@ -451,12 +455,17 @@ docker save \
   guardian/caddy:0.1.0 \
   guardian/collector:0.163.1 \
   guardian/prometheus:3.15.0 \
-  guardian/node-fips:24.22.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
-Include `guardian/node-fips` only where the deployment opts into FIPS; it is not
-built by default.
+`guardian/node-fips` is not among them even where the deployment opts into FIPS:
+it is the base `guardian/api` and `guardian/app` are built on, so it travels inside
+them, and nothing is built on the target.
+
+Nothing else is needed on the target: with `--skip-build` setup checks every one of
+these is loaded before it changes anything, stages the TLS volumes with the loaded
+`guardian/postgres` image rather than pulling a helper, and starts the stack with
+`--no-build --pull never`.
 
 **The anchor binaries travel inside `guardian/api`**, baked in at build time from
 `./bin`. Nothing is fetched on the target host — which was already the rule, and

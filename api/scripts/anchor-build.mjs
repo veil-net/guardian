@@ -58,11 +58,17 @@ if (pinAt !== -1) {
   }
   // anchord is a module of its own in anchor's workspace, built from inside its
   // directory with the workspace off and static, as `make dist` builds it; the
-  // pin is the variable `make release` sets, without the garbling.
+  // pin is the variable `make release` sets, without the garbling. For
+  // linux/amd64 whatever the host, as the name it is copied under says and the
+  // API image needs.
   execFileSync(
     'go',
     ['-C', 'cmd/anchord', 'build', '-trimpath', '-ldflags', `-X github.com/veil-net/anchor.pinnedGenesis=${pin}`, '-o', resolve(out), '.'],
-    { cwd: ANCHOR_REPO, env: { ...process.env, CGO_ENABLED: '0', GOWORK: 'off' }, stdio: 'inherit' },
+    {
+      cwd: ANCHOR_REPO,
+      env: { ...process.env, CGO_ENABLED: '0', GOWORK: 'off', GOOS: 'linux', GOARCH: 'amd64' },
+      stdio: 'inherit',
+    },
   );
   console.log(`Built anchord pinned to ${pin} at anchor ${head} into ${resolve(out)}.`);
   process.exit(0);

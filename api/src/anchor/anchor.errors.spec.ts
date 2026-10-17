@@ -5,45 +5,11 @@ import {
   NotImplementedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { BinaryWriter } from '@bufbuild/protobuf/wire';
-import { Metadata, status, type ServiceError } from '@grpc/grpc-js';
+import { status } from '@grpc/grpc-js';
 
+import { refusal } from '../testing/anchord.errors';
 import { anchorReason, mapGrpcError } from './anchor.errors';
-import { Reason, reasonToJSON } from './gen/anchor/v1/common';
-
-/**
- * The `google.rpc.ErrorInfo` detail anchord attaches, encoded the way the
- * daemon sends it: `Status.details[0]` is an `Any` holding the `ErrorInfo`,
- * whose reason and domain are fields 1 and 2.
- */
-function reasonMetadata(reason: Reason): Metadata {
-  const info = new BinaryWriter()
-    .uint32(10)
-    .string(reasonToJSON(reason))
-    .uint32(18)
-    .string('anchor.v1')
-    .finish();
-  const any = new BinaryWriter()
-    .uint32(10)
-    .string('type.googleapis.com/google.rpc.ErrorInfo')
-    .uint32(18)
-    .bytes(info)
-    .finish();
-  const metadata = new Metadata();
-  metadata.set(
-    'grpc-status-details-bin',
-    Buffer.from(new BinaryWriter().uint32(26).bytes(any).finish()),
-  );
-
-  return metadata;
-}
-
-const refusal = (
-  code: number,
-  details: string,
-  metadata = new Metadata(),
-): ServiceError =>
-  Object.assign(new Error(details), { code, details, metadata });
+import { Reason } from './gen/anchor/v1/common';
 
 describe('anchorReason', () => {
   it('reads the reason anchord attaches as an ErrorInfo detail', () => {
@@ -52,7 +18,7 @@ describe('anchorReason', () => {
         refusal(
           status.INVALID_ARGUMENT,
           'realm root is not the pinned genesis',
-          reasonMetadata(Reason.REASON_REALM_ROOT_PINNED),
+          Reason.REASON_REALM_ROOT_PINNED,
         ),
       ),
     ).toBe(Reason.REASON_REALM_ROOT_PINNED);
@@ -73,7 +39,7 @@ describe('mapGrpcError', () => {
       refusal(
         status.INVALID_ARGUMENT,
         'realm root is not the pinned genesis',
-        reasonMetadata(Reason.REASON_REALM_ROOT_PINNED),
+        Reason.REASON_REALM_ROOT_PINNED,
       ),
     );
     expect(pinned).toBeInstanceOf(InternalServerErrorException);
@@ -90,7 +56,7 @@ describe('mapGrpcError', () => {
         refusal(
           status.FAILED_PRECONDITION,
           'no anchor is running',
-          reasonMetadata(Reason.REASON_NOT_RUNNING),
+          Reason.REASON_NOT_RUNNING,
         ),
       ),
     ).toBeInstanceOf(ServiceUnavailableException);
@@ -104,5 +70,34 @@ describe('mapGrpcError', () => {
     expect(mapGrpcError(refusal(status.UNIMPLEMENTED, ''))).toBeInstanceOf(
       NotImplementedException,
     );
+  });
+
+  it('reads an UNIMPLEMENTED with a reason as a daemon built from another contract', () => {
+    expect(
+      mapGrpcError(
+        refusal(
+          status.UNIMPLEMENTED,
+          'no such method',
+          Reason.REASON_CRED_REFUSED,
+        ),
+      ),
+    ).toBeInstanceOf(InternalServerErrorException);
+  });
+
+  it('reads a credential that does not grant our own taints as our fault', () => {
+    // Every credential this API's daemons run under is one it issued, under
+    // taints it chose, so either code means a bug here rather than a caller's
+    // mistake.
+    for (const code of [status.INVALID_ARGUMENT, status.FAILED_PRECONDITION]) {
+      expect(
+        mapGrpcError(
+          refusal(
+            code,
+            'anchor: the realm credential does not grant this anchor’s taints',
+            Reason.REASON_CRED_TAINTS,
+          ),
+        ),
+      ).toBeInstanceOf(InternalServerErrorException);
+    }
   });
 });

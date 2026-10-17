@@ -73,10 +73,15 @@ runs:
           --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
           "$IMAGE" node ci/anchor-bins.mjs
 
+    # Read with sed rather than jq: the runner is meant to need Docker and
+    # nothing else.
     - name: the anchor commit this repository is locked to
       id: lock
       shell: bash
-      run: echo "commit=$(jq -r .commit api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
+      run: |
+        commit=$(sed -n 's/^ *"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' api/proto/anchor.lock.json)
+        [ -n "$commit" ] || { echo "::error::api/proto/anchor.lock.json names no commit"; exit 1; }
+        echo "commit=${commit}" >> "$GITHUB_OUTPUT"
 
     - name: check out anchor at the lock
       uses: actions/checkout@v7
@@ -100,3 +105,12 @@ runs:
           make -C /anchor dist DIST=.bin/guardian-test DIST_TARGETS=linux/amd64
         install -m 0755 .ci/anchor/.bin/guardian-test/anchord-linux-amd64 \
           .ci/anchor/.bin/guardian-test/anchorctl-linux-amd64 api/bin/
+        # What the suites take it for, asked of the binaries rather than read off
+        # their names: an anchord, and the lockdown anchorctl `make dist` builds,
+        # which answers `root` as an unknown command with exit status 2.
+        api/bin/anchord-linux-amd64 -h 2>&1 | grep -q -- '-socket' \
+          || { echo "::error::api/bin/anchord-linux-amd64 does not look like anchord"; exit 1; }
+        status=0
+        out=$(api/bin/anchorctl-linux-amd64 -socket /nonexistent/a.sock root -out /nonexistent/k 2>&1) || status=$?
+        [ "$status" -eq 2 ] && grep -q 'unknown command "root"' <<<"$out" \
+          || { echo "::error::api/bin/anchorctl-linux-amd64 is not the lockdown build (exit ${status}): ${out}"; exit 1; }

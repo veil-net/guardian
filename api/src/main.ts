@@ -49,7 +49,16 @@ async function bootstrap() {
   app.enableShutdownHooks();
 
   const port = Number.parseInt(process.env.PORT ?? '3001', 10);
-  await app.listen(port, '0.0.0.0');
+  // `listen` is what initialises the modules, so a refusal at boot — the
+  // database, a migration, the signer — surfaces here, after the signing
+  // `anchord` may already have been spawned. Closing on the way out runs the
+  // shutdown hooks, which stop it rather than leave it to outlive the process.
+  try {
+    await app.listen(port, '0.0.0.0');
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
 
   logger.log(`Guardian API listening on ${port}`);
   logger.log(`FIPS mode: ${getFips() ? 'enabled' : 'disabled'}`);

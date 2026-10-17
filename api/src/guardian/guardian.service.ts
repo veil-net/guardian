@@ -1,4 +1,5 @@
 import {
+  GatewayTimeoutException,
   Inject,
   Injectable,
   Logger,
@@ -470,10 +471,15 @@ export class GuardianService implements OnApplicationBootstrap {
       // not verify is a failed renewal rather than half of one.
       await this.realms.adoptRenewedChain(renewal.chain, renewal.notAfter);
     } catch (error) {
+      // A signer restarting or slow to answer says nothing about the chain,
+      // which is asked about again soon rather than at the next six-hourly tick.
+      const transient =
+        error instanceof ServiceUnavailableException ||
+        error instanceof GatewayTimeoutException;
       return this.recordFailure(
         row.id,
-        `the renewed delegation was refused: ${describe(error)}`,
-        false,
+        `the renewed delegation ${transient ? 'could not be verified just now' : 'was refused'}: ${describe(error)}`,
+        transient,
       );
     }
 
