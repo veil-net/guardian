@@ -83,7 +83,24 @@ runs:
         [ -n "$commit" ] || { echo "::error::api/proto/anchor.lock.json names no commit"; exit 1; }
         echo "commit=${commit}" >> "$GITHUB_OUTPUT"
 
+    # The build is reproducible -- static, -trimpath, from one commit with one
+    # Go -- so a pair built once for a lock commit is kept and reused, and the
+    # checkout and the build below run only when the lock moves.
+    - name: the test pair this lock has already built
+      id: built
+      shell: bash
+      env:
+        COMMIT: ${{ steps.lock.outputs.commit }}
+      run: |
+        cache="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}/anchor-test/${COMMIT}"
+        echo "dir=${cache}" >> "$GITHUB_OUTPUT"
+        if [ -x "${cache}/anchord-linux-amd64" ] && [ -x "${cache}/anchorctl-linux-amd64" ]; then
+          mkdir -p api/bin && install -m 0755 "${cache}/anchord-linux-amd64" "${cache}/anchorctl-linux-amd64" api/bin/
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: check out anchor at the lock
+      if: steps.built.outputs.hit != 'true'
       uses: actions/checkout@v7
       with:
         repository: veil-net/anchor
@@ -93,7 +110,10 @@ runs:
         persist-credentials: false
 
     - name: build the unpinned test pair into api/bin
+      if: steps.built.outputs.hit != 'true'
       shell: bash
+      env:
+        KEEP: ${{ steps.built.outputs.dir }}
       run: |
         go=$(awk '/^go /{print $2; exit}' .ci/anchor/go.mod)
         cache="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}/go"
@@ -114,3 +134,7 @@ runs:
         out=$(api/bin/anchorctl-linux-amd64 -socket /nonexistent/a.sock root -out /nonexistent/k 2>&1) || status=$?
         [ "$status" -eq 2 ] && grep -q 'unknown command "root"' <<<"$out" \
           || { echo "::error::api/bin/anchorctl-linux-amd64 is not the lockdown build (exit ${status}): ${out}"; exit 1; }
+        # Kept only once it has passed both, under a name only a finished copy takes.
+        mkdir -p "$(dirname "$KEEP")" && rm -rf "${KEEP}.part" && mkdir "${KEEP}.part"
+        install -m 0755 api/bin/anchord-linux-amd64 api/bin/anchorctl-linux-amd64 "${KEEP}.part/"
+        rm -rf "$KEEP" && mv "${KEEP}.part" "$KEEP"

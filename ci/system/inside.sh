@@ -45,7 +45,8 @@ finish() {
       docker exec "$id" journalctl -u conflux --no-pager 2>&1
     } >"${ARTIFACTS}/logs/machine-${name}.log"
   done
-  python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log
+  # The junit report too: it carries what each test printed.
+  python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log "${ARTIFACTS}/junit.xml"
 
   # Out of the stack's network first: compose cannot remove a network a
   # container is still on.

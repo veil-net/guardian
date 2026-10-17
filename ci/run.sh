@@ -11,7 +11,12 @@
 # that would break the next checkout. The package's node_modules, the pnpm store
 # and corepack's cache live outside the checkout, under GUARDIAN_CI_CACHE: the
 # host's own node_modules is never touched, so running this beside a local
-# `pnpm install` reinstalls nothing on either side. One run at a time per cache.
+# `pnpm install` reinstalls nothing on either side.
+#
+# node_modules is kept per lockfile, so two jobs -- or two pull requests on
+# different lockfiles -- never rewrite one tree under each other, and each tree
+# is installed by one run at a time (a lock beside it). A tree no run has used
+# for two weeks is removed.
 set -euo pipefail
 
 if [ $# -lt 3 ]; then
@@ -26,7 +31,10 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "${REPO}/${PKG}/package.json" ] || { echo "ci/run.sh: no package ${PKG}/ in ${REPO}" >&2; exit 2; }
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
-mkdir -p "${CACHE}/pnpm-store" "${CACHE}/corepack" "${CACHE}/node_modules/${PKG}"
+TREE="${PKG}-$(sha256sum "${REPO}/${PKG}/pnpm-lock.yaml" | cut -c1-16)"
+mkdir -p "${CACHE}/pnpm-store" "${CACHE}/corepack" "${CACHE}/node_modules/${TREE}" "${CACHE}/locks"
+touch "${CACHE}/node_modules/${TREE}"
+find "${CACHE}/node_modules" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
 # Made here, as this user: docker would create a missing mount point as root.
 mkdir -p "${REPO}/${PKG}/node_modules"
 
@@ -38,7 +46,9 @@ exec docker run --rm --init --ipc=host \
   --env COREPACK_HOME=/corepack \
   --env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   --volume "${REPO}:/repo" \
-  --volume "${CACHE}/node_modules/${PKG}:/repo/${PKG}/node_modules" \
+  --volume "${CACHE}/node_modules/${TREE}:/repo/${PKG}/node_modules" \
+  --volume "${CACHE}/locks:/locks" \
+  --env "TREE=${TREE}" \
   --volume "${CACHE}/pnpm-store:/pnpm-store" \
   --volume "${CACHE}/corepack:/corepack" \
   --workdir "/repo/${PKG}" \
@@ -49,6 +59,6 @@ exec docker run --rm --init --ipc=host \
     # itself starts, such as the webServer in playwright.config.ts.
     mkdir -p "$HOME/bin" && corepack enable --install-directory "$HOME/bin" pnpm
     export PATH="$HOME/bin:$PATH"
-    pnpm install --frozen-lockfile --store-dir /pnpm-store
+    flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"
   ' _ "$@"

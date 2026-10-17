@@ -7,7 +7,9 @@ The stack and its machines log nothing secret on purpose; this is the belt to
 those braces, and it runs before any log becomes a CI artifact:
 
 - the contents of every file under the run's secrets/ -- the realm credential
-  and every generated secret -- and each line of the env-style ones;
+  and every generated secret -- each line of the env-style ones, and each
+  unbroken line of 16 characters or more, so a key spread over lines (a PEM
+  body) is caught where a log prefixes every line it prints;
 - every string in the suite's state file: account passwords, TOTP secrets;
 - a bearer or basic credential in a header;
 - any unbroken base64 run of 120 characters or more, which is the shape of a
@@ -38,6 +40,9 @@ def secrets_in(directory):
                 value = line.partition("=")[2].strip() if "=" in line else ""
                 if len(value) >= 8:
                     found.add(value)
+                line = line.strip()
+                if len(line) >= 16 and not any(c.isspace() for c in line):
+                    found.add(line)
     return found
 
 

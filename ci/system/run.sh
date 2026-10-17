@@ -43,7 +43,21 @@ while [ $# -gt 0 ]; do
     --keep) KEEP=1; shift ;;
     --evidence) EVIDENCE=1; shift ;;
     --grep) GREP="${2:?--grep wants a pattern}"; shift 2 ;;
-    --sweep) exec "${HERE}/sweep.sh" ;;
+    --sweep)
+      status=0
+      "${HERE}/sweep.sh" || status=$?
+      # And the work directories kept runs leave, which hold the credential's
+      # copy and the run's secrets. A container may have written into one as
+      # another user, so what this user cannot remove is cleared from inside
+      # the runner image.
+      for dir in "${RUNNER_TEMP:-${TMPDIR:-/tmp}}"/guardian-system.*; do
+        [ -d "$dir" ] || continue
+        rm -rf "$dir" 2>/dev/null && continue
+        image="$(docker image ls -q guardian-system/runner | head -1)"
+        [ -z "$image" ] || docker run --rm -v "${dir}:/w" --entrypoint sh "$image" -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1
+        rm -rf "$dir" 2>/dev/null || { echo "run.sh: could not remove ${dir}" >&2; status=1; }
+      done
+      exit "$status" ;;
     -h | --help) sed -n '3,25p' "$0"; exit 0 ;;
     *) echo "run.sh: unknown argument $1" >&2; exit 2 ;;
   esac

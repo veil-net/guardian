@@ -7,8 +7,10 @@
  * - **a 429**: the API's throttle answering an operator's ordinary use, which
  *   would mean the console's own polling can lock its operators out.
  *
- * **No secret ever reaches an `expect`, a log line or an attachment.** Values
- * are compared by what they look like, never echoed; a failing test attaches
+ * **No secret ever reaches an `expect`, a log line, a step title or an
+ * attachment.** Values are compared by what they look like, never echoed;
+ * passwords and codes are typed through `fillSecret` (keycloak.ts), since a
+ * fill step is titled with what it typed; a failing test attaches
  * one screenshot per page with every `[data-sensitive]` element masked, and
  * nothing else is captured (no trace, no video).
  */
