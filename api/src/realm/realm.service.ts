@@ -19,11 +19,11 @@ import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  adminNodes,
   guardian,
   nodes,
-  observers,
   realms,
-  type ObserverRow,
+  type AdminNodeRow,
   type RealmRow,
 } from '../database/schema';
 import type { GuardianCredential } from '../guardian/guardian.credential';
@@ -43,7 +43,7 @@ export type Verified = Omit<VerifiedChain, 'realmPath'> & { realmId: string };
 
 /** An admin node, signed and sealed, before its row is written. */
 type AdminNodeAdmission = Pick<
-  ObserverRow,
+  AdminNodeRow,
   'anchorId' | 'identitySeed' | 'taint' | 'chain' | 'notAfter'
 >;
 
@@ -453,9 +453,9 @@ export class RealmService {
     tx: Pick<Database, 'insert'>,
     realm: Pick<RealmRow, 'id' | 'name'>,
     admission: AdminNodeAdmission,
-  ): Promise<ObserverRow> {
+  ): Promise<AdminNodeRow> {
     const [row] = await tx
-      .insert(observers)
+      .insert(adminNodes)
       .values({ realmId: realm.id, ...admission })
       .returning();
 

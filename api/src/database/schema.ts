@@ -733,17 +733,13 @@ export const nodeRenewals = pgTable(
  * the fleet in-band — and is given a power that acts on members for the length
  * of an operator's action. See `AdminNodeService`.
  *
- * **Still `observers`.** It was the observer before it was given control, and
- * the table kept its name so an upgraded deployment keeps every identity it had:
- * a fresh one would leave every member a stale peer record.
- *
  * **Not a node.** It is nobody's machine: it has no manifest, no address, no
  * renewal bearer and no collector credential, it is never in the bootstrap list,
  * and a row in `nodes` for the guardian realm would be a genesis node, which it
  * is not. It runs in this container and is re-created from this row.
  */
-export const observers = pgTable(
-  'observers',
+export const adminNodes = pgTable(
+  'admin_nodes',
   {
     id: uuid('id').primaryKey().defaultRandom(),
 
@@ -766,8 +762,8 @@ export const observers = pgTable(
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
 
     /**
-     * The one compartment it runs in: `guardian-admin-` (`guardian-observer-`
-     * for one admitted as an observer) and 32 random hex characters, so no member's taints contain it and it exchanges no data
+     * The one compartment it runs in: `guardian-admin-` and 32 random hex
+     * characters, so no member's taints contain it and it exchanges no data
      * with anything. Orders pass regardless — taints gate data, not control.
      */
     taint: text('taint').notNull(),
@@ -786,7 +782,7 @@ export const observers = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [uniqueIndex('observers_realm_id').on(table.realmId)],
+  (table) => [uniqueIndex('admin_nodes_realm_id').on(table.realmId)],
 );
 
 /** What an admin did to an account, as `account_events` records it. */
@@ -938,6 +934,6 @@ export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
 export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
-export type ObserverRow = typeof observers.$inferSelect;
+export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;

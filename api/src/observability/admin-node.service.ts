@@ -24,7 +24,11 @@ import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { observers, type ObserverRow, type RealmRow } from '../database/schema';
+import {
+  adminNodes,
+  type AdminNodeRow,
+  type RealmRow,
+} from '../database/schema';
 import { GuardianService } from '../guardian/guardian.service';
 import { inline, type ControlPower, type Grants } from '../realm/realm.chain';
 import {
@@ -51,7 +55,7 @@ export type InBandState =
 
 interface Running {
   realm: RealmRow;
-  row: ObserverRow;
+  row: AdminNodeRow;
   daemon: AnchorDaemon;
   client: AdminNodeClient;
   state: 'starting' | 'running' | 'failed';
@@ -76,7 +80,7 @@ interface Running {
  * order between realms in either direction, so the guardian realm's admin node
  * cannot ask or act on a sub-realm's nodes and the other way round. And one
  * `anchord` hosts one anchor, so each admin node is a daemon of its own: a
- * second `AnchorDaemon`, under `/var/lib/anchor/o/`, started with
+ * second `AnchorDaemon`, under `/var/lib/anchor/admin/`, started with
  * `-allow-credentials=false` so it signs nothing.
  *
  * **Made with its realm, and long-lived.** `RealmService` admits a realm's
@@ -95,7 +99,7 @@ interface Running {
  *
  * **What an admin node is not.** It is not a node: it has no manifest, no
  * address, no renewal bearer, and it is in no bootstrap list. It runs in a
- * compartment of its own (`observers.taint`) that no member's taints contain,
+ * compartment of its own (`admin_nodes.taint`) that no member's taints contain,
  * so it exchanges no data with anything — taints gate data, not orders. It has
  * no TUN device, relays for nobody, maps no port and probes no LAN: it dials
  * this guardian's own genesis nodes, outbound, and asks.
@@ -469,8 +473,8 @@ export class AdminNodeService
     // Written with the realm, in the transaction that created it.
     const [row] = await this.db
       .select()
-      .from(observers)
-      .where(eq(observers.realmId, realm.id))
+      .from(adminNodes)
+      .where(eq(adminNodes.realmId, realm.id))
       .limit(1);
     if (!row) throw new Error(`${realm.name} has no admin node`);
 
@@ -618,13 +622,13 @@ export class AdminNodeService
           days: ADMIN_NODE_DAYS,
         });
         const [row] = await this.db
-          .update(observers)
+          .update(adminNodes)
           .set({
             chain: credential.chain,
             notAfter: credential.notAfter,
             updatedAt: new Date(),
           })
-          .where(eq(observers.id, running.row.id))
+          .where(eq(adminNodes.id, running.row.id))
           .returning();
         running.row = row;
 
@@ -657,7 +661,7 @@ export class AdminNodeService
     await this.stop(running);
     this.running.delete(running.realm.id);
     this.locks.delete(running.realm.id);
-    await this.db.delete(observers).where(eq(observers.id, running.row.id));
+    await this.db.delete(adminNodes).where(eq(adminNodes.id, running.row.id));
     this.logger.log(`Retired the admin node of ${running.realm.name}`);
   }
 
@@ -701,9 +705,7 @@ const STATE_DIR = 'state';
  *
  * The directory is cut from the realm's id rather than its name, which an
  * operator can change and which would have to be escaped; twelve hex
- * characters keep the socket path well inside `sun_path`. It is still `o/`,
- * where the observers it replaced kept theirs, so an upgraded deployment finds
- * its files where they were.
+ * characters keep the socket path well inside `sun_path`.
  */
 export function adminNodeDaemonConfig(
   base: AnchorConfig,
@@ -711,7 +713,7 @@ export function adminNodeDaemonConfig(
 ): AnchorConfig {
   const runtimeDir = join(
     base.runtimeDir,
-    'o',
+    'admin',
     realm.id.replace(/-/g, '').slice(0, 12),
   );
   const socketPath = join(runtimeDir, 'anchord.sock');

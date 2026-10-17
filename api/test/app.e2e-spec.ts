@@ -1095,10 +1095,10 @@ describe('Guardian (e2e)', () => {
         nodes: { node: NodeView; telemetry: NodeTelemetryView }[];
       }>(await as('admin').get(`/realms/${realmId}/telemetry`).expect(200));
 
-      // A real Prometheus answered and the realm has an observer asking, so
+      // A real Prometheus answered and the realm has an admin node asking, so
       // this is "nothing is reporting" rather than "there is nowhere to ask"
       // -- which is the distinction the route exists to keep. No machine runs
-      // in this suite, so the observer's orders find nobody.
+      // in this suite, so the admin node's orders find nobody.
       expect(fleet.prometheus).toBe('ok');
       expect(['running', 'starting']).toContain(fleet.inBand.state);
       expect(fleet.nodes.length).toBeGreaterThan(0);
