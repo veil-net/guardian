@@ -247,11 +247,13 @@ export class GuardianService implements OnApplicationBootstrap {
   /**
    * Adopts a fresh credential for the realm already held.
    *
-   * **Fresh means issued later than the one held.** The mounted file is read at
-   * every boot, and after an online renewal it is older than what the database
-   * holds: adopting it again would put an older chain back. A renewed or
-   * re-issued credential carries a later `issuedAt`, and is adopted whole —
-   * chain, renewal pair, bootstrap and release — while the root seed, the
+   * **Fresh means issued later than the one last adopted.** The mounted file is
+   * read at every boot, and after an online renewal it is still the file
+   * adopted at setup: adopting it again would put an older chain back. A
+   * re-issued credential carries a later `issuedAt`, and is adopted whole even
+   * when an online renewal has since given a later chain, because mounting it is
+   * an operator's decision — going offline, for one: chain, renewal pair,
+   * bootstrap and release, while the root seed, the
    * telemetry secret, every sub-realm and every node stay as they are. One for
    * another realm is refused, and the realm already held goes on running.
    */
@@ -485,11 +487,10 @@ export class GuardianService implements OnApplicationBootstrap {
       return this.recordFailure(row.id, renewal, false);
     }
 
-    let replaced: boolean;
     try {
       // Adopted before anything is recorded as a success, so a chain that does
       // not verify is a failed renewal rather than half of one.
-      replaced = await this.realms.adoptRenewedChain(
+      await this.realms.adoptRenewedChain(
         renewal.chain,
         renewal.notAfter,
         renewal.severedAt,
@@ -515,10 +516,6 @@ export class GuardianService implements OnApplicationBootstrap {
         bootstrap: renewal.bootstrap,
         lastRenewalAt: now,
         lastRenewalError: null,
-        // A replaced chain is as fresh as now, so a credential file downloaded
-        // before this renewal is older than what is held, and is not adopted
-        // over it at the next boot (`readopt`).
-        ...(replaced ? { issuedAt: now } : {}),
       })
       .where(eq(guardian.id, row.id));
 

@@ -79,7 +79,7 @@ describe('guardian and conflux', () => {
       '--api',
       'http://api:3001',
     );
-    machine.run('conflux', 'up');
+    machine.must('conflux', 'up');
   };
 
   /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
@@ -260,10 +260,8 @@ describe('guardian and conflux', () => {
    * here came out of a document guardian wrote.
    */
   it('shows an operator the address and the collector guardian chose', () => {
-    // Registers the boot service and starts. The anchor itself will not finish
-    // joining — see the note at the end of this file — so the exit code is not
-    // asserted; what is asserted is what the configuration became.
-    node.run('conflux', 'up');
+    // Registers the boot service and starts it.
+    node.must('conflux', 'up');
 
     const status = node.must('conflux', 'status');
 

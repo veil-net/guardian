@@ -373,7 +373,9 @@ export async function withSigner<T>(
 
 async function mint(client: AnchorClient, pathLen: number): Promise<Tree> {
   const day = 86_400_000;
-  const now = Date.now();
+  // Whole seconds, which is all anchor signs: the date handed beside each
+  // chain is then the chain's own, as traveller's is.
+  const now = Math.floor(Date.now() / 1000) * 1000;
   const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 
   const genesis = await client.generateRealmRoot();
@@ -658,6 +660,11 @@ export interface Deployment {
   restartApi(credential?: GuardianCredential): Promise<void>;
   /** The API container's log since it last started. */
   apiLogs(): string;
+  /**
+   * The collector's token file as the API last wrote it, one entry a line.
+   * Secrets: compare against them, never print them.
+   */
+  collectorTokens(): string[];
   stop(): Promise<void>;
 }
 
@@ -1020,6 +1027,12 @@ export async function deploy(): Promise<Deployment> {
       // store on the other end proves they are.
       '-e',
       'GUARDIAN_PROMETHEUS_URL=http://prometheus:9090',
+      // Sub-realms delegated for thirty days, under the node window's ninety:
+      // every member credential is then clamped to its sub-realm's delegation,
+      // so the clamp is exercised rather than out of reach. setup.sh refuses the
+      // pairing for a deployment, for that reason; the API runs it.
+      '-e',
+      'GUARDIAN_DELEGATION_DAYS=30',
       '-e',
       'SEAL_KEY_FILE=/run/secrets/guardian_seal_key',
       '-e',
@@ -1051,9 +1064,10 @@ export async function deploy(): Promise<Deployment> {
 
     // --- Prometheus --------------------------------------------------------
     //
-    // Before the API, because the API queries it. Internal-only under compose
-    // and unpublished here for the same reason: it holds every node's
-    // operational detail and has no authentication of its own.
+    // After the API, which asks it only when a route does and never at boot.
+    // Internal-only under compose and unpublished here for the same reason: it
+    // holds every node's operational detail and has no authentication of its
+    // own.
     docker(
       'run',
       '-d',
@@ -1152,20 +1166,46 @@ export async function deploy(): Promise<Deployment> {
         await waitFor('api', healthy(API_CONTAINER));
       },
       apiLogs: () => dockerLogs(API_CONTAINER, true),
+      collectorTokens: () =>
+        docker('exec', API_CONTAINER, 'cat', '/srv/app/collector/nodes.tokens')
+          .split('\n')
+          .filter(Boolean),
       kcadm: (...args: string[]) => {
         try {
-          return docker(
-            'exec',
-            '-i',
-            KC_CONTAINER,
-            '/opt/keycloak/bin/kcadm.sh',
-            ...args,
-          );
+          // The deployment's own passwords by environment, never on a command
+          // line, where `ps` on the host shows them to anyone: kcadm reads
+          // both from there, and `docker exec -e NAME` passes the value on
+          // without it appearing in either process's arguments.
+          return execFileSync(
+            'docker',
+            [
+              'exec',
+              '-i',
+              '-e',
+              'KC_CLI_PASSWORD',
+              '-e',
+              'KC_CLI_TRUSTSTORE_PASSWORD',
+              KC_CONTAINER,
+              '/opt/keycloak/bin/kcadm.sh',
+              ...args,
+            ],
+            {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+              env: {
+                ...process.env,
+                KC_CLI_PASSWORD: secret('keycloak_bootstrap_password') ?? '',
+                KC_CLI_TRUSTSTORE_PASSWORD:
+                  secret('keycloak_truststore_password') ?? '',
+              },
+            },
+          ).trim();
         } catch (error) {
-          // execFileSync puts the whole command line in its message, and kcadm
-          // takes its passwords as arguments -- they stay out of the report.
+          // execFileSync puts the whole command line in its message, and a
+          // seeded operator's throwaway password is on it -- it stays out of
+          // the report all the same.
           const hidden = args.filter((_, i) =>
-            ['--password', '--trustpass'].includes(args[i - 1]),
+            ['--new-password'].includes(args[i - 1]),
           );
           const message = hidden.reduce(
             (m, value) => m.split(value).join('***'),
@@ -1186,6 +1226,7 @@ export async function deploy(): Promise<Deployment> {
       KC_CONTAINER,
       API_CONTAINER,
       COLLECTOR_CONTAINER,
+      PROMETHEUS_CONTAINER,
       TRAVELLER_CONTAINER,
     ]
       .map((c) => {

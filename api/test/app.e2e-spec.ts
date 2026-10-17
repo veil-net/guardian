@@ -391,11 +391,18 @@ describe('Guardian (e2e)', () => {
     it('returns no key material of any kind', async () => {
       const raw = (await as('admin').get('/guardian').expect(200)).text;
 
+      // Neither by name nor by value: the realm's root key in either encoding,
+      // and the secret half of the renewal token.
+      const { key, renewal } = deployment.tree.credential;
       for (const forbidden of [
         'key',
         'rootSeed',
         'renewalToken',
         'telemetrySecret',
+        key,
+        Buffer.from(key, 'hex').toString('base64'),
+        Buffer.from(key, 'hex').toString('base64url'),
+        renewal!.token.split('.')[1],
       ]) {
         expect(raw).not.toContain(forbidden);
       }
@@ -603,6 +610,13 @@ describe('Guardian (e2e)', () => {
       expect(manifest.telemetrySecret).toMatch(/^[0-9a-f]{64}$/);
     });
 
+    it('never shows the telemetry secret anywhere but a manifest', async () => {
+      for (const path of ['/guardian', '/realms', `/realms/${realmId}/nodes`]) {
+        const raw = (await as('admin').get(path).expect(200)).text;
+        expect(raw).not.toContain(manifest.telemetrySecret);
+      }
+    });
+
     /**
      * **`renewalUrl` is always set.**
      *
@@ -774,9 +788,32 @@ describe('Guardian (e2e)', () => {
         await as('admin').get(`/realms/${subRealmId}/nodes`).expect(200),
       );
 
+      // Thirty-day sub-realms under a ninety-day window: each member ends with
+      // its realm's delegation, and none past it.
+      expect(nodes.length).toBeGreaterThan(0);
       for (const node of nodes) {
         expect(new Date(node.notAfter).getTime()).toBeLessThanOrEqual(
           new Date(realm.notAfter).getTime(),
+        );
+      }
+      expect(nodes.map((n) => n.notAfter)).toContain(realm.notAfter);
+    });
+
+    it('never clamps a genesis node to the delegation above this guardian', async () => {
+      const status = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      const genesisNodes = body<NodeView[]>(
+        await as('admin').get(`/realms/${realmId}/nodes`).expect(200),
+      ).filter((n) => n.role === 'genesis');
+
+      // The boot credential's delegation ends in seven days; a genesis node's
+      // window is the full ninety, because a lapse above cuts the tree and
+      // must stop nothing in it.
+      expect(genesisNodes.length).toBeGreaterThan(0);
+      for (const node of genesisNodes) {
+        expect(new Date(node.notAfter).getTime()).toBeGreaterThan(
+          new Date(status.notAfter!).getTime(),
         );
       }
     });
@@ -801,7 +838,7 @@ describe('Guardian (e2e)', () => {
   // the collector
   // ==========================================================================
 
-  describe('telemetry', () => {
+  describe('the collector', () => {
     let realmId: string;
     let manifest: Manifest;
 
@@ -1066,7 +1103,7 @@ describe('Guardian (e2e)', () => {
   // reading what the fleet reports
   // ==========================================================================
 
-  describe('telemetry', () => {
+  describe('fleet telemetry', () => {
     let realmId: string;
 
     beforeAll(async () => {
@@ -1268,11 +1305,34 @@ describe('Guardian (e2e)', () => {
     });
 
     it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {
+      const kept = openManifest(
+        body<CommissionedNodeView>(
+          await as('admin')
+            .post(`/realms/${realmId}/nodes`)
+            .send({ name: 'kept' })
+            .expect(201),
+        ).manifest,
+      );
+      const token = (m: Manifest) =>
+        String(
+          (m.export?.headers as Record<string, string>).authorization,
+        ).replace(/^Basic /, '');
+
       await as('admin')
         .delete(`/realms/${realmId}/nodes/${node.node.id}`)
         .expect(200);
 
       await renew(manifest.renewalSecret, node.node.anchorId).expect(403);
+
+      // And its line leaves the collector's file, so its exports are refused
+      // too; a node still in service keeps its own. Compared, never printed.
+      let tokens = deployment.collectorTokens();
+      for (let i = 0; i < 20 && tokens.includes(token(manifest)); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        tokens = deployment.collectorTokens();
+      }
+      expect(tokens.includes(token(manifest))).toBe(false);
+      expect(tokens.includes(token(kept))).toBe(true);
     });
 
     it('refuses a second revocation, and refuses `user` to revoke at all', async () => {
@@ -1314,7 +1374,11 @@ describe('Guardian (e2e)', () => {
     let node: CommissionedNodeView;
     let manifest: Manifest;
 
-    /** Commissions, mints and renews: the tree working, from its own root. */
+    /**
+     * Commissions, mints and renews: the tree working, from its own root. The
+     * new member's manifest carries the telemetry secret the survivor's did,
+     * which is what "nothing re-commissioned" means to a fleet already out.
+     */
     const treeWorks = async () => {
       const genesis = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),
@@ -1326,16 +1390,49 @@ describe('Guardian (e2e)', () => {
           publicAddr: `genesis-${Date.now()}.e2e:4700`,
         })
         .expect(201);
-      await as('admin')
-        .post(`/realms/${realmId}/nodes`)
-        .send({ name: `member-${Date.now()}` })
-        .expect(201);
+      const member = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: `member-${Date.now()}` })
+          .expect(201),
+      );
+      expect(openManifest(member.manifest).telemetrySecret).toBe(
+        manifest.telemetrySecret,
+      );
       await anonymous()
         .post(`/nodes/${node.node.id}/credential`)
         .set('Authorization', `Bearer ${manifest.renewalSecret}`)
         .send({ anchorId: node.node.anchorId, taints: [] })
         .expect(200);
     };
+
+    /**
+     * What a renewal or a re-adoption must leave as it was: every realm's
+     * identity and network, and the survivor node's. Their dates move with
+     * the delegation; nothing else may.
+     */
+    const held = async () => ({
+      realms: body<RealmView[]>(await as('admin').get('/realms').expect(200))
+        .map(({ id, realmId: anchorRealm, cidr, status }) => ({
+          id,
+          anchorRealm,
+          cidr,
+          status,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      survivor: (({ id, anchorId, address, status }) => ({
+        id,
+        anchorId,
+        address,
+        status,
+      }))(
+        body<NodeView>(
+          await as('admin')
+            .get(`/realms/${realmId}/nodes/${node.node.id}`)
+            .expect(200),
+        ),
+      ),
+    });
 
     beforeAll(async () => {
       realmId = body<RealmView[]>(
@@ -1350,10 +1447,42 @@ describe('Guardian (e2e)', () => {
       manifest = openManifest(node.manifest);
     });
 
+    /**
+     * First, while the boot credential is still due (seven days left against
+     * a fourteen-day lead), so the restart really does ask traveller.
+     */
+    it('holds nothing up while traveller is slow', async () => {
+      const asked = deployment.traveller.requests().length;
+      const before = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      const was = await held();
+      deployment.traveller.set({
+        status: 503,
+        delayMs: 20_000,
+        body: { statusCode: 503, message: 'slow' },
+      });
+
+      // The renewal is in flight for twenty seconds; neither the boot nor the
+      // tree waits on it.
+      const started = Date.now();
+      await deployment.restartApi();
+      await treeWorks();
+      expect(Date.now() - started).toBeLessThan(15_000);
+
+      expect(deployment.traveller.requests().length).toBeGreaterThan(asked);
+      const during = body<GuardianStatusView>(
+        await as('admin').get('/guardian').expect(200),
+      );
+      expect(during.lastRenewalAt).toBe(before.lastRenewalAt);
+      expect(await held()).toEqual(was);
+    });
+
     it('renews against the traveller contract, and re-signs the sub-realms', async () => {
       const before = body<RealmView[]>(
         await as('admin').get('/realms').expect(200),
       ).find((r) => r.id === realmId)!;
+      const was = await held();
 
       deployment.traveller.set(renewalAnswer(deployment.tree.renewed));
       await deployment.restartApi();
@@ -1366,25 +1495,13 @@ describe('Guardian (e2e)', () => {
         await as('admin').get('/realms').expect(200),
       ).find((r) => r.id === realmId)!;
       expect(after.notAfter).not.toBe(before.notAfter);
+      expect(await held()).toEqual(was);
 
       await treeWorks();
-    });
-
-    it('holds nothing up while traveller is slow', async () => {
-      deployment.traveller.set({
-        status: 503,
-        delayMs: 20_000,
-        body: { statusCode: 503, message: 'slow' },
-      });
-      await deployment.restartApi();
-
-      // The renewal is in flight for twenty seconds; nothing waits on it.
-      const started = Date.now();
-      await treeWorks();
-      expect(Date.now() - started).toBeLessThan(10_000);
     });
 
     it('adopts an expired credential with a warning, and keeps working', async () => {
+      const was = await held();
       deployment.traveller.set({
         status: 503,
         body: { statusCode: 503, message: 'down' },
@@ -1394,17 +1511,20 @@ describe('Guardian (e2e)', () => {
       const status = await statusWhen((s) => s.cut === true);
       expect(status.notAfter).toBe(deployment.tree.expired.notAfter);
       expect(deployment.apiLogs()).toMatch(/cut from the genesis tree/);
+      expect(await held()).toEqual(was);
 
       await treeWorks();
     });
 
     it('rejoins from a fresh offline credential, with nothing re-commissioned', async () => {
+      const was = await held();
       const asked = deployment.traveller.requests().length;
       await deployment.restartApi(deployment.tree.fresh);
 
       const status = await statusWhen((s) => s.renewal === 'offline');
       expect(status.cut).toBe(false);
       expect(status.notAfter).toBe(deployment.tree.fresh.notAfter);
+      expect(await held()).toEqual(was);
 
       // The same node, renewing on the same bearer it was commissioned with.
       await treeWorks();
@@ -1414,6 +1534,7 @@ describe('Guardian (e2e)', () => {
     });
 
     it('refuses a credential for another realm, and keeps the one it runs', async () => {
+      const was = await held();
       await deployment.restartApi(deployment.tree.otherRealm);
 
       const status = body<GuardianStatusView>(
@@ -1423,6 +1544,7 @@ describe('Guardian (e2e)', () => {
       expect(deployment.apiLogs()).toMatch(
         /is for realm .* and this guardian runs/,
       );
+      expect(await held()).toEqual(was);
 
       await treeWorks();
     });
