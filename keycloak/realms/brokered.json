@@ -239,7 +239,7 @@
     }
   ],
 
-  "_comment_users": "Only guardian-accounts' service account, holding exactly the four realm-management roles it needs; setup.sh puts it back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
+  "_comment_users": "Only guardian-accounts' service account, holding exactly the four realm-management roles it needs; setup.sh puts it back to exactly these on every run. People come from the agency identity provider at their first sign-in -- never from this file, and not from the console's Accounts page or setup.sh --first-admin, which brokered mode refuses.",
   "users": [
     {
       "username": "service-account-guardian-accounts",

@@ -693,7 +693,8 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
 else
 case "$NODE_BASE_IMAGE" in
-  guardian/node-fips:*|*/node-fips:*)
+  guardian/node-fips:*|*/node-fips:*|*/node-fips@*)
+    # By tag or by digest, as docs/fips.md says to reference it.
     # Pulled only from a registry the name says: one without a host is Docker
     # Hub's, and guardian/node-fips there is a namespace this project does not
     # own -- the base of the process that holds the realm root.
@@ -938,9 +939,8 @@ keep_replaced() {
   info "kept the one it replaces as ${backup#"${SECRETS}/"}"
 }
 
-# A deployment set up before account management has no client secret yet: the
-# realm it imported has no guardian-accounts client either, so the run that
-# draws one also creates the client (reconcile_keycloak, below).
+# A secret drawn by this run -- the first, or --force -- has to reach Keycloak's
+# guardian-accounts client too: reconcile_keycloak sets it once the stack is up.
 ACCOUNTS_SECRET_NEW=0
 if [ ! -s "${SECRETS}/keycloak_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; then
   ACCOUNTS_SECRET_NEW=1
@@ -990,8 +990,11 @@ else
   # P-384 rather than RSA: smaller, faster, and unambiguously in the
   # FIPS-approved set. pathlen:0 stops this CA from minting sub-CAs.
   #
-  # The old pair is removed first: 0400 and 0444, its owner cannot write either.
-  rm -f "${TLS}/ca/ca.key" "${TLS}/ca/ca.crt"
+  # The old pair is moved aside first, as every secret --force replaces is: every
+  # node and browser that trusts ca-public/ca.crt trusts this one. (0400 and
+  # 0444: its owner cannot write either in place.)
+  keep_replaced "${TLS}/ca/ca.key"
+  keep_replaced "${TLS}/ca/ca.crt"
   openssl ecparam -name secp384r1 -genkey -noout -out "${TLS}/ca/ca.key"
   chmod 400 "${TLS}/ca/ca.key"
   openssl req -x509 -new -key "${TLS}/ca/ca.key" \
@@ -1218,11 +1221,12 @@ else
   # As whoever is running setup: ./secrets is theirs and 0700, and the image's
   # own keycloak user (uid 1000) can write into it only on a host where they
   # happen to share that uid -- a CI runner's user, typically, does not.
-  docker run --rm \
+  # The CA certificate is already in the work directory (copy_ca): the CA's key
+  # stays out of this container, which needs no network either.
+  docker run --rm --network none \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -v "${TLS}/keycloak:/work" \
-    -v "${TLS}/ca:/ca:ro" \
     -e KS_PASS="$KS_PASS" \
     -e TS_PASS="$TS_PASS" \
     --entrypoint /bin/bash \
@@ -1246,7 +1250,7 @@ else
         -noprompt
 
       keytool -importcert \
-        -alias guardian-ca -file /ca/ca.crt \
+        -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.bcfks -storetype BCFKS \
         -storepass "$TS_PASS" \
         -providername BCFIPS \
@@ -1261,7 +1265,7 @@ else
       # FIPS-relevant cryptographic module -- the server itself continues to
       # use the BCFKS stores exclusively.
       keytool -importcert \
-        -alias guardian-ca -file /ca/ca.crt \
+        -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.p12 -storetype PKCS12 \
         -storepass "$TS_PASS" \
         -noprompt
@@ -1322,7 +1326,11 @@ def sub(m):
     if val is None or val == "":
         missing.add(key)
         return m.group(0)
-    return val
+    # Escaped as the inside of a JSON string, which is where every placeholder
+    # but a bare number or boolean sits -- and those escape to themselves. An
+    # agency's secret or group name with a quote or a backslash in it is then
+    # imported as given, not refused late or read as something else.
+    return json.dumps(val)[1:-1]
 
 rendered = re.sub(r"\$\{([A-Z0-9_]+)\}", sub, raw)
 
@@ -1593,11 +1601,9 @@ info "secrets/guardian_credential is read-only (0444), as every secret here is"
 #   - the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
 #     sign-in failing with "invalid redirect_uri".
-#   - guardian-accounts exists, with the secret in ./secrets/, and its service
-#     account holds exactly view-users, query-users, manage-users and
-#     view-clients. A realm
-#     imported before account management has neither the client nor the role
-#     mappings; one somebody widened by hand is put back.
+#   - guardian-accounts holds the secret in ./secrets/, and its service account
+#     exactly view-users, query-users, manage-users and view-clients: a secret
+#     --force drew is set, and a role somebody added by hand is taken away.
 #   - with --first-admin, that account exists.
 #
 # Secrets reach the container through the environment and kcadm through stdin,
@@ -1605,13 +1611,7 @@ info "secrets/guardian_credential is read-only (0444), as every secret here is"
 # register BC-FIPS), which is why setup emits a PKCS12 copy holding only the CA
 # certificate.
 reconcile_keycloak() {
-  local client banner
-  client="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'CLIENT'
-import json, sys
-realm = json.load(open(sys.argv[1], encoding="utf-8"))
-print(json.dumps(next(c for c in realm["clients"] if c["clientId"] == "guardian-accounts")))
-CLIENT
-)" || return 1
+  local banner
   # BANNER, BANNER_TITLE and BANNER_TEXT, as the rendered realm has them.
   banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'BANNER'
 import json, shlex, sys
@@ -1649,13 +1649,12 @@ BANNER
        KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
        APP_URL="$GUARDIAN_APP_URL" \
-       ACCOUNTS_CLIENT="$client" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
-       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e ACCOUNTS_CLIENT \
+       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
          -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
@@ -1683,12 +1682,11 @@ else
   echo "app=updated"
 fi
 
-# guardian-accounts, as the template has it.
+# guardian-accounts, which the realm template carries.
 id="$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)"
 if [ -z "$id" ]; then
-  printf '%s' "$ACCOUNTS_CLIENT" | kc create clients -r guardian -f - >/dev/null
-  id="$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)"
-  echo "accounts_client=created"
+  echo "realm guardian has no guardian-accounts client: it was imported from another template" >&2
+  exit 1
 elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
   printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
   echo "accounts_client=secret"
@@ -1814,7 +1812,6 @@ print("".join(chars))')"
   # bootstrap admin is gone and nothing needed it.
   if RECONCILED="$(reconcile_keycloak 2>/dev/null)"; then
     case "$RECONCILED" in *app=updated*) info "re-pointed Keycloak's guardian-app client at https://${HOST}" ;; esac
-    case "$RECONCILED" in *accounts_client=created*) info "created Keycloak's guardian-accounts client, for the console's Accounts page" ;; esac
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
@@ -1838,7 +1835,7 @@ print("".join(chars))')"
     [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
     [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
     [ "$BANNER_MOVED" -eq 0 ] || warn "could not put the login banner on Keycloak's sign-in pages -- usually because the bootstrap admin has been disabled, as it should be. Until a Keycloak administrator does, they show the old one, or none. See docs/deployment.md#the-login-banner."
-    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not set up Keycloak's guardian-accounts client -- usually because the bootstrap admin has been disabled, as it should be. The console's Accounts page needs it. In Keycloak's admin console, realm guardian: create client guardian-accounts (client authentication on, service accounts on, every flow off), set its secret to the contents of ./secrets/keycloak_accounts_client_secret, and give its service account realm-management view-users, query-users, manage-users and view-clients. See docs/identity.md#accounts-in-the-console."
+    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not give Keycloak's guardian-accounts client the secret this run drew -- usually because the bootstrap admin has been disabled, as it should be. Until it has it the console's Accounts page answers 503. In Keycloak's admin console, realm guardian, Clients, guardian-accounts, Credentials: set the client secret to the contents of ./secrets/keycloak_accounts_client_secret. See docs/identity.md#accounts-in-the-console."
   fi
 else
   [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."

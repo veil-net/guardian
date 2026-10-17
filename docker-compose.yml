@@ -16,15 +16,14 @@
 #   guardian-edge      -- carries everything reached from outside the host: the
 #                         BFF a browser loads, Keycloak, and the API.
 #
-# **The API is reachable from outside, through caddy, and it did not used to
-# be.** It has no published port of its own; caddy forwards it one route, on
+# **The API is reachable from outside, through caddy.** It has no published
+# port of its own; caddy forwards it one route, on
 # purpose, because renewal and telemetry are inbound calls from machines in the
 # field -- and a node whose credential has already expired has no other route
 # in: anchor will not start on an expired credential, so the machine has no
 # overlay to come over.
 #
-# That costs the AC-6 claim this file used to carry ("API not published to
-# host") and widens SC-7. Both are rewritten rather than left standing; see
+# That widens SC-7, and AC-6 cannot claim the API is unpublished; see
 # docs/compliance.md. What contains it is that the API's unauthenticated surface
 # is two health probes and exactly one machine route, which authenticates in its
 # service against a sealed per-node secret.
@@ -178,8 +177,8 @@ services:
       - keycloak-data:/opt/keycloak/data
       # BCFKS keystores plus the CA, staged by setup.sh.
       - guardian_kctls:/opt/keycloak/tls:ro
-      # The rendered realm (placeholders substituted from the active profile)
-      # overrides the template baked into the image.
+      # The rendered realm (placeholders substituted from the active profile);
+      # the image carries none.
       - ./secrets/realms:/opt/keycloak/data/import-available:ro
     command: ["start", "--optimized", "--import-realm"]
     # Read-only, as the image is built for (kc.sh build bakes everything in): it
