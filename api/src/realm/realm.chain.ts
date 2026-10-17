@@ -59,6 +59,10 @@ export interface VerifiedChain {
    * one link withholding it withholds it from everything beneath.
    */
   grants: Grants;
+
+  /** The last delegation's window, as it is signed rather than as a document says. */
+  notBefore: Date;
+  notAfter: Date;
 }
 
 /**
@@ -82,13 +86,18 @@ export interface VerifiedChain {
  * issuer-to-subject link, every path-length budget, from the genesis down. The
  * identity is discarded; only the answer is kept.
  *
- * One signature per verification, on a path that runs at ingestion and when a
- * sub-realm is minted. That is the right price for the difference between "the
- * tree says" and "this file claims".
+ * One signature per verification -- at ingestion and re-adoption, a renewal,
+ * each sub-realm re-signed, and `RealmService.grants` when its chain changes.
+ * That is the right price for the difference between "the tree says" and "this
+ * file claims". The probe's identity is drawn once and reused: its credential
+ * is discarded, so nothing about it needs to be new.
  */
 @Injectable()
 export class RealmChainVerifier {
   private readonly logger = new Logger(RealmChainVerifier.name);
+
+  /** The probe's AnchorID, drawn at the first verification. */
+  private probe?: Promise<string>;
 
   constructor(private readonly anchor: AnchorClient) {}
 
@@ -100,14 +109,21 @@ export class RealmChainVerifier {
     /** The genesis public key, hex, out of the ingested credential. */
     genesis: string;
   }): Promise<VerifiedChain> {
-    const probe = await this.anchor.generateIdentity();
+    this.probe ??= this.anchor.generateIdentity().then(
+      (identity) => identity.id,
+      (error: unknown) => {
+        this.probe = undefined;
+        throw error;
+      },
+    );
+    const member = await this.probe;
 
     const now = new Date();
     const { chain } = await this.anchor.issueAnchorCred({
       root: inline(options.rootSeed),
       rootPassphrase: undefined,
       parentChain: options.chain,
-      member: probe.id,
+      member,
       notBeforeUnixNanos: toNanos(now),
       // A minute. It is discarded before it could be used and never leaves this
       // process, so the window only has to be long enough not to be refused as
@@ -117,9 +133,18 @@ export class RealmChainVerifier {
       taints: [],
     });
 
+    return this.read(Buffer.from(chain), options.genesis);
+  }
+
+  /**
+   * Verifies a chain that already ends in an anchor credential -- an admin
+   * node's, say -- against the genesis, and reads its realm back: `verify`
+   * without the probe, for a caller that has just signed one of its own.
+   */
+  async read(anchorChain: Buffer, genesis: string): Promise<VerifiedChain> {
     const read = await this.anchor.inspectCredential(
-      Buffer.from(chain),
-      inline(Buffer.from(options.genesis, 'hex')),
+      anchorChain,
+      inline(Buffer.from(genesis, 'hex')),
     );
 
     if (!read.verified) {
@@ -158,9 +183,13 @@ export class RealmChainVerifier {
       realmPath: read.realmPath,
       pathLen: pathBudget(delegations.map((link) => link.pathLen)),
       grants: grantsOf(delegations.map((link) => link.caps)),
+      notBefore: fromNanos(last.notBeforeUnixNanos),
+      notAfter: fromNanos(last.notAfterUnixNanos),
     };
   }
 }
+
+const fromNanos = (nanos: bigint): Date => new Date(Number(nanos / 1_000_000n));
 
 /**
  * anchor's capability bits, as `CredentialLink.caps` carries them

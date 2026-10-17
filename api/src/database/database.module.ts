@@ -72,11 +72,15 @@ const MIGRATIONS_FOLDER = join(__dirname, '..', '..', 'drizzle');
           );
         }
 
+        // Fifty, and kept open: a client closed after idling pays a TLS
+        // handshake and a SCRAM exchange at the next burst, and ten queued
+        // everything past ten statements at once. Postgres takes 200
+        // connections, Keycloak's pool up to 100 of them.
         const pool = new Pool({
           connectionString: url,
           ssl,
-          max: 10,
-          idleTimeoutMillis: 30_000,
+          max: 50,
+          idleTimeoutMillis: 0,
           connectionTimeoutMillis: 5_000,
         });
 

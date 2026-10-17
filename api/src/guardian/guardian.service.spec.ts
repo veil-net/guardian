@@ -76,8 +76,11 @@ describe('GuardianService.renewDelegation', () => {
   /** The service, with a row holding `renewal` and a recorder for updates. */
   const service = (
     renewal: { url: string; token: string } | null,
-    adopt: (chain: string, notAfter: Date) => Promise<boolean> = () =>
-      Promise.resolve(true),
+    adopt: (
+      chain: string,
+      notAfter: Date,
+      severedAt: Date | null,
+    ) => Promise<boolean> = () => Promise.resolve(true),
     tier = 'tier2',
   ) => {
     const updates: Record<string, unknown>[] = [];
@@ -143,6 +146,7 @@ describe('GuardianService.renewDelegation', () => {
     expect(realms.adoptRenewedChain).toHaveBeenCalledWith(
       contract.chain,
       new Date(contract.notAfter),
+      null,
     );
     expect(updates.at(-1)).toMatchObject({
       severedAt: null,

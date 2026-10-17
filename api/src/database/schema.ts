@@ -642,6 +642,12 @@ export const nodes = pgTable(
       .where(sql`${table.status} = 'active' AND ${table.address} IS NOT NULL`),
 
     index('nodes_realm_issued_at').on(table.realmId, table.issuedAt.desc()),
+
+    // The genesis tier in the order every manifest lists it: read at each
+    // node's renewal and each admin-node round, so not a scan of the fleet.
+    index('nodes_active_genesis')
+      .on(table.issuedAt)
+      .where(sql`${table.role} = 'genesis' AND ${table.status} = 'active'`),
   ],
 );
 
@@ -850,10 +856,10 @@ export const accountEvents = pgTable(
       'account_events_action_valid',
       sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out')`,
     ),
+    // The history, newest first, and the window TokenRevocations reads back at
+    // boot. Nothing asks for one account's alone, so nothing is indexed for it:
+    // an index nothing reads is a cost on every write to an append-only table.
     index('account_events_at').on(table.at.desc()),
-    // Which changes revoke whose tokens, read back at boot (TokenRevocations),
-    // and one account's history.
-    index('account_events_target_at').on(table.targetSubject, table.at.desc()),
   ],
 );
 
@@ -931,9 +937,9 @@ export const controlEvents = pgTable(
       'control_events_outcome_valid',
       sql`${table.outcome} IN ('done', 'refused', 'failed')`,
     ),
-    // A realm's history, newest first, and one node's.
+    // A realm's history, newest first. Nothing asks for one node's alone, so
+    // nothing is indexed for it (see account_events_at).
     index('control_events_realm_at').on(table.realmId, table.at.desc()),
-    index('control_events_node_at').on(table.nodeId, table.at.desc()),
   ],
 );
 

@@ -66,7 +66,10 @@ export interface AnchorConfig {
   tokenFile: string;
   pidFile: string;
 
-  /** Always true here. Named rather than assumed, so the flag is greppable. */
+  /**
+   * On for the signer, off for an admin node's daemon, which signs nothing.
+   * Named rather than assumed, so the flag is greppable.
+   */
   allowCredentials: boolean;
 
   /**

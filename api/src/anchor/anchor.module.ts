@@ -1,7 +1,11 @@
 import { Global, Module } from '@nestjs/common';
 
 import { AnchorClient } from './anchor.client';
-import { ANCHOR_CONFIG, loadAnchorConfig } from './anchor.config';
+import {
+  ANCHOR_CONFIG,
+  loadAnchorConfig,
+  type AnchorConfig,
+} from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
 
 /**
@@ -16,7 +20,19 @@ import { AnchorDaemon } from './anchor.daemon';
 @Module({
   providers: [
     { provide: ANCHOR_CONFIG, useFactory: () => loadAnchorConfig() },
-    AnchorDaemon,
+    {
+      provide: AnchorDaemon,
+      inject: [ANCHOR_CONFIG],
+      // Started as it is made, so the spawn and its wait for a socket run while
+      // DatabaseModule migrates rather than after it: Nest runs the modules'
+      // onModuleInit one after another. onModuleInit awaits the same start
+      // (it is memoised), so a daemon that fails still fails the boot.
+      useFactory: (config: AnchorConfig) => {
+        const daemon = new AnchorDaemon(config);
+        daemon.ensureStarted().catch(() => undefined);
+        return daemon;
+      },
+    },
     AnchorClient,
   ],
   // The config too: each admin node's daemon is derived from it (see
