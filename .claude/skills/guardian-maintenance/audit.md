@@ -20,7 +20,9 @@ same change.
    console bundle.
 3. **Consolidation:** remove unnecessary mechanisms, gates, and guards (never a
    security or compliance control), single-use helpers not tied to a public API,
-   duplicated logic, and handling for cases that can't occur given this design.
+   duplicated logic, handling for cases that can't occur given this design, and
+   all legacy support: anything that exists to carry rows, files, settings or
+   behaviour from an earlier version (`rules.md` Rule 4).
 4. **Docs/comments:** accurate to the implementation and to the current anchor
    and traveller. `docs/compliance.md` stays truthful, including its known-gaps
    register. `docs/deployment.md` and `docs/overlay.md` state the online,
@@ -44,7 +46,7 @@ affected. Then run only the affected tests (see "Which tests" below).
 | API auth and roles | `api/src/auth/` (`jwt-auth.guard.ts`, `roles.guard.ts`, `roles.ts`, `decorators.ts`, `jwt.strategy.ts`, `machine.token.ts`) |
 | Config | `api/src/config/` (`configuration.ts`, `guardian.config.ts`), compose `environment:` blocks, `.env.example` |
 | Crypto and seal | `api/src/crypto/` (AES-256-GCM seal, key versioning), `SEAL_KEY_FILE`, `SEAL_KEY_VERSION` |
-| Schema and migrations | `api/src/database/schema.ts`, `api/drizzle/` (applied migrations are frozen), `api/drizzle.config.ts`, migrator in `database.module.ts` |
+| Schema | `api/src/database/schema.ts`, `api/drizzle/` (one migration, the initial schema, regenerated on a change), `api/drizzle.config.ts`, migrator in `database.module.ts` |
 | Anchor supervisor and client | `api/src/anchor/` (`anchor.daemon.ts`, `anchor.client.ts`, `anchor.config.ts`, `anchor.errors.ts`, `gen/`), `api/proto/`, `api/scripts/` (proto tooling, `anchor-build.mjs`) |
 | Credential ingestion and re-adoption | `api/src/guardian/guardian.credential.ts`, `guardian.service.ts` (`ingest`, `readopt`: fresh means a later `issuedAt`), `realm.service.ts` (`verifyCredential`, `insertRoot`, `readopt`), the credential check in `setup.sh` (same realm adopted, other realm refused, expired adopted with a warning, absent renewal pair accepted) |
 | Delegation renewal and traveller exchanges | `guardian.service.ts` (`renewDelegation`), `guardian.scheduler.ts` (paced by outcome, waits for ingestion), `realm.service.ts` (`adoptRenewedChain` verifies); online, offline, and lapsed |
@@ -80,7 +82,7 @@ exist, add it.
 | Node credentials clamped to the sub-realm's delegation, never guardian's own (genesis nodes included); the e2e API delegates sub-realms for 30 days, under the 90-day window, so the clamp is exercised. Node window is 90 days. No capability on any node credential; sub-realm delegations grant every power, held only by guardian's own admin nodes: telemetry on a week-long standing credential, block, taint and subnets for ten minutes around an operator's action — or, with console control off, by an operator's control manifest. Revocation is refusal to renew; a block covers the window. | `conflux-node.credential.spec.ts`, `guardian.config.spec.ts`, `anchor.client.spec.ts` (caps 0), `admin-node.client.spec.ts` (refused without the delegation's telemetry bit; refused without a power, acting with it, standing after), `admin-node.service.spec.ts` (`withPower` puts the standing credential back), `realm.admin-node.spec.ts` (standing credential carries telemetry only), e2e "clamps a node credential…", "never clamps a genesis node…", "stops renewing a revoked node…" |
 | Telemetry secret generated once and never again, shown in no answer but a manifest. Each node's collector credential is distinct from its renewal bearer. | e2e telemetry cases, "never shows the telemetry secret anywhere but a manifest", and every step of "the delegation above" (`treeWorks` compares a new member's secret with the survivor's) |
 | A node commissioned after the collector started reports, under anchor's own metric names, with no collector restart; a revoked node's line leaves the token file; two rewrites at once never put an older file over a newer one. | conflux e2e "shows every machine exporting over OTLP on the telemetry routes", e2e "stops renewing a revoked node…", `conflux-node.collector.spec.ts` |
-| Every node guardian commissions carries the export block, with flow records on unless turned off at commissioning (`nodes.flows`); flows reach Prometheus as `anchor_flow_*` counters keyed without the source port, and only `guardian-auditor` and above can read them. | conflux e2e flows case, `node-telemetry.spec.ts` (roles), migration `0003` keeps old rows `false`, `collector validate` |
+| Every node guardian commissions carries the export block, with flow records on unless turned off at commissioning (`nodes.flows`); flows reach Prometheus as `anchor_flow_*` counters keyed without the source port, and only `guardian-auditor` and above can read them. | conflux e2e flows case, `node-telemetry.spec.ts` (roles), `collector validate` |
 | The node panel charts every metric anchor exports: the history catalogue names all of `metrics.go`'s constants (diff them each pass), and in-band samples land in a named group. | `node-telemetry.spec.ts`, the catalogue-vs-`metrics.go` diff in this skill's siblings.md |
 | Every realm has an admin node, made with the realm, that reads each member in-band — uptime and MTU included — and goes on doing so below a cut; a round asks every realm and member at once, so an unreachable one holds up nobody. A Prometheus outage, or an answer it cannot read, does not fail the telemetry routes. A standing credential that failed to go back on after an action is put back at the next round. | conflux e2e "reads every machine in-band through guardian's observers", "goes on reading the members in-band once the tree is cut", `in-band.telemetry.spec.ts`, `telemetry.merge.spec.ts`, `prometheus.client.spec.ts`, `admin-node.client.spec.ts`, `admin-node.service.spec.ts` |
 | With console control off, an operator's control credential is a fixed-term conflux manifest (contract §8): an anchor minted for the one issue, the powers asked for and no others, at most a day, its own `guardian-cli-<hex>` compartment, relay off, no renewal fields; its seed is stored and logged nowhere, and the record names only the minted AnchorID. conflux enrols it and blocks with it. | `realm-control.spec.ts`, `conflux-node.manifest.spec.ts`, `realm.admin-node.spec.ts` (the chain's caps against a real signer), `app/e2e/control.spec.ts`, system `93-cli-control` |
@@ -96,7 +98,7 @@ exist, add it.
 | Guardian plus its commissioned nodes work end to end. Nothing depends on a peer outside the deployment. | `conflux.e2e-spec.ts`: a genesis node and two members, data through it, reboot as the same anchor |
 | Keycloak in strict FIPS, Postgres rejects plaintext, pgaudit on, Caddy 443 the only published port | e2e (strict-FIPS Keycloak), `docs/deployment.md#verifying-a-deployment` commands on the clean-slate stack, `docker compose config` showing `ports:` only under `caddy` |
 | Builds and runs on stock Node. The FIPS base path still builds when opted in. | image builds in step 7. FIPS base only if already available. |
-| Every migration preserves data, and `setup.sh` is idempotent without `--force` | migration review, plus running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
+| `api/drizzle/` holds exactly one migration and it matches `schema.ts`; no code carries anything from an earlier version; `setup.sh` is idempotent without `--force` | `ls api/drizzle` (one `.sql`), `pnpm exec drizzle-kit generate --name probe` answering "No schema changes" (and writing nothing), the e2e "is ready" case on an empty database, and running `setup.sh` twice and comparing `secrets/` (content, mode, mtime) |
 | An account change applies at the holder's next request: a re-roled person stays signed in with the new role; disabled, reset and deleted ones are signed out and refused. Nobody changes their own account; the last enabled admin stays. | `accounts.service.spec.ts`, `token-revocations.spec.ts`, system `95-account-changes`, `10-accounts` |
 | `guardian-accounts` holds exactly `view-users`, `query-users`, `manage-users` and `view-clients`; guardian maps only the four guardian roles, and refuses an account holding a client role, a foreign realm role or a group. The API stores and logs no password. | `keycloak-admin.client.spec.ts` (no client role-mapping URL), `accounts.service.spec.ts`, system `00-stack` (kcadm), `reconcile_keycloak` |
 | A profile with the login banner on puts its notice on Keycloak's sign-in page in both realms, guardian's and master's, before anything is asked; the form and every identity provider appear only after consent. Setup refuses the banner on with no text. | system `10-accounts` ("every sign-in page shows the profile's notice"), the render check in `setup.sh`, stage `theme` in `keycloak/Dockerfile` |
@@ -108,7 +110,7 @@ exist, add it.
 | Suite | Path | Run |
 |---|---|---|
 | API unit, including against a real `anchord` | `api/src/**/*.spec.ts` | `ci/run.sh node:24-trixie-slim api pnpm exec jest [path]` |
-| API e2e: whole guardian on a private network with no egress, a traveller stub, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `traveller-stub.mjs`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-t name]` on the host (needs `secrets/`, the TLS volumes from `setup.sh`, `pnpm anchor:build`, and conflux built against an unpinned anchor) |
+| API e2e: whole guardian on a private network with no egress, a traveller stub, plus conflux | `api/test/app.e2e-spec.ts`, `api/test/conflux.e2e-spec.ts`, `api/test/support/{deployment,keycloak,conflux}.ts`, `traveller-stub.mjs`, `conflux.Dockerfile` | `cd api && pnpm test:e2e [-t name]` on the host (needs `secrets/`, the TLS volumes from `setup.sh`, the pinned pair in `bin/`, `guardian.credentials`, and conflux's own pinned build). Not run until converted off the unpinned pair (`reference.md`, Binaries: Still to convert) |
 | Console UI, with axe and screenshot baselines | `app/e2e/*.spec.ts`, `app/e2e/__screenshots__/linux/{desktop,mobile,dark}/` | `app/e2e/docker.sh [--project=desktop] [file]`, re-recording with `--update-snapshots=changed` only for intended visual changes |
 | Console live journey | `app/e2e-live/` and `app/playwright.live.config.ts` | `cd app && pnpm test:e2e:live` against a deployed stack |
 | System suite: the sealed stack with a real credential, real sub-realms and machines, every role through the console | `ci/system/`, `app/e2e-system/`, `app/playwright.system.config.ts` | `ci/system/run.sh` (`reference.md`) on a host with cgroup v2; CI job `system` on pull requests |
@@ -121,11 +123,11 @@ e2e first ingestion of an already-expired credential (re-adoption of one is
 covered), and a severed (`severedAt` past) one.
 
 Confirm the e2e support really deploys the private-network stack with no
-egress, mints its own tree, and sweeps `guardian-e2e-*` leftovers. A skipped
-test, or one that didn't reach a real `anchord`, Keycloak, or conflux, counts as
-a failure. The suite must mint its own throwaway tree. It must never ingest
-`secrets/guardian_credential` or reach any real `renewalUrl` (Rule 14). If it
-can, fix that before running it.
+egress, runs the pinned pair on `guardian.credentials` (never a minted tree, never
+an unpinned `anchord`), and sweeps `guardian-e2e-*` leftovers. A skipped test,
+or one that didn't reach a real `anchord`, Keycloak, or conflux, counts as a
+failure. It must never ingest `secrets/guardian_credential` or reach any real
+`renewalUrl` (Rule 14). If it can, fix that before running it.
 
 **Which tests per area:** `jest <dir>` for the API module touched. Use `test:e2e
 -t <describe>` for routes, ingestion, renewal, or the supervisor, naming the

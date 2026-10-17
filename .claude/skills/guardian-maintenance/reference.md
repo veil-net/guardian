@@ -19,7 +19,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm,realm-control}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` migrations, `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `bin/` (the unpinned test pair) and `.bin/` (protoc) |
+| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm,realm-control}`, `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling, `anchor-build.mjs`), `drizzle/` (the one migration), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) |
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services), `conflux.lock.json` |
@@ -34,7 +34,7 @@ command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
 `node:24-trixie-slim`). Host-side commands (`pnpm test:e2e`,
-`pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`, `pnpm anchor:build`) need
+`pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
 go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
 `PROTOC=$(command -v protoc)` or let `scripts/protoc.mjs` fetch the pinned one),
@@ -65,8 +65,7 @@ N=node:24-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
-(cd api && pnpm anchor:build)                    # the unpinned test pair into api/bin, from ../anchor at the lock
-ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anchor.client.spec.ts against a real anchord
+ci/run.sh $N api pnpm exec jest [path]          # unit; the real-anchord specs run on bin/ and guardian.credentials (Binaries)
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
 (cd api && pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) ')   # one area, with the describes it builds on (nodes needs realms' sub-realms). pnpm 12 passes `--` on literally, and jest then finds no tests
 (cd api && E2E_KEEP=1 pnpm test:e2e)             # keep guardian-e2e-* up for inspection, swept by the next run
@@ -74,10 +73,10 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
 
 - e2e prerequisites (`blocker()` in `api/test/support/deployment.ts`): `secrets/`
   populated, the `guardian_{pg,kc,ca}tls` volumes staged (`./setup.sh --no-start`
-  does both), Docker, `api/bin/` (`pnpm anchor:build`), and for
-  `conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` built against an
-  unpinned anchor (`CONFLUX_SRC`, default `../conflux`; see Binaries). The suite
-  mints its own tree, runs on an `--internal` network with no egress, stubs
+  does both), Docker, the pinned pair in `bin/`, `guardian.credentials`, and for
+  `conflux.e2e-spec.ts` a conflux checkout with its own pinned `bin/conflux`
+  (`CONFLUX_SRC`, default `../conflux`). The suite runs on an `--internal`
+  network with no egress, stubs
   traveller, and builds every image every run as `guardian-e2e/*:test`. The two
   specs share container names, so never run them concurrently. Everything is
   named `guardian-e2e-*`. Clear leftovers by hand with
@@ -90,10 +89,12 @@ ci/run.sh $N api pnpm exec jest [path]          # unit, including src/anchor/anc
   device: it has no IPv6" and every case fails on reachability, whatever the
   Debian. Check `journalctl -u conflux` in a kept machine before suspecting the
   image; where the host has no IPv6, the system suite in CI is the conflux run.
-- **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. A new
-  migration is `(cd api && pnpm db:generate <what_changed>)`. Migrations are
-  applied at boot by `database.module.ts` from `drizzle/`. Never edit an applied
-  `.sql` file or snapshot; drizzle-kit appends to `meta/_journal.json`.
+- **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. The
+  schema is one migration: a change to `schema.ts` regenerates it with
+  `(cd api && rm -rf drizzle && pnpm db:generate initial_schema)` (Rule 4: no
+  upgrade path, so nothing is appended). It is applied at boot by
+  `database.module.ts` from `drizzle/`. `pnpm exec drizzle-kit generate --name
+  probe` answering "No schema changes" is the drift check.
 - **Proto:** `(cd api && PROTOC=$(command -v protoc) pnpm proto:sync && pnpm proto && pnpm proto:check)`.
   The lock covers the import closure of `credentials.proto`, `lifecycle.proto` and
   `node.proto` (`ROOTS` in `api/scripts/proto-lock.mjs`). ts-proto options are
@@ -256,40 +257,32 @@ it.
   refuses the way anchor's `scripts/client-is-locked.sh` expects (current anchor:
   exit 2, `unknown command "root"`; older lockdown builds exit 1 with "this build
   cannot create realm roots")
-- the pinned `anchord` refuses a throwaway tree with `not the pinned genesis`.
-  That is the check `binaries.sh` in traveller's skill runs, and it proves the
-  pin without the genesis key.
-- the pin equals the `release.pin` a traveller-issued credential carries
+- the pinned `anchord` verifies `guardian.credentials`' chain from the pin
+  (`InspectCredential`: the genesis realm ID the chain starts at is the pin) and
+  issues a sub-realm beneath it, which a build pinned to anything else refuses
+  with `not the pinned genesis`
+- the pin equals the `release.pin` a traveller-issued credential carries, where
+  it names one (it has been seen `null`)
 - `docker build --build-context anchorbin=bin api` succeeds
 
-**The test pair.** A pinned `anchord` refuses to issue as any genesis but its own
-(`pinIssuing`). Every suite mints a throwaway tree, so the suites run the
-**unpinned** pair: `(cd api && pnpm anchor:build)` runs anchor's `make dist` at
-the lock commit into `../anchor/.bin/guardian-test` and copies it into the
-gitignored `api/bin/`; CI's `anchor` job does the same in a Go container, and the
-two builds are byte-identical. A pinned `anchord` refusing a throwaway tree with
-"realm root is not the pinned genesis" is the proof the pin works.
+**Pinned, always, and on the given credential.** A pinned `anchord` issues only
+beneath its own genesis (`pinIssuing`), so nothing here mints a tree: every
+suite runs the pinned pair in `bin/` on `guardian.credentials` (`SKILL.md`, The
+credential you are given), and conflux on its own pinned build. Never run
+`pnpm anchor:build` or anchor's `make dist` for guardian, never relink an
+`anchord` to another genesis, and never rebuild conflux against an unpinned
+anchor. Record `sha256sum bin/conflux anchor/bin/*` in conflux before a run and
+confirm it after.
 
-**The e2e's API runs a pinned `anchord`.** `deploy()` mints the tree with the test
-pair, then `anchor-build.mjs --pin <genesis realm id> <out>` relinks `anchord`
-pinned to that genesis (`pinnedAnchorbin`) and the API image is built from it, as
-production's is from the release pin. So the e2e needs Go on the host, and the
-anchor checkout at the lock commit.
-
-**conflux for the e2e** runs anchors under the throwaway tree too, so it embeds
-an unpinned anchor:
-
-```bash
-make -C ../anchor dist DIST=.bin/guardian-dist DIST_TARGETS=linux/amd64
-rm -rf "$S/anchor-src" && mkdir -p "$S/anchor-src" && cp -r ../anchor/.bin/guardian-dist "$S/anchor-src/dist"
-make -C ../conflux anchor-bins build ANCHOR_SRC="$S/anchor-src" ONLY=linux-amd64
-# ... run the e2e, then restore conflux's own build:
-make -C ../conflux anchor-bins build
-```
-
-Record `sha256sum bin/conflux anchor/bin/*` in conflux before, and compare after
-the restore. Remove `../anchor/.bin/guardian-*` when done; it is build output in
-a gitignored folder.
+**Still to convert.** These were written to mint throwaway trees on an unpinned
+pair, and run on neither until converted onto `bin/` and `guardian.credentials`:
+`src/anchor/anchor.client.spec.ts`, `src/observability/admin-node.client.spec.ts`,
+`src/realm/realm.admin-node.spec.ts`, and `test:e2e` (`mintTree()`, the
+`--pin` relink and `TEST_BIN` in `api/test/support/deployment.ts`), with CI's
+`anchor` job, which builds the unpinned pair for them. Their cases that need a
+second tree — an expired or other-realm credential, a renewal signed by the
+realm above — have no pinned equivalent from one credential, and are decided
+with the user, not dropped silently.
 
 ## Baseline (step 5; re-measure in step 7)
 
@@ -300,7 +293,7 @@ noted either way. Numbers go to `$S`, never into the repo.
 |---|---|
 | Stack cold start | `time ./setup.sh …` on the clean slate (images built and the stack healthy), then `docker compose down && time docker compose up -d --wait` warm |
 | API boot to ready | `docker compose restart api` then poll `docker compose exec -T api node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"` |
-| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `api/bin/anchord-linux-amd64`, as `mintTree` in `api/test/support/deployment.ts` does: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
+| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `bin/anchord-linux-amd64`, signing beneath `guardian.credentials`' realm key: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
 | Route latency | `(cd api && pnpm test:e2e --json --outputFile "$S/e2e.json")`, then each case's `duration` for the commissioning, manifest, and renewal cases (`--verbose` prints no per-case lines under this config), or a timing loop in `$S` against a kept (`E2E_KEEP=1`) stack |
 | Postgres statements per route | with `E2E_KEEP=1`, run `ALTER SYSTEM SET log_min_duration_statement = 0; SELECT pg_reload_conf();` as `postgres` in `guardian-e2e-postgres`, replay one request per route, then count `duration:` lines in `/var/log/postgresql/` |
 | Image sizes | `docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' \| grep '^guardian'` |
@@ -317,13 +310,12 @@ off it by naming its own stack in its `.env.example` (`COMPOSE_PROJECT_NAME`,
 system suite (`ci/system/`) is that, sealed and scripted; this is the by-hand
 version for the live suite:
 
-1. `git worktree add "$S/clean" HEAD`. Put the **test pair** in its `bin/` (a
-   throwaway tree needs an unpinned `anchord`).
-2. Mint a throwaway credential with the test pair (`mintTree()` and
-   `encodeCredential()` in `api/test/support/deployment.ts`; `tree.fresh` has
-   no renewal pair) into `$S/clean/secrets/guardian_credential`. Fill
-   `.env.example` there: `GUARDIAN_HOST=localhost`, and the three names, all
-   `clean`.
+1. `git clone --no-hardlinks . "$S/clean"` at the branch, with the pinned pair
+   in its `bin/`.
+2. Copy `guardian.credentials` (offline, no renewal pair) to
+   `$S/clean/secrets/guardian_credential`, 0600, and remove that copy at
+   teardown. Fill `.env.example` there: `GUARDIAN_HOST=localhost`, and the three
+   names, all `clean`.
 3. Stop the host's caddy (`docker compose stop caddy`, never `down -v`), which
    holds 443. Build the clean images with egress still open
    (`docker compose build` in `$S/clean`).
@@ -334,5 +326,5 @@ version for the live suite:
    `docs/deployment.md#verifying-a-deployment` commands. Remove the rule.
 5. Tear down: `docker compose down -v` in `$S/clean`, `docker volume rm
    clean_{pg,kc,ca,edge}tls`, `docker image rm` every `clean/*`, then
-   `git worktree remove --force "$S/clean"` and `docker compose start caddy`
+   `rm -rf "$S/clean"` and `docker compose start caddy`
    in the host's checkout.
