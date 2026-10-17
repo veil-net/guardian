@@ -983,8 +983,7 @@ export class ConfluxNodeService {
        * mean the name an operator queries is not the name written here.
        */
       // anchor's own default is 60 s, and a manifest at the default says
-      // nothing, so it stays byte-for-byte what it was before this was a
-      // setting. The system suite runs at 5 s.
+      // nothing. The system suite runs at 5 s.
       ...(metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
         ? {}
         : { metricIntervalNanos: metricIntervalSeconds * 1_000_000_000 }),

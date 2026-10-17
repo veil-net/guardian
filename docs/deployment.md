@@ -566,32 +566,36 @@ recreates the roles and databases the first start already made, so psql's
 > roles, and the login theme and banner. With `bootstrap-admin` disabled that
 > last step is done by hand, and setup names each setting.
 
-> ### Guardian's own schema migrates in place, keeping every row
+> ### A schema change starts guardian's database over
 >
-> Migrations accumulate in `api/drizzle/` — `0000_initial_schema.sql`, then
-> `0001_*` onward — and are applied at the API's start, in order, each once.
-> An applied migration is never edited or regenerated, and every new one keeps
-> the rows already there: the sealed realm root, the sealed renewal token, the
-> telemetry secret, every sub-realm chain and every node record survive an
-> upgrade, so no machine in the fleet is re-commissioned.
+> Guardian is in development and keeps no upgrade path. Its schema is one
+> migration, `api/drizzle/0000_initial_schema.sql`, regenerated whenever the
+> schema changes; an API whose image carries a different one than the database
+> was built from fails at start. Nothing is migrated: start the guardian
+> database over, keeping Keycloak's, and the API ingests
+> `secrets/guardian_credential` again at its next start.
 >
-> drizzle applies a migration whose journal timestamp is later than the last one
-> it recorded in `__drizzle_migrations`, and checks nothing else: the hash it
-> records is never compared. So an edited migration is skipped without a word —
-> what ran is no longer what is committed — and a regenerated one, under a new
-> timestamp, is applied again over tables that already exist and fails. That is
-> why they are frozen.
-
-> ### Deployments first set up before this release: two passwords in the audit log
+> ```bash
+> docker compose stop api
+> docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+> DROP DATABASE guardian WITH (FORCE);
+> CREATE DATABASE guardian OWNER guardian ENCODING 'UTF8';
+> REVOKE ALL ON DATABASE guardian FROM PUBLIC;
+> GRANT CONNECT ON DATABASE guardian TO guardian;
+> ALTER DATABASE guardian SET pgaudit.log = 'write, ddl, role, function';
+> \c guardian
+> CREATE EXTENSION IF NOT EXISTS pgcrypto;
+> CREATE EXTENSION IF NOT EXISTS pgaudit;
+> REVOKE ALL ON SCHEMA public FROM PUBLIC;
+> GRANT ALL ON SCHEMA public TO guardian;
+> SQL
+> ./setup.sh
+> ```
 >
-> Postgres's init used to create the two service roles with their passwords in the
-> same statement, and the audit configuration logs every such statement whole, so
-> the first day's log in the `pgaudit` volume holds both in clear. New deployments
-> set them with logging off. On an existing one, either delete that file
-> (`/var/log/postgresql/postgresql-<first day>.{log,csv}`) once it has reached the
-> SIEM — and redact it there — or rotate both: `ALTER ROLE … PASSWORD` as
-> `postgres`, with the new values in `secrets/keycloak_db_password`,
-> `secrets/guardian_db_password` and the URL in `secrets/guardian_database_url`.
+> **What it costs:** the realm root comes back from the credential, and people's
+> accounts are Keycloak's, so both stay. Everything else guardian held is gone —
+> every sub-realm, node, renewal record, account and control event, and the
+> telemetry secret — so every machine in the fleet is commissioned again.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

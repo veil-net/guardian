@@ -215,6 +215,45 @@ export function loadGuardianConfig(
     );
   }
 
+  const nodeCredentialDays = boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
+    fallback: 90,
+    min: 1,
+    max: 90,
+    unit: 'days',
+  });
+  const delegationDays = boundedInt('GUARDIAN_DELEGATION_DAYS', env, {
+    fallback: 180,
+    min: 1,
+    max: 3650,
+    unit: 'days',
+  });
+  const renewalLeadDays = boundedInt('GUARDIAN_RENEWAL_LEAD_DAYS', env, {
+    fallback: 14,
+    min: 1,
+    max: 365,
+    unit: 'days',
+  });
+  // Against each other too, as setup.sh checks them. Each pairing runs, and
+  // neither does what it says: a lead as long as the delegation has every
+  // sub-realm due, and re-signed, at every pass; a delegation shorter than the
+  // node window clamps every member credential to it, so the window never
+  // applies.
+  if (renewalLeadDays >= delegationDays) {
+    throw new Error(
+      `GUARDIAN_RENEWAL_LEAD_DAYS is ${renewalLeadDays} and must be shorter ` +
+        `than GUARDIAN_DELEGATION_DAYS, ${delegationDays}, or every sub-realm ` +
+        'is due, and re-signed, at every pass.',
+    );
+  }
+  if (delegationDays < nodeCredentialDays) {
+    throw new Error(
+      `GUARDIAN_DELEGATION_DAYS is ${delegationDays}, shorter than ` +
+        `GUARDIAN_NODE_CREDENTIAL_DAYS, ${nodeCredentialDays}: every member ` +
+        'credential would be clamped to the delegation, and the node window ' +
+        'would never apply.',
+    );
+  }
+
   return {
     credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
     // The version every value is sealed under. Rotation is not implemented
@@ -235,24 +274,9 @@ export function loadGuardianConfig(
     otlpInsecure: env.GUARDIAN_OTLP_INSECURE === 'true',
     collectorTokens: env.GUARDIAN_COLLECTOR_TOKENS ?? '',
     prometheusUrl: env.GUARDIAN_PROMETHEUS_URL ?? '',
-    nodeCredentialDays: boundedInt('GUARDIAN_NODE_CREDENTIAL_DAYS', env, {
-      fallback: 90,
-      min: 1,
-      max: 90,
-      unit: 'days',
-    }),
-    delegationDays: boundedInt('GUARDIAN_DELEGATION_DAYS', env, {
-      fallback: 180,
-      min: 1,
-      max: 3650,
-      unit: 'days',
-    }),
-    renewalLeadDays: boundedInt('GUARDIAN_RENEWAL_LEAD_DAYS', env, {
-      fallback: 14,
-      min: 1,
-      max: 365,
-      unit: 'days',
-    }),
+    nodeCredentialDays,
+    delegationDays,
+    renewalLeadDays,
     inBandIntervalSeconds: boundedInt('GUARDIAN_INBAND_INTERVAL_SECONDS', env, {
       fallback: 30,
       min: 5,

@@ -86,8 +86,7 @@ Three consequences run through the whole design:
   rather than an edit.
 - **Two sub-realms may reuse one address range.** An address is only ever resolved
   among anchors that may exchange data, so the same `10.20.0.5` in two sub-realms is
-  two addresses that never meet. Guardian used to forbid this with a database
-  constraint and no longer does.
+  two addresses that never meet.
 
 ### Who renews what
 

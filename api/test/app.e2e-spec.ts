@@ -788,8 +788,9 @@ describe('Guardian (e2e)', () => {
         await as('admin').get(`/realms/${subRealmId}/nodes`).expect(200),
       );
 
-      // Thirty-day sub-realms under a ninety-day window: each member ends with
-      // its realm's delegation, and none past it.
+      // Thirty-day sub-realms and thirty-day node windows, each node issued
+      // after its realm was delegated: each member ends with its realm's
+      // delegation, and none past it.
       expect(nodes.length).toBeGreaterThan(0);
       for (const node of nodes) {
         expect(new Date(node.notAfter).getTime()).toBeLessThanOrEqual(
@@ -808,7 +809,7 @@ describe('Guardian (e2e)', () => {
       ).filter((n) => n.role === 'genesis');
 
       // The boot credential's delegation ends in seven days; a genesis node's
-      // window is the full ninety, because a lapse above cuts the tree and
+      // window is its full thirty, because a lapse above cuts the tree and
       // must stop nothing in it.
       expect(genesisNodes.length).toBeGreaterThan(0);
       for (const node of genesisNodes) {

@@ -5,7 +5,6 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,14 +71,6 @@ describe('CollectorCredentials', () => {
     expect(first).toMatch(/^unissued-[A-Za-z0-9_-]{43}\n$/);
     expect(second).toMatch(/^unissued-[A-Za-z0-9_-]{43}\n$/);
     expect(second).not.toBe(first);
-  });
-
-  it('removes the htpasswd the basicauth collector read, at boot', async () => {
-    writeFileSync(join(dir, 'nodes.htpasswd'), 'node:secret\n');
-
-    await writer(['a']).onApplicationBootstrap();
-
-    expect(existsSync(join(dir, 'nodes.htpasswd'))).toBe(false);
   });
 
   it('writes in the order asked, so a revoked node does not come back', async () => {

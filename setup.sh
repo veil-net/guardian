@@ -370,11 +370,8 @@ case "$TLS_MODE" in
 esac
 
 # Every manifest carries an export block: the collector is part of the stack,
-# so there is nothing to turn off. GUARDIAN_TELEMETRY was the switch and is
-# retired; an old secrets/.env that still says off is told so rather than obeyed.
+# so there is nothing to turn off.
 OTLP_ENDPOINT="${HOST}:443"
-[ "${CONF[GUARDIAN_TELEMETRY]:-on}" = on ] ||
-  warn "GUARDIAN_TELEMETRY=${CONF[GUARDIAN_TELEMETRY]} is retired and ignored: every manifest carries the export block now. Flow records are on by default and can be turned off per node at commissioning."
 
 
 # The windows and intervals, each optional, in the ranges the API takes. It
@@ -397,8 +394,8 @@ check_range GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600 seconds
 # that run, and neither does what it says: a lead as long as the delegation has
 # every sub-realm due, and re-signed, at every pass; a delegation shorter than
 # the node window clamps every member credential to it, so the node window
-# never applies. The API accepts both, so a deployment that has one keeps
-# running; setup refuses them, before anything changes.
+# never applies. The API refuses both at boot; setup says so first, before
+# anything changes.
 node_days="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
 delegation_days="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
 lead_days="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"

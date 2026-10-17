@@ -143,13 +143,13 @@ The API drives that daemon over gRPC rather than by running `anchorctl`, and
 there was no choice to make: every `anchorctl` credential subcommand takes
 `-socket`, because `anchorctl` is itself a client of the same interface.
 
-Persistence is **Drizzle**: the schema is TypeScript, the migrations it
-generates are plain SQL, and both are committed. That pairing is the reason for
+Persistence is **Drizzle**: the schema is TypeScript, the one migration it
+generates is plain SQL, and both are committed. That pairing is the reason for
 the choice — an accreditation reviewer reads the SQL that will run rather than
 trusting a generator, and a drift between the two files is a review finding
 rather than a mystery. The Postgres-specific work the schema leans on —
 `cidr`/`inet` columns and partial indexes over active rows — is plain SQL in
-the generated migrations, which is what a reviewer reads.
+the generated migration, which is what a reviewer reads.
 
 The frontend is a backend-for-frontend: it terminates the authorization-code +
 PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never

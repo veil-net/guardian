@@ -33,3 +33,6 @@
 
 # CI checks anchor out here (.github/actions/anchor-bins) to build the test pair.
 /.ci/
+
+# Python bytecode, written when ci/system/redact.py runs.
+__pycache__/

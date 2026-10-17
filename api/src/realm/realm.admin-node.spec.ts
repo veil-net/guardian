@@ -17,9 +17,9 @@ import { RealmChainVerifier, type Grants } from './realm.chain';
 import { RealmService } from './realm.service';
 
 /**
- * What `admitAdminNode` signs and stores for a realm's admin node, against a
- * real signer: an identity of its own, a compartment of its own, and a
- * standing credential carrying telemetry when the chain grants it and no power
+ * What `prepareAdminNode` signs and `insertAdminNode` stores for a realm's
+ * admin node, against a real signer: an identity of its own, a compartment of
+ * its own, and a standing credential carrying telemetry when the chain grants it and no power
  * otherwise — never a power that acts on members. And what `mintControlAnchor`
  * signs for an operator in CLI mode: the powers asked for and no others.
  */
@@ -34,7 +34,7 @@ const TELEMETRY = 1n << 16n;
 const SUBNETS = 1n << 17n;
 const BLOCK = 1n << 18n;
 
-describe('RealmService.admitAdminNode against a real signer', () => {
+describe('RealmService admitting an admin node, against a real signer', () => {
   let runtimeDir: string;
   let daemon: AnchorDaemon;
   let signer: AnchorClient;
@@ -132,7 +132,11 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     const { genesis, realm } = await subRealm();
     const { realms, tx, inserted } = service();
 
-    const row = await realms.admitAdminNode(tx, realm, grantsWith(true));
+    const row = await realms.insertAdminNode(
+      tx,
+      realm,
+      await realms.prepareAdminNode(realm, grantsWith(true)),
+    );
 
     expect(inserted).toHaveLength(1);
     expect(row.realmId).toBe('realm-1');
@@ -187,7 +191,11 @@ describe('RealmService.admitAdminNode against a real signer', () => {
     const { genesis, realm } = await subRealm();
     const { realms, tx } = service();
 
-    const row = await realms.admitAdminNode(tx, realm, grantsWith(false));
+    const row = await realms.insertAdminNode(
+      tx,
+      realm,
+      await realms.prepareAdminNode(realm, grantsWith(false)),
+    );
 
     const read = await signer.inspectCredential(
       Buffer.from(row.chain, 'base64'),

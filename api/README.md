@@ -51,11 +51,13 @@ pnpm proto         # regenerate src/anchor/gen with the pinned protoc
 pnpm proto:check   # fail if the copy, the lock or the generated client drifted
 ```
 
-## Migrations
+## Schema
 
-Applied at start from `drizzle/`, in order. An applied migration is never edited
-or regenerated; a schema change is a new one that keeps existing rows:
+One migration, `drizzle/0000_initial_schema.sql`, applied at start. Guardian is
+in development and keeps no upgrade path: a change to `src/database/schema.ts`
+regenerates it, and a database built by an earlier schema is started over
+([deployment.md](../docs/deployment.md#upgrades)).
 
 ```bash
-pnpm db:generate <what_changed>
+rm -rf drizzle && pnpm db:generate initial_schema
 ```

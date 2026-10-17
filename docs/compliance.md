@@ -277,12 +277,19 @@ record a renewal's source address already is; per-node opt-out, recorded on the 
 **To review with an accreditor:** whether 90-day retention of who-talks-to-whom suits the
 deployment, and whether the default should be off. Both are configuration.
 
-### 10. Schema upgrades — closed
+### 10. A schema change starts guardian's database over
 
-This entry used to record that an upgrade dropped the database. Migrations now
-accumulate (`api/drizzle/0000_*`, `0001_*` onward), an applied one is never edited,
-and each new one keeps existing rows, so an upgrade preserves every realm, node and
-sealed value. See [deployment.md](deployment.md#upgrades).
+Guardian is in development and keeps one migration, the initial schema,
+regenerated with every schema change. An upgrade that changes the schema starts the
+guardian database over: the realm root returns from the mounted credential and
+accounts are Keycloak's, but every sub-realm, node, renewal record, account and
+control event, and the telemetry secret are lost, and the fleet is commissioned
+again. See [deployment.md](deployment.md#upgrades).
+
+**Against:** CP-10 (recovery and reconstitution) and CM-3 (change control), for a
+deployment that must carry its records across a release.
+**To close:** data-preserving migrations, once the schema is no longer changing
+release to release.
 
 ### 11. Renewal history grows without a retention policy
 
@@ -401,8 +408,7 @@ replaces beside the new one.
 **Against:** SC-12 (key establishment and management), where a rotation period
 is set.
 **To close:** load the previous key beside the current one, open with whichever a
-value names and seal with the current one, and re-seal every row through a
-migration.
+value names and seal with the current one, and re-seal every row.
 
 ## Evidence to collect
 

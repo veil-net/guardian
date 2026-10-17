@@ -24,19 +24,14 @@ import type { Sealed } from '../crypto/seal';
  * than trusting a generator, and a diff between the two is a review finding
  * rather than a mystery.
  *
- * **Every change is a new migration that keeps the rows already there.** Edit
- * this, run `pnpm db:generate <what_changed>`, and commit the new file beside
- * the old. An applied migration is never edited or regenerated: drizzle
- * applies a file by its journal timestamp alone and never compares the hash it
- * records, so an edited one is skipped without a word and a regenerated one is
- * applied again over tables that already exist and fails. See
- * docs/deployment.md.
+ * **One migration, the initial schema.** Guardian is in development and keeps
+ * no upgrade path: a change here regenerates `0000_initial_schema.sql`
+ * (`rm -rf drizzle && pnpm db:generate initial_schema`), and a database built
+ * by an earlier schema is started over, not migrated. See docs/deployment.md.
  *
  * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
- * indexes over active rows, all of which Drizzle emits. The one thing that used
- * to be hand-written into the migration — a gist exclusion constraint keeping
- * realm ranges disjoint — has been **removed rather than regenerated**; see
- * `realms.cidr`.
+ * indexes over active rows, all of which Drizzle emits; nothing in the SQL is
+ * written by hand.
  */
 
 /**
@@ -312,17 +307,11 @@ export const realms = pgTable(
      * of.
      *
      * **Two realms may use the same range, and there is deliberately no
-     * constraint stopping them.** This used to carry
-     * `EXCLUDE USING gist (cidr inet_ops WITH &&) WHERE (status = 'active')`,
-     * hand-written into the migration, under a comment arguing that two virtual
-     * networks sharing addresses would make an address ambiguous. It is not: an
-     * anchor only ever resolves the addresses of anchors it may exchange data
-     * with, and that set is one realm — so the same 10.20.0.5 in two sub-realms
-     * is two addresses that never meet. anchor's own container tests exercise
-     * exactly that, on purpose.
-     *
-     * Keeping the constraint would have forbidden an arrangement the overlay
-     * supports, which is a worse failure than the one it prevented.
+     * constraint stopping them.** An anchor only ever resolves the addresses of
+     * anchors it may exchange data with, and that set is one realm — so the
+     * same 10.20.0.5 in two sub-realms is two addresses that never meet.
+     * anchor's own container tests exercise exactly that, on purpose. A
+     * disjointness constraint would forbid an arrangement the overlay supports.
      */
     cidr: cidr('cidr').notNull(),
 
@@ -556,10 +545,9 @@ export const nodes = pgTable(
     /**
      * Whether this node's export block turns flow records on.
      *
-     * On unless the operator unticked it at commissioning. False for every row
-     * from before flows existed, because their manifests asked for none — and
-     * the block is seeded on the machine at enrolment and never again, so this
-     * records what the node was told rather than what it does now.
+     * On unless the operator unticked it at commissioning. The block is seeded
+     * on the machine at enrolment and never again, so this records what the
+     * node was told rather than what it does now.
      */
     flows: boolean('flows').notNull().default(true),
 

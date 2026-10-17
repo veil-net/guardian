@@ -103,6 +103,30 @@ describe('loadGuardianConfig', () => {
     ).toThrow(/GUARDIAN_NODE_CREDENTIAL_DAYS is 120.*between 1 and 90/);
   });
 
+  it('refuses windows that would not do what they say together', () => {
+    expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_DELEGATION_DAYS: '30',
+        GUARDIAN_RENEWAL_LEAD_DAYS: '30',
+      }),
+    ).toThrow(/must be shorter than GUARDIAN_DELEGATION_DAYS/);
+    expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_DELEGATION_DAYS: '30',
+        GUARDIAN_NODE_CREDENTIAL_DAYS: '90',
+      }),
+    ).toThrow(/shorter than GUARDIAN_NODE_CREDENTIAL_DAYS/);
+    expect(
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_DELEGATION_DAYS: '30',
+        GUARDIAN_NODE_CREDENTIAL_DAYS: '30',
+      }).delegationDays,
+    ).toBe(30);
+  });
+
   it('asks in-band every 30 s and leaves the export interval at anchor’s 60 s, by default', () => {
     const config = loadGuardianConfig(base());
 

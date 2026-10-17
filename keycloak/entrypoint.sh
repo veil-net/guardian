@@ -50,11 +50,9 @@ if [ -n "${KC_IMPORT_REALM_FILE:-}" ]; then
     ls -1 /opt/keycloak/data/import-available/ >&2 || true
     exit 1
   fi
+  # A tmpfs under compose, empty at every start, so the copy holding every
+  # client secret never outlives the container.
   mkdir -p /opt/keycloak/data/import
-  # Replaced, never written over: setup.sh renders the realm 0444 and cp keeps
-  # that mode, so a copy left by an earlier start (one with no tmpfs here) is
-  # read-only to this uid. The directory is this uid's, so removing is allowed.
-  rm -f /opt/keycloak/data/import/realm.json
   cp "$src" /opt/keycloak/data/import/realm.json
   echo "entrypoint: staged ${KC_IMPORT_REALM_FILE} for import"
 fi

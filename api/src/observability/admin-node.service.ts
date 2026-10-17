@@ -81,8 +81,8 @@ interface Running {
  *
  * **Made with its realm, and long-lived.** `RealmService` admits a realm's
  * admin node in the transaction that creates the realm; this service starts
- * every one when the API boots, keeps it running, and brings one up for a
- * realm that has none (a realm from before admin nodes existed).
+ * every one when the API boots, keeps it running, and brings up a new realm's
+ * at the next round.
  *
  * **What it holds.** Between actions, its standing credential: a week long,
  * renewed daily into the running anchor with `SetRealmCred`, carrying
@@ -363,11 +363,6 @@ export class AdminNodeService
           );
         }
 
-        // Once per root chain: sub-realms delegated before admin nodes existed
-        // withhold the powers that act on members until re-signed. The chain
-        // is recorded only once that has gone through, so a failure is tried
-        // again at the next round rather than never.
-        await this.realms.grantPowersToSubRealms();
         this.grants = { chain: root.chain, grants };
 
         // A chain that grants telemetry now and did not before, or the other
@@ -385,8 +380,6 @@ export class AdminNodeService
         }
       }
 
-      // Read after the re-grant, so each realm's row — the chain everything
-      // for it is signed under — is the current one.
       const [active, genesis] = await Promise.all([
         this.realms.findAll('active'),
         this.nodes.genesisAddresses(),
@@ -473,16 +466,13 @@ export class AdminNodeService
   // --- one admin node --------------------------------------------------------
 
   private async bringUp(realm: RealmRow): Promise<void> {
-    let row: ObserverRow;
-    let fresh: boolean;
-    try {
-      ({ row, fresh } = await this.rowFor(realm));
-    } catch (error) {
-      this.logger.error(
-        `Could not admit an admin node to ${realm.name}: ${describe(error)}`,
-      );
-      return;
-    }
+    // Written with the realm, in the transaction that created it.
+    const [row] = await this.db
+      .select()
+      .from(observers)
+      .where(eq(observers.realmId, realm.id))
+      .limit(1);
+    if (!row) throw new Error(`${realm.name} has no admin node`);
 
     const config = adminNodeDaemonConfig(this.base, realm);
     const daemon = new AnchorDaemon(config);
@@ -499,10 +489,10 @@ export class AdminNodeService
     };
     this.running.set(realm.id, running);
 
-    // Signed again at every boot, so a standing credential carries what the
-    // delegation grants now rather than when the row was written. One
-    // signature per realm per boot; a row admitted a moment ago is current.
-    if (!fresh) await this.refreshStanding(running);
+    // Signed again as it comes up, so a standing credential carries what the
+    // delegation grants now rather than when the row was written: one
+    // signature per realm per boot.
+    await this.refreshStanding(running);
 
     try {
       await client.connect(() => {
@@ -595,39 +585,15 @@ export class AdminNodeService
     await this.startAnchor(running);
   }
 
-  /**
-   * The realm's admin node row, and whether it was admitted just now. A realm
-   * created before admin nodes existed has none, and is given one here, as
-   * `RealmService` gives every new realm.
-   */
-  private async rowFor(
-    realm: RealmRow,
-  ): Promise<{ row: ObserverRow; fresh: boolean }> {
-    const [existing] = await this.db
-      .select()
-      .from(observers)
-      .where(eq(observers.realmId, realm.id))
-      .limit(1);
-    if (existing) return { row: existing, fresh: false };
-
-    const grants = this.grants?.grants ?? (await this.realms.grants());
-    const row = await this.realms.admitAdminNode(this.db, realm, grants);
-
-    return { row, fresh: true };
-  }
-
   /** Re-issues the standing credential once less than `RENEW_WITHIN` of it is left. */
   private async renewIfDue(running: Running): Promise<void> {
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
     // Clamped to a sub-realm's delegation, a standing credential can be no
     // longer than it already is until that delegation is renewed: signing it
-    // again would only write the same date, every round. In whole seconds,
-    // which is all either is signed in; a delegation stored before that was so
-    // carries milliseconds its chain does not.
+    // again would only write the same date, every round.
     if (
       running.realm.parentRealmId !== null &&
-      running.row.notAfter.getTime() >=
-        Math.floor(running.realm.notAfter.getTime() / 1000) * 1000
+      running.row.notAfter.getTime() >= running.realm.notAfter.getTime()
     ) {
       return;
     }

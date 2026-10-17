@@ -1027,12 +1027,14 @@ export async function deploy(): Promise<Deployment> {
       // store on the other end proves they are.
       '-e',
       'GUARDIAN_PROMETHEUS_URL=http://prometheus:9090',
-      // Sub-realms delegated for thirty days, under the node window's ninety:
-      // every member credential is then clamped to its sub-realm's delegation,
-      // so the clamp is exercised rather than out of reach. setup.sh refuses the
-      // pairing for a deployment, for that reason; the API runs it.
+      // Sub-realms delegated for thirty days, and nodes issued for thirty: a
+      // node is always issued after its sub-realm's delegation was signed, so
+      // its window runs past the delegation's end and is clamped to it. The
+      // clamp is exercised rather than out of reach.
       '-e',
       'GUARDIAN_DELEGATION_DAYS=30',
+      '-e',
+      'GUARDIAN_NODE_CREDENTIAL_DAYS=30',
       '-e',
       'SEAL_KEY_FILE=/run/secrets/guardian_seal_key',
       '-e',

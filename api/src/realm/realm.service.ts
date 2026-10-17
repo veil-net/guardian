@@ -13,10 +13,7 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 
 import { AnchorClient } from '../anchor/anchor.client';
-import {
-  Capability,
-  CredentialLink_Kind,
-} from '../anchor/gen/anchor/v1/credentials';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { SealService } from '../crypto/seal.service';
@@ -34,7 +31,6 @@ import {
   CAPABILITY,
   POWERS,
   RealmChainVerifier,
-  grantsOf,
   inline,
   toNanos,
   type Grants,
@@ -420,31 +416,15 @@ export class RealmService {
   // --- admin nodes -----------------------------------------------------------
 
   /**
-   * Admits a realm's admin node: an identity of its own, sealed; a compartment
-   * no member's taints contain, so it exchanges data with nothing; and its
-   * standing credential, carrying telemetry when the chain grants it and no
-   * power otherwise. `AdminNodeService` runs it from this row.
+   * Admits a realm's admin node, signing half: an identity of its own, sealed;
+   * a compartment no member's taints contain, so it exchanges data with
+   * nothing; and its standing credential, carrying telemetry when the chain
+   * grants it and no power otherwise. Nothing is stored: the realm is written
+   * in a transaction with `insertAdminNode`, and this is done first so no
+   * signer call is made inside it. `AdminNodeService` runs it from that row.
    *
-   * Here rather than in `AdminNodeService` because realms are created here, in
-   * a transaction the row joins, and that service already depends on this one.
-   */
-  async admitAdminNode(
-    tx: Pick<Database, 'insert'>,
-    realm: RealmRow,
-    grants: Grants,
-  ): Promise<ObserverRow> {
-    return this.insertAdminNode(
-      tx,
-      realm,
-      await this.prepareAdminNode(realm, grants),
-    );
-  }
-
-  /**
-   * The signing half of admitting one, for a realm not yet written: its
-   * identity and standing credential, with nothing stored. A caller that
-   * writes the realm in a transaction does this first, so no signer call is
-   * made inside it.
+   * Here rather than in `AdminNodeService` because realms are created here, and
+   * that service already depends on this one.
    */
   async prepareAdminNode(
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
@@ -581,57 +561,6 @@ export class RealmService {
     }
 
     return this.granted.grants;
-  }
-
-  /**
-   * Re-signs every sub-realm delegation once any of them grants less than it
-   * could.
-   *
-   * Sub-realms were delegated with telemetry alone until admin nodes needed
-   * the powers that act on members, and a delegation stored before that
-   * withholds them from its whole subtree until it is replaced. "Could" is
-   * what the guardian realm's own chain grants: a power withheld above is
-   * withheld below whatever this signs, and asking for it would re-sign every
-   * sub-realm at every boot. Same roots, same pathLen, a fresh window: the
-   * realm and everything in it are untouched, and its nodes pick the new chain
-   * up at their next renewal like any other. Returns how many were re-signed.
-   */
-  async grantPowersToSubRealms(): Promise<number> {
-    const [above, all] = await Promise.all([
-      this.grants(),
-      this.findAll('active'),
-    ]);
-    const wanted = POWERS.filter(
-      (power) => above[power] && SUB_REALM_CAPS.includes(CAPABILITY[power]),
-    );
-    const children = all.filter((realm) => realm.parentRealmId !== null);
-
-    // Read, not verified: what is asked is which powers each stored chain
-    // carries, every one of them was verified when it was written, and a parse
-    // is one call where a verification is three.
-    const lacking = await Promise.all(
-      children.map(async (child) => {
-        const read = await this.anchor.inspectCredential(
-          Buffer.from(child.chain, 'base64'),
-        );
-        const granted = grantsOf(
-          read.links
-            .filter((link) => link.kind === CredentialLink_Kind.KIND_REALM)
-            .map((link) => link.caps),
-        );
-        return { child, missing: wanted.filter((power) => !granted[power]) };
-      }),
-    );
-
-    const first = lacking.find(({ missing }) => missing.length > 0);
-    if (!first) return 0;
-
-    this.logger.log(
-      `Sub-realm ${first.child.name} was delegated without ${first.missing.join(', ')}; ` +
-        're-signing every sub-realm delegation with it.',
-    );
-
-    return this.renewDelegations({ all: true });
   }
 
   /**

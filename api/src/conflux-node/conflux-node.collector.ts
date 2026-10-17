@@ -67,11 +67,6 @@ export class CollectorCredentials implements OnApplicationBootstrap {
    * where a machine revoked while the API was down goes on reporting.
    */
   async onApplicationBootstrap(): Promise<void> {
-    const path = this.config.get<string>('guardian.collectorTokens');
-    // The htpasswd the `basicauth` collector read, from before the switch: a
-    // second copy of every node's secret that nothing reads any more.
-    if (path) rmSync(join(dirname(path), 'nodes.htpasswd'), { force: true });
-
     await this.rewrite();
   }
 

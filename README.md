@@ -165,7 +165,7 @@ The e2e suite deploys a **whole Guardian** to run against: Postgres, Keycloak in
 strict FIPS, the API with a real `anchord` inside it, Prometheus and the
 collector, on a private docker network that **publishes nothing and has no
 egress**, removed when the run ends. Postgres has no volume, so every run starts
-from an empty database and every migration is applied on each one. Everything is
+from an empty database and the schema's one migration is applied on each one. Everything is
 named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
 the next one.
 
@@ -204,7 +204,7 @@ api/
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
-  src/database/         Drizzle schema; drizzle/ holds the migrations, applied in order at boot
+  src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
@@ -271,7 +271,6 @@ These are covered properly in the docs, but they surprise people:
 - **Two sub-realms may use the same address range.** An address is only ever
   resolved among anchors that may exchange data, and that set is one realm — so
   the same `10.20.0.5` in two sub-realms is two addresses that never meet.
-  Guardian used to forbid this with a database constraint and no longer does.
   → [overlay.md](docs/overlay.md#what-may-talk-to-what)
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to

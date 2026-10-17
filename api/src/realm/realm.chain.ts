@@ -225,7 +225,7 @@ export function pathBudget(pathLens: number[]): number {
 const MAX_DELEGATIONS = 7;
 
 /** What a chain grants: each power that every one of its delegations grants. */
-export function grantsOf(links: bigint[]): Grants {
+function grantsOf(links: bigint[]): Grants {
   const every = (bit: bigint) =>
     links.every((caps) => (caps & ALL) !== 0n || (caps & bit) !== 0n);
 
