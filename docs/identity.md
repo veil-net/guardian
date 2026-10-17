@@ -315,7 +315,7 @@ mounted into the API alone.
 
 **Not available behind caddy yet**: the TLS handshake that carries the card's
 certificate now ends at caddy, and nothing forwards it to Keycloak. See
-[compliance.md](compliance.md#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)
+[compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)
 for what closing it takes. What follows is the Keycloak half, for when it is.
 
 ```bash

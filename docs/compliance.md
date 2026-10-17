@@ -48,7 +48,7 @@ a `setup.sh` run, and a realm re-import.
 | Control | Implementation | Where |
 |---|---|---|
 | IA-2 | Keycloak as OIDC issuer; brokered to agency IdP where one exists | `keycloak/realms/*.json` |
-| IA-2(1)(2) | MFA — x509 smartcard (CAC/PIV/MOD), or TOTP-SHA256 / WebAuthn standalone | `configure-x509.sh`, realm `otpPolicy` |
+| IA-2(1)(2) | MFA — TOTP-SHA256, required of every local account at its first sign-in (`CONFIGURE_TOTP`); x509 smartcard (CAC/PIV/MOD) is gap 14. The realm carries a WebAuthn policy, but no flow or required action offers it | `configure-x509.sh`, realm `otpPolicy` |
 | IA-5 | PBKDF2-HMAC-SHA512 @ 210k iterations; policy from profile | realm `passwordPolicy` |
 | IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero. A password set by an admin is temporary, generated to the policy, shown once, never stored or logged, and must be changed at the next sign-in | `profiles/*.env`, `setup.sh`, `api/src/accounts/temporary-password.ts` |
 
@@ -61,14 +61,14 @@ a `setup.sh` run, and a realm re-import.
 | AC-2(j) | Access review: auditors read every account, its role and status, and the change record, and write nothing | `api/src/accounts/accounts.controller.ts` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
 | AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
-| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, and the node write surface is `manager` | `docs/identity.md#where-they-bite` |
+| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, as are block, unblock and moving a node's compartments; the node write surface — commissioning, manifests, revocation, what a node serves, a CLI control credential — is `manager` | `docs/identity.md#where-they-bite` |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff | realm `bruteForceProtected` |
-| AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#8-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
+| AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans | `profiles/*.env` |
 
 ### Audit and accountability
@@ -77,14 +77,15 @@ a `setup.sh` run, and a realm re-import.
 |---|---|---|
 | AU-2 / AU-12 | Keycloak login + admin events with details; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events` | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
-| AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipped off-host | `docker-compose.yml` (`pgaudit` volume) |
+| AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
 
-`pgaudit.log` deliberately omits `read` in the default. On a control plane, read
-auditing produces enormous volume with little forensic value. The Keycloak
-database is audited more aggressively than the API's, because reads of the
-identity store *are* forensically interesting. Enable per-database with
-`ALTER DATABASE ... SET pgaudit.log` if a baseline requires it.
+`pgaudit.log` deliberately omits `read`, in both databases. On a control plane,
+read auditing produces enormous volume with little forensic value. The Keycloak
+database is audited for `write, ddl, role` — `function` is dropped, since Keycloak
+defines none — and the API's for `write, ddl, role, function`. Where a baseline
+wants reads of the identity store, which *are* forensically interesting, enable
+them per database: `ALTER DATABASE keycloak SET pgaudit.log = 'read, write, ddl, role'`.
 
 ### System and communications protection
 
@@ -92,17 +93,17 @@ identity store *are* forensically interesting. Enable per-database with
 |---|---|---|
 | SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
-| SC-13 | OpenSSL FIPS Provider 3.1.2 (cert #4985) + BC-FIPS; PBKDF2 for credentials | [fips.md](fips.md) |
+| SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0` | realm, BFF |
-| SC-28 | **Host-provided** volume encryption; `pgcrypto` for column-level. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
+| SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for the realm root, every renewal and collector secret, the telemetry secret and node compartments. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
 
 | Control | Implementation |
 |---|---|
 | CM-6 | Crunchy Data PostgreSQL STIG applies (stock Postgres, not a fork); host STIG is the deployer's |
-| CM-7 | `cap_drop: ALL`, `no-new-privileges`, `read_only` on API and BFF, non-root users, no shell utilities in runtime layers |
-| CM-14 | All base images pinned by **digest**, not tag; BC-FIPS jars verified against published SHA-1 from Maven Central; OpenSSL and Node tarballs verified by SHA-256 |
+| CM-7 | `cap_drop: ALL`, `no-new-privileges`, `read_only` on API and BFF, non-root users; runtime layers carry what their slim base does and nothing added |
+| CM-14 | Base images pinned by **digest** — Keycloak, Postgres, the collector, Prometheus, Caddy, Debian — except the stock Node base, a tag (`node:24-trixie-slim`) so a stock build takes Node's patch releases; the FIPS base is built from source by SHA-256. BC-FIPS jars verified against SHA-256 values recorded in `keycloak/Dockerfile`, never a checksum fetched beside them; OpenSSL and Node tarballs verified by SHA-256 |
 | SI-2 | Upstream CVE feeds; offline patch bundle; SBOM per image |
 
 ## Known gaps
@@ -112,9 +113,10 @@ one that states them.
 
 ### 1. Hops behind caddy run over plaintext HTTP
 
-TLS ends at caddy. Its hops to the app, the API and the collector, and the
-app's own hop to the API, run over HTTP on the compose network; only caddy →
-Keycloak is re-encrypted. Full mTLS between the services needs application code
+TLS ends at caddy. Its hops to the app, the API and the collector, the app's
+own hop to the API, and the API's and Prometheus's to Prometheus and the
+collector's exporter (`:9090`, `:8889`), run over HTTP on the compose network;
+only caddy → Keycloak is re-encrypted. Full mTLS between the services needs application code
 changes — HTTPS server config and client certificate presentation in both NestJS
 and Next.js — which is not implemented.
 
@@ -301,19 +303,15 @@ plus a delete. It is deliberately not automatic: an operator who has not yet
 shipped these records should not have them quietly deleted, which is the wrong
 default for an audit table.
 
-### 12. Source addresses are what was observed, not what was claimed
+### 12. Source addresses are what caddy saw — closed
 
-`node_renewals.source_addr` is the peer address Express saw. Behind a reverse
-proxy that is the proxy, unless it sets a forwarded header **and** the deployment
-configures Express to trust it — which this code deliberately does not do on an
-operator's behalf, because a trusted forwarded header from an untrusted hop is a
-spoofable audit record that looks authoritative.
-
-**Contained by:** the record is honest about what it is. Nothing derives a
-decision from it; it is read by people.
-**To close:** set `trust proxy` in `main.ts` to the number of hops the deployment
-actually has, in the same change that puts a proxy in front of the API. Guessing
-it here would be worse than leaving it.
+`node_renewals.source_addr` used to be caddy's own address for every node. The
+API now trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
+the one hop in front of it, replaces whatever `X-Forwarded-For` a client sent
+with the address it saw. So the record is the node's own address as the edge
+observed it, never one the client claimed — and the per-address renewal throttle
+counts by it too. Nothing derives a decision from it beyond the throttle; it is
+read by people.
 ### 13. Account management runs as one service account, from one API instance
 
 Three things follow from the API changing accounts itself rather than an
@@ -337,33 +335,7 @@ a shared revocation store if the API is ever scaled out; a caddy rule refusing
 `/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`
 from outside the stack.
 
-## Evidence to collect
-
-`pnpm run test:e2e` in `api/` produces a transcript for the access control
-claims above — deny-by-default, role enforcement, audience binding and signature
-tampering, asserted against the deployed API with tokens a live Keycloak signed,
-rather than against mocks. Capture its output for the package.
-
-`pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
-Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
-empty database, mints a realm credential with a real `anchord`, and drives the
-whole surface **over the HTTP routes through the real `RolesGuard`**: credential
-ingestion, sub-realm minting, node commissioning, manifest issuance, machine
-renewal without a session, and revocation. It publishes nothing and labels
-everything, so a killed run leaves nothing behind.
-
-The rest an assessor will ask for:
-
-1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1`
-2. `openssl list -providers` inside each Node container → FIPS provider present
-3. Keycloak startup log showing strict FIPS mode
-4. `SHOW ssl;` in Postgres → `on`; a plaintext connection attempt → rejected
-5. Realm export showing the active password policy and session timeouts
-6. pgaudit output for a privileged action
-7. SBOM per image, with digests matching what is deployed
-8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)
-
-### 8. Smartcard sign-in does not reach Keycloak behind caddy
+### 14. Smartcard sign-in does not reach Keycloak behind caddy
 
 Keycloak's x509 authenticator reads the client certificate from the TLS
 handshake, and the handshake now ends at caddy. Forwarding it takes caddy asking
@@ -384,3 +356,74 @@ the flow, where it never runs, and turns its confirmation page off. A card
 holder would then sign in without meeting a page, and so without the AC-8
 notice; the confirmation page, `login-x509-info.ftl`, wants the guardian
 theme's notice as `login.ftl` has it.
+
+### 15. Edge and database TLS run outside a validated module
+
+The validated modules this stack carries are Keycloak's BC-FIPS and, when the
+deployment opts in, the OpenSSL FIPS provider under Node. Everything else
+terminates TLS with its own crypto: caddy (every edge connection, and its hop to
+Keycloak), the collector and Prometheus are Go binaries using Go's, and Postgres
+is the stock image with Debian's OpenSSL and no FIPS provider loaded.
+
+**Contained by:** strong suites throughout (TLS 1.2 and up, AES-GCM, ECDHE), and
+the sensitive values — the realm root, every bearer — sealed by the API before they
+reach Postgres at all.
+**Against:** SC-13 and SC-8(1) where every TLS endpoint must be validated.
+**To close:** Go's FIPS 140-3 module (`GODEBUG=fips140=on`) for caddy, the
+collector and Prometheus once their builds carry a validated version; Postgres
+built against the FIPS provider, as the Node base is.
+
+### 16. Keycloak's administration console is reachable at the edge
+
+caddy forwards `/auth/*`, and Keycloak serves its master realm's administration
+console and admin API under it, so the sign-in page where `bootstrap-admin` and
+the break-glass administrator sign in is as reachable as the console's.
+
+**Contained by:** the master realm carries the profile's AC-8 notice; the
+bootstrap administrator is to be disabled once a break-glass one exists
+([identity.md](identity.md#break-glass)); every admin action is in Keycloak's admin
+events.
+**Against:** a strict reading of AC-17 and SC-7 for privileged interfaces.
+**To close:** a caddy rule refusing `/auth/admin*` and `/auth/realms/master/*`
+except from a management network the deployment names.
+
+### 17. The sealing key cannot be rotated in place
+
+Every sealed value carries the version of the key that sealed it, but only one key
+is ever loaded (`SEAL_KEY_FILE`): a deployment cannot move to a new key without
+everything sealed under the old one becoming unreadable.
+
+**Contained by:** the key is 256 bits of CSPRNG output, generated by setup.sh into
+`secrets/` and mounted into one container; `setup.sh --force` keeps the key it
+replaces beside the new one.
+**Against:** SC-12 (key establishment and management), where a rotation period
+is set.
+**To close:** load the previous key beside the current one, open with whichever a
+value names and seal with the current one, and re-seal every row through a
+migration.
+
+## Evidence to collect
+
+`pnpm run test:e2e` in `api/` produces a transcript for the access control
+claims above — deny-by-default, role enforcement, audience binding and signature
+tampering, asserted against the deployed API with tokens a live Keycloak signed,
+rather than against mocks. Capture its output for the package.
+
+`pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
+Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
+empty database, mints a realm credential with a real `anchord`, and drives the
+whole surface **over the HTTP routes through the real `RolesGuard`**: credential
+ingestion, sub-realm minting, node commissioning, manifest issuance, machine
+renewal without a session, and revocation. It publishes nothing and labels
+everything, so a killed run leaves nothing behind.
+
+The rest an assessor will ask for:
+
+1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1`
+2. `/opt/openssl/bin/openssl list -providers` inside each Node container on the FIPS base → FIPS provider present
+3. Keycloak startup log showing strict FIPS mode
+4. `SHOW ssl;` in Postgres → `on`; a plaintext connection attempt → rejected
+5. Realm export showing the active password policy and session timeouts
+6. pgaudit output for a privileged action
+7. SBOM per image, with digests matching what is deployed
+8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)
