@@ -8,6 +8,7 @@ import { ConsoleMotion } from "@/components/console/motion"
 import { NoRole } from "@/components/console/no-role"
 import { ConsoleOverlays } from "@/components/console/overlays"
 import { SessionHydrator } from "@/components/console/session-hydrator"
+import { TabBar } from "@/components/tab-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { consoleInit } from "@/lib/server/console"
 
@@ -25,11 +26,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             <AppSidebar />
             <SidebarInset className="min-w-0">
               <ConsoleHeader />
-              <div className="flex flex-1 flex-col gap-4 px-4 pb-4">
+              {/* On a phone the tab bar covers the bottom: the page ends clear of it. */}
+              <div className="flex flex-1 flex-col gap-4 px-4 pb-24 md:pb-4">
                 <ConsoleBanners />
                 {children}
               </div>
             </SidebarInset>
+            <TabBar />
             <ConsoleOverlays />
           </SidebarProvider>
         </ConsoleGate>

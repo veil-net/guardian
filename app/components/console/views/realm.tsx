@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
@@ -23,8 +23,9 @@ import {
   Meter,
   Page,
   PanelHeader,
-  StatusDot,
   RowOpenButton,
+  StatusDot,
+  TableRows,
   rowOpenProps,
   tableCell,
   tableHead,
@@ -209,7 +210,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableRows animateKey={`${r.id}|${pager.page}|${pager.size}`}>
                     {pageRows.map((n) => {
                       const openIt = () => g.openNode(n.id)
                       const open = rowOpenProps(openIt)
@@ -239,12 +240,12 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                           </TableCell>
                           <TableCell className={cn(cell, "text-xs text-muted-foreground")}>{n.renewedAgo}</TableCell>
                           <TableCell className={cell}>
-                            <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+                            <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
                           </TableCell>
                         </TableRow>
                       )
                     })}
-                  </TableBody>
+                  </TableRows>
                 </Table>
                 {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
               </div>

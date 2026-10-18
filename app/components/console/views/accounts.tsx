@@ -17,19 +17,21 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { NO_ROLE, RoleSelect, roleOf } from "@/components/console/account-dialogs"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import {
+  Loading,
   Note,
   Page,
   PageHeader,
   PanelHeader,
   Segmented,
   StatusDot,
+  TableRows,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -194,7 +196,7 @@ function People() {
             </TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableRows animateKey={`${filter}|${role}|${pager.page}|${pager.size}`}>
           {pageRows.map((a) => {
             const state = stateOf(a)
             const may = changeable(a, g.can.realm, brokered)
@@ -252,8 +254,9 @@ function People() {
               </TableRow>
             )
           })}
-        </TableBody>
+        </TableRows>
       </Table>
+      {accounts.isPending && <Loading label="Reading Keycloak…" lines={5} className="p-4" />}
       {!accounts.isPending && rows.length === 0 && (
         <NoMatch onClear={narrowed ? () => (setFilter("all"), setRole(ANY_ROLE), setQuery("")) : undefined}>
           {accounts.error ? accounts.error.message : narrowed ? "No account matches." : "No accounts."}
@@ -417,7 +420,7 @@ function Activity() {
             <TableHead className={cn(head, "w-32")}>Source</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableRows animateKey={`${pager.page}|${pager.size}`}>
           {pageRows.map((e) => (
             <TableRow key={e.id} className="hover:bg-muted">
               <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(e.at)}</TableCell>
@@ -438,8 +441,9 @@ function Activity() {
               </TableCell>
             </TableRow>
           )}
-        </TableBody>
+        </TableRows>
       </Table>
+      {events.isPending && <Loading label="Reading the record…" lines={4} className="p-4" />}
       <DataPager pager={pager} />
     </Card>
   )

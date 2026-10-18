@@ -51,6 +51,8 @@ test("filters and sorts its flows", async ({ page }) => {
   const sheet = nodeSheet(page, "genesis-1")
   await sheet.getByRole("tab", { name: "Flows" }).click()
   const rows = sheet.getByRole("region", { name: "Flows" }).locator("tbody tr")
+  // Read from Prometheus when the tab opens: count once the rows are in.
+  await expect(rows.first()).toBeVisible()
   const all = await rows.count()
   expect(all).toBeGreaterThan(2)
   // ICMPv6 carries its message in the port: 32768 is an echo request.

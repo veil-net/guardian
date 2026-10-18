@@ -5,7 +5,7 @@ import { CircleAlertIcon } from "lucide-react"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Spinner } from "@/components/ui/spinner"
+import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError } from "@/lib/query"
 import { useConsole, useRetryConsole } from "@/hooks/use-console"
 import { FleetPoller } from "@/components/console/fleet-poller"
@@ -69,14 +69,35 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
       </>
     )
 
-  if (pending) {
-    return (
-      <div role="status" className="flex min-h-svh flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Spinner />
-        Reading the fleet…
-      </div>
-    )
-  }
+  if (pending) return <ConsoleSkeleton />
 
   return children
+}
+
+/** The console's shape while its first read is in: the sidebar and a page, in placeholders. */
+function ConsoleSkeleton() {
+  return (
+    <div role="status" className="flex min-h-svh flex-1 bg-sidebar">
+      <span className="sr-only">Reading the fleet…</span>
+      <div aria-hidden className="hidden w-64 shrink-0 flex-col gap-2 p-4 md:flex">
+        <Skeleton className="mb-4 h-8 w-40" />
+        {Array.from({ length: 8 }, (_, i) => (
+          <Skeleton key={i} className="h-6" />
+        ))}
+      </div>
+      <div aria-hidden className="flex flex-1 flex-col gap-4 bg-background p-4 md:m-2 md:ml-0 md:rounded-xl md:shadow-sm">
+        <Skeleton className="mt-14 h-8 w-48" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <Skeleton key={i} className="h-26" />
+          ))}
+        </div>
+        <div className="grid gap-4 xl:grid-cols-2">
+          <Skeleton className="h-72" />
+          <Skeleton className="h-72" />
+        </div>
+      </div>
+    </div>
+  )
 }

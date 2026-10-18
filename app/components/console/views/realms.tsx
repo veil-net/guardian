@@ -1,7 +1,7 @@
 "use client"
 
-import Link from "next/link"
 import { BoxIcon, PlusIcon } from "lucide-react"
+import { motion } from "motion/react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -10,7 +10,8 @@ import { Card } from "@/components/ui/card"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
-import { Eyebrow, Meter, Note, Page, PageHeader, StatGrid, StatTile } from "@/components/console/primitives"
+import { stagger, staggerItem } from "@/components/console/motion"
+import { Eyebrow, LiftLink, Meter, Note, Page, PageHeader, softBadge, StatGrid, StatTile } from "@/components/console/primitives"
 import { fdate, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
@@ -91,18 +92,18 @@ function Realms() {
         {subs.length > 0 && (
           <>
             <div aria-hidden className="ml-8 h-5 border-l border-dashed border-ring" />
-            <ul className="grid gap-4 border-t border-dashed border-ring pt-5 sm:grid-cols-2 xl:grid-cols-3">
+            <motion.ul {...stagger} className="grid gap-4 border-t border-dashed border-ring pt-5 sm:grid-cols-2 xl:grid-cols-3">
               {subs.map((r) => (
-                <li key={r.id} className="group/sub relative">
+                <motion.li key={r.id} {...staggerItem} className="group/sub relative">
                   {/* The drop from the tree line, drawn over the first row only. */}
                   <span
                     aria-hidden
                     className="absolute -top-5 left-8 hidden h-5 w-px bg-ring group-first/sub:block sm:group-nth-2/sub:block xl:group-nth-3/sub:block"
                   />
                   <SubRealmCard r={r} />
-                </li>
+                </motion.li>
               ))}
-            </ul>
+            </motion.ul>
           </>
         )}
       </div>
@@ -130,16 +131,19 @@ function Realms() {
 }
 
 const cardLink = "group/card-link block outline-none"
-const cardHover = "cursor-pointer group-hover/card-link:bg-muted group-focus-visible/card-link:bg-muted"
+const cardHover =
+  "cursor-pointer transition-shadow group-hover/card-link:shadow-md group-hover/card-link:ring-primary/40 group-focus-visible/card-link:ring-2 group-focus-visible/card-link:ring-ring dark:group-hover/card-link:ring-sidebar-primary/40"
 
 function GuardianRealmCard({ r }: { r: RealmView }) {
   return (
-    <Link href={`/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
+    <LiftLink href={`/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
       <Card className={cn("grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t-3 border-t-sidebar-primary p-4", cardHover)}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{r.title}</h2>
-            <Badge>root key held here</Badge>
+            <Badge variant="secondary" className={softBadge}>
+              root key held here
+            </Badge>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             Genesis tier: publicly reachable, relays for everything beneath, carries no user data.
@@ -155,13 +159,13 @@ function GuardianRealmCard({ r }: { r: RealmView }) {
           <span className="text-xs text-muted-foreground">genesis nodes</span>
         </div>
       </Card>
-    </Link>
+    </LiftLink>
   )
 }
 
 function SubRealmCard({ r }: { r: RealmView }) {
   return (
-    <Link href={`/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
+    <LiftLink href={`/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
       <Card className={cn("h-full gap-2.5 p-4", cardHover)}>
         <div className="flex items-center gap-2">
           <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -192,6 +196,6 @@ function SubRealmCard({ r }: { r: RealmView }) {
           <Meter value={r.pct} tone={r.tone} label={`${r.name} delegation remaining`} />
         </div>
       </Card>
-    </Link>
+    </LiftLink>
   )
 }

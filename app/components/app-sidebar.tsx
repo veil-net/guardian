@@ -3,19 +3,10 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import {
-  ActivityIcon,
-  LayersIcon,
-  LayoutDashboardIcon,
-  NetworkIcon,
-  RefreshCwIcon,
-  ServerIcon,
-  SettingsIcon,
-  ShieldIcon,
-  UsersIcon,
-} from "lucide-react"
+import { ShieldIcon } from "lucide-react"
 
-import { NavMain, type NavItem } from "@/components/nav-main"
+import { NavMain } from "@/components/nav-main"
+import { useNavPages } from "@/components/nav-pages"
 import { NavRealms } from "@/components/nav-realms"
 import { NavUser } from "@/components/nav-user"
 import {
@@ -32,37 +23,15 @@ import {
 import { useConsole } from "@/hooks/use-console"
 import { tierLabel } from "@/lib/guardian/format"
 
+/** The console's sidebar, inset: the page sits beside it as a raised panel. */
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const g = useConsole()
   const pathname = usePathname()
   const { setOpenMobile } = useSidebar()
-
-  const platform: NavItem[] = [
-    { title: "Dashboard", href: "/dashboard", icon: <LayoutDashboardIcon /> },
-    { title: "Realms", href: "/realms", icon: <NetworkIcon /> },
-    {
-      title: "Nodes",
-      href: "/nodes",
-      icon: <ServerIcon />,
-      badge: g.expiring.length ? { text: String(g.expiring.length), tone: "warn", label: "expiring" } : undefined,
-    },
-    {
-      title: "Renewals",
-      href: "/renewals",
-      icon: <RefreshCwIcon />,
-      badge: g.can.audit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
-    },
-    { title: "Telemetry", href: "/telemetry", icon: <ActivityIcon /> },
-  ]
-  const deployment: NavItem[] = [
-    // The access review: auditors and up. A user's own account is Keycloak's page.
-    ...(g.can.audit ? [{ title: "Accounts", href: "/accounts", icon: <UsersIcon /> }] : []),
-    { title: "Stack & compliance", href: "/deployment", icon: <LayersIcon /> },
-    { title: "Settings", href: "/settings", icon: <SettingsIcon /> },
-  ]
+  const { platform, deployment } = useNavPages()
 
   return (
-    <Sidebar collapsible="icon" {...props}>
+    <Sidebar collapsible="icon" variant="inset" {...props}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>

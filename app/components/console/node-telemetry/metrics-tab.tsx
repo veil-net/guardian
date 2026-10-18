@@ -5,6 +5,7 @@ import { ArrowDownIcon } from "lucide-react"
 
 import { History } from "@/components/console/node-telemetry/history"
 import { Note } from "@/components/console/node-telemetry/note"
+import { Loading } from "@/components/console/primitives"
 import { NowGauges } from "@/components/console/node-telemetry/now-gauges"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeInBand } from "@/hooks/use-node-metrics"
@@ -53,7 +54,7 @@ function Now({ n }: { n: NodeView }) {
   const t = g.telemetryOf(n)
 
   if (n.revoked) return <Note>Revoked nodes are not asked.</Note>
-  if (q.isPending) return <Note>Asking…</Note>
+  if (q.isPending) return <Loading label={`Asking ${n.name}…`} lines={4} />
   if (q.error) return <Note>{q.error.message}</Note>
 
   const { inBand, answer, failure, askedAt } = q.data

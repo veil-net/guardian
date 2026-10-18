@@ -103,10 +103,13 @@ export async function settle(page: Page) {
 
 export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768
 
-/** The sidebar's navigation, opening the phone's slide-over first where there is one. */
+/** The phone's tab bar: four pages and More. */
+export const tabBar = (page: Page) => page.getByRole("navigation", { name: "Main pages" })
+
+/** The sidebar's navigation, opening the phone's slide-over (the tab bar's More) first where there is one. */
 export async function sidebar(page: Page): Promise<Locator> {
   if (isMobile(page)) {
-    await page.locator("[data-slot=sidebar-trigger]").click()
+    await tabBar(page).getByRole("button", { name: "More" }).click()
     const sheet = page.locator("[data-slot=sidebar][data-mobile=true]")
     await expect(sheet).toBeVisible()
     return sheet

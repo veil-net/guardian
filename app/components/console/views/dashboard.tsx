@@ -1,8 +1,9 @@
 "use client"
 
+import * as React from "react"
 import Link from "next/link"
 import { PlusIcon } from "lucide-react"
-import { Bar, BarChart, CartesianGrid, XAxis } from "recharts"
+import { Bar, BarChart, CartesianGrid, Cell, XAxis } from "recharts"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -12,7 +13,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import {
-  FactList,
+  FactGrid,
   Meter,
   Page,
   PageHeader,
@@ -106,6 +107,9 @@ type Hour = { hour: string; renewed: number; refused: number }
 function RenewalsCard({ hours, renewed, refused }: { hours: Hour[]; renewed: number; refused: number }) {
   // Every six hours, and the latest one labelled "now".
   const ticks = [0, 6, 12, 18, hours.length - 1].map((i) => hours[i].hour)
+  // The hour under the pointer stands out; the rest step back while it is read.
+  const [hovered, setHovered] = React.useState<number | null>(null)
+  const opacity = (i: number) => (hovered === null || hovered === i ? 1 : 0.45)
   return (
     <Card>
       <CardHeader>
@@ -125,7 +129,13 @@ function RenewalsCard({ hours, renewed, refused }: { hours: Hour[]; renewed: num
       </CardHeader>
       <CardContent className="mt-auto">
         <ChartContainer config={renewalsChart} className="aspect-auto h-44 w-full">
-          <BarChart data={hours} barCategoryGap={2} margin={{ left: 16, right: 12, top: 4, bottom: 0 }}>
+          <BarChart
+            data={hours}
+            barCategoryGap={2}
+            margin={{ left: 16, right: 12, top: 4, bottom: 0 }}
+            onMouseMove={(state) => setHovered(state.activeTooltipIndex == null ? null : Number(state.activeTooltipIndex))}
+            onMouseLeave={() => setHovered(null)}
+          >
             <CartesianGrid vertical={false} />
             <XAxis
               dataKey="hour"
@@ -138,8 +148,13 @@ function RenewalsCard({ hours, renewed, refused }: { hours: Hour[]; renewed: num
               className="font-mono"
             />
             <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-            <Bar dataKey="renewed" stackId="a" fill="var(--color-renewed)" isAnimationActive={false} />
-            <Bar dataKey="refused" stackId="a" fill="var(--color-refused)" isAnimationActive={false} />
+            {(["renewed", "refused"] as const).map((k) => (
+              <Bar key={k} dataKey={k} stackId="a" fill={`var(--color-${k})`} isAnimationActive={false}>
+                {hours.map((h, i) => (
+                  <Cell key={h.hour} fillOpacity={opacity(i)} />
+                ))}
+              </Bar>
+            ))}
           </BarChart>
         </ChartContainer>
       </CardContent>
@@ -175,8 +190,8 @@ function CredentialCard() {
           </span>
         </div>
         <Meter value={c.pct} tone={c.tone} label="Realm credential remaining" />
-        <FactList
-          className="border-t pt-3"
+        <FactGrid
+          className="mt-1 border-t pt-4"
           facts={[
             { k: "Guardian ID", v: g.deployment.guardianId },
             { k: "Parent", v: g.deployment.parent },

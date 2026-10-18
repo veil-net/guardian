@@ -2,7 +2,7 @@
 
 import * as React from "react"
 
-import { Eyebrow, Segmented } from "@/components/console/primitives"
+import { Eyebrow, Loading, Segmented } from "@/components/console/primitives"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { Note } from "@/components/console/node-telemetry/note"
 import { useConsole, type NodeView } from "@/hooks/use-console"
@@ -41,7 +41,7 @@ export function History({ n }: { n: NodeView }) {
       </Body>
     )
   }
-  if (q.isPending) return <Body controls={controls}>{<Note>Reading Prometheus…</Note>}</Body>
+  if (q.isPending) return <Body controls={controls}>{<Loading label="Reading Prometheus…" lines={4} />}</Body>
   if (q.error) return <Body controls={controls}>{<Note>{q.error.message}</Note>}</Body>
 
   const h = q.data

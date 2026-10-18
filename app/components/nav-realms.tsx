@@ -12,6 +12,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { NavMark, navButton } from "@/components/nav-main"
 import { useConsole } from "@/hooks/use-console"
 
 const SHOWN = 5
@@ -30,9 +31,17 @@ export function NavRealms({ pathname }: { pathname: string }) {
         {shown.map((r) => {
           const href = `/realms/${r.id}`
           const label = g.realmLabel(r)
+          const active = pathname === href
           return (
             <SidebarMenuItem key={r.id}>
-              <SidebarMenuButton render={<Link href={href} />} isActive={pathname === href} tooltip={label} onClick={close}>
+              {active && <NavMark />}
+              <SidebarMenuButton
+                render={<Link href={href} />}
+                isActive={active}
+                tooltip={label}
+                onClick={close}
+                className={navButton}
+              >
                 {r.depth === 0 ? <GlobeIcon /> : <BoxIcon />}
                 <span>{label}</span>
               </SidebarMenuButton>

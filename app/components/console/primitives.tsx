@@ -3,18 +3,20 @@
 /**
  * The small pieces every console page is built from, so the pages read as one
  * system: a page heading, stat tiles, key/value facts, credential meters and
- * status dots, a panel header, and the segmented filters.
+ * status dots, a panel header, the segmented filters and the table's rows.
  */
 import * as React from "react"
 import Link from "next/link"
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
+import { ArrowUpRightIcon } from "lucide-react"
 import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { InfoTip } from "@/components/console/info-tip"
-import { enter } from "@/components/console/motion"
+import { enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
 /** A page's outer column, with the rise-in every page enters with. */
@@ -44,37 +46,32 @@ export function PageHeader({
     <div className={cn("flex flex-wrap items-end gap-4", className)}>
       <div className="min-w-0 max-w-3xl">
         <div className="flex items-center gap-1.5">
-          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
         </div>
         {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
       </div>
-      {children && <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>}
+      {/* On a phone the action takes the width: a big target at the top, where the page starts. */}
+      {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
     </div>
   )
 }
 
-/** The small uppercase label over a stat, a list or a section. */
+/** The small label over a stat, a list or a section. */
 export function Eyebrow({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("text-xs font-semibold tracking-wider text-muted-foreground uppercase", className)}
-      {...props}
-    />
-  )
+  return <div className={cn("text-xs font-medium text-muted-foreground", className)} {...props} />
 }
 
-/** A row of stat tiles on one card. */
-export function StatGrid({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      className={cn(
-        "grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 lg:grid-cols-4",
-        className
-      )}
-      {...props}
-    />
-  )
+/** A row of stat tiles, each its own card, arriving one after another. */
+export function StatGrid({ className, ...props }: HTMLMotionProps<"div">) {
+  return <motion.div {...stagger} className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)} {...props} />
+}
+
+const MotionLink = motion.create(Link)
+
+/** A link that opens something whole (a realm's card), lifting under the pointer. */
+export function LiftLink(props: React.ComponentProps<typeof MotionLink>) {
+  return <MotionLink {...lift} {...props} />
 }
 
 export function StatTile({
@@ -108,12 +105,30 @@ export function StatTile({
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
     </>
   )
-  const cls = "flex flex-col gap-1 bg-card p-4 text-left"
-  if (!href) return <div className={cls}>{body}</div>
+  const cls = "relative flex flex-col gap-1 rounded-xl bg-card p-4 text-left ring-1 ring-foreground/10"
+  if (!href)
+    return (
+      <motion.div {...staggerItem} className={cls}>
+        {body}
+      </motion.div>
+    )
+  // It leads somewhere, so it lifts under the pointer and the arrow says where.
   return (
-    <Link href={href} className={cn(cls, "outline-none hover:bg-muted focus-visible:bg-muted")}>
+    <MotionLink
+      href={href}
+      {...staggerItem}
+      {...lift}
+      className={cn(
+        cls,
+        "group/tile outline-none transition-shadow hover:shadow-md hover:ring-primary/40 focus-visible:ring-2 focus-visible:ring-ring dark:hover:ring-sidebar-primary/40"
+      )}
+    >
       {body}
-    </Link>
+      <ArrowUpRightIcon
+        aria-hidden
+        className="absolute top-3.5 right-3.5 size-4 text-primary opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100 dark:text-sidebar-primary"
+      />
+    </MotionLink>
   )
 }
 
@@ -155,7 +170,30 @@ export function FactList({
   )
 }
 
-/** A thin bar for credential or delegation remaining. `value` is 0–100. */
+/**
+ * Key/value pairs as a grid, each name over its value: the shape for a card's
+ * or a sheet's facts. Values are monospace and wrap; `wide` takes a whole row.
+ */
+export function FactGrid({
+  facts,
+  className,
+}: {
+  facts: (Fact & { wide?: boolean })[]
+  className?: string
+}) {
+  return (
+    <dl className={cn("grid grid-cols-1 gap-x-6 gap-y-3 text-xs sm:grid-cols-2 lg:grid-cols-3", className)}>
+      {facts.map((x, i) => (
+        <div key={i} className={cn("min-w-0", x.wide && "col-span-full")}>
+          <dt className="text-muted-foreground">{x.k}</dt>
+          <dd className={cn("mt-0.5 font-mono wrap-anywhere", toneText[x.tone ?? "default"])}>{x.v}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** A thin bar for credential or delegation remaining, filling as its page arrives. `value` is 0–100. */
 export function Meter({
   value,
   tone = "default",
@@ -169,12 +207,16 @@ export function Meter({
 }) {
   return (
     <ProgressPrimitive.Root value={value} aria-label={label} className="w-full">
-      <ProgressTrack className={cn("h-1 rounded-none", className)}>
-        <ProgressIndicator className={toneFill[tone]} />
+      <ProgressTrack className={cn("h-1.5 rounded-none", className)}>
+        {/* No CSS transition: a later reading sets the bar where it is, and motion fills it once. */}
+        <ProgressIndicator className={cn("transition-none", toneFill[tone])} render={<motion.div {...fill} />} />
       </ProgressTrack>
     </ProgressPrimitive.Root>
   )
 }
+
+/** A badge in the accent's tint, for a mark that is good news or a role: genesis, root key held here. */
+export const softBadge = "bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary"
 
 export function StatusDot({ tone, className, label }: { tone: Tone; className?: string; label?: string }) {
   return (
@@ -184,6 +226,21 @@ export function StatusDot({ tone, className, label }: { tone: Tone; className?: 
       aria-hidden={label ? undefined : true}
       className={cn("inline-block size-1.5 shrink-0", toneFill[tone], className)}
     />
+  )
+}
+
+/**
+ * A part whose read is still in flight: placeholders in the shape of what is
+ * coming, and the words for a screen reader. The theme's Skeleton, `lines` bars.
+ */
+export function Loading({ label, lines = 3, className }: { label: string; lines?: number; className?: string }) {
+  return (
+    <div role="status" className={cn("flex flex-col gap-2", className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: lines }, (_, i) => (
+        <Skeleton key={i} aria-hidden className={cn("h-4", i === 0 ? "w-1/3" : i % 2 ? "w-full" : "w-5/6")} />
+      ))}
+    </div>
   )
 }
 
@@ -214,14 +271,53 @@ export function Note({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 /**
- * The list tables' header row and cells. The header sits on `--muted`, where
- * `--muted-foreground` falls just short of AA contrast, so its text is
- * `text-foreground/60` — the same rule the theme's own tab list follows.
+ * The list tables' header row and cells: the header is quiet, sentence-case
+ * names on the card itself, over the rule its row draws.
  */
-export const tableHeadRow = "bg-muted hover:bg-muted"
-export const tableHead =
-  "h-auto px-1.5 py-2.5 text-xs font-semibold tracking-wider text-foreground/60 uppercase first:pl-4 last:pr-4"
+export const tableHeadRow = "hover:bg-transparent"
+export const tableHead = "h-auto px-1.5 py-2.5 text-xs font-medium text-muted-foreground first:pl-4 last:pr-4"
 export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
+
+/**
+ * A table's body whose rows fade in when the operator's own filter, search or
+ * page replaces them: `animateKey` names that choice. A poll changes the rows
+ * in place, without it.
+ */
+export function TableRows({
+  animateKey,
+  className,
+  ...props
+}: HTMLMotionProps<"tbody"> & { animateKey: React.Key }) {
+  return (
+    <motion.tbody
+      key={animateKey}
+      data-slot="table-body"
+      {...rowsIn}
+      className={cn("[&_tr:last-child]:border-0", className)}
+      {...props}
+    />
+  )
+}
+
+/**
+ * The marker of the chosen tab, which slides to the next choice: put it in the
+ * active trigger, give the triggers `thumbTrigger`, and wrap their label in a
+ * `relative` span so it stays over the marker.
+ */
+export function ActiveThumb({ layoutId, className }: { layoutId: string; className?: string }) {
+  return (
+    <motion.span
+      aria-hidden
+      layoutId={layoutId}
+      transition={slide}
+      className={cn("absolute inset-0 rounded-md bg-background shadow-sm dark:border dark:border-input dark:bg-input/30", className)}
+    />
+  )
+}
+
+/** A tab trigger whose active look is the sliding `ActiveThumb`, not its own. */
+export const thumbTrigger =
+  "data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
 
 export interface SegmentItem<T extends string> {
   value: T
@@ -229,7 +325,7 @@ export interface SegmentItem<T extends string> {
   count?: number
 }
 
-/** A one-of-n filter, drawn as the theme's tab list. */
+/** A one-of-n filter, drawn as the theme's tab list, its thumb sliding to the choice. */
 export function Segmented<T extends string>({
   value,
   onValueChange,
@@ -243,13 +339,17 @@ export function Segmented<T extends string>({
   label: string
   className?: string
 }) {
+  const id = React.useId()
   return (
     <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className={className}>
       <TabsList aria-label={label}>
         {items.map((x) => (
-          <TabsTrigger key={x.value} value={x.value} className="px-2.5 text-xs">
-            {x.label}
-            {x.count !== undefined && <span className="font-mono">{x.count}</span>}
+          <TabsTrigger key={x.value} value={x.value} className={cn("px-2.5 text-xs", thumbTrigger)}>
+            {x.value === value && <ActiveThumb layoutId={`${id}-thumb`} />}
+            <span className="relative flex items-center gap-1.5">
+              {x.label}
+              {x.count !== undefined && <span className="font-mono">{x.count}</span>}
+            </span>
           </TabsTrigger>
         ))}
       </TabsList>
@@ -266,7 +366,7 @@ export function Segmented<T extends string>({
 export function rowOpenProps(open: () => void) {
   return {
     onClick: open,
-    className: "cursor-pointer has-[:focus-visible]:bg-muted",
+    className: "group/row cursor-pointer has-[:focus-visible]:bg-muted",
   }
 }
 

@@ -10,17 +10,24 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { InfoTip } from "@/components/console/info-tip"
 import { NodeControls } from "@/components/console/node-controls"
-import { Meter, StatusDot } from "@/components/console/primitives"
+import { ActiveThumb, FactGrid, Meter, softBadge, StatusDot, thumbTrigger } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
 import { MetricsTab } from "@/components/console/node-telemetry/metrics-tab"
 import { useLatest } from "@/hooks/use-latest"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
 import { fdate, ftime } from "@/lib/guardian/format"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { cn } from "cn"
 
 export function RoleBadge({ role }: { role: NodeView["role"] }) {
-  return role === "genesis" ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>
+  return role === "genesis" ? (
+    <Badge variant="secondary" className={softBadge}>
+      genesis
+    </Badge>
+  ) : (
+    <Badge variant="outline">member</Badge>
+  )
 }
 
 /**
@@ -37,10 +44,17 @@ export function NodeSheet() {
   // Focus opens on the tab shown, outside both scrolling parts — the first
   // control in the facts would scroll them on a short screen.
   const tabRef = React.useRef<HTMLButtonElement>(null)
+  // A phone gets it from the bottom, where the thumb is, up to just under the top.
+  const phone = useIsMobile()
 
   return (
     <Sheet open={g.state.drawer !== null} onOpenChange={(open) => !open && g.closeNode()}>
-      <SheetContent initialFocus={tabRef} className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent
+        side={phone ? "bottom" : "right"}
+        initialFocus={tabRef}
+        className="gap-0 data-[side=bottom]:top-10 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+      >
+        {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         {node && <NodeSheetBody n={g.nodeView(node)} tabRef={tabRef} />}
       </SheetContent>
     </Sheet>
@@ -99,8 +113,8 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           <Meter value={n.pct} tone={n.credTone} className="bg-border" label="Credential remaining" />
         </div>
 
-        <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2">
-          {[
+        <FactGrid
+          facts={[
             { k: "Realm", v: n.realmName },
             { k: "Overlay address", v: n.address ?? "allocated on first renewal" },
             { k: "Public address", v: n.publicAddr ?? "— (refused for members)" },
@@ -110,13 +124,8 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
               v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "nothing over OTLP",
             },
             { k: "AnchorID", v: n.anchor, wide: true },
-          ].map((x) => (
-            <div key={x.k} className={cn("flex min-w-0 items-baseline gap-2.5", x.wide && "sm:col-span-2")}>
-              <dt className="w-26 shrink-0 text-muted-foreground">{x.k}</dt>
-              <dd className="min-w-0 flex-1 font-mono wrap-anywhere">{x.v}</dd>
-            </div>
-          ))}
-        </dl>
+          ]}
+        />
 
         <NodeControls n={n} />
 
@@ -129,12 +138,14 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
         <TabsList aria-label={`${n.name} telemetry`} className="mx-4 mt-3 self-start">
-          <TabsTrigger value="metrics" ref={tab === "metrics" ? tabRef : undefined}>
-            Metrics
+          <TabsTrigger value="metrics" ref={tab === "metrics" ? tabRef : undefined} className={thumbTrigger}>
+            {tab === "metrics" && <ActiveThumb layoutId={`${n.id}-tab`} />}
+            <span className="relative">Metrics</span>
           </TabsTrigger>
           {g.can.audit && (
-            <TabsTrigger value="flows" ref={tab === "flows" ? tabRef : undefined}>
-              Flows
+            <TabsTrigger value="flows" ref={tab === "flows" ? tabRef : undefined} className={thumbTrigger}>
+              {tab === "flows" && <ActiveThumb layoutId={`${n.id}-tab`} />}
+              <span className="relative">Flows</span>
             </TabsTrigger>
           )}
         </TabsList>

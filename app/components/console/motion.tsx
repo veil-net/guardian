@@ -30,10 +30,63 @@ export function ConsoleMotion({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** A page or panel arriving: a fade and a 4 px rise. */
+/** A page or panel arriving: a fade and an 8 px rise. */
 export const enter = {
+  initial: { opacity: 0, y: 8 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.24, ease },
+}
+
+/**
+ * Siblings arriving one after another — the dashboard's tiles, the realm cards:
+ * `stagger` on the parent, `staggerItem` on each child. 30 ms apart, so five
+ * take 150 ms in all.
+ */
+export const stagger = {
+  initial: "hidden",
+  animate: "shown",
+  variants: { hidden: {}, shown: { transition: { staggerChildren: 0.03 } } },
+}
+export const staggerItem = {
+  variants: { hidden: { opacity: 0, y: 6 }, shown: { opacity: 1, y: 0, transition: { duration: 0.22, ease } } },
+}
+
+/**
+ * The marker of what is chosen moving to the new choice: the sidebar's current
+ * page, a filter's thumb, the palette's highlight. A shared layout animation,
+ * so the marker carries `layoutId` and this transition.
+ */
+export const slide: Transition = { type: "tween", duration: 0.22, ease }
+
+/** Rows replaced by the operator's own filter or page, keyed on them: never by a poll. */
+export const rowsIn = {
   initial: { opacity: 0, y: 4 },
   animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.18, ease },
+}
+
+/** Something that opens, under the pointer: a 2 px lift, and pressed, it settles. */
+export const lift = {
+  whileHover: { y: -2 },
+  whileTap: { y: 0, scale: 0.99 },
+  transition: { duration: 0.2, ease },
+}
+
+/** A section opening or closing in place, inside `AnimatePresence initial={false}`. */
+export const collapse = {
+  initial: { height: 0, opacity: 0 },
+  animate: { height: "auto", opacity: 1 },
+  exit: { height: 0, opacity: 0 },
+  transition: { duration: 0.22, ease },
+  style: { overflow: "hidden" },
+}
+
+/** A meter filling as its page arrives; a later reading sets it without moving. */
+export const fill = {
+  initial: { scaleX: 0 },
+  animate: { scaleX: 1 },
+  transition: { duration: 0.25, ease },
+  style: { originX: 0 },
 }
 
 /** One state giving way to another in place: a value and its edit form. */
