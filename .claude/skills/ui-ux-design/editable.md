@@ -1,0 +1,45 @@
+# What the API lets each role change
+
+Rule 11 puts an edit button beside every value the API can change; rule 5 puts
+none anywhere else. This is the map at the time of writing. Before relying on
+it, check it against the controllers (`grep -rn "@Roles" api/src --include=*.controller.ts`)
+and the hooks in `app/hooks/`: a route without a hook needs the hook first, and
+a value with neither stays read-only.
+
+Roles rank user < auditor < manager < admin; in the app they read as
+`g.can.audit` (auditor+), `g.can.commission` (manager+) and `g.can.realm`
+(admin). "Console control" means `!g.cliControl`: with it off, block, move and
+serve are done from conflux, and those edits disappear from the console.
+
+## Editable
+
+| Where it shows | What changes | Route | Hook | Who | Edit as |
+| --- | --- | --- | --- | --- | --- |
+| Realm page title, realm card | sub-realm name | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline text, beside the title |
+| Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
+| Realms page | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
+| Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `Steps` dialog |
+| Node sheet, Compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
+| Node sheet, Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save |
+| Node sheet, state | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
+| Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
+| Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
+| Nodes, realm and dashboard pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `Steps` dialog |
+| Realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `Steps` dialog |
+| Accounts table, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select; a raise to admin confirms |
+| Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | disable: destructive, confirm |
+| Accounts table, row | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | row actions; delete confirms |
+| Accounts page | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
+
+Brokered identity (`identityMode === "brokered"`): the agency IdP owns
+accounts, so only "disable" and "sign out everywhere" on a federated account
+remain.
+
+## Read-only, so no edit button
+
+- A node's name, description, overlay address, public address and realm: set
+  at commissioning. Changing one is a re-commission.
+- A realm's range (`cidr`): nodes already hold addresses from it.
+- Everything on Settings and Stack & compliance: the API has no settings
+  routes; each value names where on the host it is set.
+- Renewals, telemetry, flows, control and account events: records.
