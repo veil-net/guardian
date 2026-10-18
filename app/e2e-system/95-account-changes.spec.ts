@@ -19,7 +19,7 @@ const row = (page: Page, username: string) => page.getByRole("row", { name: user
 
 async function act(admin: Page, username: string, item: string) {
   await admin.goto("/accounts")
-  await row(admin, username).getByRole("button", { name: `Change ${username}` }).click()
+  await row(admin, username).getByRole("button", { name: `More for ${username}` }).click()
   await admin.getByRole("menuitem", { name: item }).click()
 }
 
@@ -28,12 +28,15 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   await mgr.goto("/nodes")
   await expect(mgr.getByRole("button", { name: "Commission node" })).toBeVisible()
 
+  // The role is changed in its cell.
   const admin = await as("sysadmin")
-  await act(admin, "mgr", "Change role…")
-  const dialog = admin.getByRole("dialog", { name: "Change mgr’s role" })
-  await dialog.getByLabel("Role").selectOption("guardian-auditor")
+  await admin.goto("/accounts")
+  await row(admin, "mgr").getByRole("button", { name: "Edit mgr’s role" }).click()
+  const edit = row(admin, "mgr").getByRole("form", { name: "Edit mgr’s role" })
+  await edit.getByLabel("Role for mgr").selectOption("guardian-auditor")
   await evidence(admin, "33-change-role")
-  await dialog.getByRole("button", { name: "Change role" }).click()
+  await edit.getByRole("button", { name: "Save" }).click()
+  await expect(edit).toHaveCount(0)
   await expect(row(admin, "mgr")).toContainText("guardian-auditor")
   save((s) => {
     s.people.mgr.role = "guardian-auditor"
@@ -53,8 +56,10 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   const aud = await as("aud")
   await aud.goto("/dashboard")
 
+  // Disabling and enabling wait beside the state, and still ask.
   const admin = await as("sysadmin")
-  await act(admin, "aud", "Disable…")
+  await admin.goto("/accounts")
+  await row(admin, "aud").getByRole("button", { name: "Disable", exact: true }).click()
   await evidence(admin, "35-disable")
   await admin.getByRole("dialog", { name: "Disable aud?" }).getByRole("button", { name: "Disable account" }).click()
   await expect(row(admin, "aud")).toContainText("Disabled")
@@ -67,7 +72,8 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   expect(await refusedSignIn(fresh, "aud", person("aud").password)).toMatch(/disabled/i)
   await evidence(fresh, "37-disabled-sign-in-refused")
 
-  await act(admin, "aud", "Enable…")
+  await admin.goto("/accounts")
+  await row(admin, "aud").getByRole("button", { name: "Enable", exact: true }).click()
   await admin.getByRole("dialog", { name: "Enable aud?" }).getByRole("button", { name: "Enable account" }).click()
   await expect(row(admin, "aud")).toContainText("Active")
   await signIn(fresh, person("aud"))

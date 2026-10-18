@@ -88,8 +88,11 @@ export function EditForm({
   className?: string
 }) {
   // Opened in a scrolling region (a sheet's facts, a long table): Save and Cancel come into view with it.
+  // A block body: current browsers return a Promise from scrollIntoView, which React would call as the cleanup.
   const form = React.useRef<HTMLFormElement>(null)
-  React.useEffect(() => form.current?.scrollIntoView({ block: "nearest" }), [])
+  React.useEffect(() => {
+    form.current?.scrollIntoView({ block: "nearest" })
+  }, [])
 
   return (
     <motion.form

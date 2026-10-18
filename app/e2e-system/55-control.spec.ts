@@ -109,12 +109,13 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   const { commissioned } = (await call(admin, "GET", taints)).body as { commissioned: string[] }
   const db = await openNode(admin, "db")
   await expect(db).toContainText(`${described(commissioned)} · as commissioned`)
-  await db.getByRole("button", { name: "Compartments" }).click()
-  const dialog = admin.getByRole("dialog", { name: "Compartments of db" })
-  await dialog.getByLabel("Taints").fill("finance")
-  await evidence(admin, "55-compartments-dialog")
-  await dialog.getByRole("button", { name: "Move db" }).click()
-  await expect(dialog).toHaveCount(0)
+  // Moved where the compartments show, in the sheet.
+  await db.getByRole("button", { name: "Edit compartments" }).click()
+  const form = db.getByRole("form", { name: "Edit compartments" })
+  await form.getByLabel("Compartments", { exact: true }).fill("finance")
+  await evidence(admin, "55-compartments-edit")
+  await form.getByRole("button", { name: "Move" }).click()
+  await expect(form).toHaveCount(0)
   await expect(db).toContainText(/finance · moved/)
 
   // db is in finance now, on every member: client is cut off and finance let in.
@@ -147,12 +148,12 @@ test("moving db back puts it where it was commissioned, and client reaches it ag
     commissioned: string[]
   }
   const db = await openNode(admin, "db")
-  await db.getByRole("button", { name: "Compartments" }).click()
-  const dialog = admin.getByRole("dialog", { name: "Compartments of db" })
-  await dialog.getByRole("button", { name: "Use the commissioned set" }).click()
-  await expect(dialog.getByLabel("Taints")).toHaveValue(commissioned.join(", "))
-  await dialog.getByRole("button", { name: "Move db" }).click()
-  await expect(dialog).toHaveCount(0)
+  await db.getByRole("button", { name: "Edit compartments" }).click()
+  const form = db.getByRole("form", { name: "Edit compartments" })
+  await form.getByRole("button", { name: "Use the commissioned set" }).click()
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue(commissioned.join(", "))
+  await form.getByRole("button", { name: "Move" }).click()
+  await expect(form).toHaveCount(0)
   await expect(db).toContainText(`${described(commissioned)} · moved`)
 
   await eventually("client reaches db again", echoes, 60_000, 2_000)
@@ -187,20 +188,21 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
 
     const mgr = await as("mgr")
     const db = await openNode(mgr, "db")
-    await expect(db.getByRole("button", { name: "Compartments" }), "a manager does not move compartments").toHaveCount(0)
-    await db.getByRole("button", { name: "Networks" }).click()
-    const dialog = mgr.getByRole("dialog", { name: "Networks db serves" })
-    await expect(dialog).toContainText("its own configuration")
+    await expect(db.getByRole("button", { name: "Edit compartments" }), "a manager does not move compartments").toHaveCount(0)
+    // Asking db what it serves is an order to it, made only when the networks are edited.
+    await db.getByRole("button", { name: "Edit networks" }).click()
+    const form = db.getByRole("form", { name: "Edit networks" })
+    await expect(form).toContainText("its own configuration")
 
     // A network db is not on: anchor refuses the list, and says why.
-    await dialog.getByLabel("Serve").fill("10.99.0.0/24")
-    await dialog.getByRole("button", { name: "Serve these" }).click()
-    await expect(dialog.getByRole("alert")).toContainText("10.99.0.0/24")
+    await form.getByLabel("Serve").fill("10.99.0.0/24")
+    await form.getByRole("button", { name: "Serve these" }).click()
+    await expect(form.getByRole("alert")).toContainText("10.99.0.0/24")
 
-    await dialog.getByLabel("Serve").fill("192.168.77.0/24")
-    await evidence(mgr, "55-networks-dialog")
-    await dialog.getByRole("button", { name: "Serve these" }).click()
-    await expect(dialog).toHaveCount(0)
+    await form.getByLabel("Serve").fill("192.168.77.0/24")
+    await evidence(mgr, "55-networks-edit")
+    await form.getByRole("button", { name: "Serve these" }).click()
+    await expect(form).toHaveCount(0)
 
     // Every member routes the LAN into its overlay device, and client's
     // connection to a host on it goes through db.
@@ -222,12 +224,11 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     expect(events[0]).toEqual(expect.objectContaining({ actor: "mgr", action: "subnets-set", outcome: "done" }))
 
     // Serving nothing takes the LAN away again.
-    await db.getByRole("button", { name: "Networks" }).click()
-    const again = mgr.getByRole("dialog", { name: "Networks db serves" })
-    await expect(again).toContainText("this console")
-    await again.getByLabel("Serve").fill("")
-    await again.getByRole("button", { name: "Serve nothing" }).click()
-    await expect(again).toHaveCount(0)
+    await db.getByRole("button", { name: "Edit networks" }).click()
+    await expect(form).toContainText("this console")
+    await form.getByLabel("Serve").fill("")
+    await form.getByRole("button", { name: "Serve nothing" }).click()
+    await expect(form).toHaveCount(0)
     await eventually("client no longer reaches the LAN", () => !lanEchoes(), 60_000, 2_000)
   } finally {
     client.run(["ip", "route", "del", "default", "via", nextHop])

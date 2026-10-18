@@ -99,7 +99,7 @@ test("an admin makes everybody else in the console, each shown a password once",
   await create.click()
   const form = page.getByRole("dialog", { name: "Create account" })
   await form.getByLabel("Username").fill("Not Valid")
-  await form.getByRole("button", { name: "Create account" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByRole("alert")).toContainText("lowercase letters")
   await page.keyboard.press("Escape")
   await expect(form).toBeHidden()
@@ -110,8 +110,11 @@ test("an admin makes everybody else in the console, each shown a password once",
     await dialog.getByLabel("Username").fill(p.username)
     await dialog.getByLabel("First name").fill(p.first)
     await dialog.getByLabel("Last name").fill(p.last)
-    await dialog.getByLabel("Role").selectOption(p.role ?? "none")
+    // Person, then role, then the review that creates it.
+    await dialog.getByRole("button", { name: "Next" }).click()
+    await dialog.getByRole("radio", { name: new RegExp(`^${p.role ?? "No role"}`) }).check()
     if (p.username === "mgr") await evidence(page, "03-create-account")
+    await dialog.getByRole("button", { name: "Next" }).click()
     await dialog.getByRole("button", { name: "Create account" }).click()
 
     const shown = page.getByRole("dialog", { name: `Temporary password for ${p.username}` })
