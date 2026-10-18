@@ -200,8 +200,8 @@ function Tiles({ gauges, caption }: { gauges: Gauge[]; caption?: string }) {
 
 function Tile({ g }: { g: Gauge }) {
   return (
-    <div className={cn("flex min-w-0 flex-col gap-1 border bg-popover px-2.5 py-2", g.parts && "col-span-full")}>
-      <dt className="truncate text-xs text-muted-foreground" title={g.label}>
+    <div className={cn("flex min-w-0 flex-col gap-1 bg-muted/60 px-3 py-2.5", g.parts && "col-span-full")}>
+      <dt className="truncate text-xs text-foreground/60" title={g.label}>
         {g.label}
       </dt>
       <dd className="flex flex-col gap-1">

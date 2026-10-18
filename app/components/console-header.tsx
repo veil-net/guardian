@@ -4,7 +4,9 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { MoonIcon, SunIcon } from "lucide-react"
+import { useMotionValueEvent, useScroll } from "motion/react"
 
+import { CommandPalette } from "@/components/console/command-palette"
 import { useTheme } from "@/components/theme"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -40,10 +42,19 @@ export function ConsoleHeader() {
   const realm = section === "realms" && realmId ? g.realmById(realmId) : undefined
   const leaf = realm ? g.realmView(realm).title : (PAGES[section] ?? "")
 
+  // The page shows through it, blurred; a rule under it once the page has moved beneath.
+  const { scrollY } = useScroll()
+  const [scrolled, setScrolled] = React.useState(false)
+  useMotionValueEvent(scrollY, "change", (y) => setScrolled(y > 4))
+
   return (
-    <header className="sticky top-0 z-10 flex h-16 shrink-0 items-center gap-2 bg-background px-4">
-      <SidebarTrigger className="-ml-1" />
-      <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto" />
+    <header
+      data-scrolled={scrolled}
+      className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b border-transparent bg-background/80 px-4 backdrop-blur-md transition-colors data-[scrolled=true]:border-border"
+    >
+      {/* A phone has the tab bar's More for the sidebar. */}
+      <SidebarTrigger className="-ml-1 max-md:hidden" />
+      <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto max-md:hidden" />
       <Breadcrumb className="min-w-0 flex-1">
         <BreadcrumbList className="flex-nowrap">
           <BreadcrumbItem className="hidden md:inline-flex">
@@ -63,7 +74,8 @@ export function ConsoleHeader() {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <Badge variant="outline" className="font-mono">
+      <CommandPalette />
+      <Badge variant="secondary" className="font-mono max-sm:hidden">
         {g.roleId}
       </Badge>
       <Button variant="ghost" size="icon" onClick={toggle} aria-label={theme === "dark" ? "Light mode" : "Dark mode"}>

@@ -5,10 +5,10 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { PanelHeader, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { PanelHeader, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlEvent } from "@/lib/guardian/api-types"
@@ -149,7 +149,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
                 <TableHead className={cn(head, "w-28")}>Source</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableRows animateKey={`${r.id}|${pager.page}|${pager.size}`}>
               {pageRows.map((e) => {
                 const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
                 return (
@@ -173,7 +173,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
                   </TableRow>
                 )
               })}
-            </TableBody>
+            </TableRows>
           </Table>
           <DataPager pager={pager} />
         </>

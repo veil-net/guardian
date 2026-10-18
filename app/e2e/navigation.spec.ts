@@ -1,4 +1,4 @@
-import { expect, isMobile, sidebar, test } from "./fixtures"
+import { dialog, expect, isMobile, nodeSheet, sidebar, tabBar, test } from "./fixtures"
 
 const PAGES = [
   { link: "Dashboard", url: /\/dashboard$/, heading: "Dashboard" },
@@ -79,6 +79,80 @@ test("the user menu names the one effective role, how long it waits idle, and si
   await expect(page).toHaveURL(/\/login$/)
   await expect(page.getByText(/^Sign in to /)).toBeVisible()
   expect(asked).toEqual([])
+})
+
+test("Ctrl+K jumps to a page, a node or an action from anywhere", async ({ page }) => {
+  await page.goto("/dashboard")
+  // The shortcut is heard once the console is up.
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  const palette = dialog(page, "Search or jump to")
+  const search = palette.getByRole("combobox", { name: "Search or jump to" })
+
+  // A node opens its sheet where the operator is.
+  await page.keyboard.press("Control+k")
+  await expect(search).toBeFocused()
+  await search.fill("ws-ops-03")
+  await expect(palette.getByRole("option", { name: /ws-ops-03/ })).toHaveAttribute("aria-selected", "true")
+  await search.press("Enter")
+  await expect(palette).toBeHidden()
+  await expect(nodeSheet(page, "ws-ops-03")).toBeVisible()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await page.keyboard.press("Escape")
+
+  // The arrows move through what matches; Enter opens it.
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  await search.fill("re")
+  const options = palette.getByRole("option")
+  await expect(options.first()).toHaveAttribute("aria-selected", "true")
+  await search.press("ArrowDown")
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true")
+  await search.fill("renewals")
+  await search.press("Enter")
+  await expect(page).toHaveURL(/\/renewals$/)
+
+  // An action opens the flow its page opens; nothing matched says so.
+  await page.keyboard.press("Control+k")
+  await search.fill("zzz")
+  await expect(palette.getByText("Nothing matches “zzz”.")).toBeVisible()
+  await search.fill("commission")
+  await search.press("Enter")
+  await expect(dialog(page, /Commission/)).toBeVisible()
+})
+
+test("the jump list offers only what the role may do", async ({ page }) => {
+  await page.goto("/dashboard")
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  const palette = dialog(page, "Search or jump to")
+  // An admin of a standalone guardian: every action, every page.
+  for (const name of ["Commission node", "New sub-realm", "Create account", "Accounts"])
+    await expect(palette.getByRole("option", { name, exact: true })).toBeVisible()
+})
+
+test("a phone moves between pages with the tab bar, and More opens the rest", async ({ page }) => {
+  test.skip(!isMobile(page), "the tab bar is a phone's")
+  await page.goto("/dashboard")
+  const tabs = tabBar(page)
+  await expect(tabs.getByRole("link", { name: "Dashboard" })).toHaveAttribute("aria-current", "page")
+  await expect(tabs.getByRole("link", { name: /^Nodes 3 expiring$/ })).toBeVisible()
+
+  await tabs.getByRole("link", { name: /^Nodes/ }).click()
+  await expect(page).toHaveURL(/\/nodes$/)
+  await expect(tabs.getByRole("link", { name: /^Nodes/ })).toHaveAttribute("aria-current", "page")
+
+  // A realm's own page is under Realms.
+  await page.goto("/realms/office")
+  await expect(tabs.getByRole("link", { name: "Realms" })).toHaveAttribute("aria-current", "page")
+
+  const nav = await sidebar(page)
+  await nav.getByRole("link", { name: "Telemetry", exact: true }).click()
+  await expect(page).toHaveURL(/\/telemetry$/)
+  await expect(tabs.getByRole("link", { name: "Dashboard" })).not.toHaveAttribute("aria-current", "page")
+})
+
+test("a wide screen has no tab bar @desktop", async ({ page }) => {
+  test.skip(isMobile(page), "a phone has one")
+  await page.goto("/dashboard")
+  await expect(tabBar(page)).toBeHidden()
 })
 
 test.describe("theme", () => {

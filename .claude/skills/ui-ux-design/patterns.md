@@ -15,7 +15,18 @@ the code is the reference, and this page says when to reach for which.
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows` | `hooks/` |
 | A node row on a phone | `NodeListItem` | `node-list.tsx` |
-| Motion | `enter`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
+| Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`) | `primitives.tsx` |
+| A card that opens a page | `LiftLink` | `primitives.tsx` |
+| A card's or sheet's facts | `FactGrid` (name over value); `FactList` for a narrow column | `primitives.tsx` |
+| A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
+| The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
+| A good-news mark or a role | `Badge variant="secondary" className={softBadge}` | `primitives.tsx` |
+| A part whose read is in flight | `Loading`; the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
+| Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) | `command-palette.tsx` |
+| The pages, for sidebar, tab bar and palette | `useNavPages` | `components/nav-pages.tsx` |
+| A phone's way between pages | `TabBar` | `components/tab-bar.tsx` |
+| The sidebar's current page | `NavMark` + `navButton` | `components/nav-main.tsx` |
+| Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
 ## Button roles
 
@@ -107,13 +118,21 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   <NativeSelect size="sm" aria-label="Realm" …>…</NativeSelect>
   <TableRefresh refresh={refresh} label="Refresh nodes" />
 </DataToolbar>
-<Table>…</Table>
+<Table>
+  <TableHeader>…</TableHeader>
+  <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>…</TableRows>
+</Table>
 {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No node matches.</NoMatch>}
 <DataPager pager={pager} />
 ```
 
 - `usePager(rows, size, resetKey)`: put every filter and the search in
   `resetKey`, so a change returns to page 1.
+- `TableRows` in place of `TableBody`: its `animateKey` is the filters, the
+  page and the page size, never the search (a fade per keystroke flickers)
+  and never anything a poll changes.
+- The header row is quiet: `tableHeadRow`, `tableHead` (sentence case, muted,
+  on the card).
 - A refresh hook refetches exactly the keys the table reads (`exact`), never the
   cache around them. Polling stays `FleetPoller`'s.
 - `NoMatch` sits under the table, not in it, so the phone list and the table
@@ -134,10 +153,43 @@ Nodes, the realm page, Renewals and Telemetry all have one.
 
 ## Motion
 
-- `Page` enters with `enter`; edits swap with `swap`; steps slide with
-  `stepMotion`. Add a preset to `motion.tsx` before animating anything new.
 - `ConsoleMotion` wraps the console in `app/(console)/layout.tsx`.
+- `Page` enters with `enter` (a fade and an 8 px rise). Siblings that arrive
+  together take `stagger` on the parent and `staggerItem` on each: `StatGrid`
+  does, the realm cards do.
+- What is chosen slides to the next choice with a shared layout: a
+  `motion.span` with `layoutId` and `transition={slide}`, rendered in the
+  chosen item only. `NavMark` (sidebar), the tab bar's mark, `ActiveThumb`
+  (filters, the sheet's tabs) and the palette's highlight are built so. The
+  mark sits outside anything that clips (`overflow-hidden`), or it cannot
+  travel; one `layoutId` per instance (`React.useId()`).
+- Something that opens lifts 2 px under the pointer and settles when pressed:
+  `lift`, as `LiftLink` and `StatTile` with `href`.
+- Rows the operator's own filter or page replaced fade in: `TableRows`.
+- A section that opens or closes in place: `collapse`, inside
+  `AnimatePresence initial={false}` (the bootstrap-admin banner).
+- A meter fills once as its page arrives (`fill`, built into `Meter`); a later
+  reading sets it without moving.
+- Edits swap with `swap`; steps slide with `stepMotion`.
+- Hover and focus colour, and a row's chevron nudging 2 px, are Tailwind
+  `transition-*` like the primitives' own. Anything that enters, leaves,
+  slides or changes size is motion.
 - Under reduced motion every animation lands at once
   (`MotionGlobalConfig.skipAnimations`). The e2e suite runs that way, so its
   checks never see a half-faded screen.
 - Never animate a row or figure because a poll changed it.
+
+## Shell
+
+- The sidebar is `variant="inset"`: the page is a raised panel beside it.
+- The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
+  with a rule under it once the page scrolls (`useScroll`). It holds the
+  breadcrumb, the jump palette's button, the role and the theme.
+- `CommandPalette` lists the pages, the realms, the nodes (once something is
+  typed) and the actions the role may take, from `useNavPages` and the
+  console's data. A node opens its sheet where the operator is; an action
+  opens the flow its page opens. It calls no route of its own.
+- On a phone the `TabBar` holds Dashboard, Realms, Nodes, Renewals and More
+  (the sidebar's slide-over), with the same counts as the sidebar. The page
+  ends `pb-24` clear of it; the header drops the sidebar's trigger. The node
+  sheet comes from the bottom (`side="bottom"`, `top-10`, a grab mark).

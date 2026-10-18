@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
@@ -19,9 +19,10 @@ import {
   Page,
   PageHeader,
   RowOpenButton,
-  rowOpenProps,
   Segmented,
   StatusDot,
+  TableRows,
+  rowOpenProps,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -148,7 +149,7 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
               {pageRows.map((n) => {
                 const openIt = () => g.openNode(n.id)
                 const open = rowOpenProps(openIt)
@@ -181,12 +182,12 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
                     </TableCell>
                     <TableCell className={cn(cell, "text-xs text-muted-foreground")}>{n.renewedAgo}</TableCell>
                     <TableCell className={cell}>
-                      <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+                      <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
                     </TableCell>
                   </TableRow>
                 )
               })}
-            </TableBody>
+            </TableRows>
           </Table>
           {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No node matches.</NoMatch>}
         </div>

@@ -42,6 +42,8 @@ spinner, table, tabs, textarea, toast, tooltip.
   or an icon is `bg-primary` in the dark theme (`dark:bg-primary`): the dark
   `--sidebar-primary` is too bright for white. The route sweep checks this on
   every page in both themes.
+- A mark that is good news or a role (genesis, root key held here) is a soft
+  badge, the accent's tint (`softBadge`), not a solid teal fill.
 - Secondary text on `bg-muted` is `text-foreground/60`, not
   `text-muted-foreground` (AA contrast).
 - Type: `text-xs` to `text-3xl` only, `font-mono` for identifiers, addresses,
@@ -53,9 +55,15 @@ spinner, table, tabs, textarea, toast, tooltip.
 - `motion/react` in client components only, through the presets in
   `components/console/motion.tsx` (patterns.md, Motion), so every page moves the
   same way.
-- What moves: a page entering, a step changing, an inline edit swapping between
-  view and edit, a section expanding, a row being added or removed by the
-  operator's own action. Nothing moves because a poll refreshed it.
+- What moves: a page entering, its tiles and cards arriving one after another,
+  a step changing, an inline edit swapping between view and edit, a section
+  opening or closing, rows replaced by the operator's own filter or page, the
+  mark of what is chosen sliding to the new choice (the current page, a
+  filter's thumb, a tab), something that opens lifting 2 px under the pointer,
+  a meter filling as its page arrives. Nothing moves because a poll refreshed
+  it.
+- Hover and focus colour may use Tailwind's `transition-*`, as the primitives
+  do; anything that enters, leaves, slides or changes size is motion.
 - 150–250 ms, ease-out, no bounce, no stagger longer than 150 ms in total.
 - Under reduced motion nothing animates (`MotionGlobalConfig.skipAnimations`,
   set in `motion.tsx`), and nothing depends on an animation finishing.
@@ -73,6 +81,12 @@ spinner, table, tabs, textarea, toast, tooltip.
   (editable.md). No control for a route that does not exist; no disabled
   control for a feature that will never ship. A design that needs a new route
   says so to the user as an API change (`api/src/…` controller, DTO, tests).
+- A part whose read is in flight shows its shape in placeholders (`Loading`,
+  the theme's Skeleton), with its words for a screen reader, not a spinner
+  and a sentence.
+- Every page, realm, node and action the role may take is reachable from the
+  jump palette (⌘K, Ctrl+K, or its box in the header). It only moves the
+  operator: it adds no control a page lacks.
 - Permissions decide visibility: a control the operator's role may not use is
   absent, not disabled. A control the role may use but the state forbids (the
   signer is down, the tier has no delegation) is disabled with the reason in a
@@ -126,17 +140,22 @@ A table with five or more columns, or more rows than one page, has a
 `DataPager` below it. Search names what it searches in its placeholder. Filters
 show their counts. Changing a filter or search returns to page 1. An empty
 result says so and offers "Clear filters". A filter that a link can open sits
-in the URL (`/nodes?filter=expiring`).
+in the URL (`/nodes?filter=expiring`). Rows the operator's filter or page
+replaced fade in (`TableRows`); a search keystroke or a poll changes them in
+place. The header row is sentence case, muted, on the card.
 
 ## 10. Phone friendly
 
 - Every screen works at 390 px with no sideways page scroll.
 - A many-column table becomes a card list below `md` (patterns.md, Phone list);
   a table that must stay a table scrolls inside its own `overflow-x-auto` box.
-- The page header's primary action stays reachable at the top. Toolbars wrap.
-  Grids fall to one column.
-- Sheets go full width; dialogs keep a `max-h` with the body scrolling and the
-  footer pinned.
+- The page header's primary action stays reachable at the top, the full width.
+  Toolbars wrap. Grids fall to one column.
+- The tab bar moves between pages: Dashboard, Realms, Nodes, Renewals, and
+  More for the sidebar with the rest. Nothing sits under it: the page ends
+  clear of it.
+- A sheet comes from the bottom, under the thumb, up to just below the top.
+- Dialogs keep a `max-h` with the body scrolling and the footer pinned.
 - Touch targets: a whole list row is the target; standalone touch actions use
   `size="lg"` or `size="icon-lg"`; tooltips open on tap (`InfoTip` does).
 

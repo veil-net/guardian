@@ -8,7 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
@@ -18,11 +18,12 @@ import {
   PageHeader,
   PanelHeader,
   RowOpenButton,
-  rowOpenProps,
   Segmented,
   StatGrid,
   StatTile,
   StatusDot,
+  TableRows,
+  rowOpenProps,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -237,11 +238,11 @@ function Telemetry() {
                     <TableHead className={cn(head, "w-16 text-right")}>Relaying</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
+                <TableRows animateKey={`${realmId}|${heard}|${pager.page}|${pager.size}`}>
                   {pageRows.map(({ n, t }) => (
                     <TelemetryRow key={n.id} n={n} t={t} dark={dark} realmName={g.realmById(n.realm)?.name ?? n.realm} />
                   ))}
-                </TableBody>
+                </TableRows>
               </Table>
               {shown.length === 0 && (
                 <NoMatch

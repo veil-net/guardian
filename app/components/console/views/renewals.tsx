@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
@@ -19,6 +19,7 @@ import {
   PanelHeader,
   Segmented,
   StatusDot,
+  TableRows,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -196,7 +197,7 @@ function RenewalRecordCard() {
               <TableHead className={head}>Presented AnchorID</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
             {pageRows.map((r) => (
               <TableRow key={r.key} className="hover:bg-muted">
                 <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(r.at)}</TableCell>
@@ -218,7 +219,7 @@ function RenewalRecordCard() {
                 <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{short(r.anchor)}</TableCell>
               </TableRow>
             ))}
-          </TableBody>
+          </TableRows>
         </Table>
         {rows.length === 0 && (
           <NoMatch

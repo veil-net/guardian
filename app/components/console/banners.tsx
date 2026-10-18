@@ -3,9 +3,12 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { CircleAlertIcon, TriangleAlertIcon } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { InfoTip } from "@/components/console/info-tip"
+import { collapse } from "@/components/console/motion"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -85,27 +88,30 @@ export function ConsoleBanners() {
         </Alert>
       )}
 
-      {onDashboard && g.can.realm && !g.state.bannerDismissed && (
-        <Alert>
-          <TriangleAlertIcon className="text-destructive" />
-          <AlertTitle className="font-semibold">Has bootstrap-admin been disabled?</AlertTitle>
-          <AlertDescription>
-            <p>
-              It lives in Keycloak&apos;s master realm, which this stack does not read, so it asks. bootstrap-admin is a
-              setup artefact with a generated password — create the real break-glass admin there, sign in as it, then
-              disable this one. The people who use this console are made on the Accounts page.
-            </p>
-            <div className="flex gap-2">
-              <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>
-                Post-install steps
-              </Link>
-              <Button variant="ghost" size="sm" onClick={g.dismissBanner}>
-                Dismiss
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      )}
+      {/* A question, not a fault: one line, the why behind its mark, and it folds away when dismissed. */}
+      <AnimatePresence initial={false}>
+        {onDashboard && g.can.realm && !g.state.bannerDismissed && (
+          <motion.div key="bootstrap-admin" {...collapse}>
+            <Alert className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2.5 *:[svg]:translate-y-0">
+              <TriangleAlertIcon className="text-destructive" />
+              <AlertTitle className="font-medium">Has bootstrap-admin been disabled?</AlertTitle>
+              <AlertDescription>Create the real break-glass admin in Keycloak, then disable this one.</AlertDescription>
+              <InfoTip label="About bootstrap-admin">
+                It lives in Keycloak&apos;s master realm, which this stack does not read, so it asks. It is a setup
+                artefact with a generated password. The people who use this console are made on the Accounts page.
+              </InfoTip>
+              <div className="ml-auto flex gap-1.5">
+                <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  Post-install steps
+                </Link>
+                <Button variant="ghost" size="sm" onClick={g.dismissBanner}>
+                  Dismiss
+                </Button>
+              </div>
+            </Alert>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   )
 }

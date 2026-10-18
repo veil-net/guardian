@@ -4,7 +4,7 @@ import * as React from "react"
 import { ArrowDownIcon, ArrowUpIcon, SearchIcon, XIcon } from "lucide-react"
 
 import { InfoTip } from "@/components/console/info-tip"
-import { Eyebrow, Segmented } from "@/components/console/primitives"
+import { Eyebrow, Loading, Segmented } from "@/components/console/primitives"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { TableRefresh } from "@/components/console/data-toolbar"
 import { Note } from "@/components/console/node-telemetry/note"
@@ -101,7 +101,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
   const windowControl = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />
 
   const body = (() => {
-    if (q.isPending) return <Note>Reading Prometheus…</Note>
+    if (q.isPending) return <Loading label="Reading Prometheus…" lines={5} />
     if (q.error) return <Note>{q.error.message}</Note>
     const f = q.data
     const arrived = (f.flows?.length ?? 0) + (f.circuits?.length ?? 0) > 0
