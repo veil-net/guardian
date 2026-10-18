@@ -122,32 +122,34 @@ test("every action is on record, newest first, for auditors", async ({ page }) =
   await expect(activity.locator("tbody tr").first()).toContainText("done")
 })
 
-test("an admin moves a node to other compartments, and the sheet says where it sits", async ({ page }) => {
+test("an admin moves a node to other compartments in its sheet, and the sheet says where it sits", async ({ page }) => {
   await page.goto("/nodes")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
   await expect(sheet).toContainText("office · as commissioned")
-  await sheet.getByRole("button", { name: "Compartments" }).click()
+  const edit = sheet.getByRole("button", { name: "Edit compartments" })
+  await edit.click()
 
-  const form = dialog(page, "Compartments of ws-ops-02")
-  await expect(form.getByLabel("Taints")).toHaveValue("office")
-  await form.getByLabel("Taints").fill("finance, has space")
-  await form.getByRole("button", { name: "Move ws-ops-02" }).click()
-  await expect(form.getByRole("alert")).toContainText("Taint “has space” has a character conflux will not carry")
+  const form = sheet.getByRole("form", { name: "Edit compartments" })
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue("office")
+  await expect(form.getByLabel("Compartments", { exact: true })).toBeFocused()
+  await form.getByLabel("Compartments", { exact: true }).fill("finance, has space")
+  await form.getByRole("button", { name: "Move" }).click()
+  await expect(form.getByRole("alert")).toContainText("Compartment “has space” has a character conflux will not carry")
 
-  await form.getByLabel("Taints").fill("finance")
-  await form.getByRole("button", { name: "Move ws-ops-02" }).click()
+  await form.getByLabel("Compartments", { exact: true }).fill("finance")
+  await form.getByLabel("Compartments", { exact: true }).press("Enter")
   await expect(toast(page, /ws-ops-02 moved to finance/)).toBeVisible()
   await expect(form).toBeHidden()
   await expect(sheet).toContainText(/finance · moved/)
+  await expect(edit).toBeFocused()
 
   // Back again: the commissioned set is a click away, and going back is a move like any other.
-  await sheet.getByRole("button", { name: "Compartments" }).click()
-  const again = dialog(page, "Compartments of ws-ops-02")
-  await expect(again).toContainText("generation 1")
-  await again.getByRole("button", { name: "Use the commissioned set" }).click()
-  await expect(again.getByLabel("Taints")).toHaveValue("office")
-  await again.getByRole("button", { name: "Move ws-ops-02" }).click()
+  await edit.click()
+  await expect(form).toContainText("generation 1")
+  await form.getByRole("button", { name: "Use the commissioned set" }).click()
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue("office")
+  await form.getByRole("button", { name: "Move" }).click()
   await expect(toast(page, /ws-ops-02 moved to office/)).toBeVisible()
   await expect(sheet).toContainText(/office · moved/)
   await page.keyboard.press("Escape")
@@ -160,13 +162,15 @@ test("an admin moves a node to other compartments, and the sheet says where it s
   await expect(activity).not.toContainText("finance")
 })
 
-test("a gateway is given networks to serve, and anchor's refusal is shown as it is", async ({ page }) => {
+test("a gateway is given networks to serve in its sheet, and anchor's refusal is shown as it is", async ({ page }) => {
   await page.goto("/nodes")
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = nodeSheet(page, "gateway-1")
-  await sheet.getByRole("button", { name: "Networks" }).click()
+  // Asking is an order to the machine, so nothing is asked until the operator edits.
+  await expect(sheet).toContainText("asked of gateway-1 when you edit")
+  await sheet.getByRole("button", { name: "Edit networks" }).click()
 
-  const form = dialog(page, "Networks gateway-1 serves")
+  const form = sheet.getByRole("form", { name: "Edit networks" })
   await expect(form).toContainText("192.168.20.0/24")
   await expect(form).toContainText("its own configuration")
   // A network the machine is not on: the whole list is refused, in anchor's words.
@@ -179,15 +183,18 @@ test("a gateway is given networks to serve, and anchor's refusal is shown as it 
   await form.getByRole("button", { name: "Serve these" }).click()
   await expect(toast(page, "gateway-1 serves 192.168.20.0/24 to office.")).toBeVisible()
   await expect(form).toBeHidden()
+  await expect(sheet.getByRole("definition").filter({ hasText: "192.168.20.0/24" })).toBeVisible()
 
-  // Asked of the machine again on opening: the list is this console's now.
-  await sheet.getByRole("button", { name: "Networks" }).click()
-  const again = dialog(page, "Networks gateway-1 serves")
-  await expect(again).toContainText("this console")
-  await expect(again.getByLabel("Serve")).toHaveValue("eth1")
-  await again.getByLabel("Serve").fill("")
-  await expect(again.getByRole("button", { name: "Serve nothing" })).toBeVisible()
+  // Asked of the machine again on editing: the list is this console's now.
+  await sheet.getByRole("button", { name: "Edit networks" }).click()
+  await expect(form).toContainText("this console")
+  await expect(form.getByLabel("Serve")).toHaveValue("eth1")
+  await form.getByLabel("Serve").fill("")
+  await expect(form.getByRole("button", { name: "Serve nothing" })).toBeVisible()
+  // Escape leaves the edit, not the sheet; a second leaves the sheet.
   await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+  await expect(sheet).toBeVisible()
   await page.keyboard.press("Escape")
 
   await page.goto("/realms/office")
@@ -202,8 +209,8 @@ test("a revoked node is neither moved nor given networks: it is blocked or left 
   await page.getByRole("button", { name: "Open rugged-05" }).click()
   const sheet = nodeSheet(page, "rugged-05")
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
-  await expect(sheet.getByRole("button", { name: "Compartments" })).toHaveCount(0)
-  await expect(sheet.getByRole("button", { name: "Networks" })).toHaveCount(0)
+  await expect(sheet.getByRole("button", { name: "Edit compartments" })).toHaveCount(0)
+  await expect(sheet.getByRole("button", { name: "Edit networks" })).toHaveCount(0)
 })
 
 test.describe("with console control off", () => {
@@ -214,7 +221,7 @@ test.describe("with console control off", () => {
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await expect(sheet).toContainText("Console control is off on this guardian")
-    for (const name of ["Block", "Compartments", "Networks"])
+    for (const name of ["Block", "Edit compartments", "Edit networks"])
       await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0)
     // Revoking is not realm control, and stays — without the block beside it.
     await sheet.getByRole("button", { name: "Revoke" }).click()

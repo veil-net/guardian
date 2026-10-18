@@ -15,20 +15,20 @@ serve are done from conflux, and those edits disappear from the console.
 
 | Where it shows | What changes | Route | Hook | Who | Edit as |
 | --- | --- | --- | --- | --- | --- |
-| Realm page title, realm card | sub-realm name | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline text, beside the title |
+| Realm page title | sub-realm name | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline text, beside the title |
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
-| Realms page | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
+| Realm page header | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
 | Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `Steps` dialog |
 | Node sheet, Compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
-| Node sheet, Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save |
-| Node sheet, state | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
+| Node sheet, Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the machine |
+| Node sheet, Access | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
 | Nodes, realm and dashboard pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `Steps` dialog |
 | Realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `Steps` dialog |
-| Accounts table, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select; a raise to admin confirms |
-| Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | disable: destructive, confirm |
-| Accounts table, row | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | row actions; delete confirms |
+| Accounts table, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select, Save |
+| Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
+| Accounts table, row menu | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu; reset and delete confirm |
 | Accounts page | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
 
 Brokered identity (`identityMode === "brokered"`): the agency IdP owns

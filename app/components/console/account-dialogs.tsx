@@ -39,19 +39,38 @@ import type { Overlay } from "@/stores/ui"
 /** The same rule the API applies: lowercase, as Keycloak stores every username. */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
 
-const NO_ROLE = "none"
+export const NO_ROLE = "none"
 
-const roleOf = (value: string): ApiAccount["role"] => (value === NO_ROLE ? null : (value as ApiAccount["role"]))
+export const roleOf = (value: string): ApiAccount["role"] => (value === NO_ROLE ? null : (value as ApiAccount["role"]))
 
-function RoleSelect({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+/** The four roles and none. `compact` names them alone, for a table cell. */
+export function RoleSelect({
+  id,
+  value,
+  onChange,
+  compact = false,
+  ...props
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  compact?: boolean
+} & Pick<React.ComponentProps<"select">, "aria-label" | "autoFocus" | "disabled">) {
   return (
-    <NativeSelect id={id} className="w-full" value={value} onChange={(e) => onChange(e.target.value)}>
+    <NativeSelect
+      id={id}
+      size={compact ? "sm" : "default"}
+      className={compact ? "font-mono" : "w-full"}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      {...props}
+    >
       {ROLE_LADDER.map((r) => (
         <NativeSelectOption key={r.id} value={r.id}>
-          {r.id} — {r.what}
+          {compact ? r.id : `${r.id} — ${r.what}`}
         </NativeSelectOption>
       ))}
-      <NativeSelectOption value={NO_ROLE}>No role — may sign in, sees nothing</NativeSelectOption>
+      <NativeSelectOption value={NO_ROLE}>{compact ? "no role" : "No role — may sign in, sees nothing"}</NativeSelectOption>
     </NativeSelect>
   )
 }
@@ -224,7 +243,7 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
   )
 }
 
-type AccountOverlay = Extract<Overlay, { kind: "account-role" | "account-enable" | "account-reset" | "account-delete" }>
+type AccountOverlay = Extract<Overlay, { kind: "account-enable" | "account-reset" | "account-delete" }>
 
 /** The account a change dialog is open for, kept while it closes. */
 function useAccountOverlay(kind: AccountOverlay["kind"]) {
@@ -251,56 +270,6 @@ function useSubmit() {
     }
   }
   return { error, run }
-}
-
-export function ChangeRoleDialog() {
-  const { g, open, account } = useAccountOverlay("account-role")
-  return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-md">{account && <ChangeRoleForm account={account} />}</DialogContent>
-    </Dialog>
-  )
-}
-
-function ChangeRoleForm({ account }: { account: ApiAccount }) {
-  const g = useConsole()
-  const update = useUpdateAccount()
-  const { error, run } = useSubmit()
-  const [role, setRole] = React.useState<string>(account.role ?? NO_ROLE)
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const asked = g.state.modal
-    if (
-      await run(() => update.mutateAsync({ id: account.id, role: roleOf(role) }))
-    ) {
-      g.closeModalIf(asked)
-      g.flash(`${account.username} is now ${role === NO_ROLE ? "without a role" : role}, from their next request.`)
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="contents">
-      <DialogHeader>
-        <DialogTitle>Change {account.username}’s role</DialogTitle>
-        <DialogDescription>
-          It applies at their next request: the tokens they hold now stop working, and their console picks up the new
-          role without signing them out.
-        </DialogDescription>
-      </DialogHeader>
-      <Field>
-        <FieldLabel htmlFor="a-new-role">Role</FieldLabel>
-        <RoleSelect id="a-new-role" value={role} onChange={setRole} />
-      </Field>
-      {error && <FieldError>{error}</FieldError>}
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={update.isPending || role === (account.role ?? NO_ROLE)}>
-          Change role
-        </Button>
-      </DialogFooter>
-    </form>
-  )
 }
 
 export function EnableAccountDialog() {

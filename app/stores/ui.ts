@@ -9,10 +9,9 @@ type Overlay =
    */
   | { kind: "manifest"; nodeId: string; reissue: boolean; manifest?: string }
   | { kind: "new-realm" }
-  | { kind: "rename-realm"; realmId: string }
   | { kind: "archive-realm"; realmId: string }
   | { kind: "revoke"; nodeId: string }
-  | { kind: "block" | "unblock" | "taints" | "subnets"; nodeId: string }
+  | { kind: "block" | "unblock"; nodeId: string }
   | { kind: "control-credential"; realmId: string }
   | { kind: "new-account" }
   /**
@@ -20,7 +19,7 @@ type Overlay =
    * by the API, shown once here, and gone when it closes.
    */
   | { kind: "account-password"; username: string; password: string; created: boolean }
-  | { kind: "account-role" | "account-enable" | "account-reset" | "account-delete"; accountId: string }
+  | { kind: "account-enable" | "account-reset" | "account-delete"; accountId: string }
 
 /** The tabs under a node's facts in its sheet. */
 type NodeTab = "metrics" | "flows"

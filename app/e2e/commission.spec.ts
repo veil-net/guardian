@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { dialog, expect, expectNoOverlay, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { commissionToReview, dialog, expect, expectNoOverlay, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
@@ -9,26 +9,69 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole("button", { name: "Commission node" }).click()
 })
 
+const realm = (form: import("@playwright/test").Locator, name: string) =>
+  form.getByRole("radio", { name: new RegExp(`^${name}`) })
+
+test("one step at a time, with the way back to each", async ({ page }) => {
+  const form = dialog(page, "Commission a node")
+  await expect(form.getByText("Which realm does it join?")).toBeVisible()
+  await expect(realm(form, "office")).toBeChecked()
+  await expect(form.getByRole("button", { name: "Back", exact: true })).toHaveCount(0)
+
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused()
+  await form.getByLabel("Name", { exact: true }).fill("gateway-3")
+  await form.getByRole("button", { name: "Back", exact: true }).click()
+  await expect(realm(form, "office")).toBeChecked()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("gateway-3")
+
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
+  const review = form.getByRole("definition")
+  await expect(form).toContainText("office · member")
+  await expect(review.filter({ hasText: "gateway-3" })).toBeVisible()
+  await expect(form).toContainText("10.20.0.2 · lowest free")
+
+  // A choice in the review leads back to the step that made it, and a done step is a way back too.
+  await form.getByRole("button", { name: "Edit name" }).click()
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("gateway-3")
+  await form.getByRole("button", { name: "Back to Realm" }).click()
+  await expect(realm(form, "office")).toBeChecked()
+})
+
 test("the compartment offered follows the realm picked, until the operator writes one", async ({ page }) => {
   const form = dialog(page, "Commission a node")
-  const taints = form.getByLabel("Taints")
-  await expect(taints).toHaveValue("office")
-  await form.getByLabel("Realm").selectOption("field")
-  await expect(taints).toHaveValue("field")
+  const next = form.getByRole("button", { name: "Next" })
+  const back = form.getByRole("button", { name: "Back", exact: true })
+  const compartments = form.getByLabel("Compartments", { exact: true })
 
-  await taints.fill("ops")
-  await form.getByLabel("Realm").selectOption("lab")
-  await expect(taints).toHaveValue("ops")
+  await next.click()
+  await expect(compartments).toHaveValue("office")
+  await back.click()
+  await realm(form, "field").check()
+  await next.click()
+  await expect(compartments).toHaveValue("field")
+
+  await compartments.fill("ops")
+  await back.click()
+  await realm(form, "lab").check()
+  await next.click()
+  await expect(compartments).toHaveValue("ops")
 })
 
 test("commissions a member, hands over its manifest once, and lists it", async ({ page }) => {
   const form = dialog(page, "Commission a node")
-  await expect(form.getByLabel("Realm")).toHaveValue("office")
-  await expect(form.getByLabel("Name")).toBeFocused()
-  await expect(form.getByLabel("Taints")).toHaveValue("office")
+  await expect(realm(form, "office")).toBeChecked()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused()
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue("office")
   await expect(form.getByLabel(/Overlay address/)).toHaveAttribute("placeholder", "lowest free: 10.20.0.2")
-  await form.getByLabel("Name").fill("gateway-3")
+  await form.getByLabel("Name", { exact: true }).fill("gateway-3")
+  await form.getByRole("button", { name: "Next" }).click()
   await form.getByLabel(/Description/).fill("Annex LAN")
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form).toContainText("Annex LAN")
   const [commissioned] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
     form.getByRole("button", { name: "Commission and sign" }).click(),
@@ -67,7 +110,7 @@ test("commissions a member, hands over its manifest once, and lists it", async (
 test("a manifest that lands after its dialog was closed is never shown", async ({ page }) => {
   const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes", "POST")
   const form = dialog(page, "Commission a node")
-  await form.getByLabel("Name").fill("gateway-3")
+  await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(form.getByRole("button", { name: "Signing…" })).toBeVisible()
   await page.keyboard.press("Escape")
@@ -87,58 +130,67 @@ test("a manifest that lands after its dialog was closed is never shown", async (
   await expect(dialog(page, "Manifest for gateway-3")).toContainText("sudo conflux enrol --manifest gateway-3.b64")
 })
 
-test("refuses what the API would refuse, with the reason", async ({ page }) => {
+test("refuses what the API would refuse, with the reason, before moving on", async ({ page }) => {
   const form = dialog(page, "Commission a node")
-  const submit = form.getByRole("button", { name: "Commission and sign" })
+  const next = form.getByRole("button", { name: "Next" })
   const error = form.getByRole("alert")
-  const name = form.getByLabel("Name")
+  await next.click()
+  const name = form.getByLabel("Name", { exact: true })
 
-  await submit.click()
+  await next.click()
   await expect(error).toHaveText("Give the node a name.")
 
   await name.fill("gate/way")
-  await submit.click()
+  await next.click()
   await expect(error).toHaveText("Names take letters, numbers, spaces, hyphens and underscores — up to 64.")
 
   await name.fill("gateway-1")
-  await submit.click()
+  await next.click()
   await expect(error).toHaveText("An active node in this realm is already called gateway-1.")
 
   await name.fill("gateway-9")
-  await form.getByLabel("Taints").fill("office, has space")
-  await submit.click()
-  await expect(error).toContainText("Taint “has space” has a character conflux will not carry")
+  await form.getByLabel("Compartments", { exact: true }).fill("office, has space")
+  await next.click()
+  await expect(error).toContainText("Compartment “has space” has a character conflux will not carry")
 
-  await form.getByLabel("Taints").fill("office")
+  await form.getByLabel("Compartments", { exact: true }).fill("office")
   await form.getByLabel(/Overlay address/).fill("10.30.0.9")
-  await submit.click()
+  await next.click()
   await expect(error).toHaveText("10.30.0.9 is not inside office’s range 10.20.0.0/24.")
 
   await form.getByLabel(/Overlay address/).fill("10.20.0.5")
-  await submit.click()
+  await next.click()
   await expect(error).toHaveText("10.20.0.5 is taken in office. The same address in another sub-realm would be fine.")
 
-  // Typing again clears the complaint.
+  // Typing again clears the complaint, and a clean step moves on.
   await name.fill("gateway-10")
   await expect(error).toHaveCount(0)
+  await form.getByLabel(/Overlay address/).fill("")
+  await next.click()
+  await expect(form.getByLabel(/Description/)).toBeVisible()
 })
 
-test("a genesis node asks for its public address instead of taints", async ({ page }) => {
+test("a genesis node asks for its public address instead of compartments", async ({ page }) => {
   const form = dialog(page, "Commission a node")
-  await form.getByLabel("Realm").selectOption("g")
-  await expect(form.getByText("Derived from the guardian realm")).toBeVisible()
-  await expect(form.getByLabel("Taints")).toHaveCount(0)
-  await form.getByLabel("Name").fill("genesis-4")
-  await form.getByRole("button", { name: "Commission and sign" }).click()
+  await realm(form, "guardian realm").check()
+  await expect(form.locator("label").filter({ has: page.getByRole("radio", { name: /^guardian realm/ }) })).toContainText("genesis")
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveCount(0)
+  await form.getByLabel("Name", { exact: true }).fill("genesis-4")
+  await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByRole("alert")).toHaveText("A genesis node needs the public address it will listen on.")
-  await form.getByLabel("Public address").fill("genesis-4.example.gov:4700")
+  await form.getByLabel("Public address", { exact: true }).fill("genesis-4.example.gov:4700")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form).toContainText("guardian realm · genesis")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(dialog(page, "genesis-4 is commissioned")).toContainText("Signed from the guardian realm root")
 })
 
 test("cancel commissions nothing", async ({ page }) => {
   const form = dialog(page, "Commission a node")
-  await form.getByLabel("Name").fill("never-made")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Name", { exact: true }).fill("never-made")
   await form.getByRole("button", { name: "Cancel" }).click()
   await expectNoOverlay(page)
   await expect(page.getByRole("tab", { name: "All 18" })).toBeVisible()

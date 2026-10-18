@@ -22,12 +22,11 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input"
 import { StatusDot } from "@/components/console/primitives"
 import { useLatest } from "@/hooks/use-latest"
-import { useArchiveRealm, useMintRealm, useRenameRealm } from "@/hooks/use-realms"
+import { useArchiveRealm, useMintRealm } from "@/hooks/use-realms"
 import { useConsole } from "@/hooks/use-console"
 import type { Overlay } from "@/stores/ui"
 
 const REALM_NAME = /^[a-z0-9 _-]{1,64}$/
-const DISPLAY_NAME = /^[A-Za-z0-9 _-]{1,64}$/
 
 export function NewRealmDialog() {
   const g = useConsole()
@@ -119,7 +118,7 @@ function NewRealmForm() {
   )
 }
 
-type RealmOverlay = Extract<Overlay, { kind: "rename-realm" | "archive-realm" }>
+type RealmOverlay = Extract<Overlay, { kind: "archive-realm" }>
 
 function useRealmOverlay(kind: RealmOverlay["kind"]) {
   const g = useConsole()
@@ -128,77 +127,6 @@ function useRealmOverlay(kind: RealmOverlay["kind"]) {
   const [shown] = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
   return { g, open: mine !== null, realm }
-}
-
-export function RenameRealmDialog() {
-  const { g, open, realm } = useRealmOverlay("rename-realm")
-  return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-lg">
-        {realm && <RenameForm realmId={realm.id} name={realm.name} desc={realm.desc} />}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function RenameForm({ realmId, name: initialName, desc: initialDesc }: { realmId: string; name: string; desc: string }) {
-  const g = useConsole()
-  const [name, setName] = React.useState(initialName)
-  const [desc, setDesc] = React.useState(initialDesc)
-  const [error, setError] = React.useState("")
-  const rename = useRenameRealm()
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const asked = g.state.modal
-    const nm = name.trim()
-    if (!DISPLAY_NAME.test(nm)) return setError("Letters, numbers, spaces, hyphens and underscores; up to 64.")
-    if (g.realms.some((x) => x.id !== realmId && x.name.toLowerCase() === nm.toLowerCase()))
-      return setError(`An active realm is already called ${nm}.`)
-    try {
-      await rename.mutateAsync({ realmId, name: nm, description: desc.trim() })
-      g.closeModalIf(asked)
-      g.flash("Renamed. Its realm ID and range are unchanged.")
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="contents">
-      <DialogHeader>
-        <DialogTitle>Rename {initialName}</DialogTitle>
-        <DialogDescription>
-          Name and description only. The range cannot change — nodes already hold addresses from it.
-        </DialogDescription>
-      </DialogHeader>
-      <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="e-name">Name</FieldLabel>
-          <Input
-            id="e-name"
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value)
-              setError("")
-            }}
-            autoFocus
-          />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="e-desc">Description</FieldLabel>
-          <Input id="e-desc" value={desc} onChange={(e) => setDesc(e.target.value)} />
-        </Field>
-        {error && <FieldError>{error}</FieldError>}
-      </FieldGroup>
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={rename.isPending}>
-          Save
-        </Button>
-      </DialogFooter>
-    </form>
-  )
 }
 
 export function ArchiveRealmDialog() {

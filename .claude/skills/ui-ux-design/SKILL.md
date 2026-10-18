@@ -104,10 +104,14 @@ From `app/`:
 ```sh
 pnpm install
 pnpm lint
+pnpm build               # before tsc: it generates the route types tsc reads
 pnpm exec tsc --noEmit
-pnpm build
 pnpm test:e2e            # desktop, mobile (Pixel 7) and dark; axe runs in a11y.spec
 ```
+
+If the installed Chromium is not the one this Playwright pins (a sandbox with
+browsers preinstalled), point a local, uncommitted config at it with
+`launchOptions.executablePath` rather than downloading browsers.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
   redesign. Refresh them only through `e2e/docker.sh --update-snapshots` (the

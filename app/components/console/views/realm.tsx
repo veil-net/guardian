@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import Link from "next/link"
 import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
@@ -10,13 +11,16 @@ import { Card } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { InfoTip } from "@/components/console/info-tip"
+import { InlineEdit } from "@/components/console/inline-edit"
+import { NodeListItem } from "@/components/console/node-list"
 import { RequireCredential } from "@/components/console/first-run"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
   FactList,
   Meter,
-  Note,
   Page,
   PanelHeader,
   StatusDot,
@@ -27,7 +31,8 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { fdate } from "@/lib/guardian/format"
-import { useConsole, type RealmView as OverlayRealmView } from "@/hooks/use-console"
+import { useConsole, useRefreshFleet, type RealmView as OverlayRealmView } from "@/hooks/use-console"
+import { useRenameRealm } from "@/hooks/use-realms"
 import { toneText } from "@/lib/guardian/tone"
 
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
@@ -72,11 +77,21 @@ function RealmMissing() {
   )
 }
 
+/** A realm's name, as the API holds it. */
+const DISPLAY_NAME = /^[A-Za-z0-9 _-]{1,64}$/
+
 function RealmDetail({ r }: { r: OverlayRealmView }) {
   const g = useConsole()
-  const rows = g.nodes.filter((n) => n.realm === r.id).map(g.nodeView)
-  const { pageRows, pager } = usePager(rows, 10, r.id)
+  const refresh = useRefreshFleet([r.id])
+  const rename = useRenameRealm()
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
+  const all = g.nodes.filter((n) => n.realm === r.id).map(g.nodeView)
+  const rows = all.filter((n) => !q || `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor}`.toLowerCase().includes(q))
+  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
   const cell = tableCell
+  // Name and description only: the range is fixed, as nodes already hold addresses from it.
+  const editable = g.can.realm && !r.isRoot
 
   return (
     <Page>
@@ -84,23 +99,55 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
         <Link href="/realms" aria-label="Back to Realms" className={cn(buttonVariants({ variant: "outline", size: "icon" }), "mt-0.5")}>
           <ChevronLeftIcon />
         </Link>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-xl font-semibold tracking-tight">{r.title}</h1>
+        <div className="flex min-w-0 max-w-160 grow basis-80 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <InlineEdit
+              label="name"
+              value={r.name}
+              canEdit={editable}
+              maxLength={64}
+              inputClassName="w-64 max-w-full"
+              validate={(nm) =>
+                !DISPLAY_NAME.test(nm)
+                  ? "Letters, numbers, spaces, hyphens and underscores; up to 64."
+                  : g.realms.some((x) => x.id !== r.id && x.name.toLowerCase() === nm.toLowerCase())
+                    ? `An active realm is already called ${nm}.`
+                    : null
+              }
+              onSave={async (name) => {
+                await rename.mutateAsync({ realmId: r.id, name, description: r.desc })
+                g.flash("Renamed. Its realm ID and range are unchanged.")
+              }}
+            >
+              <h1 className="text-xl font-semibold tracking-tight">{r.title}</h1>
+            </InlineEdit>
             <Badge variant="secondary">{r.isRoot ? "genesis tier · depth 0" : `sub-realm · depth ${r.depth}`}</Badge>
           </div>
-          <div className="mt-0.5 font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
+          <div className="font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
+          {(r.desc || editable) && (
+            <InlineEdit
+              label="description"
+              value={r.desc}
+              canEdit={editable}
+              multiline
+              maxLength={256}
+              className="mt-1"
+              onSave={async (description) => {
+                await rename.mutateAsync({ realmId: r.id, name: r.name, description })
+                g.flash(`${r.name}’s description is saved.`)
+              }}
+            >
+              <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>
+                {r.desc || "No description"}
+              </p>
+            </InlineEdit>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {g.can.realm && !r.isRoot && (
-            <>
-              <Button variant="outline" onClick={() => g.openModal({ kind: "rename-realm", realmId: r.id })}>
-                Rename
-              </Button>
-              <Button variant="outline" onClick={() => g.openModal({ kind: "archive-realm", realmId: r.id })}>
-                Archive
-              </Button>
-            </>
+          {editable && (
+            <Button variant="destructive" onClick={() => g.openModal({ kind: "archive-realm", realmId: r.id })}>
+              Archive
+            </Button>
           )}
           {g.can.commission && (
             <Button onClick={() => g.openModal({ kind: "commission", realmId: r.id })}>
@@ -114,23 +161,43 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       <div className="flex flex-wrap items-stretch gap-4">
         <Card className="min-h-80 min-w-0 grow-2 basis-140 gap-0 py-0">
           <PanelHeader
-            title="Nodes"
-            meta={`${r.nodeCount} commissioned · role ${r.isRoot ? "genesis" : "member"}, derived from where it sits`}
+            title={
+              <span className="flex items-center gap-1.5">
+                Nodes
+                <InfoTip label="About nodes in this realm">
+                  {r.isRoot
+                    ? "Nodes here relay for and collect from everything beneath, and every manifest lists them as bootstraps. They carry no user data."
+                    : "Every sub-realm is flat: a gateway and every device that reaches its network must be here together. A lapse above this guardian does not stop this realm."}
+                </InfoTip>
+              </span>
+            }
+            meta={`${r.nodeCount} commissioned · all ${r.isRoot ? "genesis" : "members"}`}
           />
-          {rows.length === 0 ? (
+          {all.length === 0 ? (
             <Empty className="py-10">
               <EmptyHeader className="max-w-100">
                 <EmptyTitle className="font-semibold">Nothing commissioned yet</EmptyTitle>
                 <EmptyDescription>
                   A gateway and every device that reaches its network must share this sub-realm. Decide that before
-                  commissioning — moving a machine is a re-commission.
+                  commissioning.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
             <>
+              <DataToolbar>
+                <TableSearch value={query} onChange={setQuery} placeholder="Name or address" label={`Search nodes in ${r.label}`} />
+                <TableRefresh refresh={refresh} label="Refresh nodes" />
+              </DataToolbar>
               <div className="flex-1">
-                <Table className="min-w-155">
+                <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
+                  {pageRows.map((n) => (
+                    <li key={n.id}>
+                      <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+                    </li>
+                  ))}
+                </ul>
+                <Table className="min-w-155 max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
                       <TableHead className={tableHead}>Node</TableHead>
@@ -179,6 +246,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                     })}
                   </TableBody>
                 </Table>
+                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
               </div>
               <DataPager pager={pager} />
             </>
@@ -187,14 +255,22 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
 
         <div className="flex min-w-0 grow basis-75 flex-col gap-4">
           <Card className="gap-0 py-0">
-            <PanelHeader title="Delegation" />
+            <PanelHeader
+              title={
+                <span className="flex items-center gap-1.5">
+                  Delegation
+                  <InfoTip label="About the delegation">
+                    {r.isRoot
+                      ? "Renewed automatically with Traveller."
+                      : "Renewed here, from the root key this host holds. Every node credential in it is clamped to it."}
+                  </InfoTip>
+                </span>
+              }
+            />
             <div className="flex flex-col gap-2.5 p-4">
               <div className="flex items-baseline gap-2">
                 <span className={cn("font-mono text-2xl font-semibold", toneText[r.tone])}>{r.days}</span>
-                <span className="text-sm text-muted-foreground">
-                  days ·{" "}
-                  {r.isRoot ? "renewed automatically with Traveller" : "renewed here, from the root key this host holds"}
-                </span>
+                <span className="text-sm text-muted-foreground">days left</span>
               </div>
               <Meter value={r.pct} tone={r.tone} label="Delegation remaining" />
               <FactList
@@ -205,18 +281,13 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                   { k: "Not after", v: r.notAfterLabel },
                   { k: "Created", v: `${fdate(r.createdAt)} · ${r.createdBy}` },
                   { k: "Root key", v: "sealed · AES-256-GCM" },
-                  { k: "Taint", v: r.isRoot ? "—" : r.name },
+                  { k: "Compartment", v: r.isRoot ? "—" : r.name },
                 ]}
               />
             </div>
           </Card>
           <BlocksCard r={r} />
           {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
-          <Note>
-            {r.isRoot
-              ? "Nodes here relay for and collect from everything beneath, and are in the bootstrap list of every manifest. They can exchange data only with each other — and nothing else is in this realm, so they carry no user data."
-              : "Every sub-realm is flat. A subnet gateway and every device that reaches its network must be here together — MayExchangeData allows nothing else. A lapse above this guardian does not stop this realm."}
-          </Note>
         </div>
       </div>
 

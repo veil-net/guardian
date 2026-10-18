@@ -10,6 +10,7 @@ import type {
   CreateAccountBody,
 } from "@/lib/guardian/api-types"
 import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { useRefresh } from "@/hooks/use-refresh"
 
 /**
  * The people who may sign in, as Keycloak holds them and the API reads them:
@@ -115,6 +116,11 @@ function useDeleteAccount() {
   })
 }
 
+/** The accounts and their record, read again on the operator's ask. */
+function useRefreshAccounts() {
+  return useRefresh([accountKeys.accounts, accountKeys.events])
+}
+
 export {
   accountKeys,
   accountsQuery,
@@ -122,6 +128,7 @@ export {
   useAccounts,
   useCreateAccount,
   useDeleteAccount,
+  useRefreshAccounts,
   useResetAccountPassword,
   useSignOutAccount,
   useUpdateAccount,

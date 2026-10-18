@@ -1,18 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { BanIcon, ChevronDownIcon, DownloadIcon, LayersIcon, NetworkIcon } from "lucide-react"
+import { ChevronDownIcon, DownloadIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { InfoTip } from "@/components/console/info-tip"
+import { NodeControls } from "@/components/console/node-controls"
 import { Meter, StatusDot } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
 import { MetricsTab } from "@/components/console/node-telemetry/metrics-tab"
-import { currentTaints, describeTaints } from "@/components/console/node-control-dialogs"
-import { useNodeCompartments } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useNode } from "@/hooks/use-nodes"
 import { fdate, ftime } from "@/lib/guardian/format"
@@ -60,14 +60,6 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         : "Renews itself on a timer against this guardian. Clamped to its sub-realm’s delegation, never to this guardian’s."
 
   const renewals = g.renewals.filter((r) => r.nodeId === n.id).slice(0, 6)
-  // Sealed, and an admin's to read: where it sits says which machines can reach which.
-  const compartments = useNodeCompartments(n, g.can.realm)
-  const c = compartments.data
-  const taints = c
-    ? `${describeTaints(currentTaints(c))}${c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}`
-    : n.taints === null
-      ? "sealed · set at commissioning"
-      : n.taints.join(", ") || "—"
   const tab = g.can.audit ? g.state.drawerTab : "metrics"
 
   return (
@@ -90,7 +82,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
       {/* The node itself stays in view; only the tab below it scrolls. */}
       <section
         aria-label={`${n.name} details`}
-        className="flex max-h-1/3 shrink-0 flex-col gap-3 overflow-y-auto border-b p-4 sm:max-h-2/5"
+        className="flex max-h-1/2 shrink-0 flex-col gap-3 overflow-y-auto border-b p-4"
       >
         <div className="flex flex-col gap-1.5">
           <div className="flex items-baseline gap-2">
@@ -100,9 +92,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             <span className="text-xs text-foreground/60">
               {d < 0 ? "days since it expired" : "days left on its credential"} · not after {fdate(n.notAfter)}
             </span>
+            <InfoTip label="About this credential" className="self-center">
+              {credNote}
+            </InfoTip>
           </div>
           <Meter value={n.pct} tone={n.credTone} className="bg-border" label="Credential remaining" />
-          <p className="text-xs/relaxed text-foreground/60">{credNote}</p>
         </div>
 
         <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2">
@@ -110,21 +104,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             { k: "Realm", v: n.realmName },
             { k: "Overlay address", v: n.address ?? "allocated on first renewal" },
             { k: "Public address", v: n.publicAddr ?? "— (refused for members)" },
-            { k: "Taints", v: taints },
             { k: "Commissioned", v: `${ftime(n.issuedAt)} · ${n.issuedBy}` },
             {
               k: "Exports",
               v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "nothing over OTLP",
             },
-            ...(n.block
-              ? [
-                  {
-                    k: "Blocked",
-                    v: `${ftime(n.block.since)} · ${n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “${n.block.reason}”`,
-                    wide: true,
-                  },
-                ]
-              : []),
             { k: "AnchorID", v: n.anchor, wide: true },
           ].map((x) => (
             <div key={x.k} className={cn("flex min-w-0 items-baseline gap-2.5", x.wide && "sm:col-span-2")}>
@@ -133,6 +117,8 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
             </div>
           ))}
         </dl>
+
+        <NodeControls n={n} />
 
         <Renewals n={n} renewals={renewals} />
       </section>
@@ -169,51 +155,15 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         ))}
       </Tabs>
 
-      {((g.can.commission && !n.revoked) || g.can.realm) && (
+      {g.can.commission && !n.revoked && (
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3">
-          {g.cliControl && g.can.commission && (
-            <p className="w-full text-xs/relaxed text-foreground/60">
-              Console control is off on this guardian: block, move and serve {n.name} from conflux, with a control
-              credential from its realm&apos;s page.
-            </p>
-          )}
-          {g.can.commission && !n.revoked && (
-            <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
-              <DownloadIcon />
-              Download manifest again
-            </Button>
-          )}
-          <div className="ml-auto flex flex-wrap gap-2">
-            {g.can.commission && !n.revoked && !g.cliControl && (
-              <Button variant="outline" onClick={() => g.openModal({ kind: "subnets", nodeId: n.id })}>
-                <NetworkIcon />
-                Networks
-              </Button>
-            )}
-            {g.can.realm && !n.revoked && !g.cliControl && (
-              <Button variant="outline" onClick={() => g.openModal({ kind: "taints", nodeId: n.id })}>
-                <LayersIcon />
-                Compartments
-              </Button>
-            )}
-            {g.can.realm &&
-              !g.cliControl &&
-              (n.block ? (
-                <Button variant="outline" onClick={() => g.openModal({ kind: "unblock", nodeId: n.id })}>
-                  Unblock
-                </Button>
-              ) : (
-                <Button variant="outline" onClick={() => g.openModal({ kind: "block", nodeId: n.id })}>
-                  <BanIcon />
-                  Block
-                </Button>
-              ))}
-            {g.can.commission && !n.revoked && (
-              <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
-                Revoke
-              </Button>
-            )}
-          </div>
+          <Button variant="outline" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
+            <DownloadIcon />
+            Download manifest again
+          </Button>
+          <Button variant="destructive" className="ml-auto" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
+            Revoke
+          </Button>
         </SheetFooter>
       )}
     </>

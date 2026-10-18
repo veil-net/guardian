@@ -74,5 +74,7 @@ test("a signer that keeps failing is said, and the console stays up to read the 
 
   // Nothing can be signed, and the dialog says so rather than trying.
   await page.getByRole("button", { name: "Commission node" }).click()
-  await expect(dialog(page, "Commission a node").getByRole("button", { name: "Commission and sign" })).toBeDisabled()
+  const form = dialog(page, "Commission a node")
+  await expect(form.getByRole("alert")).toContainText("The signer has stopped")
+  await expect(form.getByRole("button", { name: "Next" })).toBeDisabled()
 })

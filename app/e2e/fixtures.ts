@@ -136,3 +136,12 @@ export const tableRows = (page: Page) => page.locator("table tbody tr")
 export async function horizontalOverflow(page: Page) {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 }
+
+/** Commissioning walked to its review: the realm as it opened, a name, and the rest as offered. */
+export async function commissionToReview(form: Locator, name: string) {
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Name", { exact: true }).fill(name)
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByRole("button", { name: "Commission and sign" })).toBeVisible()
+}

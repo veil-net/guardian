@@ -20,7 +20,7 @@ export function splitList(typed: string) {
 /** Why a set of taints will be refused, or null when it will not be. */
 export function taintsProblem(taints: string[]): string | null {
   const bad = taints.find((t) => !TAINT.test(t))
-  if (bad) return `Taint “${bad}” has a character conflux will not carry: printable ASCII, none of space, comma, + or @.`
+  if (bad) return `Compartment “${bad}” has a character conflux will not carry: printable ASCII, none of space, comma, + or @.`
   if (taints.length > MAX_TAINTS) return `A machine sits in at most ${MAX_TAINTS} compartments.`
   const seen = new Set<string>()
   const twice = taints.find((t) => seen.size === seen.add(t).size)
