@@ -35,6 +35,13 @@ spinner, table, tabs, textarea, toast, tooltip.
   Every status also carries a word; colour is never the only signal.
 - `--primary` is too dark on dark surfaces: text and marks use
   `text-primary dark:text-sidebar-primary`, as `toneText.ok` does.
+- Text and icons on the accent (a teal fill: `bg-primary`, `bg-accent`,
+  `bg-sidebar-primary`) are white, `text-primary-foreground`, in both themes.
+  Never `text-sidebar-primary-foreground`, which is dark in the dark theme, and
+  never a muted or tone colour inside the fill. A teal fill that carries text
+  or an icon is `bg-primary` in the dark theme (`dark:bg-primary`): the dark
+  `--sidebar-primary` is too bright for white. The route sweep checks this on
+  every page in both themes.
 - Secondary text on `bg-muted` is `text-foreground/60`, not
   `text-muted-foreground` (AA contrast).
 - Type: `text-xs` to `text-3xl` only, `font-mono` for identifiers, addresses,

@@ -137,6 +137,46 @@ export async function horizontalOverflow(page: Page) {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 }
 
+/**
+ * Text and icons on the accent — a teal fill, `bg-primary` and its kin — that
+ * are not white, as "colour on fill: text". The browser computes the theme's
+ * oklch colours as lab(), or oklch() in older builds.
+ */
+export async function notWhiteOnAccent(page: Page) {
+  return page.evaluate(() => {
+    const parse = (s: string) => {
+      const m = s.match(/^(lab|oklch)\(([-\d.]+)%?\s+([-\d.e]+)\s+([-\d.e]+)(?:\s*\/\s*([\d.]+))?\)/)
+      if (!m) return null
+      const alpha = m[5] === undefined ? 1 : +m[5]
+      if (m[1] === "oklch") return { L: +m[2] * 100, C: +m[3] * 250, H: +m[4], alpha }
+      const H = (Math.atan2(+m[4], +m[3]) * 180) / Math.PI
+      return { L: +m[2], C: Math.hypot(+m[3], +m[4]), H: H < 0 ? H + 360 : H, alpha }
+    }
+    const teal = (s: string) => {
+      const c = parse(s)
+      return !!c && c.C > 15 && c.H > 190 && c.H < 265 && c.alpha >= 0.5
+    }
+    const painted = (s: string) => s !== "transparent" && !/^rgba\(.*,\s*0\)$/.test(s) && !/\/\s*0\)$/.test(s)
+    const shown = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"
+    const found: string[] = []
+    for (const fill of document.querySelectorAll("body *")) {
+      if (!teal(getComputedStyle(fill).backgroundColor) || !shown(fill)) continue
+      for (const el of [fill, ...fill.querySelectorAll("*")]) {
+        const text = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())
+        if ((!text && el.tagName.toLowerCase() !== "svg") || !shown(el)) continue
+        // Only what sits on this fill, not on a surface of its own inside it.
+        let p: Element | null = el
+        while (p && p !== fill && !painted(getComputedStyle(p).backgroundColor)) p = p.parentElement
+        if (p !== fill) continue
+        const color = getComputedStyle(el).color
+        const c = parse(color)
+        if (!c || c.L < 95) found.push(`${color} on ${getComputedStyle(fill).backgroundColor}: ${el.textContent?.trim() || "icon"}`)
+      }
+    }
+    return found
+  })
+}
+
 /** Commissioning walked to its review: the realm as it opened, a name, and the rest as offered. */
 export async function commissionToReview(form: Locator, name: string) {
   await form.getByRole("button", { name: "Next" }).click()
