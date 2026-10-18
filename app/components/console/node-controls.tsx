@@ -82,7 +82,7 @@ function Facts({ facts }: { facts: [string, React.ReactNode][] }) {
     <dl className="grid gap-1 bg-muted px-2.5 py-2">
       {facts.map(([k, v]) => (
         <div key={k} className="flex gap-2.5">
-          <dt className="w-24 shrink-0 text-foreground/60">{k}</dt>
+          <dt className="w-28 shrink-0 text-foreground/60">{k}</dt>
           <dd className="min-w-0 font-mono wrap-anywhere">{v}</dd>
         </div>
       ))}

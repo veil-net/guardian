@@ -310,7 +310,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                         type="button"
                         variant="link"
                         size="xs"
-                        className="h-auto px-0"
+                        className="h-auto px-0 dark:text-sidebar-primary"
                         onClick={() => go(step)}
                         aria-label={`Edit ${k.toLowerCase()}`}
                       >

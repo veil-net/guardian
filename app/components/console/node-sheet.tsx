@@ -40,7 +40,7 @@ export function NodeSheet() {
 
   return (
     <Sheet open={g.state.drawer !== null} onOpenChange={(open) => !open && g.closeNode()}>
-      <SheetContent initialFocus={tabRef} className="gap-0 data-[side=right]:sm:max-w-2xl">
+      <SheetContent initialFocus={tabRef} className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         {node && <NodeSheetBody n={g.nodeView(node)} tabRef={tabRef} />}
       </SheetContent>
     </Sheet>

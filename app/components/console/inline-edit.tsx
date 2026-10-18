@@ -87,8 +87,13 @@ export function EditForm({
   children: React.ReactNode
   className?: string
 }) {
+  // Opened in a scrolling region (a sheet's facts, a long table): Save and Cancel come into view with it.
+  const form = React.useRef<HTMLFormElement>(null)
+  React.useEffect(() => form.current?.scrollIntoView({ block: "nearest" }), [])
+
   return (
     <motion.form
+      ref={form}
       {...swap}
       aria-label={`Edit ${label}`}
       onSubmit={(e) => {

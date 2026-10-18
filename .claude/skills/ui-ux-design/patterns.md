@@ -25,7 +25,7 @@ the code is the reference, and this page says when to reach for which.
 | Leaving without doing anything | `ghost` | same as its primary | Cancel |
 | An icon-only or in-row action | `ghost` | `icon-xs` (edit pencil), `icon-sm` (refresh), `icon` (row menu) | pencil, refresh, more |
 | Cuts something off or removes it | `destructive` | `default`; `sm` in a row | Revoke, Block, Disable, Archive, Delete |
-| Navigation inside text or a panel header | `link`, or a `Link` with `text-primary dark:text-sidebar-primary` | — | All nodes, Edit (in a review) |
+| Navigation inside text or a panel header | `link` plus `dark:text-sidebar-primary`, or a `Link` with `text-primary dark:text-sidebar-primary` | — | All nodes, Edit (in a review) |
 
 - One `default` per region. Two primaries side by side means one is `outline`.
 - A destructive button sits apart from the primary (the far end of a footer, or
@@ -110,7 +110,10 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
 
 Below `md` a many-column table becomes a list of whole-row buttons, and the
 table hides (`max-md:hidden`, the list `md:hidden`). Both render; locators by
-role skip the hidden one, so `Open <name>` stays one button per viewport. Show
+role skip the hidden one, so `Open <name>` stays one button per viewport. A
+row's name is its visible text with a screen-reader-only "Open " ahead of it,
+never an `aria-label` that leaves the visible text out (axe,
+label-content-name-mismatch). Show
 the name, the state, one or two key facts and the figure that needs attention;
 the rest is in the sheet the row opens.
 

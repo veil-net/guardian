@@ -1,6 +1,17 @@
 import { readFile } from "node:fs/promises"
 
-import { commissionToReview, dialog, expect, expectNoOverlay, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
+import {
+  commissionToReview,
+  dialog,
+  expect,
+  expectNoOverlay,
+  holdAnswers,
+  isMobile,
+  nodeSheet,
+  tableRows,
+  test,
+  toast,
+} from "./fixtures"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
@@ -36,7 +47,13 @@ test("one step at a time, with the way back to each", async ({ page }) => {
   // A choice in the review leads back to the step that made it, and a done step is a way back too.
   await form.getByRole("button", { name: "Edit name" }).click()
   await expect(form.getByLabel("Name", { exact: true })).toHaveValue("gateway-3")
-  await form.getByRole("button", { name: "Back to Realm" }).click()
+  // A wide screen numbers the steps, and a done one leads back; a phone says "Step 2 of 4" and has Back.
+  if (isMobile(page)) {
+    await expect(form.getByText("Step 2 of 4")).toBeVisible()
+    await form.getByRole("button", { name: "Back", exact: true }).click()
+  } else {
+    await form.getByRole("button", { name: "Back to Realm" }).click()
+  }
   await expect(realm(form, "office")).toBeChecked()
 })
 
