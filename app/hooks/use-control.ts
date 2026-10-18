@@ -14,6 +14,7 @@ import type { ConfluxNode } from "@/lib/guardian/types"
 import { ApiError, jsonBody, read, retryUnlessAnswered, type ById } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
+import { useRefresh } from "@/hooks/use-refresh"
 
 const enc = encodeURIComponent
 const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
@@ -226,6 +227,11 @@ function useIssueControlCredential() {
   })
 }
 
+/** A realm's control record and the blocks in force there, read again on the operator's ask. */
+function useRefreshControl(realmId: string) {
+  return useRefresh([controlKeys.events(realmId), controlKeys.blocks(realmId)])
+}
+
 export {
   controlKeys,
   useBlockNode,
@@ -235,6 +241,7 @@ export {
   useNodeCompartments,
   useNodeSubnets,
   useRealmBlocks,
+  useRefreshControl,
   useSetSubnets,
   useUnblockNode,
 }

@@ -74,7 +74,10 @@ test("an admin issues a control credential, and the operator blocks db from conf
   await admin.goto(`/realms/${realms.office}`)
   await admin.getByRole("button", { name: "Issue a control credential" }).click()
   const form = admin.getByRole("dialog", { name: "Control credential for office" })
+  // Powers, then lifetime as offered, then the review that issues it.
   await form.getByRole("checkbox", { name: "Block" }).check()
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
   const [answered] = await Promise.all([
     admin.waitForResponse((r) => r.url().endsWith("/control-credentials") && r.request().method() === "POST"),
     form.getByRole("button", { name: "Issue credential" }).click(),

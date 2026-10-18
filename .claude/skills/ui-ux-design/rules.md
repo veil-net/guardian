@@ -35,6 +35,13 @@ spinner, table, tabs, textarea, toast, tooltip.
   Every status also carries a word; colour is never the only signal.
 - `--primary` is too dark on dark surfaces: text and marks use
   `text-primary dark:text-sidebar-primary`, as `toneText.ok` does.
+- Text and icons on the accent (a teal fill: `bg-primary`, `bg-accent`,
+  `bg-sidebar-primary`) are white, `text-primary-foreground`, in both themes.
+  Never `text-sidebar-primary-foreground`, which is dark in the dark theme, and
+  never a muted or tone colour inside the fill. A teal fill that carries text
+  or an icon is `bg-primary` in the dark theme (`dark:bg-primary`): the dark
+  `--sidebar-primary` is too bright for white. The route sweep checks this on
+  every page in both themes.
 - Secondary text on `bg-muted` is `text-foreground/60`, not
   `text-muted-foreground` (AA contrast).
 - Type: `text-xs` to `text-3xl` only, `font-mono` for identifiers, addresses,
@@ -50,8 +57,8 @@ spinner, table, tabs, textarea, toast, tooltip.
   view and edit, a section expanding, a row being added or removed by the
   operator's own action. Nothing moves because a poll refreshed it.
 - 150–250 ms, ease-out, no bounce, no stagger longer than 150 ms in total.
-- Reduced motion is honoured through `MotionConfig reducedMotion="user"`;
-  nothing depends on an animation finishing.
+- Under reduced motion nothing animates (`MotionGlobalConfig.skipAnimations`,
+  set in `motion.tsx`), and nothing depends on an animation finishing.
 
 ## 5. Consistent, and backed by the API
 
@@ -77,7 +84,7 @@ spinner, table, tabs, textarea, toast, tooltip.
   characters). A panel header carries a title and a short meta.
 - A field carries a label and, only if needed, a format hint of a few words
   ("Comma-separated", "host:port"). The explanation goes in an `InfoTip` beside
-  the label.
+  the label, outside it, so the field's name stays the label alone.
 - Any paragraph of explanation becomes an `InfoTip` beside the thing it
   explains, or a tooltip on the control itself. Tooltip copy: one or two short
   sentences, plain words, no jargon the operator did not type.
@@ -109,8 +116,8 @@ Any flow with more than one group of decisions, or more than four fields, is a
 `Steps` flow (patterns.md): one group per step, a progress header, Back and
 Next, a review step that lists every choice with a way back to change it, and
 the final button named for what it does ("Commission and sign"). Each step
-validates before Next. Today that means commissioning a node, minting a
-sub-realm, creating an account and issuing a control credential.
+validates before Next. Commissioning a node, minting a sub-realm,
+creating an account and issuing a control credential are built this way.
 
 ## 9. Tables: pagination, filters, search, refresh
 
@@ -136,12 +143,15 @@ in the URL (`/nodes?filter=expiring`).
 ## 11. What you can see, you can edit, right there
 
 - Every value the API can change, and the operator's role may change, has an
-  edit button right beside it (a ghost pencil, `size="icon-xs"`), not in a menu
-  or another page. It turns the value into its input in place, with Save and
-  Cancel beside it (patterns.md, `InlineEdit`).
+  edit button right beside it (a ghost pencil, `size="icon-xs"`, always shown),
+  not in a menu or another page. It turns the value into its input in place,
+  with Save and Cancel beside it (patterns.md, `InlineEdit`). A role is changed
+  this way too: choosing it and pressing Save is the confirmation.
 - A list of values that are edited together (compartments, networks) is edited
   as a group, in place, with one Save.
 - Values the API cannot change show no pencil.
-- Destructive or far-reaching changes (revoke, archive, delete, a role change on
-  someone else) still confirm in a dialog that states the consequence; the
-  button that opens it sits beside the value.
+- What cuts something off (revoke, block, disable, archive, delete) still
+  confirms in a dialog that states the consequence; the button that opens it
+  sits beside the value it changes.
+- A read that is itself an order to a machine (what a node serves) is asked
+  only when the operator opens the edit.

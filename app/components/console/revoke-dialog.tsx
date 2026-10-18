@@ -113,7 +113,13 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant="destructive" disabled={!matches || revoke.isPending || block.isPending}>
+        <Button
+          type="submit"
+          variant="destructive"
+          disabled={!matches || revoke.isPending || block.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+        >
           {alsoBlock ? "Stop renewing and block" : "Stop renewing"}
         </Button>
       </DialogFooter>

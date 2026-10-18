@@ -3,24 +3,19 @@
 import * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { ChoiceList } from "@/components/console/choice-list"
+import { LabelWithInfo } from "@/components/console/info-tip"
+import { Note } from "@/components/console/primitives"
+import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
+import type { OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
@@ -36,21 +31,35 @@ function inRange(ip: string, cidr: string) {
   return ((toInt(ip) & mask) >>> 0) === ((toInt(base) & mask) >>> 0)
 }
 
+const STEPS: Step[] = [
+  { id: "realm", label: "Realm" },
+  { id: "identity", label: "Identity" },
+  { id: "options", label: "Options" },
+  { id: "review", label: "Review" },
+]
+
 export function CommissionDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const [shown] = useLatest(modal?.kind === "commission" ? modal : null)
   return (
     <Dialog open={modal?.kind === "commission"} onOpenChange={(open) => !open && g.closeModal()}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg">
+      <DialogContent className={stepsDialog}>
         {shown && <CommissionForm overlay={shown} />}
       </DialogContent>
     </Dialog>
   )
 }
 
+/**
+ * Commissioning, one group of decisions at a time: where the node goes, what
+ * it is called and where it sits, what it exports, then every choice once more
+ * before anything is signed. Each step is checked before the next, with the
+ * API's own rules, so the last one fails only on what only the API can say.
+ */
 function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const g = useConsole()
+  const steps = useSteps(STEPS.length)
   // The compartment offered is the realm's own, named for it — none in the
   // guardian realm, whose nodes carry no data — and it follows the realm picked
   // until the operator writes their own.
@@ -73,12 +82,15 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const [flows, setFlows] = React.useState(true)
   const [error, setError] = React.useState("")
   const commission = useCommissionNode()
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const v = e.target.value
+  const set = (k: keyof typeof f) => (v: string) => {
     if (k === "taints") setOwnTaints(true)
     setF((s) => ({ ...s, [k]: v, ...(k === "realm" && !ownTaints ? { taints: offered(v) } : {}) }))
     setError("")
   }
+  const field = (k: keyof typeof f) => ({
+    value: f[k],
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(k)(e.target.value),
+  })
 
   const cr = g.realms.find((r) => r.id === f.realm) ?? g.realms[0]
   const genesis = cr.depth === 0
@@ -86,31 +98,40 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   let free = 1
   while (taken.includes(free)) free++
   const nextAddr = `${cr.cidr.split("/")[0].split(".").slice(0, 3).join(".")}.${free}`
+  const addr = f.addr.trim() || nextAddr
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
+  /** What is wrong with the identity step, or null: the API's rules, before anything is asked. */
+  function identityProblem(): string | null {
     const name = f.name.trim()
-    const addr = f.addr.trim() || nextAddr
-    const taints = splitList(f.taints)
-    const badTaints = taintsProblem(taints)
     const sameRealm = g.nodes.filter((n) => n.realm === cr.id && n.status === "active")
+    if (!name) return "Give the node a name."
+    if (!NAME.test(name)) return "Names take letters, numbers, spaces, hyphens and underscores — up to 64."
+    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return `An active node in this realm is already called ${name}.`
+    if (genesis && !f.pub.trim()) return "A genesis node needs the public address it will listen on."
+    if (!genesis) {
+      const bad = taintsProblem(splitList(f.taints))
+      if (bad) return bad
+      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return `${f.addr.trim()} is not inside ${cr.name}’s range ${cr.cidr}.`
+      if (sameRealm.some((n) => n.address === addr)) return `${addr} is taken in ${cr.name}. The same address in another sub-realm would be fine.`
+    }
+    return null
+  }
 
+  async function submit() {
     if (g.signerDown) return setError("The signer has stopped, so nothing can be signed. Restart the api container first.")
-    if (!name) return setError("Give the node a name.")
-    if (!NAME.test(name)) return setError("Names take letters, numbers, spaces, hyphens and underscores — up to 64.")
-    if (!genesis && badTaints) return setError(badTaints)
-    if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return setError(`${f.addr.trim()} is not inside ${cr.name}’s range ${cr.cidr}.`)
-    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return setError(`An active node in this realm is already called ${name}.`)
-    if (genesis && !f.pub.trim()) return setError("A genesis node needs the public address it will listen on.")
-    if (sameRealm.some((n) => n.address === addr)) return setError(`${addr} is taken in ${cr.name}. The same address in another sub-realm would be fine.`)
-
+    const problem = identityProblem()
+    if (problem) {
+      steps.go(1)
+      return setError(problem)
+    }
+    const taints = splitList(f.taints)
     const asked = g.state.modal
     try {
       // The API allocates the lowest free address when none is given.
       const res = await commission.mutateAsync({
         realmId: cr.id,
         body: {
-          name,
+          name: f.name.trim(),
           description: f.desc.trim() || undefined,
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: f.addr.trim() || undefined,
@@ -129,102 +150,158 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   }
 
   return (
-    <form onSubmit={submit} className="contents">
-      <DialogHeader>
-        <DialogTitle>Commission a node</DialogTitle>
-        <DialogDescription>
-          Its identity is drawn here and its credential signed here. Its operator is handed one file.
-        </DialogDescription>
-      </DialogHeader>
+    <StepsForm
+      title="Commission a node"
+      description="Its identity is drawn and signed here. You get one file to hand over."
+      steps={STEPS}
+      flow={steps}
+      check={(at) => (at === 1 ? identityProblem() : null)}
+      onSubmit={() => void submit()}
+      submitLabel="Commission and sign"
+      pendingLabel="Signing…"
+      pending={commission.isPending}
+      blocked={g.signerDown ? "The signer has stopped, so nothing can be signed. Restart the api container first." : undefined}
+      error={error}
+      setError={setError}
+    >
+      {steps.at === 0 && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
 
-      <FieldGroup className="-mx-4 overflow-y-auto px-4">
-        <Field>
-          <FieldLabel htmlFor="c-realm">Realm</FieldLabel>
-          <NativeSelect id="c-realm" className="w-full" value={f.realm} onChange={set("realm")}>
-            {g.realms.map((r) => (
-              <NativeSelectOption key={r.id} value={r.id}>
-                {r.depth === 0 ? "guardian realm — genesis tier" : `${r.name} · ${r.cidr}`}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <div className="flex gap-2 bg-muted px-3 py-2.5 text-sm">
-            {genesis ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>}
-            <span className="text-foreground/60">
-              {genesis
-                ? "Derived from the guardian realm: publicly reachable, relays for everything beneath, carries no user data."
-                : "Derived from a sub-realm: exchanges data only with its own realm. A public address is refused."}
-            </span>
-          </div>
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="c-name">Name</FieldLabel>
-          <Input id="c-name" value={f.name} onChange={set("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoFocus />
-        </Field>
-
-        {genesis ? (
+      {steps.at === 1 && (
+        <FieldGroup>
           <Field>
-            <FieldLabel htmlFor="c-pub">Public address</FieldLabel>
-            <Input id="c-pub" className="font-mono" value={f.pub} onChange={set("pub")} placeholder="genesis-4.example.gov:4700" />
-            <FieldDescription>
-              Required. Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your machine
-              — this stack opens no port for it.
-            </FieldDescription>
+            <FieldLabel htmlFor="c-name">Name</FieldLabel>
+            <Input id="c-name" {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />
+            <FieldDescription>Letters, numbers, spaces, - and _. Up to 64.</FieldDescription>
           </Field>
-        ) : (
-          <>
+          {genesis ? (
             <Field>
-              <FieldLabel htmlFor="c-taints">Taints</FieldLabel>
-              <Input id="c-taints" className="font-mono" value={f.taints} onChange={set("taints")} placeholder={cr.name} />
-              <FieldDescription>
-                Comma-separated. Machines exchange data only if one carries every taint the other does. Leave it empty
-                and conflux mints its own — fine for one machine, wrong for a fleet.
-              </FieldDescription>
+              <LabelWithInfo
+                htmlFor="c-pub"
+                infoLabel="About the public address"
+                info="Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your machine; this stack opens no port for it."
+              >
+                Public address
+              </LabelWithInfo>
+              <Input id="c-pub" className="font-mono" {...field("pub")} placeholder="genesis-4.example.gov:4700" />
+              <FieldDescription>host:port, reachable over UDP.</FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="c-addr">
-                Overlay address <span className="font-normal text-muted-foreground">— optional</span>
-              </FieldLabel>
-              <Input id="c-addr" className="font-mono" value={f.addr} onChange={set("addr")} placeholder={`lowest free: ${nextAddr}`} />
-              <FieldDescription>
-                For a machine already written into a firewall. Omit it and the realm&apos;s range allocates the lowest
-                free one.
-              </FieldDescription>
-            </Field>
-          </>
-        )}
+          ) : (
+            <>
+              <Field>
+                <LabelWithInfo
+                  htmlFor="c-taints"
+                  infoLabel="About compartments"
+                  info="Machines exchange data only if one carries every compartment the other does. Leave it empty and conflux mints its own: fine for one machine, wrong for a fleet."
+                >
+                  Compartments
+                </LabelWithInfo>
+                <Input id="c-taints" className="font-mono" {...field("taints")} placeholder={cr.name} />
+                <FieldDescription>Comma-separated. Defaults to the realm’s name.</FieldDescription>
+              </Field>
+              <Field>
+                <LabelWithInfo
+                  htmlFor="c-addr"
+                  infoLabel="About the overlay address"
+                  info="Set one for a machine already written into a firewall."
+                >
+                  Overlay address <span className="font-normal text-muted-foreground">optional</span>
+                </LabelWithInfo>
+                <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`lowest free: ${nextAddr}`} />
+                <FieldDescription>Leave empty for the lowest free address.</FieldDescription>
+              </Field>
+            </>
+          )}
+        </FieldGroup>
+      )}
 
-        <Field>
-          <FieldLabel htmlFor="c-desc">
-            Description <span className="font-normal text-muted-foreground">— optional</span>
-          </FieldLabel>
-          <Input id="c-desc" value={f.desc} onChange={set("desc")} placeholder="Where it lives, who looks after it" />
-        </Field>
+      {steps.at === 2 && (
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="c-desc">
+              Description <span className="font-normal text-muted-foreground">optional</span>
+            </FieldLabel>
+            <Input id="c-desc" {...field("desc")} placeholder="Where it lives, who looks after it" autoFocus />
+          </Field>
+          <Field orientation="horizontal">
+            <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+            <FieldContent>
+              <LabelWithInfo
+                htmlFor="c-flows"
+                infoLabel="About flow records"
+                info="Turning it off later is an edit to the machine’s conflux.json and a restart."
+              >
+                Export flow records
+              </LabelWithInfo>
+              <FieldDescription>Auditors see who it talks to, on which port, and how much.</FieldDescription>
+            </FieldContent>
+          </Field>
+        </FieldGroup>
+      )}
 
-        <Field orientation="horizontal">
-          <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
-          <FieldContent>
-            <FieldLabel htmlFor="c-flows">Export flow records</FieldLabel>
-            <FieldDescription>
-              Who this machine talks to, on what port, and how much — shown to auditors in its telemetry. Turning it off
-              later is an edit to the machine&apos;s conflux.json and a restart.
-            </FieldDescription>
-          </FieldContent>
-        </Field>
-
-        {error && <FieldError>{error}</FieldError>}
-      </FieldGroup>
-
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button
-          type="submit"
-          disabled={g.signerDown || commission.isPending}
-          title={g.signerDown ? "The signer has stopped — nothing can be minted" : undefined}
+      {steps.at === 3 && (
+        <StepsReview
+          label="What will be signed"
+          onEdit={(i) => {
+            setError("")
+            steps.go(i)
+          }}
+          rows={[
+            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "genesis" : "member"}`, 0],
+            ["Name", f.name.trim(), 1],
+            ...(genesis
+              ? ([["Public address", f.pub.trim(), 1]] as [string, string, number][])
+              : ([
+                  ["Compartments", splitList(f.taints).join(", ") || "minted by conflux", 1],
+                  ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
+                ] as [string, string, number][])),
+            ["Description", f.desc.trim() || "—", 2],
+            ["Flow records", flows ? "exported" : "not exported", 2],
+          ]}
         >
-          {commission.isPending ? "Signing…" : "Commission and sign"}
-        </Button>
-      </DialogFooter>
-    </form>
+          <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>
+        </StepsReview>
+      )}
+    </StepsForm>
+  )
+}
+
+/** Where the node goes, as one choice among the realms the chain allows. Its role follows from the pick. */
+function RealmStep({
+  realms,
+  value,
+  onChange,
+  label,
+}: {
+  realms: OverlayRealm[]
+  value: string
+  onChange: (id: string) => void
+  label: (r: OverlayRealm) => string
+}) {
+  const g = useConsole()
+  return (
+    <ChoiceList
+      name="c-realm"
+      legend="Which realm does it join?"
+      info={{
+        label: "About realms and roles",
+        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for everything beneath, carrying no user data. A sub-realm holds members, which exchange data only within it.",
+      }}
+      value={value}
+      onChange={onChange}
+      choices={realms.map((r) => {
+        const count = g.nodeCount(r.id)
+        return {
+          value: r.id,
+          title: label(r),
+          detail: (
+            <span className="font-mono">
+              {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
+            </span>
+          ),
+          aside: r.depth === 0 ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>,
+        }
+      })}
+      note="Moving a node to another realm later means commissioning it again."
+    />
   )
 }

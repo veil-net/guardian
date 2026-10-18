@@ -13,6 +13,27 @@ test("search matches name, address and AnchorID, and says when nothing does", as
   await expect(tableRows(page)).toContainText("gateway-2")
   await search.fill("zzz-no-such-node")
   await expect(page.getByText("No node matches.")).toBeVisible()
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await expect(search).toHaveValue("")
+  await expect(tableRows(page)).toHaveCount(10)
+})
+
+test("a realm narrows the list and its counts", async ({ page }) => {
+  await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
+  await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
+  await expect(tableRows(page)).toHaveCount(6)
+  await expect(tableRows(page).first()).toContainText("field")
+})
+
+test("refresh reads the fleet again, and says when", async ({ page }) => {
+  const toolbar = page.getByRole("button", { name: "Refresh nodes" })
+  await expect(page.getByText("Updated just now")).toBeVisible()
+  const [asked] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/realms/office/nodes") && r.method() === "GET"),
+    toolbar.click(),
+  ])
+  expect(asked).toBeTruthy()
+  await expect(toolbar).toBeEnabled()
 })
 
 test("filters carry counts and are reachable by keyboard", async ({ page }) => {
@@ -34,10 +55,10 @@ test("pages ten at a time, or more on request", async ({ page }) => {
   await page.getByRole("button", { name: "Next page" }).click()
   await expect(tableRows(page)).toHaveCount(8)
   await expect(page.getByRole("button", { name: "Next page" })).toBeDisabled()
-  await page.getByRole("combobox").selectOption("20")
+  await page.getByRole("combobox", { name: "Rows" }).selectOption("20")
   await expect(tableRows(page)).toHaveCount(18)
   // A new search starts from the first page again.
-  await page.getByRole("combobox").selectOption("10")
+  await page.getByRole("combobox", { name: "Rows" }).selectOption("10")
   await page.getByRole("button", { name: "2", exact: true }).click()
   await page.getByRole("searchbox", { name: "Search nodes" }).fill("o")
   await expect(page.getByText(/Showing 1–/)).toBeVisible()

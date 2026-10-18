@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { dialog, expect, guardianAs, test } from "./fixtures"
+import { commissionToReview, dialog, expect, guardianAs, test } from "./fixtures"
 
 /**
  * How this guardian's own delegation stands with Traveller, as `GET /guardian`
@@ -48,7 +48,7 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
   // Signed with the root key this host holds, whatever Traveller says.
   await page.getByRole("button", { name: "Commission node" }).click()
   const form = dialog(page, "Commission a node")
-  await form.getByLabel("Name").fill("gateway-3")
+  await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
 })

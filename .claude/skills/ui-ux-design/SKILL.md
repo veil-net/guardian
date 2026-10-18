@@ -95,7 +95,12 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
   refresh button is a hook too (patterns.md, Table toolbar).
 - Copy follows rules.md, rule 6: one short visible line at most, the rest in an
   `InfoTip`.
-- Update the e2e specs that pinned moved copy or roles in the same change.
+- Update the e2e specs that pinned moved copy or roles in the same change, in
+  all three suites: `e2e/` (fixtures), `e2e-system/` (the sealed stack with real
+  machines, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns
+  into steps, a dialog that becomes an inline edit, a renamed button or label
+  breaks the other two just as it breaks `e2e/`; walk each with the fixture spec
+  that already passes beside it.
 
 ### 5. Verify
 
@@ -104,10 +109,22 @@ From `app/`:
 ```sh
 pnpm install
 pnpm lint
+pnpm build               # before tsc: it generates the route types tsc reads
 pnpm exec tsc --noEmit
-pnpm build
 pnpm test:e2e            # desktop, mobile (Pixel 7) and dark; axe runs in a11y.spec
 ```
+
+If the installed Chromium is not the one this Playwright pins (a sandbox with
+browsers preinstalled), point a local, uncommitted config at it with
+`launchOptions.executablePath` rather than downloading browsers — and before
+pushing, run the whole suite once through `e2e/docker.sh`, CI's own image and
+browser. An older Chromium hides what a current one does: `scrollIntoView`
+returns a Promise there, so an effect written `() => el.scrollIntoView()` hands
+React a cleanup that is not a function, and closing the form throws. Effects
+take a block body.
+
+`e2e-system/` needs the stack, real machines and the realm credential, so it
+runs in CI only; the change it needs is proved there.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
   redesign. Refresh them only through `e2e/docker.sh --update-snapshots` (the

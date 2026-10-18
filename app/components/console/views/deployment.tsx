@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table"
+import { InfoTip } from "@/components/console/info-tip"
 import { FactList, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { toneText, type Tone } from "@/lib/guardian/tone"
@@ -111,7 +112,11 @@ export function DeploymentView() {
     <Page>
       <PageHeader
         title="Stack & compliance"
-        description="What this stack can check about itself. Host prerequisites — FIPS kernel, encrypted volumes, time sync, PKI, log shipping — are yours and are not verified here."
+        description="What this stack can check about itself, and what is yours."
+        info={{
+          label: "About these checks",
+          text: "Host prerequisites (FIPS kernel, encrypted volumes, time sync, PKI, log shipping) are yours and are not verified here.",
+        }}
       />
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
@@ -151,16 +156,15 @@ export function DeploymentView() {
             </Table>
           </Card>
 
-          <Note className="flex gap-3 text-foreground">
-            <StatusDot tone="warn" className="mt-1.5" />
-            <p>
-              <b className="font-semibold">Known gap, SC-8.</b>{" "}
-              <span className="text-foreground/60">
-                TLS ends at caddy: its hops to the console, the API and the collector, and the console’s to the API,
-                run over HTTP on the internal Docker network. mTLS between the services is not implemented; it is
-                recorded rather than papered over.
-              </span>
-            </p>
+          <Note className="flex items-center gap-2 text-foreground">
+            <StatusDot tone="warn" />
+            <b className="font-semibold">Known gap, SC-8.</b>
+            <span className="text-foreground/60">TLS ends at caddy.</span>
+            <InfoTip label="About the SC-8 gap">
+              Caddy&apos;s hops to the console, the API and the collector, and the console&apos;s to the API, run over
+              HTTP on the internal Docker network. mTLS between the services is not implemented; it is recorded rather
+              than papered over.
+            </InfoTip>
           </Note>
         </div>
       </div>
@@ -183,7 +187,6 @@ function ChecklistItem({ c }: { c: Check }) {
       <span
         role="img"
         aria-label={c.done ? "Done" : "Not done"}
-        title={who}
         className={cn(
           "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center border text-primary-foreground",
           c.done ? "border-primary bg-primary" : "border-input"

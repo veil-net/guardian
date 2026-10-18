@@ -1,16 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, PlusIcon, SearchIcon } from "lucide-react"
+import { ChevronRightIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { NodeListItem } from "@/components/console/node-list"
 import { RoleBadge } from "@/components/console/node-sheet"
 import {
   Meter,
@@ -24,7 +26,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { useConsole, type NodeView } from "@/hooks/use-console"
+import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
 
 export type NodeFilter = "all" | "genesis" | "member" | "expiring" | "blocked" | "revoked"
@@ -37,6 +39,8 @@ const FILTERS: { value: NodeFilter; label: string; test: (n: NodeView) => boolea
   { value: "blocked", label: "Blocked", test: (n) => n.block !== null },
   { value: "revoked", label: "Revoked", test: (n) => n.revoked },
 ]
+
+const ALL_REALMS = ""
 
 const headRow = tableHeadRow
 const head = tableHead
@@ -52,20 +56,29 @@ export function NodesView({ initialFilter = "all" }: { initialFilter?: NodeFilte
 
 function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
   const g = useConsole()
+  const refresh = useRefreshFleet()
   const [filter, setFilter] = React.useState(initialFilter)
+  const [realm, setRealm] = React.useState(ALL_REALMS)
   const [query, setQuery] = React.useState("")
 
   const all = g.nodes.map(g.nodeView)
+  const inRealm = all.filter((n) => !realm || n.realm === realm)
   const test = (FILTERS.find((f) => f.value === filter) ?? FILTERS[0]).test
   const q = query.trim().toLowerCase()
-  const rows = all
+  const rows = inRealm
     .filter(test)
     .filter(
       (n) =>
         !q ||
         `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor} ${n.realmName}`.toLowerCase().includes(q)
     )
-  const { pageRows, pager } = usePager(rows, 10, `${filter}|${q}`)
+  const { pageRows, pager } = usePager(rows, 10, `${filter}|${realm}|${q}`)
+  const narrowed = filter !== "all" || realm !== ALL_REALMS || q !== ""
+  const clear = () => {
+    setFilter("all")
+    setRealm(ALL_REALMS)
+    setQuery("")
+  }
 
   const openCommission = () =>
     g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
@@ -74,7 +87,11 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
     <Page className="flex-1">
       <PageHeader
         title="Nodes"
-        description="Commissioned, never enrolled. Each was drawn here by a person holding a role."
+        description={`${all.length} ${all.length === 1 ? "node" : "nodes"} in ${g.realms.length} ${g.realms.length === 1 ? "realm" : "realms"}`}
+        info={{
+          label: "About nodes",
+          text: "Each node is commissioned here by someone with a role. Nodes never enrol themselves.",
+        }}
       >
         {g.can.commission && (
           <Button onClick={openCommission}>
@@ -85,30 +102,39 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
       </PageHeader>
 
       <Card className="min-h-70 flex-1 gap-0 py-0">
-        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
-          <InputGroup className="w-60 max-w-full">
-            <InputGroupAddon>
-              <SearchIcon className="size-3.5" />
-            </InputGroupAddon>
-            <InputGroupInput
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Name, address or AnchorID"
-              aria-label="Search nodes"
-            />
-          </InputGroup>
+        <DataToolbar>
+          <TableSearch value={query} onChange={setQuery} placeholder="Name, address or AnchorID" label="Search nodes" />
           <Segmented
-            className="ml-auto max-w-full overflow-x-auto"
+            className="max-w-full overflow-x-auto"
             label="Filter nodes"
             value={filter}
             onValueChange={setFilter}
-            items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: all.filter(f.test).length }))}
+            items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: inRealm.filter(f.test).length }))}
           />
-        </div>
+          {g.realms.length > 1 && (
+            <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => setRealm(e.target.value)}>
+              <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+              {g.realms.map((r) => (
+                <NativeSelectOption key={r.id} value={r.id}>
+                  {g.realmLabel(r)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+          <TableRefresh refresh={refresh} label="Refresh nodes" />
+        </DataToolbar>
 
         <div className="flex-1">
-          <Table className="min-w-215">
+          {/* A phone gets the rows as a list to tap; the table is for a screen that fits it. */}
+          <ul aria-label="Nodes" className="divide-y md:hidden">
+            {pageRows.map((n) => (
+              <li key={n.id}>
+                <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+              </li>
+            ))}
+          </ul>
+
+          <Table className="min-w-215 max-md:hidden">
             <TableHeader>
               <TableRow className={headRow}>
                 <TableHead className={head}>Node</TableHead>
@@ -160,15 +186,9 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
                   </TableRow>
                 )
               })}
-              {rows.length === 0 && (
-                <TableRow className="hover:bg-transparent">
-                  <TableCell colSpan={7} className="py-9 text-center text-sm text-muted-foreground">
-                    No node matches.
-                  </TableCell>
-                </TableRow>
-              )}
             </TableBody>
           </Table>
+          {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No node matches.</NoMatch>}
         </div>
 
         <DataPager pager={pager} />

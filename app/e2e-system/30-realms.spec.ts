@@ -21,9 +21,10 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
 
   await page.getByRole("button", { name: "New sub-realm" }).click()
   const form = page.getByRole("dialog", { name: "New sub-realm" })
-  await form.getByLabel("Name").fill("office")
-  await form.getByLabel("Address range").fill("10.20.0.7/24")
-  await form.getByRole("button", { name: "Mint sub-realm" }).click()
+  await form.getByLabel("Name", { exact: true }).fill("office")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Address range", { exact: true }).fill("10.20.0.7/24")
+  await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByRole("alert")).toContainText("Host bits are set")
   await page.keyboard.press("Escape")
 
@@ -31,9 +32,12 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
     await page.goto("/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const dialog = page.getByRole("dialog", { name: "New sub-realm" })
-    await dialog.getByLabel("Name").fill(r.name)
-    await dialog.getByLabel("Address range").fill(r.cidr)
+    // Name, then range, then the review that mints it.
+    await dialog.getByLabel("Name", { exact: true }).fill(r.name)
     await dialog.getByLabel("Description").fill(r.description)
+    await dialog.getByRole("button", { name: "Next" }).click()
+    await dialog.getByLabel("Address range", { exact: true }).fill(r.cidr)
+    await dialog.getByRole("button", { name: "Next" }).click()
     if (r.name === "office") await evidence(page, "11-new-sub-realm")
     await dialog.getByRole("button", { name: "Mint sub-realm" }).click()
     await expect(page).toHaveURL(/\/realms\/[0-9a-f-]{36}$/)

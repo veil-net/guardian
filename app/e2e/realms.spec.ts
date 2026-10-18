@@ -16,39 +16,46 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
 
 test("an overlay realm lists its nodes and opens them", async ({ page }) => {
   await page.goto("/realms/office")
-  await expect(page.getByText("6 commissioned · role member")).toBeVisible()
+  await expect(page.getByText("6 commissioned · all members")).toBeVisible()
   await expect(tableRows(page)).toHaveCount(6)
-  await tableRows(page).filter({ hasText: "gateway-2" }).click()
+  await page.getByRole("searchbox", { name: "Search nodes in office" }).fill("gateway")
+  await expect(tableRows(page)).toHaveCount(2)
+  await page.getByRole("button", { name: "Open gateway-2" }).click()
   await expect(page.getByRole("heading", { name: "gateway-2", exact: true })).toBeVisible()
 })
 
 test("commissioning from an overlay realm starts in that realm", async ({ page }) => {
   await page.goto("/realms/field")
   await page.getByRole("button", { name: "Commission into field" }).click()
-  await expect(dialog(page, "Commission a node").getByLabel("Realm")).toHaveValue("field")
+  await expect(dialog(page, "Commission a node").getByRole("radio", { name: /^field/ })).toBeChecked()
 })
 
 test("mints, renames and archives a sub-realm", async ({ page }) => {
   await page.goto("/realms")
   await page.getByRole("button", { name: "New sub-realm" }).click()
   const form = dialog(page, "New sub-realm")
-  const range = form.getByLabel("Address range")
-  const mint = form.getByRole("button", { name: "Mint sub-realm" })
+  const next = form.getByRole("button", { name: "Next" })
+  const range = form.getByLabel("Address range", { exact: true })
 
-  await mint.click()
+  // Each step is checked before the next.
+  await next.click()
   await expect(form.getByRole("alert")).toHaveText("Name the sub-realm.")
-  await form.getByLabel("Name").fill("office")
-  await mint.click()
+  await form.getByLabel("Name", { exact: true }).fill("office")
+  await next.click()
   await expect(form.getByRole("alert")).toHaveText("An active realm is already called office.")
-  await form.getByLabel("Name").fill("depot")
+  await form.getByLabel("Name", { exact: true }).fill("depot")
+  await next.click()
   await range.fill("10.40.0/24")
-  await mint.click()
+  await next.click()
   await expect(form.getByRole("alert")).toHaveText("Give the range as CIDR, e.g. 10.40.0.0/24.")
   await range.fill("10.40.0.7/24")
-  await mint.click()
+  await next.click()
   await expect(form.getByRole("alert")).toHaveText("Host bits are set — change the last octet to 0 (10.40.0.0/24).")
   await range.fill("10.40.0.0/24")
-  await mint.click()
+  await next.click()
+  await expect(form).toContainText("Minting spends a level of delegation")
+  await expect(form.getByRole("definition").filter({ hasText: "10.40.0.0/24" })).toBeVisible()
+  await form.getByRole("button", { name: "Mint sub-realm" }).click()
 
   await expect(page).toHaveURL(/\/realms\/depot$/)
   await expect(toast(page, "Minted depot")).toBeVisible()
@@ -56,11 +63,22 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await expect((await sidebar(page)).getByRole("link", { name: "depot" })).toBeVisible()
   await page.keyboard.press("Escape")
 
-  await page.getByRole("button", { name: "Rename" }).click()
-  const rename = dialog(page, "Rename depot")
-  await rename.getByLabel("Name").fill("depot east")
+  // Renamed where the name shows, and described beneath it.
+  await page.getByRole("button", { name: "Edit name" }).click()
+  const rename = page.getByRole("form", { name: "Edit name" })
+  await rename.getByLabel("Name").fill("depot/east")
   await rename.getByRole("button", { name: "Save" }).click()
+  await expect(rename.getByRole("alert")).toHaveText("Letters, numbers, spaces, hyphens and underscores; up to 64.")
+  await rename.getByLabel("Name").fill("depot east")
+  await rename.getByLabel("Name").press("Enter")
   await expect(page.getByRole("heading", { level: 1, name: "depot east" })).toBeVisible()
+  await expect(toast(page, "Renamed. Its realm ID and range are unchanged.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Edit name" })).toBeFocused()
+
+  await page.getByRole("button", { name: "Edit description" }).click()
+  await page.getByRole("form", { name: "Edit description" }).getByLabel("Description").fill("East depot scanners")
+  await page.getByRole("form", { name: "Edit description" }).getByRole("button", { name: "Save" }).click()
+  await expect(page.getByText("East depot scanners")).toBeVisible()
   await expectNoOverlay(page)
 
   await page.getByRole("button", { name: "Archive" }).click()
@@ -70,16 +88,19 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
 
   // The name is free again; the id is not.
   await page.getByRole("button", { name: "New sub-realm" }).click()
-  await dialog(page, "New sub-realm").getByLabel("Name").fill("depot")
-  await dialog(page, "New sub-realm").getByLabel("Address range").fill("10.41.0.0/24")
-  await dialog(page, "New sub-realm").getByRole("button", { name: "Mint sub-realm" }).click()
+  const again = dialog(page, "New sub-realm")
+  await again.getByLabel("Name", { exact: true }).fill("depot")
+  await again.getByRole("button", { name: "Next" }).click()
+  await again.getByLabel("Address range", { exact: true }).fill("10.41.0.0/24")
+  await again.getByRole("button", { name: "Next" }).click()
+  await again.getByRole("button", { name: "Mint sub-realm" }).click()
   await expect(page).toHaveURL(/\/realms\/depot-2$/)
 })
 
 test("the guardian realm cannot be renamed or archived", async ({ page }) => {
   await page.goto("/realms/g")
   await expect(page.getByRole("button", { name: "Commission genesis node" })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Edit name" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Archive" })).toHaveCount(0)
 })
 

@@ -32,7 +32,10 @@ test("exports the filtered rows as CSV", async ({ page }) => {
   await expect(toast(page, "renewals-2026-09-23.csv — 4 rows")).toBeVisible()
 })
 
-test("a node name opens that node", async ({ page }) => {
-  await tableRows(page).first().getByRole("button", { name: "rugged-05" }).click()
+test("searches the record, and a node name opens that node", async ({ page }) => {
+  await page.getByRole("searchbox", { name: "Search renewals" }).fill("does not match")
+  await expect(page.getByRole("tab", { name: "Refused 1" })).toBeVisible()
+  await page.getByRole("searchbox", { name: "Search renewals" }).fill("")
+  await page.getByRole("button", { name: /rugged-05/ }).first().click()
   await expect(nodeSheet(page, "rugged-05")).toContainText("Reported lost in transit.")
 })

@@ -1,27 +1,30 @@
 "use client"
 
 import * as React from "react"
-import { DownloadIcon, LockIcon } from "lucide-react"
+import { ChevronRightIcon, DownloadIcon, LockIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import {
   Page,
   PageHeader,
   PanelHeader,
   Segmented,
+  StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
 import { ftime, getNow, short } from "@/lib/guardian/format"
-import { useConsole } from "@/hooks/use-console"
+import { useConsole, useRefreshRenewals } from "@/hooks/use-console"
 import type { RenewalRecord } from "@/lib/guardian/types"
 
 type OutcomeFilter = "all" | RenewalRecord["outcome"]
@@ -56,7 +59,11 @@ function Renewals() {
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
-        description="Every time a machine came back for a fresh credential. Bearer <nodeId>.<secret>, no session, no person."
+        description="Every time a machine came back for a fresh credential."
+        info={{
+          label: "About renewals",
+          text: "A machine renews alone, with its bearer <nodeId>.<secret>: no session and no person. A refusal looks the same to it whatever the reason; the reason is here.",
+        }}
       />
       {g.can.audit ? (
         <RenewalRecordCard />
@@ -78,19 +85,32 @@ function Renewals() {
   )
 }
 
+const ALL_REALMS = ""
+
 function RenewalRecordCard() {
   const g = useConsole()
+  const refresh = useRefreshRenewals()
   const [filter, setFilter] = React.useState<OutcomeFilter>("all")
+  const [realm, setRealm] = React.useState(ALL_REALMS)
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
 
   // Only renewals of nodes in an overlay realm that is still shown: not archived, and allowed by the chain.
   const realmIds = new Set(g.realms.map((r) => r.id))
-  const rows: Row[] = []
+  const all: (Row & { realmId: string })[] = []
   g.renewals.forEach((r, i) => {
     const n = g.nodeById(r.nodeId)
-    if (!n || !realmIds.has(n.realm) || (filter !== "all" && r.outcome !== filter)) return
-    rows.push({ ...r, key: `${i}`, node: n.name, realm: g.realmById(n.realm)?.name ?? n.realm })
+    if (!n || !realmIds.has(n.realm)) return
+    all.push({ ...r, key: `${i}`, node: n.name, realm: g.realmById(n.realm)?.name ?? n.realm, realmId: n.realm })
   })
-  const { pageRows, pager } = usePager(rows, 20, filter)
+  const matching = all.filter(
+    (r) =>
+      (!realm || r.realmId === realm) &&
+      (!q || `${r.node} ${r.realm} ${r.reason} ${r.source} ${r.anchor}`.toLowerCase().includes(q))
+  )
+  const rows = matching.filter((r) => filter === "all" || r.outcome === filter)
+  const { pageRows, pager } = usePager(rows, 20, `${filter}|${realm}|${q}`)
+  const narrowed = filter !== "all" || realm !== ALL_REALMS || q !== ""
 
   const exportCsv = () => {
     const file = `renewals-${new Date(getNow()).toISOString().slice(0, 10)}.csv`
@@ -107,19 +127,64 @@ function RenewalRecordCard() {
         title="Renewal record"
         meta={`${rows.length} entries · newest first`}
         action={
-          <>
-            <Segmented label="Filter by outcome" value={filter} onValueChange={setFilter} items={FILTERS} />
-            <Button variant="outline" onClick={exportCsv}>
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-          </>
+          <Button variant="outline" onClick={exportCsv}>
+            <DownloadIcon data-icon="inline-start" />
+            Export
+          </Button>
         }
-        className="gap-y-2"
       />
+      <DataToolbar>
+        <TableSearch value={query} onChange={setQuery} placeholder="Node, reason, source or AnchorID" label="Search renewals" />
+        <Segmented
+          label="Filter by outcome"
+          value={filter}
+          onValueChange={setFilter}
+          items={FILTERS.map((f) => ({
+            ...f,
+            count: f.value === "all" ? matching.length : matching.filter((r) => r.outcome === f.value).length,
+          }))}
+        />
+        {g.realms.length > 1 && (
+          <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => setRealm(e.target.value)}>
+            <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+            {g.realms.map((r) => (
+              <NativeSelectOption key={r.id} value={r.id}>
+                {g.realmLabel(r)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        )}
+        <TableRefresh refresh={refresh} label="Refresh renewals" />
+      </DataToolbar>
 
       <div className="flex-1">
-        <Table className="min-w-225 text-xs">
+        {/* A phone gets each renewal as a line to tap, which opens its node. */}
+        <ul aria-label="Renewals" className="divide-y md:hidden">
+          {pageRows.map((r) => (
+            <li key={r.key}>
+              <button
+                type="button"
+                onClick={() => g.openNode(r.nodeId)}
+                className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+              >
+                <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} label={r.outcome} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="sr-only">Open </span>
+                    <span className="truncate font-medium">{r.node}</span>
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
+                  </span>
+                  <span className={cn("block truncate text-xs", r.outcome === "refused" ? "text-destructive" : "text-muted-foreground")}>
+                    {r.outcome === "refused" ? r.reason : "renewed"} · <span className="font-mono">{r.source}</span>
+                  </span>
+                </span>
+                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <Table className="min-w-225 text-xs max-md:hidden">
           <TableHeader>
             <TableRow className={headRow}>
               <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
@@ -153,15 +218,23 @@ function RenewalRecordCard() {
                 <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{short(r.anchor)}</TableCell>
               </TableRow>
             ))}
-            {rows.length === 0 && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={7} className="py-9 text-center text-sm text-muted-foreground">
-                  No renewal matches.
-                </TableCell>
-              </TableRow>
-            )}
           </TableBody>
         </Table>
+        {rows.length === 0 && (
+          <NoMatch
+            onClear={
+              narrowed
+                ? () => {
+                    setFilter("all")
+                    setRealm(ALL_REALMS)
+                    setQuery("")
+                  }
+                : undefined
+            }
+          >
+            No renewal matches.
+          </NoMatch>
+        )}
       </div>
 
       <DataPager pager={pager} />

@@ -72,7 +72,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               tooltip={g.deployment.name}
               onClick={() => setOpenMobile(false)}
             >
-              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+              {/* White on the accent in both themes: the dark theme's sidebar-primary is too bright to carry it. */}
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-primary-foreground dark:bg-primary">
                 <ShieldIcon />
               </div>
               <div className="grid flex-1 text-left text-sm leading-tight">

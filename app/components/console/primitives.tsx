@@ -8,37 +8,45 @@
 import * as React from "react"
 import Link from "next/link"
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
+import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { InfoTip } from "@/components/console/info-tip"
+import { enter } from "@/components/console/motion"
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
 /** A page's outer column, with the rise-in every page enters with. */
-export function Page({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("flex flex-col gap-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200", className)}
-      {...props}
-    />
-  )
+export function Page({ className, ...props }: HTMLMotionProps<"div">) {
+  return <motion.div {...enter} className={cn("flex flex-col gap-4", className)} {...props} />
 }
 
+/**
+ * A page's title, one short line under it, and its actions. Anything longer
+ * than that line goes in `info`, behind the mark beside the title.
+ */
 export function PageHeader({
   title,
   description,
+  info,
   children,
   className,
 }: {
   title: React.ReactNode
   description?: React.ReactNode
+  /** The why of the page, for the mark beside its title. */
+  info?: { label: string; text: React.ReactNode }
   children?: React.ReactNode
   className?: string
 }) {
   return (
     <div className={cn("flex flex-wrap items-end gap-4", className)}>
       <div className="min-w-0 max-w-3xl">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        <div className="flex items-center gap-1.5">
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+        </div>
         {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
       </div>
       {children && <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>}

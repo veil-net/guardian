@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { RequireCredential } from "@/components/console/first-run"
+import { InfoTip } from "@/components/console/info-tip"
 import {
   FactList,
   Meter,
@@ -108,8 +109,11 @@ function RenewalsCard({ hours, renewed, refused }: { hours: Hour[]; renewed: num
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Node renewals</CardTitle>
-        <CardDescription>Last 24 hours, by hour. Revocation is a refusal here — nothing is pushed.</CardDescription>
+        <CardTitle className="flex items-center gap-1.5">
+          Node renewals
+          <InfoTip label="About node renewals">Revoking a node shows here as its renewals being refused: nothing is pushed to it.</InfoTip>
+        </CardTitle>
+        <CardDescription>Last 24 hours, by hour.</CardDescription>
         <CardAction className="flex flex-col gap-1 text-xs">
           {(["renewed", "refused"] as const).map((k) => (
             <span key={k} className="flex items-center gap-1.5">
@@ -149,8 +153,11 @@ function CredentialCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Realm credential</CardTitle>
-        <CardDescription>Renews itself with Traveller. A failed renewal stops nothing inside this tree.</CardDescription>
+        <CardTitle className="flex items-center gap-1.5">
+          Realm credential
+          <InfoTip label="About the realm credential">A failed renewal stops nothing inside this tree: its nodes keep renewing here.</InfoTip>
+        </CardTitle>
+        <CardDescription>Renews itself with Traveller.</CardDescription>
         <CardAction>
           <Badge variant="secondary" className="font-mono">
             {tierLabel(g.deployment.tier)}
@@ -201,7 +208,15 @@ function RunwayCard() {
   return (
     <Card className="gap-0 py-0">
       <PanelHeader
-        title="Credential runway"
+        title={
+          <span className="flex items-center gap-1.5">
+            Credential runway
+            <InfoTip label="About the runway">
+              A node renews itself on a timer, and still can after it expires: a machine off a shelf renews on its next
+              start and keeps its address.
+            </InfoTip>
+          </span>
+        }
         meta={`soonest first · ${g.credDays}-day window`}
         action={
           <Link href="/nodes" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
@@ -231,10 +246,6 @@ function RunwayCard() {
           </li>
         ))}
       </ul>
-      <p className="px-4 pb-3.5 text-xs/relaxed text-muted-foreground">
-        A node renews itself on a timer, and still can after it expires — a machine off a shelf renews on its next
-        start and keeps its address.
-      </p>
     </Card>
   )
 }
@@ -274,7 +285,12 @@ function HealthCard() {
   return (
     <Card className="gap-0 py-0">
       <PanelHeader
-        title="System health"
+        title={
+          <span className="flex items-center gap-1.5">
+            System health
+            <InfoTip label="About system health">The probe reports the shape of an outage, never versions or hostnames.</InfoTip>
+          </span>
+        }
         meta={<span className="font-mono">GET /health/ready · {answered}</span>}
         action={
           <Link href="/deployment" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
@@ -292,9 +308,6 @@ function HealthCard() {
           </li>
         ))}
       </ul>
-      <p className="px-4 py-2.5 text-xs/relaxed text-muted-foreground">
-        The probe reports the shape of an outage, never versions or hostnames.
-      </p>
     </Card>
   )
 }

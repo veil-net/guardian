@@ -16,14 +16,15 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
-import { useRealmBlocks } from "@/hooks/use-control"
+import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
 import { useMe } from "@/hooks/use-me"
-import { useRealmNodes } from "@/hooks/use-nodes"
-import { useRealms } from "@/hooks/use-realms"
-import { useRenewals } from "@/hooks/use-renewals"
-import { useRealmTelemetry } from "@/hooks/use-telemetry"
+import { nodeKeys, useRealmNodes } from "@/hooks/use-nodes"
+import { realmKeys, useRealms } from "@/hooks/use-realms"
+import { useRefresh } from "@/hooks/use-refresh"
+import { renewalKeys, useRenewals } from "@/hooks/use-renewals"
+import { telemetryKeys, useRealmTelemetry } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
@@ -313,6 +314,29 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
+}
+
+/**
+ * The fleet a table shows, read again on the operator's ask: the realms, and
+ * each one's nodes and the blocks in force there — every realm's, or only
+ * those of `realmIds`.
+ */
+export function useRefreshFleet(realmIds?: string[]) {
+  const realms = useRealms()
+  const ids = realmIds ?? activeIdsOf(Object.values(realms.data ?? {}))
+  return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
+}
+
+/** The renewal record, read again on the operator's ask: every realm's that is shown. */
+export function useRefreshRenewals() {
+  const realms = useRealms()
+  const ids = activeIdsOf(Object.values(realms.data ?? {}))
+  return useRefresh(ids.map(renewalKeys.renewals))
+}
+
+/** What one realm's nodes report, read again on the operator's ask: in-band and from Prometheus. */
+export function useRefreshTelemetry(realmId: string) {
+  return useRefresh([telemetryKeys.telemetry(realmId), telemetryKeys.hour(realmId), nodeKeys.nodes(realmId)])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

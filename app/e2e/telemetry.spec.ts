@@ -29,6 +29,9 @@ test("the nodes view shows each node's gauges, and a silent one as silent", asyn
   await expect(silent).not.toContainText("1380")
   // Read in-band by the realm's admin node, with its uptime beside it.
   await expect(tableRows(page).filter({ hasText: "gateway-1" })).toContainText("in-band")
-  await tableRows(page).filter({ hasText: "gateway-1" }).click()
+  await page.getByRole("tablist", { name: "Filter by reporting" }).getByRole("tab", { name: /^Silent/ }).click()
+  await expect(tableRows(page)).toHaveCount(1)
+  await page.getByRole("tablist", { name: "Filter by reporting" }).getByRole("tab", { name: /^All/ }).click()
+  await page.getByRole("button", { name: /^Open gateway-1/ }).click()
   await expect(nodeSheet(page, "gateway-1")).toBeVisible()
 })

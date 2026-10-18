@@ -18,11 +18,12 @@ test("lists every account with its role and state", async ({ page }) => {
   await expect(row(page, "t.nguyen")).toContainText("Not signed in yet")
   await expect(row(page, "j.wren")).toContainText("Disabled")
   await expect(row(page, "kc-break-glass")).toContainText("Protected")
-  await expect(row(page, "kc-break-glass")).toContainText("realm-admin")
+  await row(page, "kc-break-glass").getByRole("button", { name: "Why kc-break-glass is protected" }).click()
+  await expect(page.getByText("holds realm-management realm-admin in Keycloak")).toBeVisible()
 
   // Nothing to do to one's own account, or to one guardian did not make.
-  await expect(row(page, "r.okafor").getByRole("button", { name: /^Change/ })).toHaveCount(0)
-  await expect(row(page, "kc-break-glass").getByRole("button", { name: /^Change/ })).toHaveCount(0)
+  for (const username of ["r.okafor", "kc-break-glass"])
+    await expect(row(page, username).getByRole("button", { name: /^(Edit|More|Disable|Enable)/ })).toHaveCount(0)
 
   // And the change record beneath.
   await expect(page.getByText("r.okafor changed the role of m.hale")).toBeVisible()
@@ -32,21 +33,24 @@ test("creates an account and shows its temporary password once", async ({ page }
   await page.goto("/accounts")
   await page.getByRole("button", { name: "Create account" }).click()
   const form = dialog(page, "Create account")
-  const create = form.getByRole("button", { name: "Create account" })
+  const next = form.getByRole("button", { name: "Next" })
 
   await form.getByLabel("Username").fill("Not Valid")
-  await create.click()
+  await next.click()
   await expect(form.getByRole("alert")).toContainText("lowercase letters")
 
   await form.getByLabel("Username").fill("m.hale")
   await form.getByLabel("First name").fill("Morgan")
   await form.getByLabel("Last name").fill("Again")
-  await create.click()
+  await next.click()
   await expect(form.getByRole("alert")).toHaveText("An account named m.hale already exists")
 
   await form.getByLabel("Username").fill("a.kim")
-  await form.getByLabel("Role").selectOption("guardian-auditor")
-  await create.click()
+  await next.click()
+  await form.getByRole("radio", { name: /^guardian-auditor/ }).check()
+  await next.click()
+  await expect(form.getByRole("definition").filter({ hasText: "guardian-auditor" })).toBeVisible()
+  await form.getByRole("button", { name: "Create account" }).click()
 
   const shown = dialog(page, "Temporary password for a.kim")
   await expect(shown.getByRole("status", { name: "Temporary password" })).toHaveText(/\S{20}/)
@@ -67,6 +71,8 @@ test("a temporary password that lands after its dialog was closed is never shown
   await form.getByLabel("Username").fill("a.kim")
   await form.getByLabel("First name").fill("Ari")
   await form.getByLabel("Last name").fill("Kim")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
   await form.getByRole("button", { name: "Create account" }).click()
   await expect(form.getByRole("button", { name: "Creating…" })).toBeVisible()
   await page.keyboard.press("Escape")
@@ -82,7 +88,7 @@ test("a temporary password that lands after its dialog was closed is never shown
 test("a reset password that lands after its dialog was closed is never shown", async ({ page }) => {
   await page.goto("/accounts")
   const release = await holdAnswers(page, "**/api/guardian/accounts/*/password", "POST")
-  await row(page, "j.wren").getByRole("button", { name: "Change j.wren" }).click()
+  await row(page, "j.wren").getByRole("button", { name: "More for j.wren" }).click()
   await page.getByRole("menuitem", { name: "Reset password…" }).click()
   const confirm = dialog(page, "Reset j.wren’s password?")
   await confirm.getByRole("button", { name: "Reset password" }).click()
@@ -98,18 +104,19 @@ test("a reset password that lands after its dialog was closed is never shown", a
 test("changes a role, disables, resets and deletes", async ({ page }) => {
   await page.goto("/accounts")
   const act = async (username: string, item: string) => {
-    await row(page, username).getByRole("button", { name: `Change ${username}` }).click()
+    await row(page, username).getByRole("button", { name: `More for ${username}` }).click()
     await page.getByRole("menuitem", { name: item }).click()
   }
 
-  await act("m.hale", "Change role…")
-  const role = dialog(page, "Change m.hale’s role")
-  await role.getByLabel("Role").selectOption("guardian-user")
-  await role.getByRole("button", { name: "Change role" }).click()
+  // The role is changed in its cell.
+  await row(page, "m.hale").getByRole("button", { name: "Edit m.hale’s role" }).click()
+  await row(page, "m.hale").getByLabel("Role for m.hale").selectOption("guardian-user")
+  await row(page, "m.hale").getByRole("button", { name: "Save" }).click()
   await expect(toast(page, "m.hale is now guardian-user")).toBeVisible()
   await expect(row(page, "m.hale")).toContainText("guardian-user")
 
-  await act("s.ibarra", "Disable…")
+  // Disabling waits beside the state, and still asks.
+  await row(page, "s.ibarra").getByRole("button", { name: "Disable" }).click()
   await dialog(page, "Disable s.ibarra?").getByRole("button", { name: "Disable account" }).click()
   await expect(row(page, "s.ibarra")).toContainText("Disabled")
 
@@ -126,4 +133,22 @@ test("changes a role, disables, resets and deletes", async ({ page }) => {
   await confirm.click()
   await expect(row(page, "t.nguyen")).toHaveCount(0)
   await expect(page.getByText("r.okafor deleted t.nguyen")).toBeVisible()
+})
+
+test("searches and filters the people, and says when nothing matches", async ({ page }) => {
+  await page.goto("/accounts")
+  const people = page.locator("[data-slot=card]").filter({ hasText: "People" })
+  await page.getByRole("searchbox", { name: "Search accounts" }).fill("hale")
+  await expect(people.locator("tbody tr")).toHaveCount(1)
+  await expect(row(page, "m.hale")).toBeVisible()
+
+  await page.getByRole("searchbox", { name: "Search accounts" }).fill("")
+  await page.getByRole("tablist", { name: "Filter accounts" }).getByRole("tab", { name: "Disabled 1" }).click()
+  await expect(people.locator("tbody tr")).toHaveCount(1)
+  await expect(row(page, "j.wren")).toBeVisible()
+
+  await page.getByLabel("Role", { exact: true }).selectOption("guardian-admin")
+  await expect(people.getByText("No account matches.")).toBeVisible()
+  await people.getByRole("button", { name: "Clear filters" }).click()
+  await expect(people.locator("tbody tr")).toHaveCount(6)
 })

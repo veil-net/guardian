@@ -1,13 +1,15 @@
 "use client"
 
+import * as React from "react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { PanelHeader, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
-import { useControlEvents } from "@/hooks/use-control"
+import { useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlEvent } from "@/lib/guardian/api-types"
 import { ftime, short } from "@/lib/guardian/format"
@@ -101,15 +103,29 @@ function detailOf(e: ApiControlEvent) {
 export function ControlActivity({ r }: { r: RealmView }) {
   const g = useConsole()
   const events = useControlEvents(r.id, g.can.audit)
-  const rows = events.data ?? []
-  const { pageRows, pager } = usePager(rows, 10, r.id)
+  const refresh = useRefreshControl(r.id)
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
+  const all = events.data ?? []
+  const rows = all.filter((e) => {
+    if (!q) return true
+    const node = e.nodeId ? g.nodeById(e.nodeId)?.name : ""
+    return `${e.actor} ${ACTION[e.action]} ${node} ${e.outcome} ${detailOf(e)} ${e.sourceAddr ?? ""}`.toLowerCase().includes(q)
+  })
+  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
   const head = tableHead
   const cell = tableCell
 
   return (
     <Card className="gap-0 py-0">
       <PanelHeader title="Control activity" meta="what operators did to machines here · newest first" />
-      {rows.length === 0 ? (
+      {all.length > 0 && (
+        <DataToolbar>
+          <TableSearch value={query} onChange={setQuery} placeholder="Who, which machine or what" label="Search control activity" />
+          <TableRefresh refresh={refresh} label="Refresh control activity" />
+        </DataToolbar>
+      )}
+      {all.length === 0 ? (
         <p className="p-4 text-xs/relaxed text-muted-foreground">
           {events.isPending
             ? "Reading the record…"
@@ -117,6 +133,8 @@ export function ControlActivity({ r }: { r: RealmView }) {
               ? events.error.message
               : "Nothing has been done to a machine here yet."}
         </p>
+      ) : rows.length === 0 ? (
+        <NoMatch onClear={() => setQuery("")}>No action matches.</NoMatch>
       ) : (
         <>
           {/* As the accounts activity: no minimum width, since nothing in it is
