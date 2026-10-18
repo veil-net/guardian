@@ -4,6 +4,7 @@ import * as React from "react"
 import { InfoIcon } from "lucide-react"
 import { cn } from "cn"
 
+import { FieldLabel } from "@/components/ui/field"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
 /**
@@ -36,5 +37,29 @@ export function InfoTip({ label, children, className }: { label: string; childre
       </TooltipTrigger>
       <TooltipContent className="text-pretty">{children}</TooltipContent>
     </Tooltip>
+  )
+}
+
+/**
+ * A field's label with its why beside it: outside the label, so the field's
+ * name stays the label alone rather than "Compartments About compartments".
+ */
+export function LabelWithInfo({
+  htmlFor,
+  info,
+  infoLabel,
+  children,
+}: {
+  htmlFor: string
+  info: React.ReactNode
+  /** The mark's own name: "About compartments". */
+  infoLabel: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <FieldLabel htmlFor={htmlFor}>{children}</FieldLabel>
+      <InfoTip label={infoLabel}>{info}</InfoTip>
+    </div>
   )
 }

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CircleAlertIcon } from "lucide-react"
+import { ChevronRightIcon, CircleAlertIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -10,7 +10,9 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { InfoTip } from "@/components/console/info-tip"
 import {
   Page,
   PageHeader,
@@ -26,13 +28,15 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
-import { useConsole } from "@/hooks/use-console"
+import { useConsole, useRefreshTelemetry } from "@/hooks/use-console"
 import { useRealmHour } from "@/hooks/use-telemetry"
 import type { ApiMetricChart } from "@/lib/guardian/api-types"
 import { toneText } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
 
 type TelemetryTab = "overview" | "nodes"
+
+type HeardFilter = "all" | "reporting" | "silent"
 
 type Reading = Extract<NodeTelemetry, { silent: false }>
 
@@ -54,10 +58,17 @@ function Telemetry() {
   const [picked, setPicked] = React.useState(g.rootRealm?.id ?? "")
   const realmId = g.realms.some((r) => r.id === picked) ? picked : g.realms[0].id
 
+  const refresh = useRefreshTelemetry(realmId)
+  const [heard, setHeard] = React.useState<HeardFilter>("all")
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
+
   const nodes = g.active.filter((n) => n.realm === realmId)
   const readings = nodes.map((n) => ({ n, t: g.telemetryOf(n) }))
   const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))
-  const { pageRows, pager } = usePager(readings, 20, realmId)
+  const searched = readings.filter(({ n }) => !q || n.name.toLowerCase().includes(q))
+  const shown = searched.filter(({ t }) => heard === "all" || (heard === "silent" ? t.silent : !t.silent))
+  const { pageRows, pager } = usePager(shown, 20, `${realmId}|${heard}|${q}`)
 
   const ok = g.store === "ok"
   const down = g.store === "down"
@@ -73,7 +84,11 @@ function Telemetry() {
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
-        description="In-band from this guardian's own admin node in each realm — every node's own report of now — and OTLP into Prometheus, under anchor's own metric names, for history. Nodes come from the database and telemetry is joined onto them, so a node that never reported still shows."
+        description="What each node reports now, and its history."
+        info={{
+          label: "About telemetry",
+          text: "Now comes in-band, from this guardian's own admin node in each realm; history comes over OTLP into Prometheus, under anchor's own metric names. Nodes come from the database, so one that never reported still shows.",
+        }}
       >
         <Segmented
           label="View"
@@ -173,11 +188,41 @@ function Telemetry() {
         <>
           <Card className="min-h-70 flex-1 gap-0 py-0">
             <PanelHeader
-              title="What each node reports now"
-              meta="in-band first, OTLP otherwise · silent reads as —, never as 0"
+              title={
+                <span className="flex items-center gap-1.5">
+                  What each node reports now
+                  <InfoTip label="About these readings">
+                    In-band answers are each node&apos;s own status and counters, asked by this guardian&apos;s admin
+                    node; OTLP fills in otherwise. Silent reads as —, never as 0. History is in Prometheus, labelled
+                    guardian_node_name and guardian_realm_name.
+                  </InfoTip>
+                </span>
+              }
+              meta="in-band first, OTLP otherwise"
             />
+            <DataToolbar>
+              <TableSearch value={query} onChange={setQuery} placeholder="Node name" label="Search nodes" />
+              <Segmented
+                label="Filter by reporting"
+                value={heard}
+                onValueChange={setHeard}
+                items={[
+                  { value: "all", label: "All", count: searched.length },
+                  { value: "reporting", label: "Reporting", count: searched.filter(({ t }) => !t.silent).length },
+                  { value: "silent", label: "Silent", count: searched.filter(({ t }) => t.silent).length },
+                ]}
+              />
+              <TableRefresh refresh={refresh} label="Refresh readings" />
+            </DataToolbar>
             <div className="flex-1">
-              <Table className="min-w-240 text-xs">
+              <ul aria-label="What each node reports now" className="divide-y md:hidden">
+                {pageRows.map(({ n, t }) => (
+                  <li key={n.id}>
+                    <TelemetryListItem n={n} t={t} dark={dark} />
+                  </li>
+                ))}
+              </ul>
+              <Table className="min-w-240 text-xs max-md:hidden">
                 <TableHeader>
                   <TableRow className={headRow}>
                     <TableHead className={head}>Node</TableHead>
@@ -198,15 +243,23 @@ function Telemetry() {
                   ))}
                 </TableBody>
               </Table>
+              {shown.length === 0 && (
+                <NoMatch
+                  onClear={
+                    heard !== "all" || q
+                      ? () => {
+                          setHeard("all")
+                          setQuery("")
+                        }
+                      : undefined
+                  }
+                >
+                  No node matches.
+                </NoMatch>
+              )}
             </div>
             <DataPager pager={pager} />
           </Card>
-          <p className="text-xs/relaxed text-muted-foreground">
-            In-band answers are each node&apos;s own status and counters, never its peers or traffic, asked by an
-            admin node this guardian runs in the realm. Counters over time live in Prometheus and are queried there with
-            PromQL; guardian does not proxy queries. Series carry <span className="font-mono">guardian_node_name</span>{" "}
-            and <span className="font-mono">guardian_realm_name</span> labels.
-          </p>
         </>
       )}
     </Page>
@@ -272,6 +325,35 @@ function TelemetryRow({
   )
 }
 
+/** One node on a phone: the row opens it, and says when it was last heard from and how. */
+function TelemetryListItem({ n, t, dark }: { n: ConfluxNode; t: NodeTelemetry; dark: boolean }) {
+  const g = useConsole()
+  return (
+    <button
+      type="button"
+      onClick={() => g.openNode(n.id)}
+      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+    >
+      <StatusDot tone={t.silent ? (dark ? "muted" : "warn") : "ok"} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium">
+          <span className="sr-only">Open </span>
+          {n.name}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {t.silent ? (dark ? "store unavailable" : t.why) : `${t.last} · ${t.source === "in-band" ? "in-band" : "OTLP"}`}
+        </span>
+      </span>
+      {!t.silent && (
+        <span className="shrink-0 text-right font-mono text-xs">
+          {t.conn ?? "—"} <span className="font-sans text-muted-foreground">conns</span>
+        </span>
+      )}
+      <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  )
+}
+
 /**
  * The realm's last hour, summed across its nodes, from Prometheus: what its
  * nodes exported over OTLP, every 30 s. Drawn with the node panel's chart, so a
@@ -301,10 +383,7 @@ function LastHourCard({ realmId, className }: { realmId: string; className?: str
     <Card className={className}>
       <CardHeader>
         <CardTitle>The last hour</CardTitle>
-        <CardDescription>
-          Summed across this realm&apos;s nodes, as they exported it over OTLP to Prometheus, every 30 s. Each
-          node&apos;s own history is in its panel.
-        </CardDescription>
+        <CardDescription>Summed across this realm&apos;s nodes, from Prometheus every 30 s.</CardDescription>
         {chart && (
           <CardAction className="flex flex-col gap-1 text-xs">
             {chart.series.map((s, i) => (

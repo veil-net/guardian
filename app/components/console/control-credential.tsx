@@ -16,11 +16,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSet, FieldLegend } from "@/components/ui/field"
+import { Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { CodeBlock } from "@/components/console/code-block"
 import { ManifestFile } from "@/components/console/manifest-file"
-import { Eyebrow, PanelHeader } from "@/components/console/primitives"
+import { InfoTip, LabelWithInfo } from "@/components/console/info-tip"
+import { Eyebrow, Note, PanelHeader } from "@/components/console/primitives"
+import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useIssueControlCredential } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -48,9 +50,12 @@ export function ControlCredentialCard({ r }: { r: RealmView }) {
     <Card className="gap-0 py-0">
       <PanelHeader title="Control from the CLI" meta="console control is off" />
       <div className="space-y-3 p-4 text-xs/relaxed text-muted-foreground">
-        <p>
-          This guardian&apos;s console acts on no machine. Block, move and serve from conflux, on a machine of your own,
-          with a credential for {r.name} that lasts a day at most.
+        <p className="flex items-center gap-1.5">
+          Act on {r.name}&apos;s machines from conflux, with a credential.
+          <InfoTip label="About control from the CLI">
+            This guardian&apos;s console acts on no machine. Block, move and serve from conflux, on a machine of your
+            own, with a credential for {r.name} that lasts a day at most.
+          </InfoTip>
         </p>
         <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
           <KeyRoundIcon />
@@ -86,7 +91,7 @@ export function ControlCredentialDialog() {
         setIssued(null)
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
+      <DialogContent className={issued ? "max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" : stepsDialog}>
         {realm &&
           (issued ? (
             <Issued c={issued} realmName={realm.name} />
@@ -103,6 +108,13 @@ export function ControlCredentialDialog() {
   )
 }
 
+const CREDENTIAL_STEPS: Step[] = [
+  { id: "powers", label: "Powers" },
+  { id: "lifetime", label: "Lifetime" },
+  { id: "review", label: "Review" },
+]
+
+/** Asking for a control credential in three steps: what it may do, how long it lasts, then both once more. */
 function Ask({
   realmId,
   realmName,
@@ -113,14 +125,19 @@ function Ask({
   onIssued: (c: ApiControlCredential) => void
 }) {
   const g = useConsole()
+  const steps = useSteps(CREDENTIAL_STEPS.length)
   const [powers, setPowers] = React.useState<Power[]>([])
   const [hours, setHours] = React.useState<(typeof HOURS)[number]>(1)
   const [error, setError] = React.useState("")
   const issue = useIssueControlCredential()
+  const powersProblem = () => (powers.length ? null : "Choose what it may do.")
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!powers.length) return setError("Choose what it may do.")
+  async function submit() {
+    const problem = powersProblem()
+    if (problem) {
+      steps.go(0)
+      return setError(problem)
+    }
     try {
       onIssued(await issue.mutateAsync({ realmId, powers, hours }))
     } catch (err) {
@@ -129,17 +146,27 @@ function Ask({
   }
 
   return (
-    <form onSubmit={submit} className="contents">
-      <DialogHeader>
-        <DialogTitle>Control credential for {realmName}</DialogTitle>
-        <DialogDescription>
-          An anchor of its own in {realmName}, for you to act from: a conflux manifest, shown once, in a compartment
-          nobody else&apos;s contains.
-        </DialogDescription>
-      </DialogHeader>
-      <FieldGroup>
+    <StepsForm
+      title={`Control credential for ${realmName}`}
+      description="An anchor of its own for you to act from: a conflux manifest, shown once."
+      steps={CREDENTIAL_STEPS}
+      flow={steps}
+      check={(at) => (at === 0 ? powersProblem() : null)}
+      onSubmit={() => void submit()}
+      submitLabel="Issue credential"
+      pendingLabel="Signing…"
+      pending={issue.isPending}
+      error={error}
+      setError={setError}
+    >
+      {steps.at === 0 && (
         <FieldSet>
-          <FieldLegend variant="label">What it may do</FieldLegend>
+          <FieldLegend variant="label" className="flex items-center gap-1.5">
+            What it may do
+            <InfoTip label="About these powers">
+              Its compartment is its own, so it exchanges no data with the realm&apos;s machines; it only gives orders.
+            </InfoTip>
+          </FieldLegend>
           {POWERS.map((p) => {
             const allowed = !p.admin || g.can.realm
             return (
@@ -164,26 +191,52 @@ function Ask({
             )
           })}
         </FieldSet>
+      )}
+
+      {steps.at === 1 && (
         <Field>
-          <FieldLabel htmlFor="cc-hours">Lasts</FieldLabel>
-          <NativeSelect id="cc-hours" value={hours} onChange={(e) => setHours(Number(e.target.value) as typeof hours)}>
+          <LabelWithInfo
+            htmlFor="cc-hours"
+            infoLabel="About its lifetime"
+            info="Nothing renews it, and whatever it did stands after it lapses."
+          >
+            Lasts
+          </LabelWithInfo>
+          <NativeSelect
+            id="cc-hours"
+            value={hours}
+            onChange={(e) => setHours(Number(e.target.value) as typeof hours)}
+            autoFocus
+          >
             {HOURS.map((h) => (
               <NativeSelectOption key={h} value={h}>
                 {h === 1 ? "An hour" : `${h} hours`}
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          <FieldDescription>Long enough for the job. Nothing renews it, and whatever it did stands after it lapses.</FieldDescription>
+          <FieldDescription>Long enough for the job.</FieldDescription>
         </Field>
-        {error && <FieldError>{error}</FieldError>}
-      </FieldGroup>
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={issue.isPending}>
-          {issue.isPending ? "Signing…" : "Issue credential"}
-        </Button>
-      </DialogFooter>
-    </form>
+      )}
+
+      {steps.at === 2 && (
+        <StepsReview
+          label="What will be issued"
+          onEdit={(i) => {
+            setError("")
+            steps.go(i)
+          }}
+          rows={[
+            ["Realm", realmName, 0],
+            ["May", POWERS.filter((p) => powers.includes(p.power)).map((p) => p.label).join(", "), 0],
+            ["Lasts", hours === 1 ? "an hour" : `${hours} hours`, 1],
+          ]}
+        >
+          <Note className="text-xs">
+            Anyone holding it can act on {realmName}&apos;s machines until it lapses. It is shown once, after signing.
+          </Note>
+        </StepsReview>
+      )}
+    </StepsForm>
   )
 }
 

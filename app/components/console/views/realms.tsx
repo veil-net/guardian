@@ -1,13 +1,15 @@
 "use client"
 
 import Link from "next/link"
-import { BoxIcon, InfoIcon, PlusIcon } from "lucide-react"
+import { BoxIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RequireCredential } from "@/components/console/first-run"
+import { InfoTip } from "@/components/console/info-tip"
 import { Eyebrow, Meter, Note, Page, PageHeader, StatGrid, StatTile } from "@/components/console/primitives"
 import { fdate, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
@@ -32,22 +34,35 @@ function Realms() {
     <Page>
       <PageHeader
         title="Realms"
-        description="A root key and the credentials it signs. Not the Keycloak realm people sign in to."
+        description="A root key and the credentials it signs."
+        info={{
+          label: "About realms",
+          text: "Overlay realms, not the Keycloak realm people sign in to. Every sub-realm is delegated from the guardian realm, and its nodes exchange data only with each other.",
+        }}
       >
-        {g.can.realm && (
-          // A disabled button takes no pointer events, so the reason sits on its wrapper.
-          <span className="inline-flex" title={noDelegation ? "pathLen 0 — this tier cannot delegate" : undefined}>
-            <Button disabled={noDelegation} onClick={() => g.openModal({ kind: "new-realm" })}>
+        {g.can.realm &&
+          (noDelegation ? (
+            // A disabled button takes no pointer events, so the reason is its wrapper's tooltip.
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                <Button disabled>
+                  <PlusIcon data-icon="inline-start" />
+                  New sub-realm
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>This tier cannot delegate: its pathLen is 0.</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Button onClick={() => g.openModal({ kind: "new-realm" })}>
               <PlusIcon data-icon="inline-start" />
               New sub-realm
             </Button>
-          </span>
-        )}
+          ))}
       </PageHeader>
 
       <StatGrid className="sm:grid-cols-3 lg:grid-cols-3">
         <StatTile label="Tier" value={tierLabel(g.deployment.tier)} note="display only — not enforced" />
-        <StatTile label="pathLen" value={g.pathLen} note="signed into the chain; read back after verifying it" />
+        <StatTile label="pathLen" value={g.pathLen} note="read from the verified chain" />
         <StatTile
           label="Levels left"
           value={Math.max(0, g.pathLen - levelsUsed)}
@@ -62,13 +77,12 @@ function Realms() {
       </StatGrid>
 
       {noDelegation && (
-        <Note className="flex gap-3 text-sm/relaxed text-foreground">
-          <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <p>
-            <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b> The chain this guardian was given
-            has a pathLen of 0, so every node lives in the guardian realm and can exchange data with every other.
-            Separating machines is what a level of delegation buys.
-          </p>
+        <Note className="flex items-center gap-2 text-sm/relaxed text-foreground">
+          <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b>
+          <InfoTip label="Why there are no sub-realms">
+            The chain this guardian was given has a pathLen of 0, so every node lives in the guardian realm and can
+            exchange data with every other. Separating machines is what a level of delegation buys.
+          </InfoTip>
         </Note>
       )}
 
@@ -128,8 +142,7 @@ function GuardianRealmCard({ r }: { r: RealmView }) {
             <Badge>root key held here</Badge>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            Genesis tier — publicly reachable, the bootstrap list in every manifest, relays and collects for everything
-            beneath, carries no user data.
+            Genesis tier: publicly reachable, relays for everything beneath, carries no user data.
           </p>
           <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
             <span>{r.realmIdShort}</span>

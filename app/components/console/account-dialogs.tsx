@@ -23,6 +23,9 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { ChoiceList } from "@/components/console/choice-list"
+import { Note } from "@/components/console/primitives"
+import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import {
   useAccounts,
@@ -75,19 +78,27 @@ export function RoleSelect({
   )
 }
 
+const NEW_ACCOUNT_STEPS: Step[] = [
+  { id: "person", label: "Person" },
+  { id: "role", label: "Role" },
+  { id: "review", label: "Review" },
+]
+
 export function NewAccountDialog() {
   const g = useConsole()
   return (
     <Dialog open={g.state.modal?.kind === "new-account"} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className={stepsDialog}>
         <NewAccountForm />
       </DialogContent>
     </Dialog>
   )
 }
 
+/** Creating an account in three steps: who, with which role, then both once more. */
 function NewAccountForm() {
   const g = useConsole()
+  const steps = useSteps(NEW_ACCOUNT_STEPS.length)
   const create = useCreateAccount()
   const accounts = useAccounts(g.can.audit)
   const [f, setF] = React.useState({ username: "", firstName: "", lastName: "", email: "", role: "guardian-user" })
@@ -96,15 +107,22 @@ function NewAccountForm() {
     setF((s) => ({ ...s, [k]: value }))
     setError("")
   }
+  const username = f.username.trim().toLowerCase()
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const username = f.username.trim().toLowerCase()
+  function personProblem(): string | null {
     if (!USERNAME.test(username) || username.startsWith("service-account-"))
-      return setError("A username is 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.")
-    if (Object.values(accounts.data ?? {}).some((a) => a.username === username))
-      return setError(`An account named ${username} already exists`)
-    if (!f.firstName.trim() || !f.lastName.trim()) return setError("Give their first and last name.")
+      return "A username is 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit."
+    if (Object.values(accounts.data ?? {}).some((a) => a.username === username)) return `An account named ${username} already exists`
+    if (!f.firstName.trim() || !f.lastName.trim()) return "Give their first and last name."
+    return null
+  }
+
+  async function submit() {
+    const problem = personProblem()
+    if (problem) {
+      steps.go(0)
+      return setError(problem)
+    }
     const asked = g.state.modal
     try {
       const { account, temporaryPassword } = await create.mutateAsync({
@@ -124,55 +142,91 @@ function NewAccountForm() {
   }
 
   return (
-    <form onSubmit={submit} className="contents">
-      <DialogHeader>
-        <DialogTitle>Create account</DialogTitle>
-        <DialogDescription>
-          In Keycloak, with one role or none. You hand over a temporary password; at the first sign-in they set up a
-          one-time code and choose their own.
-        </DialogDescription>
-      </DialogHeader>
-      <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="a-username">Username</FieldLabel>
-          <Input
-            id="a-username"
-            className="font-mono"
-            value={f.username}
-            onChange={(e) => set("username")(e.target.value)}
-            placeholder="j.okafor"
-            autoComplete="off"
-            autoFocus
-          />
-        </Field>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+    <StepsForm
+      title="Create account"
+      description="In Keycloak, with one role or none. You hand over a temporary password."
+      steps={NEW_ACCOUNT_STEPS}
+      flow={steps}
+      check={(at) => (at === 0 ? personProblem() : null)}
+      onSubmit={() => void submit()}
+      submitLabel="Create account"
+      pendingLabel="Creating…"
+      pending={create.isPending}
+      error={error}
+      setError={setError}
+    >
+      {steps.at === 0 && (
+        <FieldGroup>
           <Field>
-            <FieldLabel htmlFor="a-first">First name</FieldLabel>
-            <Input id="a-first" value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />
+            <FieldLabel htmlFor="a-username">Username</FieldLabel>
+            <Input
+              id="a-username"
+              className="font-mono"
+              value={f.username}
+              onChange={(e) => set("username")(e.target.value)}
+              placeholder="j.okafor"
+              autoComplete="off"
+              autoFocus
+            />
+            <FieldDescription>Lowercase. They sign in with it.</FieldDescription>
           </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="a-first">First name</FieldLabel>
+              <Input id="a-first" value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="a-last">Last name</FieldLabel>
+              <Input id="a-last" value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />
+            </Field>
+          </div>
           <Field>
-            <FieldLabel htmlFor="a-last">Last name</FieldLabel>
-            <Input id="a-last" value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />
+            <FieldLabel htmlFor="a-email">
+              Email <span className="font-normal text-muted-foreground">optional</span>
+            </FieldLabel>
+            <Input id="a-email" type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />
           </Field>
-        </div>
-        <Field>
-          <FieldLabel htmlFor="a-email">Email — optional</FieldLabel>
-          <Input id="a-email" type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="a-role">Role</FieldLabel>
-          <RoleSelect id="a-role" value={f.role} onChange={set("role")} />
-          <FieldDescription>Each role includes the ones below it. Give the lowest that covers the job.</FieldDescription>
-        </Field>
-        {error && <FieldError>{error}</FieldError>}
-      </FieldGroup>
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={create.isPending}>
-          {create.isPending ? "Creating…" : "Create account"}
-        </Button>
-      </DialogFooter>
-    </form>
+        </FieldGroup>
+      )}
+
+      {steps.at === 1 && (
+        <ChoiceList
+          name="a-role"
+          legend="Which role?"
+          info={{
+            label: "About roles",
+            text: "Each role includes the ones below it. Give the lowest that covers the job.",
+          }}
+          value={f.role}
+          onChange={set("role")}
+          choices={[
+            ...ROLE_LADDER.map((r) => ({ value: r.id, title: <span className="font-mono">{r.id}</span>, detail: r.what })),
+            { value: NO_ROLE, title: "No role", detail: "may sign in, sees nothing" },
+          ]}
+        />
+      )}
+
+      {steps.at === 2 && (
+        <StepsReview
+          label="What will be created"
+          onEdit={(i) => {
+            setError("")
+            steps.go(i)
+          }}
+          rows={[
+            ["Username", username, 0],
+            ["Name", `${f.firstName.trim()} ${f.lastName.trim()}`, 0],
+            ["Email", f.email.trim() || "—", 0],
+            ["Role", f.role === NO_ROLE ? "no role" : f.role, 1],
+          ]}
+        >
+          <Note className="text-xs">
+            Their temporary password is shown once, next. At their first sign-in they set up a one-time code and choose
+            their own.
+          </Note>
+        </StepsReview>
+      )}
+    </StepsForm>
   )
 }
 
@@ -311,7 +365,13 @@ function EnableForm({ account }: { account: ApiAccount }) {
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant={disabling ? "destructive" : "default"} disabled={update.isPending}>
+        <Button
+          type="submit"
+          variant={disabling ? "destructive" : "default"}
+          disabled={update.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+        >
           {disabling ? "Disable account" : "Enable account"}
         </Button>
       </DialogFooter>
@@ -355,7 +415,7 @@ function ResetForm({ account }: { account: ApiAccount }) {
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant="destructive" disabled={reset.isPending}>
+        <Button type="submit" variant="destructive" disabled={reset.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           Reset password
         </Button>
       </DialogFooter>
@@ -413,7 +473,13 @@ function DeleteForm({ account }: { account: ApiAccount }) {
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant="destructive" disabled={!matches || remove.isPending}>
+        <Button
+          type="submit"
+          variant="destructive"
+          disabled={!matches || remove.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+        >
           Delete account
         </Button>
       </DialogFooter>

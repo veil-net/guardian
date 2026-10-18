@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { InfoTip } from "@/components/console/info-tip"
 import { Note, Page, PageHeader } from "@/components/console/primitives"
 import { ftime, tierLabel } from "@/lib/guardian/format"
 import { useConsole } from "@/hooks/use-console"
@@ -176,7 +177,7 @@ export function SettingsView() {
         <div className="flex min-w-0 flex-1 flex-col gap-4">
           <Note className="flex gap-2.5 px-3.5 py-2.5 text-sm/normal">
             <InfoIcon aria-hidden className="mt-1 size-3.5 shrink-0" />
-            <p>Read-only. The API has no settings routes — every value here is set on the host, and each one names where.</p>
+            <p>Read-only: each value is set on the host, and names where.</p>
           </Note>
 
           <TabsContent value="general">
@@ -288,9 +289,11 @@ function Section({
       <dl>
         {rows.map((x) => (
           <div key={x.k} className="grid gap-x-4 gap-y-2 border-b px-4 py-3.5 last:border-b-0 @lg:grid-cols-2">
-            <dt className="min-w-0">
-              <div className="font-medium">{x.k}</div>
-              <p className="mt-0.5 text-xs/normal text-muted-foreground">{x.d}</p>
+            <dt className="flex min-w-0 items-start gap-1.5">
+              <span className="font-medium">{x.k}</span>
+              <InfoTip label={`About ${x.k.toLowerCase()}`} className="mt-0.5">
+                {x.d}
+              </InfoTip>
             </dt>
             <dd className="flex min-w-0 flex-col items-start gap-1.5">
               <span className={cn("max-w-full font-mono text-xs wrap-anywhere", toneText[x.tone ?? "default"])}>{x.v}</span>

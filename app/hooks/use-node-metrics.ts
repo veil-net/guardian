@@ -5,6 +5,7 @@ import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
 import type { ApiNodeFlows, ApiNodeHistory, ApiNodeInBand } from "@/lib/guardian/api-types"
 import { read, retryUnlessAnswered } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
+import { useRefresh } from "@/hooks/use-refresh"
 
 /**
  * One node's telemetry in full, for its panel: what its realm's admin node last
@@ -82,4 +83,17 @@ function useNodeFlows(
   return useQuery({ ...flowsQuery(realmId, nodeId, window, poll), enabled })
 }
 
-export { nodeMetricKeys, useNodeFlows, useNodeHistory, useNodeInBand, type FlowWindow, type HistoryRange }
+/** A node's flows over one window, read again on the operator's ask. */
+function useRefreshNodeFlows(realmId: string, nodeId: string, window: FlowWindow) {
+  return useRefresh([nodeMetricKeys.flows(realmId, nodeId, window)])
+}
+
+export {
+  nodeMetricKeys,
+  useNodeFlows,
+  useNodeHistory,
+  useNodeInBand,
+  useRefreshNodeFlows,
+  type FlowWindow,
+  type HistoryRange,
+}

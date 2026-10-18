@@ -3,15 +3,18 @@
 import * as React from "react"
 import { ArrowDownIcon, ArrowUpIcon, SearchIcon, XIcon } from "lucide-react"
 
+import { InfoTip } from "@/components/console/info-tip"
 import { Eyebrow, Segmented } from "@/components/console/primitives"
 import { DataPager, usePager } from "@/components/console/data-pager"
+import { TableRefresh } from "@/components/console/data-toolbar"
 import { Note } from "@/components/console/node-telemetry/note"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useConsole, type NodeView } from "@/hooks/use-console"
-import { useNodeFlows, type FlowWindow } from "@/hooks/use-node-metrics"
+import { useNodeFlows, useRefreshNodeFlows, type FlowWindow } from "@/hooks/use-node-metrics"
+import type { Refresh } from "@/hooks/use-refresh"
 import type { ApiFlow } from "@/lib/guardian/api-types"
 import { short } from "@/lib/guardian/format"
 import { bytes, compact } from "@/lib/guardian/metric-format"
@@ -93,6 +96,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
   const g = useConsole()
   const [window, setWindow] = React.useState<FlowWindow>("1h")
   const q = useNodeFlows(n.realm, n.id, window, { enabled: g.can.audit, poll: g.live })
+  const refresh = useRefreshNodeFlows(n.realm, n.id, window)
 
   const windowControl = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />
 
@@ -104,9 +108,13 @@ export function FlowsTab({ n }: { n: NodeView }) {
     if (!f.exportsFlows && !arrived) {
       return (
         <Note>
-          This node does not export flow records: it was commissioned with them off, or before guardian turned them
-          on. Its export block is set at enrolment, so turning them on is <span className="font-mono">export.flows</span>{" "}
-          in the machine&apos;s conflux.json and a restart.
+          <span className="inline-flex items-center gap-1.5">
+            This node does not export flow records.
+            <InfoTip label="How to turn flow records on">
+              It was commissioned with them off, or before guardian turned them on. Its export block is set at
+              enrolment, so turning them on is export.flows in the machine&apos;s conflux.json and a restart.
+            </InfoTip>
+          </span>
         </Note>
       )
     }
@@ -129,7 +137,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
           </Note>
         )}
         {flows.length ? (
-          <FlowTable flows={flows} total={f.total ?? flows.length} window={window} />
+          <FlowTable flows={flows} total={f.total ?? flows.length} window={window} refresh={refresh} />
         ) : (
           <Note>No flow records in the last {window}. A flow is reported every 60 seconds while it is active.</Note>
         )}
@@ -172,7 +180,17 @@ export function FlowsTab({ n }: { n: NodeView }) {
   )
 }
 
-function FlowTable({ flows, total, window }: { flows: ApiFlow[]; total: number; window: FlowWindow }) {
+function FlowTable({
+  flows,
+  total,
+  window,
+  refresh,
+}: {
+  flows: ApiFlow[]
+  total: number
+  window: FlowWindow
+  refresh: Refresh
+}) {
   const [search, setSearch] = React.useState("")
   const [transport, setTransport] = React.useState(ALL)
   const [peer, setPeer] = React.useState(ALL)
@@ -234,6 +252,7 @@ function FlowTable({ flows, total, window }: { flows: ApiFlow[]; total: number; 
             </NativeSelectOption>
           ))}
         </NativeSelect>
+        <TableRefresh refresh={refresh} label="Refresh flows" />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented

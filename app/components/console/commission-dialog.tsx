@@ -1,26 +1,16 @@
 "use client"
 
 import * as React from "react"
-import { TriangleAlertIcon } from "lucide-react"
-import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { InfoTip } from "@/components/console/info-tip"
+import { ChoiceList } from "@/components/console/choice-list"
+import { LabelWithInfo } from "@/components/console/info-tip"
 import { Note } from "@/components/console/primitives"
-import { StepBody, StepsHeader, useSteps, type Step } from "@/components/console/steps"
+import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
@@ -54,7 +44,7 @@ export function CommissionDialog() {
   const [shown] = useLatest(modal?.kind === "commission" ? modal : null)
   return (
     <Dialog open={modal?.kind === "commission"} onOpenChange={(open) => !open && g.closeModal()}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-xl">
+      <DialogContent className={stepsDialog}>
         {shown && <CommissionForm overlay={shown} />}
       </DialogContent>
     </Dialog>
@@ -127,15 +117,6 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     return null
   }
 
-  function next() {
-    if (steps.at === 1) {
-      const problem = identityProblem()
-      if (problem) return setError(problem)
-    }
-    setError("")
-    steps.next()
-  }
-
   async function submit() {
     if (g.signerDown) return setError("The signer has stopped, so nothing can be signed. Restart the api container first.")
     const problem = identityProblem()
@@ -168,198 +149,119 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     }
   }
 
-  const go = (i: number) => {
-    setError("")
-    steps.go(i)
-  }
-
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (steps.last) void submit()
-        else next()
-      }}
-      className="contents"
+    <StepsForm
+      title="Commission a node"
+      description="Its identity is drawn and signed here. You get one file to hand over."
+      steps={STEPS}
+      flow={steps}
+      check={(at) => (at === 1 ? identityProblem() : null)}
+      onSubmit={() => void submit()}
+      submitLabel="Commission and sign"
+      pendingLabel="Signing…"
+      pending={commission.isPending}
+      blocked={g.signerDown ? "The signer has stopped, so nothing can be signed. Restart the api container first." : undefined}
+      error={error}
+      setError={setError}
     >
-      <DialogHeader>
-        <DialogTitle>Commission a node</DialogTitle>
-        <DialogDescription>Its identity is drawn and signed here. You get one file to hand over.</DialogDescription>
-      </DialogHeader>
+      {steps.at === 0 && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
 
-      <StepsHeader steps={STEPS} at={steps.at} onGo={go} />
-
-      <div className="-mx-4 overflow-y-auto px-4 py-1">
-        {g.signerDown && (
-          <Note role="alert" className="mb-4 flex gap-2 text-foreground">
-            <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
-            The signer has stopped, so nothing can be signed. Restart the api container first.
-          </Note>
-        )}
-        <StepBody at={steps.at} dir={steps.dir}>
-          {steps.at === 0 && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
-
-          {steps.at === 1 && (
-            <FieldGroup>
+      {steps.at === 1 && (
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="c-name">Name</FieldLabel>
+            <Input id="c-name" {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />
+            <FieldDescription>Letters, numbers, spaces, - and _. Up to 64.</FieldDescription>
+          </Field>
+          {genesis ? (
+            <Field>
+              <LabelWithInfo
+                htmlFor="c-pub"
+                infoLabel="About the public address"
+                info="Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your machine; this stack opens no port for it."
+              >
+                Public address
+              </LabelWithInfo>
+              <Input id="c-pub" className="font-mono" {...field("pub")} placeholder="genesis-4.example.gov:4700" />
+              <FieldDescription>host:port, reachable over UDP.</FieldDescription>
+            </Field>
+          ) : (
+            <>
               <Field>
-                <FieldLabel htmlFor="c-name">Name</FieldLabel>
-                <Input id="c-name" {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />
-                <FieldDescription>Letters, numbers, spaces, - and _. Up to 64.</FieldDescription>
+                <LabelWithInfo
+                  htmlFor="c-taints"
+                  infoLabel="About compartments"
+                  info="Machines exchange data only if one carries every compartment the other does. Leave it empty and conflux mints its own: fine for one machine, wrong for a fleet."
+                >
+                  Compartments
+                </LabelWithInfo>
+                <Input id="c-taints" className="font-mono" {...field("taints")} placeholder={cr.name} />
+                <FieldDescription>Comma-separated. Defaults to the realm’s name.</FieldDescription>
               </Field>
-              {genesis ? (
-                <Field>
-                  <LabelRow
-                    htmlFor="c-pub"
-                    info={
-                      <InfoTip label="About the public address">
-                        Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your
-                        machine; this stack opens no port for it.
-                      </InfoTip>
-                    }
-                  >
-                    Public address
-                  </LabelRow>
-                  <Input id="c-pub" className="font-mono" {...field("pub")} placeholder="genesis-4.example.gov:4700" />
-                  <FieldDescription>host:port, reachable over UDP.</FieldDescription>
-                </Field>
-              ) : (
-                <>
-                  <Field>
-                    <LabelRow
-                      htmlFor="c-taints"
-                      info={
-                        <InfoTip label="About compartments">
-                          Machines exchange data only if one carries every compartment the other does. Leave it
-                          empty and conflux mints its own: fine for one machine, wrong for a fleet.
-                        </InfoTip>
-                      }
-                    >
-                      Compartments
-                    </LabelRow>
-                    <Input id="c-taints" className="font-mono" {...field("taints")} placeholder={cr.name} />
-                    <FieldDescription>Comma-separated. Defaults to the realm’s name.</FieldDescription>
-                  </Field>
-                  <Field>
-                    <LabelRow
-                      htmlFor="c-addr"
-                      info={
-                        <InfoTip label="About the overlay address">
-                          Set one for a machine already written into a firewall.
-                        </InfoTip>
-                      }
-                    >
-                      Overlay address <span className="font-normal text-muted-foreground">optional</span>
-                    </LabelRow>
-                    <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`lowest free: ${nextAddr}`} />
-                    <FieldDescription>Leave empty for the lowest free address.</FieldDescription>
-                  </Field>
-                </>
-              )}
-            </FieldGroup>
-          )}
-
-          {steps.at === 2 && (
-            <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="c-desc">
-                  Description <span className="font-normal text-muted-foreground">optional</span>
-                </FieldLabel>
-                <Input id="c-desc" {...field("desc")} placeholder="Where it lives, who looks after it" autoFocus />
+                <LabelWithInfo
+                  htmlFor="c-addr"
+                  infoLabel="About the overlay address"
+                  info="Set one for a machine already written into a firewall."
+                >
+                  Overlay address <span className="font-normal text-muted-foreground">optional</span>
+                </LabelWithInfo>
+                <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`lowest free: ${nextAddr}`} />
+                <FieldDescription>Leave empty for the lowest free address.</FieldDescription>
               </Field>
-              <Field orientation="horizontal">
-                <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
-                <FieldContent>
-                  <LabelRow
-                    htmlFor="c-flows"
-                    info={
-                      <InfoTip label="About flow records">
-                        Turning it off later is an edit to the machine’s conflux.json and a restart.
-                      </InfoTip>
-                    }
-                  >
-                    Export flow records
-                  </LabelRow>
-                  <FieldDescription>Auditors see who it talks to, on which port, and how much.</FieldDescription>
-                </FieldContent>
-              </Field>
-            </FieldGroup>
+            </>
           )}
+        </FieldGroup>
+      )}
 
-          {steps.at === 3 && (
-            <div className="flex flex-col gap-4">
-              <dl aria-label="What will be signed" className="flex flex-col text-xs">
-                {(
-                  [
-                    ["Realm", `${g.realmLabel(cr)} · ${genesis ? "genesis" : "member"}`, 0],
-                    ["Name", f.name.trim(), 1],
-                    ...(genesis
-                      ? [["Public address", f.pub.trim(), 1]]
-                      : [
-                          ["Compartments", splitList(f.taints).join(", ") || "minted by conflux", 1],
-                          ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
-                        ]),
-                    ["Description", f.desc.trim() || "—", 2],
-                    ["Flow records", flows ? "exported" : "not exported", 2],
-                  ] as [string, string, number][]
-                ).map(([k, v, step]) => (
-                  <div key={k} className="flex items-baseline gap-2.5 border-b py-2">
-                    <dt className="w-28 shrink-0 text-muted-foreground">{k}</dt>
-                    <dd className="flex min-w-0 flex-1 items-baseline gap-2.5">
-                      <span className="min-w-0 flex-1 font-mono wrap-anywhere">{v}</span>
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="xs"
-                        className="h-auto px-0 dark:text-sidebar-primary"
-                        onClick={() => go(step)}
-                        aria-label={`Edit ${k.toLowerCase()}`}
-                      >
-                        Edit
-                      </Button>
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>
-            </div>
-          )}
+      {steps.at === 2 && (
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="c-desc">
+              Description <span className="font-normal text-muted-foreground">optional</span>
+            </FieldLabel>
+            <Input id="c-desc" {...field("desc")} placeholder="Where it lives, who looks after it" autoFocus />
+          </Field>
+          <Field orientation="horizontal">
+            <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+            <FieldContent>
+              <LabelWithInfo
+                htmlFor="c-flows"
+                infoLabel="About flow records"
+                info="Turning it off later is an edit to the machine’s conflux.json and a restart."
+              >
+                Export flow records
+              </LabelWithInfo>
+              <FieldDescription>Auditors see who it talks to, on which port, and how much.</FieldDescription>
+            </FieldContent>
+          </Field>
+        </FieldGroup>
+      )}
 
-          {error && <FieldError>{error}</FieldError>}
-        </StepBody>
-      </div>
-
-      <DialogFooter>
-        <DialogClose render={<Button variant="ghost" className="sm:mr-auto" />}>Cancel</DialogClose>
-        {!steps.first && (
-          <Button type="button" variant="outline" onClick={() => go(steps.at - 1)}>
-            Back
-          </Button>
-        )}
-        {steps.last ? (
-          <Button
-            type="submit"
-            disabled={g.signerDown || commission.isPending}
-            title={g.signerDown ? "The signer has stopped — nothing can be minted" : undefined}
-          >
-            {commission.isPending ? "Signing…" : "Commission and sign"}
-          </Button>
-        ) : (
-          <Button type="submit" disabled={g.signerDown}>
-            Next
-          </Button>
-        )}
-      </DialogFooter>
-    </form>
-  )
-}
-
-/** A field's label with the mark for its why beside it, outside the label so the field's name stays the label's. */
-function LabelRow({ htmlFor, info, children }: { htmlFor: string; info: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <FieldLabel htmlFor={htmlFor}>{children}</FieldLabel>
-      {info}
-    </div>
+      {steps.at === 3 && (
+        <StepsReview
+          label="What will be signed"
+          onEdit={(i) => {
+            setError("")
+            steps.go(i)
+          }}
+          rows={[
+            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "genesis" : "member"}`, 0],
+            ["Name", f.name.trim(), 1],
+            ...(genesis
+              ? ([["Public address", f.pub.trim(), 1]] as [string, string, number][])
+              : ([
+                  ["Compartments", splitList(f.taints).join(", ") || "minted by conflux", 1],
+                  ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
+                ] as [string, string, number][])),
+            ["Description", f.desc.trim() || "—", 2],
+            ["Flow records", flows ? "exported" : "not exported", 2],
+          ]}
+        >
+          <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>
+        </StepsReview>
+      )}
+    </StepsForm>
   )
 }
 
@@ -377,46 +279,29 @@ function RealmStep({
 }) {
   const g = useConsole()
   return (
-    <fieldset className="flex flex-col gap-3">
-      <legend className="mb-3 flex items-center gap-1.5 text-sm font-medium">
-        Which realm does it join?
-        <InfoTip label="About realms and roles">
-          The guardian realm holds genesis nodes: publicly reachable, relaying for everything beneath, carrying no user
-          data. A sub-realm holds members, which exchange data only within it.
-        </InfoTip>
-      </legend>
-      <div className="flex flex-col gap-2">
-        {realms.map((r) => {
-          const checked = r.id === value
-          const count = g.nodeCount(r.id)
-          return (
-            <label
-              key={r.id}
-              className={cn(
-                "flex cursor-pointer items-center gap-3 border p-3 hover:bg-muted has-focus-visible:ring-3 has-focus-visible:ring-ring/50",
-                checked && "border-primary ring-1 ring-primary dark:border-sidebar-primary dark:ring-sidebar-primary"
-              )}
-            >
-              <input
-                type="radio"
-                name="c-realm"
-                value={r.id}
-                checked={checked}
-                onChange={() => onChange(r.id)}
-                className="size-4 shrink-0 accent-primary"
-              />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="font-medium">{label(r)}</span>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
-                </span>
-              </span>
-              {r.depth === 0 ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>}
-            </label>
-          )
-        })}
-      </div>
-      <p className="text-xs text-muted-foreground">Moving a node to another realm later means commissioning it again.</p>
-    </fieldset>
+    <ChoiceList
+      name="c-realm"
+      legend="Which realm does it join?"
+      info={{
+        label: "About realms and roles",
+        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for everything beneath, carrying no user data. A sub-realm holds members, which exchange data only within it.",
+      }}
+      value={value}
+      onChange={onChange}
+      choices={realms.map((r) => {
+        const count = g.nodeCount(r.id)
+        return {
+          value: r.id,
+          title: label(r),
+          detail: (
+            <span className="font-mono">
+              {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
+            </span>
+          ),
+          aside: r.depth === 0 ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>,
+        }
+      })}
+      note="Moving a node to another realm later means commissioning it again."
+    />
   )
 }

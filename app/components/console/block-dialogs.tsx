@@ -134,7 +134,7 @@ function BlockForm({ n }: { n: NodeView }) {
       </FieldGroup>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant="destructive" disabled={block.isPending}>
+        <Button type="submit" variant="destructive" disabled={block.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           {block.isPending ? "Blocking…" : `Block ${n.name}`}
         </Button>
       </DialogFooter>
@@ -174,7 +174,7 @@ export function UnblockDialog() {
         )}
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button onClick={lift} disabled={unblock.isPending}>
+          <Button onClick={lift} disabled={unblock.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
             {unblock.isPending ? "Unblocking…" : `Unblock ${n?.name ?? ""}`}
           </Button>
         </DialogFooter>

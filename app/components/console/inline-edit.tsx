@@ -116,11 +116,11 @@ export function EditForm({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="submit" size="sm" disabled={pending || disabled}>
+        <Button type="submit" size="sm" disabled={pending || disabled} focusableWhenDisabled className="data-disabled:opacity-50">
           {pending ? <Spinner data-icon="inline-start" aria-hidden /> : <CheckIcon data-icon="inline-start" />}
           {pending ? pendingLabel : saveLabel}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={pending}>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={pending} focusableWhenDisabled className="data-disabled:opacity-50">
           Cancel
         </Button>
         {aside && <span className="text-xs text-muted-foreground">{aside}</span>}

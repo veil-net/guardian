@@ -109,8 +109,8 @@ Any flow with more than one group of decisions, or more than four fields, is a
 `Steps` flow (patterns.md): one group per step, a progress header, Back and
 Next, a review step that lists every choice with a way back to change it, and
 the final button named for what it does ("Commission and sign"). Each step
-validates before Next. Today that means commissioning a node, minting a
-sub-realm, creating an account and issuing a control credential.
+validates before Next. Commissioning a node, minting a sub-realm,
+creating an account and issuing a control credential are built this way.
 
 ## 9. Tables: pagination, filters, search, refresh
 
