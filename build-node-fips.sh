@@ -102,11 +102,12 @@ PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dock
 info "pinned node ${PINNED_NODE:-?}"
 if [ -n "$PINNED_NODE" ] && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   # index.json lists the newest release first: the line's newest, then the newest LTS.
+  # Unreachable, read meets EOF and fails, which set -e must not take as fatal.
   read -r LINE_NEWEST LATEST_LTS < <(curl -fsS --max-time 10 https://nodejs.org/dist/index.json 2>/dev/null \
     | python3 -c 'import sys, json
 rows = json.load(sys.stdin)
 v = lambda r: r["version"].lstrip("v")
-print(next(v(r) for r in rows if v(r).split(".")[0] == sys.argv[1]), next(v(r) for r in rows if r.get("lts")))' "${PINNED_NODE%%.*}" 2>/dev/null || true)
+print(next(v(r) for r in rows if v(r).split(".")[0] == sys.argv[1]), next(v(r) for r in rows if r.get("lts")))' "${PINNED_NODE%%.*}" 2>/dev/null) || true
   if [ -z "${LINE_NEWEST:-}" ]; then
     info "${D}could not reach nodejs.org; skipping the staleness check${N}"
   elif [ "$LINE_NEWEST" != "$PINNED_NODE" ]; then
