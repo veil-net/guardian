@@ -14,6 +14,9 @@ const tab =
   "relative flex h-16 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground outline-none transition-colors focus-visible:bg-muted active:bg-muted"
 const current = "text-foreground [&_svg]:text-primary dark:[&_svg]:text-sidebar-primary"
 
+/** The four pages a phone opens most; Telemetry, the PQC inventory and the rest are under More. */
+const TABS = ["/dashboard", "/realms", "/nodes", "/renewals"]
+
 /**
  * A phone's way between pages, under the thumb: the four opened most, and More,
  * which opens the sidebar with the rest and the account. The current page's
@@ -23,7 +26,7 @@ export function TabBar() {
   const pathname = usePathname()
   const { openMobile, setOpenMobile } = useSidebar()
   const { platform } = useNavPages()
-  const tabs = platform.filter((p) => p.href !== "/telemetry")
+  const tabs = platform.filter((p) => TABS.includes(p.href))
   const on = tabs.find((t) => pathname === t.href || pathname.startsWith(`${t.href}/`))
   const more = openMobile || !on
 
