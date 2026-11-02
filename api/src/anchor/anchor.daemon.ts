@@ -18,6 +18,7 @@ import {
 import type { Readable } from 'node:stream';
 import { Subject } from 'rxjs';
 
+import type { AnchordSource } from './anchor.binary';
 import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
 
 /** What `stdio: ['ignore', 'pipe', 'pipe']` yields: no stdin, two readable pipes. */
@@ -36,15 +37,25 @@ type Anchord = ChildProcessByStdio<null, Readable, Readable>;
  * subscribes to `started$` and starts the anchor again after every restart
  * (see `AdminNodeClient.connect`). See `anchor.config.ts` for why the signer is
  * not a member of the realm it issues into.
+ *
+ * **What it runs is read at every spawn** (`AnchordSource`): the live conflux
+ * release's `anchord`, or one the signer is trying (`ConfluxUpdater`), so a
+ * release reaches a daemon at its next start (`recycle`).
  */
 @Injectable()
 export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   private readonly logger: Logger;
 
-  /** Fires after every spawn that reached a socket we could connect to. */
-  readonly started$ = new Subject<void>();
+  /**
+   * Fires after every spawn that reached a socket we could connect to, with that
+   * spawn's generation: see `recycle`.
+   */
+  readonly started$ = new Subject<number>();
 
   private child?: Anchord;
+  /** The binary `child` runs, which a switch of release may since have changed. */
+  private childBinary = '';
+  private generationValue = 0;
   /** Whether any spawn has reached its socket yet. */
   private listened = false;
   private currentToken = '';
@@ -68,7 +79,15 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    */
   private readonly recentLogs: string[] = [];
 
-  constructor(@Inject(ANCHOR_CONFIG) private readonly config: AnchorConfig) {
+  /**
+   * `binary` is where the `anchord` comes from, read at every spawn: the signer's
+   * is `AnchorBinary`, an admin node's the live release alone. Without one, the
+   * configured `binary`.
+   */
+  constructor(
+    @Inject(ANCHOR_CONFIG) private readonly config: AnchorConfig,
+    private readonly binary: AnchordSource = { path: () => config.binary },
+  ) {
     this.logger = new Logger(config.name ?? 'anchord');
   }
 
@@ -100,6 +119,34 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     return this.degradedReason;
   }
 
+  /**
+   * How many spawns have reached their socket, and so which one is listening
+   * now. Zero until the boot's first.
+   */
+  get generation(): number {
+    return this.generationValue;
+  }
+
+  /**
+   * Whether the daemon now running runs `binary`: after a switch of release, the
+   * one to restart is the one still on the old file.
+   */
+  runs(binary: string): boolean {
+    return this.child !== undefined && this.childBinary === binary;
+  }
+
+  /**
+   * Restarts the daemon of one generation through the ordinary crash path, so
+   * the backoff, the failure count and `degraded` all apply, and the next spawn
+   * runs whatever `binary` names then.
+   *
+   * Named by generation, so a caller acting on a daemon that has since been
+   * replaced restarts nothing.
+   */
+  recycle(generation: number): void {
+    if (generation === this.generationValue) this.child?.kill('SIGTERM');
+  }
+
   // --- starting ------------------------------------------------------------
 
   private async bootstrap(): Promise<void> {
@@ -108,8 +155,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     mkdirSync(this.config.runtimeDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.config.credentialsDir, { recursive: true, mode: 0o700 });
 
-    if (!existsSync(this.config.binary) && this.config.binary.includes('/')) {
-      throw new Error(`No anchord binary at ${this.config.binary}`);
+    const binary = this.binary.path();
+    if (!existsSync(binary) && binary.includes('/')) {
+      throw new Error(`No anchord binary at ${binary}`);
     }
 
     // The first spawn throws. Every later one does not: a deployment that
@@ -121,13 +169,17 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   private async spawn(): Promise<void> {
     this.currentToken = randomBytes(32).toString('hex');
+    // What explains this spawn's failure is this spawn's output alone.
+    this.recentLogs.length = 0;
+    // Read at every spawn: a release switched to reaches the daemon here.
+    const binary = this.binary.path();
     // A file rather than the environment, following the daemon's own
     // preference: a token on a command line is in every `ps` listing, and one
     // in the environment is readable by anything running as the same user.
     writeFile(this.config.tokenFile, this.currentToken);
 
     const child = spawn(
-      this.config.binary,
+      binary,
       [
         '-socket',
         this.config.socketPath,
@@ -172,6 +224,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     );
 
     this.child = child;
+    this.childBinary = binary;
     this.pipeLogs(child);
 
     // Why this child ended, once it has: the socket wait gives up on it then.
@@ -211,8 +264,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.upSince = Date.now();
     this.degradedReason = null;
     this.listened = true;
+    this.generationValue += 1;
     this.logger.log(`anchord listening on ${this.config.socketPath}`);
-    this.started$.next();
+    this.started$.next(this.generationValue);
   }
 
   /**
