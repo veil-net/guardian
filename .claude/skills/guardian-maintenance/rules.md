@@ -69,27 +69,25 @@ only when the user says so.
 14. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
       or `secrets/` contents.
-    - Never mint a genesis, a pin, or a realm credential: no throwaway trees
-      either. Every build and test runs the production-pinned pair and
-      conflux's pinned build, never an unpinned one, and every test that needs a
-      realm credential runs on `guardian.credentials`, which the user gives at
-      the repository root: dedicated, offline, under the production genesis,
-      never a deployment's, never printed, copied into `secrets/` or committed.
+    - Never mint a genesis, a pin, or a realm credential, but the CI tree's
+      (`ci/tree/`), and that only when the user asks. Every test runs pinned
+      binaries, never an unpinned one: the pair `ci/anchor-pair.sh` builds
+      pinned to the CI tree, and conflux built around it; every test that needs
+      a realm credential runs on `ci/tree/guardian.credentials`, committed
+      because nothing real trusts it. Nothing built for the CI tree, and none of
+      its keys, ever reaches a deployment.
     - Never contact the live traveller API or any production service from tests.
       Online renewal is tested against a local stub built from traveller's
       contract.
     - The system suite (`ci/system/`, CI job `system`) runs the real stack on
-      that credential: `guardian.credentials` locally, and in CI the same one
-      held as the repository secret `GUARDIAN_SYSTEM_CREDENTIAL` (refused if it
-      carries a renewal pair). It is sealed: every network is
-      internal and no container can reach anything outside its host, so the
-      production chain is never presented anywhere. It runs the production-pinned
-      pair and conflux's release checked against `ci/system/conflux.lock.json`,
-      issues one-day node credentials, and its artifacts carry no trace,
-      manifest, seed or password (logs redacted by `ci/system/redact.py`). It is
-      never a deployment's credential, lives only in the run's own copy of the
-      tree, and goes with it.
-15. `anchoradmin` never enters guardian: not in `bin/`, not in an image.
+      that credential (refused if it carries a renewal pair), with the conflux
+      built around the CI pair in the API image and on its machines. It is
+      sealed: every network is internal and no container can reach anything
+      outside its host. It issues one-day node credentials, and its artifacts
+      carry no trace, manifest, seed or password (logs redacted by
+      `ci/system/redact.py`).
+15. `anchoradmin` never enters guardian: not in `bin/`, not in an image, not in
+    a conflux handed to `setup.sh`. It mints the CI tree only, run from scratch.
 16. The skill maintains itself under the same standards as the code: accurate,
     concise, no dead steps, and no report files. `context.md` and this file
     change only when the user explicitly says so.
@@ -128,15 +126,16 @@ only when the user says so.
   skip, or weaken any build or test that verifies the code. Get speed from:
   - caching (the `ci/run.sh` cache, the pnpm store, Docker layers, Playwright's
     image)
-  - fetching the anchor pair once and sharing it across jobs as an artifact
+  - building the CI pair and conflux once (cached on the runner by commit and
+    pin) and sharing them across jobs as artifacts
   - removing duplicated installs and builds
   - parallel jobs where the self-hosted runner allows
   - cancelling superseded runs
 - Every check keeps running in a container through `ci/run.sh`, so the runner
   needs only Docker.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
-  runner. The only credentials are the anchor GitHub App's read token and
-  `GUARDIAN_SYSTEM_CREDENTIAL`.
-- CI can't be run without pushing. Validate workflow and composite-action
-  changes locally (`actionlint`, or `act` if available), and state in the
-  summary which CI changes couldn't be verified locally.
+  runner. The only credential is the anchor GitHub App's read token; the suites
+  sign beneath the committed CI tree.
+- CI runs on the pull request into `dev`. Validate workflow changes locally
+  (`actionlint`) before pushing them, and prove every change on that pull
+  request's run before merging it.
