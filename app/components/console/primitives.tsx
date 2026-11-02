@@ -81,6 +81,7 @@ export function StatTile({
   tone = "default",
   href,
   size = "default",
+  info,
 }: {
   label: string
   value: React.ReactNode
@@ -89,10 +90,11 @@ export function StatTile({
   /** The list behind the figure, which the tile then leads to. */
   href?: string
   size?: "default" | "sm"
+  /** What the figure counts, behind the mark beside its label. */
+  info?: { label: string; text: React.ReactNode }
 }) {
-  const body = (
+  const figure = (
     <>
-      <Eyebrow>{label}</Eyebrow>
       <span
         className={cn(
           "font-mono font-semibold tracking-tight",
@@ -105,7 +107,47 @@ export function StatTile({
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
     </>
   )
+  const body = (
+    <>
+      <Eyebrow>{label}</Eyebrow>
+      {figure}
+    </>
+  )
   const cls = "relative flex flex-col gap-1 rounded-xl bg-card p-4 text-left ring-1 ring-foreground/10"
+  const leads =
+    "group/tile outline-none transition-shadow hover:shadow-md hover:ring-primary/40 focus-visible:ring-2 focus-visible:ring-ring dark:hover:ring-sidebar-primary/40"
+  const arrow = (
+    <ArrowUpRightIcon
+      aria-hidden
+      className="absolute top-3.5 right-3.5 size-4 text-primary opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100 group-has-[a:focus-visible]/tile:opacity-100 dark:text-sidebar-primary"
+    />
+  )
+  if (info) {
+    // A button cannot sit inside a link, so the tile's link is its label,
+    // stretched over the whole card, and the mark sits above it.
+    return (
+      <motion.div
+        {...staggerItem}
+        {...(href ? lift : {})}
+        className={cn(cls, href && leads, href && "has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring")}
+      >
+        <span className="flex items-center gap-1.5">
+          {href ? (
+            <Link href={href} className="text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0">
+              {label}
+            </Link>
+          ) : (
+            <Eyebrow>{label}</Eyebrow>
+          )}
+          <InfoTip label={info.label} className="z-10">
+            {info.text}
+          </InfoTip>
+        </span>
+        {figure}
+        {href && arrow}
+      </motion.div>
+    )
+  }
   if (!href)
     return (
       <motion.div {...staggerItem} className={cls}>
@@ -114,20 +156,9 @@ export function StatTile({
     )
   // It leads somewhere, so it lifts under the pointer and the arrow says where.
   return (
-    <MotionLink
-      href={href}
-      {...staggerItem}
-      {...lift}
-      className={cn(
-        cls,
-        "group/tile outline-none transition-shadow hover:shadow-md hover:ring-primary/40 focus-visible:ring-2 focus-visible:ring-ring dark:hover:ring-sidebar-primary/40"
-      )}
-    >
+    <MotionLink href={href} {...staggerItem} {...lift} className={cn(cls, leads)}>
       {body}
-      <ArrowUpRightIcon
-        aria-hidden
-        className="absolute top-3.5 right-3.5 size-4 text-primary opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100 dark:text-sidebar-primary"
-      />
+      {arrow}
     </MotionLink>
   )
 }
@@ -172,19 +203,20 @@ export function FactList({
 
 /**
  * Key/value pairs as a grid, each name over its value: the shape for a card's
- * or a sheet's facts. Values are monospace and wrap; `wide` takes a whole row.
+ * or a sheet's facts. Values are monospace and wrap; `wide` takes a whole row,
+ * `two` two columns of it.
  */
 export function FactGrid({
   facts,
   className,
 }: {
-  facts: (Fact & { wide?: boolean })[]
+  facts: (Fact & { wide?: boolean; two?: boolean })[]
   className?: string
 }) {
   return (
     <dl className={cn("grid grid-cols-1 gap-x-6 gap-y-3 text-xs sm:grid-cols-2 lg:grid-cols-3", className)}>
       {facts.map((x, i) => (
-        <div key={i} className={cn("min-w-0", x.wide && "col-span-full")}>
+        <div key={i} className={cn("min-w-0", x.wide && "col-span-full", x.two && "sm:col-span-2")}>
           <dt className="text-muted-foreground">{x.k}</dt>
           <dd className={cn("mt-0.5 font-mono wrap-anywhere", toneText[x.tone ?? "default"])}>{x.v}</dd>
         </div>
@@ -332,17 +364,20 @@ export function Segmented<T extends string>({
   items,
   label,
   className,
+  listClassName,
 }: {
   value: T
   onValueChange: (value: T) => void
   items: SegmentItem<T>[]
   label: string
   className?: string
+  /** The list itself: `max-sm:w-full` spreads its choices across a phone. */
+  listClassName?: string
 }) {
   const id = React.useId()
   return (
     <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className={className}>
-      <TabsList aria-label={label}>
+      <TabsList aria-label={label} className={listClassName}>
         {items.map((x) => (
           <TabsTrigger key={x.value} value={x.value} className={cn("px-2.5 text-xs", thumbTrigger)}>
             {x.value === value && <ActiveThumb layoutId={`${id}-thumb`} />}

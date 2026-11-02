@@ -18,7 +18,7 @@ import { defineConfig, devices } from "@playwright/test"
  */
 const out = process.env.SYSTEM_ARTIFACTS ?? "system-report"
 
-const ORDER = ["stack", "accounts", "guardian", "realms", "fleet", "dataplane", "control", "telemetry", "renewals", "roles", "lifecycle", "cli-control", "account-changes"]
+const ORDER = ["stack", "accounts", "guardian", "realms", "fleet", "dataplane", "control", "telemetry", "inventory", "renewals", "roles", "lifecycle", "cli-control", "account-changes"]
 const FILE: Record<string, string> = {
   stack: "00-stack",
   accounts: "10-accounts",
@@ -28,6 +28,7 @@ const FILE: Record<string, string> = {
   dataplane: "50-dataplane",
   control: "55-control",
   telemetry: "60-telemetry",
+  inventory: "65-inventory",
   renewals: "70-renewals",
   roles: "80-roles",
   lifecycle: "90-lifecycle",

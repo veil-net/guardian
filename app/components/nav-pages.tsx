@@ -8,6 +8,7 @@ import {
   RefreshCwIcon,
   ServerIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   UsersIcon,
 } from "lucide-react"
 
@@ -38,6 +39,8 @@ export function useNavPages(): { platform: NavItem[]; deployment: NavItem[] } {
         badge: g.can.audit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
       { title: "Telemetry", href: "/telemetry", icon: <ActivityIcon /> },
+      // What every machine talks to, and how: an auditor's record, like flows.
+      ...(g.can.audit ? [{ title: "PQC inventory", href: "/inventory", icon: <ShieldCheckIcon /> }] : []),
     ],
     deployment: [
       // The access review: auditors and up. A user's own account is Keycloak's page.
