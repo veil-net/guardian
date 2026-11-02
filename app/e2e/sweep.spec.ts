@@ -44,9 +44,30 @@ test("no page can be framed, sniffed or name itself to the sites it links", asyn
     expect(headers["x-frame-options"], path).toBe("DENY")
     expect(headers["content-security-policy"], path).toBe("frame-ancestors 'none'")
     expect(headers["x-content-type-options"], path).toBe("nosniff")
-    expect(headers["referrer-policy"], path).toBe("no-referrer")
+    expect(headers["referrer-policy"], path).toBe("same-origin")
     expect(headers["x-powered-by"], path).toBeUndefined()
   }
+})
+
+test("a form the console posts names the console's origin, which signing out requires", async ({ page, baseURL }) => {
+  // Every sign-out (the menu, idle, no role) is a form POST, and the route refuses
+  // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`
+  // makes such a form send `Origin: null`, so each one was refused and the
+  // session lived on.
+  await page.goto("/dashboard")
+  let origin: string | undefined
+  await page.route("**/api/auth/logout", async (route) => {
+    origin = (await route.request().allHeaders())["origin"]
+    await route.fulfill({ status: 204 })
+  })
+  await page.evaluate(() => {
+    const form = document.createElement("form")
+    form.method = "post"
+    form.action = "/api/auth/logout"
+    document.body.append(form)
+    form.submit()
+  })
+  await expect.poll(() => origin).toBe(new URL(baseURL!).origin)
 })
 
 test("the root sends people to sign in", async ({ page }) => {
