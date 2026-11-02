@@ -390,6 +390,25 @@ export class RealmService {
       // realm has the node guardian runs telemetry and control through from
       // the moment it exists.
       return await this.db.transaction(async (tx) => {
+        // Signed under the guardian realm's chain as it was read above. A
+        // renewal adopted since then has re-signed every sub-realm it could
+        // see, and this one it could not: kept, it would hand its nodes the
+        // superseded link, and be stamped newer than the chain that replaced it,
+        // so no staleness rule would catch it. Locked for share, so a renewal
+        // still to be adopted waits for this one and then re-signs it too.
+        const [held] = await tx
+          .select({ chain: realms.chain })
+          .from(realms)
+          .where(eq(realms.id, parent.id))
+          .for('share');
+        if (held?.chain !== parent.chain) {
+          throw new ConflictException(
+            "This guardian's delegation was renewed while the sub-realm was " +
+              'being signed, under the one it replaced. Nothing was created: ' +
+              'create it again.',
+          );
+        }
+
         const [row] = await tx
           .insert(realms)
           .values({

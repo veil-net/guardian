@@ -1,0 +1,119 @@
+import { ConflictException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+
+import type { AnchorClient } from '../anchor/anchor.client';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import type { RealmRow } from '../database/schema';
+import type { RealmChainVerifier } from './realm.chain';
+import { RealmService } from './realm.service';
+
+/**
+ * A sub-realm minted while a renewal of this guardian's own delegation is
+ * adopted. It is signed under the guardian realm's chain as read before the
+ * signing; if that chain was replaced meanwhile, the renewal's re-sign pass
+ * could not see the new row, and nothing would ever re-sign it.
+ */
+describe('RealmService.mint, against a renewal adopted while it signs', () => {
+  const root = {
+    id: 'root',
+    parentRealmId: null,
+    depth: 0,
+    pathLen: 1,
+    chain: Buffer.from('chain-before').toString('base64'),
+    notAfter: new Date('2027-01-01T00:00:00.000Z'),
+  } as unknown as RealmRow;
+
+  const setup = (chainAtInsert: string) => {
+    const inserted: unknown[] = [];
+    const locks: string[] = [];
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: (strength: string) => {
+              locks.push(strength);
+              return Promise.resolve([{ chain: chainAtInsert }]);
+            },
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: (row: unknown) => {
+          inserted.push(row);
+          return {
+            returning: () =>
+              Promise.resolve([{ id: 'new', ...(row as object) }]),
+          };
+        },
+      }),
+    };
+    const db = {
+      transaction: (run: (t: typeof tx) => Promise<unknown>) => run(tx),
+    } as unknown as Database;
+    const anchor = {
+      generateRealmRoot: () =>
+        Promise.resolve({
+          realmId: 'realm-new',
+          publicKey: Buffer.from('pub'),
+          seed: Buffer.alloc(32),
+        }),
+      issueRealmCred: () => Promise.resolve({ chain: Buffer.from('signed') }),
+    } as unknown as AnchorClient;
+    const verifier = {
+      read: () => Promise.resolve({}),
+    } as unknown as RealmChainVerifier;
+    const config = {
+      getOrThrow: () => 180,
+    } as unknown as ConfigService;
+    const sealer = {
+      seal: () => ({ v: 1, iv: '', tag: '', ct: '' }),
+      open: () => Buffer.alloc(32),
+    } as unknown as SealService;
+
+    const service = new RealmService(db, anchor, verifier, sealer, config);
+    // What mint does around the race, stood in: the tree's root, a free range,
+    // the guardian row, the root's grants, and the admin node beside the realm.
+    const stub = (name: string, value: unknown) =>
+      jest
+        .spyOn(service as unknown as Record<string, () => unknown>, name)
+        .mockImplementation(() => value);
+    stub('root', Promise.resolve(root));
+    stub('assertUsable', Promise.resolve());
+    stub('guardianRow', Promise.resolve({ genesis: 'ab' }));
+    stub('grants', Promise.resolve({}));
+    stub('prepareAdminNode', Promise.resolve({ chain: 'YWRtaW4=' }));
+    stub('insertAdminNode', Promise.resolve());
+
+    const mint = () =>
+      service.mint({
+        name: 'office',
+        description: '',
+        cidr: '10.20.0.0/24',
+        createdBy: 'admin',
+      });
+
+    return { mint, inserted, locks };
+  };
+
+  it('creates the sub-realm when the guardian realm still holds the chain it signed under', async () => {
+    const { mint, inserted, locks } = setup(root.chain);
+
+    await expect(mint()).resolves.toMatchObject({ id: 'new' });
+    expect(inserted).toHaveLength(1);
+    // Held for share, so a renewal still to be adopted waits, then sees it.
+    expect(locks).toEqual(['share']);
+  });
+
+  it('creates nothing when the guardian realm was renewed while it signed', async () => {
+    const { mint, inserted } = setup(
+      Buffer.from('chain-after').toString('base64'),
+    );
+
+    await expect(mint()).rejects.toThrow(ConflictException);
+    await expect(mint()).rejects.toThrow(
+      /renewed while the sub-realm was being signed/,
+    );
+    expect(inserted).toEqual([]);
+  });
+});
