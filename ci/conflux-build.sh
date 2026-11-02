@@ -12,8 +12,10 @@
 # only its pin changed.
 #
 # Built with conflux's own `make build`, in Go's image at the version conflux's go.mod names,
-# and kept under GUARDIAN_CI_CACHE by conflux commit and pair, so the same build a second time
-# is a copy. The conflux built must say it carries exactly the pair it was given.
+# into CONFLUX_SRC's anchor/bin and bin/, both gitignored there: bin/conflux is where the API's
+# e2e suite takes a conflux (CONFLUX_SRC). Kept under GUARDIAN_CI_CACHE by conflux commit and
+# pair, so the same build a second time is a copy. The conflux built must say it carries
+# exactly the pair it was given.
 # GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run` (a proxy, say).
 set -euo pipefail
 
@@ -47,9 +49,9 @@ if [ ! -x "${kept}/conflux" ]; then
     --volume "${SRC}:/src" --volume "${CACHE}/go:/cache" \
     --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
     "golang:${go}" \
-    make build BIN=.ci-bin
+    make build
   mkdir -p "${kept}.new"
-  install -m 0755 "${SRC}/.ci-bin/conflux" "${kept}.new/conflux"
+  install -m 0755 "${SRC}/bin/conflux" "${kept}.new/conflux"
   rm -rf "$kept" && mv "${kept}.new" "$kept"
 else
   echo "conflux-build: conflux ${commit:0:12} around anchord ${anchord:0:12}, already built (${kept})"
@@ -60,5 +62,9 @@ version="$("${kept}/conflux" version 2>&1)" || die "the conflux built does not r
 grep -q "anchord  *${anchord}" <<<"$version" || die "the conflux built does not carry anchord ${anchord}: ${version}"
 grep -q "anchorctl  *${anchorctl}" <<<"$version" || die "the conflux built does not carry anchorctl ${anchorctl}: ${version}"
 
-install -m 0755 "${kept}/conflux" "$OUT"
+# In CONFLUX_SRC's bin/ too, where `make build` would have put it, for a build taken from the
+# cache: the API's e2e suite reads it there.
+mkdir -p "${SRC}/bin"
+install -m 0755 "${kept}/conflux" "${SRC}/bin/conflux"
+[ "$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")" = "${SRC}/bin/conflux" ] || install -m 0755 "${kept}/conflux" "$OUT"
 echo "conflux-build: ${OUT}, $(head -1 <<<"$version")"
