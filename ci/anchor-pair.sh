@@ -55,9 +55,14 @@ if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd
     --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
     "$image" \
     make release DIST_TARGETS=linux/amd64 GENESIS_DIR=/tree RELEASE=release
-  mkdir -p "${kept}.new"
-  cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${kept}.new/"
-  rm -rf "$kept" && mv "${kept}.new" "$kept"
+  # Staged in a directory of this run's own and published by one rename: two runs
+  # building the same pair at once (a new lock, two pull requests) must not
+  # delete what the other is installing. The second to finish finds the first's
+  # in place, and drops its own.
+  staged="$(mktemp -d "${kept}.new.XXXXXX")"
+  cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${staged}/"
+  [ -x "${kept}/anchord-linux-amd64" ] && [ -x "${kept}/anchorctl-linux-amd64" ] || rm -rf "$kept"
+  mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
 else
   echo "anchor-pair: anchor ${commit:0:12}, pinned to ${pin}, already built (${kept})"
 fi

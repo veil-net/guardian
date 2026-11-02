@@ -50,9 +50,12 @@ if [ ! -x "${kept}/conflux" ]; then
     --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
     "golang:${go}" \
     make build
-  mkdir -p "${kept}.new"
-  install -m 0755 "${SRC}/bin/conflux" "${kept}.new/conflux"
-  rm -rf "$kept" && mv "${kept}.new" "$kept"
+  # Staged and published as ci/anchor-pair.sh does, so two runs building the
+  # same conflux at once cannot delete each other's.
+  staged="$(mktemp -d "${kept}.new.XXXXXX")"
+  install -m 0755 "${SRC}/bin/conflux" "${staged}/conflux"
+  [ -x "${kept}/conflux" ] || rm -rf "$kept"
+  mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
 else
   echo "conflux-build: conflux ${commit:0:12} around anchord ${anchord:0:12}, already built (${kept})"
 fi
