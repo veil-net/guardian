@@ -328,9 +328,11 @@ export enum Reason {
    */
   REASON_ORDER_UNREACHABLE = 36,
   /**
-   * REASON_ORDER_TIMEOUT - An order's lifetime — the call's deadline — ended with no answer. Whether the target
-   * heard it is not known; it will not carry the order out after its lifetime either.
-   * DEADLINE_EXCEEDED.
+   * REASON_ORDER_TIMEOUT - An order's lifetime ended with no answer: the call's deadline, cut short at ten minutes
+   * and at the expiry of the issuer's own credential. Whether the target heard it is not
+   * known; it will not carry the order out after its lifetime either. DEADLINE_EXCEEDED. A
+   * caller hears it where a cut ended the lifetime first: at its own deadline, its own side
+   * has already ended the call.
    */
   REASON_ORDER_TIMEOUT = 37,
   /**
@@ -339,6 +341,13 @@ export enum Reason {
    * ends when the block does or a member unblocks it.
    */
   REASON_PEER_BLOCKED = 38,
+  /**
+   * REASON_CAPTURE_UNAVAILABLE - StartObserver asked for a capture and this host would not give the daemon one: not the
+   * privilege — CAP_NET_RAW on Linux, read access to /dev/bpf* on macOS, Administrators or
+   * Performance Log Users on Windows — or no capture on the platform. Where the daemon runs, and
+   * as whom, decides it, not the request. FAILED_PRECONDITION.
+   */
+  REASON_CAPTURE_UNAVAILABLE = 39,
   UNRECOGNIZED = -1,
 }
 
@@ -443,6 +452,9 @@ export function reasonFromJSON(object: any): Reason {
     case 38:
     case "REASON_PEER_BLOCKED":
       return Reason.REASON_PEER_BLOCKED;
+    case 39:
+    case "REASON_CAPTURE_UNAVAILABLE":
+      return Reason.REASON_CAPTURE_UNAVAILABLE;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -518,6 +530,8 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_ORDER_TIMEOUT";
     case Reason.REASON_PEER_BLOCKED:
       return "REASON_PEER_BLOCKED";
+    case Reason.REASON_CAPTURE_UNAVAILABLE:
+      return "REASON_CAPTURE_UNAVAILABLE";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";

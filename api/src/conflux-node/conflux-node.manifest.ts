@@ -100,13 +100,6 @@ export interface AnchorManifest {
 /** A commissioned machine's document: anchor's fields and the service's. */
 export interface NodeManifest extends AnchorManifest {
   /**
-   * The tree's telemetry secret, hex: one value for the whole tree, generated
-   * once. Current anchor and conflux read no such field — in-band telemetry is
-   * gated by `CAPABILITY_TELEMETRY` — so it is a field conflux ignores.
-   */
-  telemetrySecret: string;
-
-  /**
    * Where to come back for a fresh chain. **Always set on a node's, never
    * conditional.**
    *
@@ -174,7 +167,6 @@ export interface ManifestInputs {
   node: NodeRow;
   realm: RealmRow;
   genesis: string;
-  telemetrySecret: string;
   identitySeed: Buffer;
   renewalSecret: string;
   /** The compartments this machine belongs in, already unsealed. */
@@ -228,7 +220,6 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
       // schedules its next renewal from: the last renewal, or commissioning.
       issuedAt: inputs.node.lastRenewedAt ?? inputs.node.issuedAt,
     }),
-    telemetrySecret: inputs.telemetrySecret,
     renewalUrl: renewalUrl(inputs.apiUrl, inputs.node.id),
     renewalAuth: 'node-secret',
     renewalSecret: inputs.renewalSecret,

@@ -29,6 +29,7 @@ import {
   tristateFromJSON,
   tristateToJSON,
 } from "./common";
+import { ObserverState } from "./observer";
 
 export const protobufPackage = "anchor.v1";
 
@@ -51,7 +52,7 @@ export interface Config {
    * Identity is this anchor's long-lived keypair. Required.
    *
    * Any of the three forms the Credentials service hands one out in, inline or at a path:
-   * the key file a save_path receives, the 32-byte seed returned without one, or that seed
+   * the key file a save_path receives, the 64-byte seed returned without one, or that seed
    * as hex, around which whitespace is ignored. identity_passphrase applies to the key file
    * alone, and is refused beside a seed.
    */
@@ -95,9 +96,10 @@ export interface Config {
    */
   bootstrap: string[];
   /**
-   * Dir is where the anchor keeps its files: the bootstrap cache, and the realm links it
-   * has adopted, which a long-running anchor in a delegated realm needs across a restart.
-   * Empty disables both.
+   * Dir is where the anchor keeps its files: the bootstrap cache; the realm links it has
+   * adopted, which a long-running anchor in a delegated realm needs across a restart; the
+   * realm's knowledge; and what a Taints or Subnets order changed about it. Empty keeps none
+   * of them, and those orders are refused.
    */
   dir: string;
   /**
@@ -371,6 +373,14 @@ export interface StatusRequest {
 
 export interface StatusResponse {
   running: boolean;
+  /**
+   * Fips140 is whether the daemon runs in FIPS 140-3 mode, and Fips140Module the Go
+   * Cryptographic Module it was built against: its frozen version, such as "v1.26.0", or
+   * "latest" for the toolchain's own. Properties of the daemon rather than of an anchor, so
+   * set whether one is running or not. See docs/security.md, "FIPS 140-3 and CMVP".
+   */
+  fips140: boolean;
+  fips140Module: string;
   /** StartedUnixNanos is when the running anchor started, or zero when none is. */
   startedUnixNanos: bigint;
   /** Id and the rest describe the running anchor, and are empty when none is. */
@@ -429,6 +439,22 @@ export interface StatusResponse {
    * until Failed and LastError are visible.
    */
   reverseProxies: ReverseProxy[];
+  /**
+   * Observer is what the daemon's observer is doing, where the daemon serves the Observer
+   * (-allow-observer), whether an anchor runs or not; absent where it does not. Here as well as
+   * behind GetObserver for the reason the proxies are: status is what an operator runs to see
+   * what the daemon is doing, and reading the start of every flow the host carries is that.
+   */
+  observer?:
+    | ObserverState
+    | undefined;
+  /**
+   * TunName is the host interface the anchor holds in TUN mode, as the platform named it: the
+   * one asked for where the platform gives it — by default the anchor's own, "anchor" and the
+   * start of its identifier, on Linux and Windows — and utunN or tunN where it names its own.
+   * Empty in userspace, and for an adopted device that declines to be named.
+   */
+  tunName: string;
 }
 
 function createBaseConfig(): Config {
@@ -2141,6 +2167,8 @@ export const StatusRequest: MessageFns<StatusRequest> = {
 function createBaseStatusResponse(): StatusResponse {
   return {
     running: false,
+    fips140: false,
+    fips140Module: "",
     startedUnixNanos: 0n,
     id: "",
     listenAddrs: [],
@@ -2157,6 +2185,8 @@ function createBaseStatusResponse(): StatusResponse {
     nextCutUnixNanos: 0n,
     anchorCredNotAfterUnixNanos: 0n,
     reverseProxies: [],
+    observer: undefined,
+    tunName: "",
   };
 }
 
@@ -2164,6 +2194,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
   encode(message: StatusResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.running !== false) {
       writer.uint32(8).bool(message.running);
+    }
+    if (message.fips140 !== false) {
+      writer.uint32(144).bool(message.fips140);
+    }
+    if (message.fips140Module !== "") {
+      writer.uint32(154).string(message.fips140Module);
     }
     if (message.startedUnixNanos !== 0n) {
       if (BigInt.asIntN(64, message.startedUnixNanos) !== message.startedUnixNanos) {
@@ -2224,6 +2260,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     for (const v of message.reverseProxies) {
       ReverseProxy.encode(v!, writer.uint32(114).fork()).join();
     }
+    if (message.observer !== undefined) {
+      ObserverState.encode(message.observer, writer.uint32(162).fork()).join();
+    }
+    if (message.tunName !== "") {
+      writer.uint32(170).string(message.tunName);
+    }
     return writer;
   },
 
@@ -2246,6 +2288,22 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             }
 
             message.running = reader.bool();
+            continue;
+          }
+          case 18: {
+            if (tag !== 144) {
+              break;
+            }
+
+            message.fips140 = reader.bool();
+            continue;
+          }
+          case 19: {
+            if (tag !== 154) {
+              break;
+            }
+
+            message.fips140Module = reader.string();
             continue;
           }
           case 2: {
@@ -2376,6 +2434,22 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             message.reverseProxies.push(ReverseProxy.decode(reader, reader.uint32()));
             continue;
           }
+          case 20: {
+            if (tag !== 162) {
+              break;
+            }
+
+            message.observer = ObserverState.decode(reader, reader.uint32());
+            continue;
+          }
+          case 21: {
+            if (tag !== 170) {
+              break;
+            }
+
+            message.tunName = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2391,6 +2465,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
   fromJSON(object: any): StatusResponse {
     return {
       running: isSet(object.running) ? globalThis.Boolean(object.running) : false,
+      fips140: isSet(object.fips140) ? globalThis.Boolean(object.fips140) : false,
+      fips140Module: isSet(object.fips140Module)
+        ? globalThis.String(object.fips140Module)
+        : isSet(object.fips140_module)
+        ? globalThis.String(object.fips140_module)
+        : "",
       startedUnixNanos: isSet(object.startedUnixNanos)
         ? BigInt(object.startedUnixNanos)
         : isSet(object.started_unix_nanos)
@@ -2455,6 +2535,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         : globalThis.Array.isArray(object?.reverse_proxies)
         ? object.reverse_proxies.map((e: any) => ReverseProxy.fromJSON(e))
         : [],
+      observer: isSet(object.observer) ? ObserverState.fromJSON(object.observer) : undefined,
+      tunName: isSet(object.tunName)
+        ? globalThis.String(object.tunName)
+        : isSet(object.tun_name)
+        ? globalThis.String(object.tun_name)
+        : "",
     };
   },
 
@@ -2462,6 +2548,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     const obj: any = {};
     if (message.running !== false) {
       obj.running = message.running;
+    }
+    if (message.fips140 !== false) {
+      obj.fips140 = message.fips140;
+    }
+    if (message.fips140Module !== "") {
+      obj.fips140Module = message.fips140Module;
     }
     if (message.startedUnixNanos !== 0n) {
       obj.startedUnixNanos = message.startedUnixNanos.toString();
@@ -2511,6 +2603,12 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     if (message.reverseProxies?.length) {
       obj.reverseProxies = message.reverseProxies.map((e) => ReverseProxy.toJSON(e));
     }
+    if (message.observer !== undefined) {
+      obj.observer = ObserverState.toJSON(message.observer);
+    }
+    if (message.tunName !== "") {
+      obj.tunName = message.tunName;
+    }
     return obj;
   },
 
@@ -2520,6 +2618,8 @@ export const StatusResponse: MessageFns<StatusResponse> = {
   fromPartial<I extends Exact<DeepPartial<StatusResponse>, I>>(object: I): StatusResponse {
     const message = createBaseStatusResponse();
     message.running = object.running ?? false;
+    message.fips140 = object.fips140 ?? false;
+    message.fips140Module = object.fips140Module ?? "";
     message.startedUnixNanos = (object.startedUnixNanos !== undefined && object.startedUnixNanos !== null)
       ? BigInt(object.startedUnixNanos)
       : 0n;
@@ -2543,6 +2643,10 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         ? BigInt(object.anchorCredNotAfterUnixNanos)
         : 0n;
     message.reverseProxies = object.reverseProxies?.map((e) => ReverseProxy.fromPartial(e)) || [];
+    message.observer = (object.observer !== undefined && object.observer !== null)
+      ? ObserverState.fromPartial(object.observer)
+      : undefined;
+    message.tunName = object.tunName ?? "";
     return message;
   },
 };

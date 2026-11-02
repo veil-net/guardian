@@ -352,13 +352,6 @@ export class ConfluxNodeService {
         node,
         realm,
         genesis: guardianRow.genesis,
-        // utf8, not hex. The value generated at ingestion is already a hex
-        // string; sealing it as bytes and reading it back as hex encodes it
-        // twice, and every node would then hold a 128-character secret that
-        // matches nothing. The e2e caught exactly that.
-        telemetrySecret: this.sealer
-          .open(guardianRow.telemetrySecret)
-          .toString('utf8'),
         identitySeed: this.sealer.open(node.identitySeed),
         taints: this.taintsOf(node),
         renewalSecret: `${node.id}.${this.sealer
