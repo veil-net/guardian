@@ -227,6 +227,19 @@ jobs:
       - name: Compose file resolves
         run: |
           env="${RUNNER_TEMP}/guardian.env"
+          # The template is filled in by a deployment, never in the repository:
+          # a host committed here would satisfy setup.sh's "not set" check for
+          # everybody, and a deployment's own values would ship as defaults.
+          for key in GUARDIAN_HOST GUARDIAN_HOST_IP; do
+            if ! grep -qx "${key}=" .env.example; then
+              echo "::error file=.env.example::${key} must be empty in the template"
+              exit 1
+            fi
+          done
+          if ! grep -qx 'GUARDIAN_INGRESS=direct' .env.example; then
+            echo "::error file=.env.example::GUARDIAN_INGRESS must default to direct"
+            exit 1
+          fi
           sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
           {
             echo KC_IMPORT_REALM_FILE=standalone.json
