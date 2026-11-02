@@ -13,7 +13,7 @@ import { randomToken, type Session } from "@/lib/server/session"
  * Limited to the operator routes, and a change must come from this console's
  * own origin.
  */
-const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health"])
+const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health", "conflux"])
 const FIXTURE_COOKIE = "guardian_fixture"
 
 /**
@@ -108,10 +108,14 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       if (!current) return ended()
       res = await call(current.session)
     }
-    return new NextResponse(res.status === 204 ? null : await res.text(), {
-      status: res.status,
-      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
-    })
+    // The body as the API sent it, byte for byte: most answers are JSON, but a
+    // conflux build (GET /conflux/:name) is a binary that text would corrupt.
+    const headers = new Headers({ "Content-Type": res.headers.get("content-type") ?? "application/json" })
+    for (const name of ["content-length", "content-disposition", "etag"]) {
+      const value = res.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+    return new NextResponse(res.status === 204 ? null : res.body, { status: res.status, headers })
   } catch {
     return unavailable("The API cannot be reached. Try again in a moment.")
   }
