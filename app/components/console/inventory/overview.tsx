@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowRightIcon, ChevronRightIcon, ShieldCheckIcon } from "lucide-react"
+import { useConsole } from "@/hooks/use-console"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -16,6 +17,7 @@ import { Deadlines, safePct, TrendChart } from "@/components/console/inventory/c
 import {
   inventoryHref,
   linkText,
+  observeCommand,
   RISK_LABEL,
   RiskBadge,
   serviceName,
@@ -514,7 +516,7 @@ function Trend({ report }: { report: InventoryReport }) {
  * The coverage strip above it says how many machines could.
  */
 export function NothingAssessed({ params }: { params: InventoryParams }) {
-  const command = "sudo conflux up --observe"
+  const command = observeCommand(useConsole().deployment.otlpEndpoint)
   return (
     <Card className="items-center gap-4 px-5 py-14 text-center">
       <span className="flex size-10 items-center justify-center bg-muted">

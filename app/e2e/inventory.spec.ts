@@ -176,7 +176,8 @@ test.describe("machines", () => {
     await expect(coverage.getByRole("tab", { name: "Observing 4" })).toBeVisible()
     await coverage.getByRole("tab", { name: "Not observing 1" }).click()
     await expect(page.getByRole("button", { name: /^Open ws-ops-04/ })).toBeVisible()
-    await expect(page.getByText("sudo conflux up --observe").filter({ visible: true })).toHaveCount(1)
+    // With --export naming the collector, or a machine commissioned without it sends nothing.
+    await expect(page.getByText("sudo conflux up --observe --export guardian.example.gov:443").filter({ visible: true })).toHaveCount(1)
     await expect(page.getByRole("button", { name: "Copy the command" })).toHaveCount(1)
     await coverage.getByRole("tab", { name: "Silent 1" }).click()
     await expect(page.getByRole("button", { name: /^Open ws-ops-03/ })).toBeVisible()
@@ -200,7 +201,7 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
   await expect(page.getByText("Observing on 0 of 3 machines")).toBeVisible()
   await expect(page.getByText(/0 at risk/)).toHaveCount(0)
   await expect(page.getByText("Critical risk")).toHaveCount(0)
-  await expect(page.getByText("sudo conflux up --observe")).toBeVisible()
+  await expect(page.getByText("sudo conflux up --observe --export guardian.example.gov:443")).toBeVisible()
   await page.getByRole("link", { name: "Open Machines" }).click()
   await expect(page.getByRole("button", { name: /^Open bench-3/ })).toBeVisible()
 })

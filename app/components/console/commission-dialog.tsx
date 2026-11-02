@@ -229,7 +229,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <LabelWithInfo
                 htmlFor="c-flows"
                 infoLabel="About observing traffic"
-                info="The machine comes up with conflux up --observe. It records which services and applications the machine reaches, on its own network and the overlay, never what they carry: its flow records and the PQC inventory. Turning it off later is conflux up --no-observe, on the machine."
+                info="The machine comes up with conflux up --observe. It records which services and applications the machine reaches, on its own network and the overlay, never what they carry: its flow records and the PQC inventory. Turning it off later is conflux up --no-observe, on the machine; turning it on later, the command the PQC inventory gives."
               >
                 Observe traffic
               </LabelWithInfo>

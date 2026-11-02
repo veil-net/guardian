@@ -286,7 +286,12 @@ the counters leave out (below).
   `flows: true`, unless "Observe traffic" was unticked when it was commissioned, and
   the console's commands for it bring the machine up with `--observe`. The block is
   seeded on the machine at enrolment and never again; turning flows off later is
-  `conflux up --no-observe` on the machine, and on again `conflux up --observe`.
+  `conflux up --no-observe` on the machine, and on again `conflux up --observe`. A
+  machine commissioned with it unticked needs `--export` too, naming the collector
+  (`conflux up --observe --export <GUARDIAN_OTLP_ENDPOINT>`): conflux turns flows on in
+  its export block only for `--export`, keeping the block's headers and TLS settings.
+  That is the command the console's PQC inventory gives, which changes nothing on a
+  machine that already sends them.
 - **Into Prometheus, as counters.** The collector's `logs/flows` pipeline takes the
   overlay's records, puts each in the terms of the node's own side (`transform/overlay`:
   anchor records a flow by its client and server and which of the two the node was; the

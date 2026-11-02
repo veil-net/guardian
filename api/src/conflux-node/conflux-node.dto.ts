@@ -135,7 +135,9 @@ export class CommissionNodeDto {
    * Whether the node exports flow records: who it talks to, on what port, and
    * how much. On unless turned off here. They are recorded by conflux's
    * observer, which the console's commands start (`conflux up --observe`), so
-   * turning them off later is `conflux up --no-observe` on the machine.
+   * turning them off later is `conflux up --no-observe` on the machine, and on
+   * again for one commissioned with them off `conflux up --observe --export
+   * <collector>`: its export block says flows off until `--export` turns them on.
    */
   @IsOptional()
   @IsBoolean()

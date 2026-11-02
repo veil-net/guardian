@@ -7,6 +7,7 @@ import { InfoTip } from "@/components/console/info-tip"
 import { Eyebrow, Loading, Segmented } from "@/components/console/primitives"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { TableRefresh } from "@/components/console/data-toolbar"
+import { observeCommand } from "@/components/console/inventory/vocabulary"
 import { Note } from "@/components/console/node-telemetry/note"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
@@ -111,8 +112,8 @@ export function FlowsTab({ n }: { n: NodeView }) {
           <span className="inline-flex items-center gap-1.5">
             This node does not export flow records.
             <InfoTip label="How to turn flow records on">
-              It was commissioned with them off, or before guardian turned them on. Its export block is set at
-              enrolment, so turning them on is export.flows in the machine&apos;s conflux.json and a restart.
+              It was commissioned with Observe traffic off. Turning it on is{" "}
+              <span className="font-mono">{observeCommand(g.deployment.otlpEndpoint)}</span> on the machine.
             </InfoTip>
           </span>
         </Note>

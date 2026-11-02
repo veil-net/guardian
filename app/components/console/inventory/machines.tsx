@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
-import type { InventoryParams } from "@/components/console/inventory/vocabulary"
+import { observeCommand, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import {
   Loading,
   Meter,
@@ -41,8 +41,6 @@ const STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }>
 
 /** Those that need something done first: the observer off, then silent, then the rest by name. */
 const ORDER: ApiInventoryMachine["state"][] = ["not-observing", "silent", "observing"]
-
-const OBSERVE = "sudo conflux up --observe"
 
 /** 1,284: by hand, like the rest of the console's numbers, so every render agrees. */
 const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
@@ -156,13 +154,16 @@ export function InventoryMachines({
 
 /** How to turn the observer on, on the machine itself. */
 function TurnItOn({ className }: { className?: string }) {
+  const command = observeCommand(useConsole().deployment.otlpEndpoint)
   return (
     <div className={cn("flex items-center gap-2", className)}>
       <span className="text-xs text-muted-foreground max-md:hidden">Turn it on:</span>
-      <code className="bg-muted px-2 py-0.5 font-mono text-xs max-md:flex-1 max-md:truncate max-md:py-2">{OBSERVE}</code>
-      <CopyButton value={OBSERVE} label="Copy the command" />
+      <code className="bg-muted px-2 py-0.5 font-mono text-xs max-md:flex-1 max-md:truncate max-md:py-2">{command}</code>
+      <CopyButton value={command} label="Copy the command" />
       <InfoTip label="About turning the observer on">
-        Run it on the machine. conflux restarts with the observer, and records arrive within a minute.
+        Run it on the machine. conflux restarts with the observer, and records arrive within a minute. --export
+        sends them to this guardian, which a machine commissioned without Observe traffic does not yet; conflux keeps
+        the rest of its export settings.
       </InfoTip>
     </div>
   )
