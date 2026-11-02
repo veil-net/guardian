@@ -13,6 +13,8 @@ import { RolesGuard } from './auth/roles.guard';
 import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
+import inventoryConfig from './inventory/inventory.config';
+import { InventoryModule } from './inventory/inventory.module';
 import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
@@ -27,7 +29,12 @@ import { RealmControlModule } from './realm-control/realm-control.module';
       // Configuration is resolved once at startup and throws on anything
       // required-but-missing, so the process fails immediately rather than
       // serving traffic in a half-configured state.
-      load: [loadConfiguration, guardianConfig, accountsConfig],
+      load: [
+        loadConfiguration,
+        guardianConfig,
+        accountsConfig,
+        inventoryConfig,
+      ],
       cache: true,
     }),
     /**
@@ -85,6 +92,11 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // nodes through its admin node, which ObservabilityModule runs, and the
     // record of it. Nothing depends on it either.
     RealmControlModule,
+
+    // What the machines' observers saw of the cryptography around them,
+    // handed over by the collector and read by auditors. A view, like
+    // ObservabilityModule, with a table of its own; nothing depends on it.
+    InventoryModule,
 
     // People rather than machines: Keycloak's accounts, changed by admins.
     // Apart from the overlay entirely -- a Keycloak that is down costs the

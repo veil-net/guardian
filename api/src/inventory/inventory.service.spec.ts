@@ -1,0 +1,239 @@
+import { NotFoundException } from '@nestjs/common';
+import { drizzle } from 'drizzle-orm/node-postgres';
+
+import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import type { Database } from '../database/database.module';
+import * as schema from '../database/schema';
+import type { RealmService } from '../realm/realm.service';
+import { exportLogs, observedFlow } from '../testing/otlp';
+import { InventoryService } from './inventory.service';
+
+const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
+const A = '6f1c2a5e-0000-4000-8000-000000000001';
+const REVOKED = '6f1c2a5e-0000-4000-8000-000000000009';
+const P = 'anchor.observed_flow.';
+const Q = { window: '7d', source: 'interfaces', policy: 'nist' } as const;
+
+/**
+ * The service against Drizzle's own SQL, through a stand-in for `pg` that
+ * records each statement and answers the node lookup: what is checked is the
+ * statement Postgres would be sent, one per batch.
+ */
+describe('InventoryService', () => {
+  let statements: { text: string; values: unknown[] }[];
+  let active: string[];
+  let deleted: number;
+
+  const client = {
+    query: jest.fn((config: { text: string }, values: unknown[] = []) => {
+      statements.push({ text: config.text, values });
+      if (config.text.startsWith('select "id" from "nodes"')) {
+        const rows = active.filter((id) => values.includes(id));
+        return Promise.resolve({ rows: rows.map((id) => [id]) });
+      }
+      if (config.text.startsWith('delete from "inventory_flows"')) {
+        return Promise.resolve({
+          rows: Array.from({ length: deleted }, (_, i) => [`row-${i}`]),
+        });
+      }
+      return Promise.resolve({ rows: [] });
+    }),
+  };
+  const realms = { findOne: jest.fn() };
+  const nodes = { findAll: jest.fn() };
+
+  const service = () =>
+    new InventoryService(
+      drizzle({ client, schema } as never) as unknown as Database,
+      realms as unknown as RealmService,
+      nodes as unknown as ConfluxNodeService,
+    );
+
+  const inserts = () =>
+    statements.filter((s) =>
+      s.text.startsWith('insert into "inventory_flows"'),
+    );
+
+  beforeEach(() => {
+    statements = [];
+    active = [A];
+    deleted = 0;
+    jest.clearAllMocks();
+  });
+
+  describe('ingest', () => {
+    it('writes a batch in one upsert that adds to what each row holds', async () => {
+      const result = await service().ingest(
+        exportLogs({ id: A }, [
+          observedFlow({ [`${P}id`]: 1 }),
+          observedFlow({ [`${P}id`]: 2 }),
+          observedFlow({ [`${P}id`]: 3, 'process.executable.name': 'wget' }),
+        ]),
+      );
+
+      expect(result).toEqual({ accepted: 3, dropped: 0, rows: 2 });
+      expect(inserts()).toHaveLength(1);
+      const [{ text }] = inserts();
+      expect(text).toContain(
+        'on conflict ("node_id","source","role","server","server_port",' +
+          '"transport","protocol","application","key_exchange","kex_group",' +
+          '"lagging","tls_version","cipher") do update set',
+      );
+      for (const set of [
+        '"flows" = "inventory_flows"."flows" + excluded."flows"',
+        '"bytes_to_server" = "inventory_flows"."bytes_to_server" + excluded."bytes_to_server"',
+        '"client_offered_pq" = "inventory_flows"."client_offered_pq" OR excluded."client_offered_pq"',
+        '"first_seen" = LEAST("inventory_flows"."first_seen", excluded."first_seen")',
+        '"last_seen" = GREATEST("inventory_flows"."last_seen", excluded."last_seen")',
+      ]) {
+        expect(text).toContain(set);
+      }
+    });
+
+    it('drops what a node it does not know, or has revoked, sent', async () => {
+      const result = await service().ingest({
+        resourceLogs: [
+          ...(exportLogs({ id: A }, [observedFlow()]).resourceLogs as []),
+          ...(exportLogs({ id: REVOKED }, [observedFlow()]).resourceLogs as []),
+          ...(exportLogs({ id: 'not-a-uuid' }, [observedFlow()])
+            .resourceLogs as []),
+        ],
+      });
+
+      expect(result).toEqual({ accepted: 1, dropped: 2, rows: 1 });
+      // Asked about the two that could be nodes, and only those.
+      const lookup = statements.find((s) =>
+        s.text.startsWith('select "id" from "nodes"'),
+      )!;
+      expect(lookup.values).toEqual(expect.arrayContaining([A, REVOKED]));
+      expect(lookup.values).not.toContain('not-a-uuid');
+      expect(inserts()[0].values).toContain(A);
+      expect(inserts()[0].values).not.toContain(REVOKED);
+    });
+
+    it('writes nothing, and asks nothing, for a batch with nothing in it', async () => {
+      expect(await service().ingest({ resourceLogs: [] })).toEqual({
+        accepted: 0,
+        dropped: 0,
+        rows: 0,
+      });
+      expect(statements).toEqual([]);
+
+      active = [];
+      await service().ingest(exportLogs({ id: A }, [observedFlow()]));
+      expect(inserts()).toEqual([]);
+    });
+
+    it('drops a record older than the inventory keeps', async () => {
+      const old = Date.now() - 91 * 86_400_000;
+      const result = await service().ingest(
+        exportLogs({ id: A }, [observedFlow({}, { end: old })]),
+      );
+      expect(result).toMatchObject({ accepted: 0, dropped: 1 });
+      expect(inserts()).toEqual([]);
+    });
+
+    it('counts a flow once across batches', async () => {
+      const inventory = service();
+      await inventory.ingest(
+        exportLogs({ id: A }, [observedFlow({ [`${P}end_reason`]: 'active' })]),
+      );
+      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+
+      // `flows` is the first column after the shape in each row's values.
+      const flows = (s: { values: unknown[] }) => s.values[13];
+      expect(inserts().map(flows)).toEqual([1, 0]);
+    });
+
+    it('splits a batch only where Postgres’s parameter limit would', async () => {
+      await service().ingest(
+        exportLogs(
+          { id: A },
+          Array.from({ length: 2_500 }, (_, i) =>
+            observedFlow({ [`${P}id`]: i, 'server.address': `s${i}.example` }),
+          ),
+        ),
+      );
+
+      expect(inserts()).toHaveLength(2);
+      expect(inserts().every((s) => s.values.length < 65_535)).toBe(true);
+    });
+  });
+
+  describe('prune', () => {
+    it('deletes rows last seen over ninety days ago', async () => {
+      deleted = 3;
+      const before = Date.now();
+      expect(await service().prune()).toBe(3);
+      const after = Date.now();
+
+      const [{ text, values }] = statements;
+      expect(text).toBe(
+        'delete from "inventory_flows" where "inventory_flows"."last_seen" < $1 returning "id"',
+      );
+      const cutoff = new Date(values[0] as string).getTime();
+      expect(cutoff).toBeGreaterThanOrEqual(before - 90 * 86_400_000);
+      expect(cutoff).toBeLessThanOrEqual(after - 90 * 86_400_000);
+    });
+
+    it('logs a failure and carries on: it is a timer', async () => {
+      client.query.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(service().prune()).resolves.toBe(0);
+    });
+  });
+
+  describe('reading', () => {
+    beforeEach(() => {
+      realms.findOne.mockResolvedValue({ id: REALM, name: 'Office' });
+      nodes.findAll.mockResolvedValue([
+        { id: A, name: 'alpha', realmId: REALM, flows: true },
+      ]);
+    });
+
+    it('reads the realm’s active nodes’ rows in the window, and their newest', async () => {
+      const view = await service().inventory(REALM, Q);
+
+      expect(nodes.findAll).toHaveBeenCalledWith(REALM, 'active');
+      expect(view.coverage).toEqual({
+        machines: 1,
+        observing: 1,
+        reporting: 0,
+        lastRecordAt: null,
+      });
+      const [rows, newest] = statements;
+      expect(rows.text).toMatch(
+        /from "inventory_flows" where \("inventory_flows"\."node_id" in \(\$1\) and "inventory_flows"\."last_seen" >= \$2\)$/,
+      );
+      expect(rows.values[0]).toBe(A);
+      expect(newest.text).toMatch(
+        /^select "node_id", max\("last_seen"\) from "inventory_flows" .* group by "inventory_flows"\."node_id"$/,
+      );
+    });
+
+    it('asks the database nothing for a realm with no active node', async () => {
+      nodes.findAll.mockResolvedValue([]);
+      const view = await service().inventory(REALM, Q);
+
+      expect(statements).toEqual([]);
+      expect(view.coverage.machines).toBe(0);
+    });
+
+    it('is 404 for a service id not in scope, or not an id at all', async () => {
+      await expect(service().service(REALM, 'f'.repeat(32), Q)).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(service().service(REALM, '../x', Q)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('is 404 for a realm that is not one, as the realm lookup says', async () => {
+      realms.findOne.mockRejectedValue(
+        new NotFoundException('Realm not found'),
+      );
+      await expect(service().machines(REALM, Q)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+});
