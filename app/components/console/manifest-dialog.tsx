@@ -91,7 +91,15 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
 
         <section className="flex flex-col gap-2">
           <Eyebrow>Then, on the machine</Eyebrow>
-          <CodeBlock prompt lines={["sudo install -m 0755 conflux /usr/local/bin/conflux", `sudo conflux enrol --manifest ${file}`, "sudo conflux up"]} />
+          <CodeBlock
+            prompt
+            lines={[
+              "sudo install -m 0755 conflux /usr/local/bin/conflux",
+              `sudo conflux enrol --manifest ${file}`,
+              // Flow records come from conflux's observer, which runs only when asked.
+              n.flows ? "sudo conflux up --observe" : "sudo conflux up",
+            ]}
+          />
           <p className="text-xs text-muted-foreground">
             It comes up, renews itself against this guardian on a timer, and returns to {n.address ?? "its overlay address"} after a reboot.
           </p>

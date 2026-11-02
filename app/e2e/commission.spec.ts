@@ -100,6 +100,8 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   await expect(manifest).toContainText("Signed from the office sub-realm root · valid 90 days.")
   await expect(manifest).toContainText("Shown once.")
   await expect(manifest).toContainText("sudo conflux enrol --manifest gateway-3.b64")
+  // It exports flows, the default, which only conflux's observer records.
+  await expect(manifest).toContainText("sudo conflux up --observe")
   await expect(manifest).toContainText("returns to 10.20.0.2 after a reboot")
 
   const [download] = await Promise.all([

@@ -271,12 +271,15 @@ guardian holds for the machine as that proof.
 ### Flow records are traffic metadata — by design, and auditor-only
 
 Every node guardian commissions exports **flow records** unless the operator turns them
-off at commissioning: a record per minute of each flow, and as it ends, with the peer,
-both overlay addresses and ports, the transport, the relays it took and bytes and
-packets each way, and one per minute of each circuit it relays. The collector keeps of
-them the peer, both addresses, the transport, the **destination** port and the byte
-and packet counts — never the source port, the flow id or the relays — as Prometheus
-counters for as long as every other series (90 days as shipped).
+off at commissioning: conflux's observer, which the console's commands start with the
+anchor (`conflux up --observe`), records a flow per minute and as it ends, with the
+peer, both overlay addresses and ports, the transport, the relays it took and bytes and
+packets each way, and one per minute of each circuit it relays. The observer also
+records the machine's own traffic beyond the overlay, with the cryptography of each
+handshake; the collector drops those records today. Of the overlay's it keeps the peer,
+both addresses, the transport, the **destination** port and the byte and packet counts —
+never the source port, the flow id or the relays — as Prometheus counters for as long as
+every other series (90 days as shipped).
 
 **Contained by:** never a payload, and nothing of relayed traffic but two hops and a
 byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of

@@ -46,7 +46,7 @@ test("a machine rebuilt from its re-downloaded manifest is the same anchor at th
   const old = new Machine("web")
   old.remove()
   const fresh = await new Machine("web").start()
-  fresh.enrol(manifest)
+  fresh.enrol(manifest, { up: ["--observe"] })
   const status = await fresh.up()
   expect(status.anchorId).toBe(node("web").anchorId)
   expect(status.ipv4).toBe(node("web").address)

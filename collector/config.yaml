@@ -5,13 +5,15 @@
 # anchor's logs are already on its own machine's journal, and control-plane
 # spans are a debugging tool rather than something an operator reads.
 #
-# **Flows arrive as OTLP log records and leave as Prometheus counters.** anchor
-# exports one `anchor.flow` record per flow per interval; the connector below
-# sums their byte and packet counts into counters keyed by the flow's ends,
-# because Prometheus is the one store here -- Loki would be a second, and AGPL.
-# Nothing else in a log record reaches Prometheus, and no daemon log line is
-# accepted: a record that is not a flow or a circuit is dropped by the
-# connector's conditions.
+# **Flows arrive as OTLP log records and leave as Prometheus counters.** A node
+# whose observer runs (`conflux up --observe`) exports one `anchor.observed_flow`
+# record per flow per interval, from its host's interfaces and from its anchor's
+# overlay; `transform/overlay` below puts each overlay record into the terms of
+# the node's own side, and the connector sums their byte and packet counts into
+# counters keyed by the flow's ends, because Prometheus is the one store here --
+# Loki would be a second, and AGPL. Nothing else in a log record reaches
+# Prometheus, and no daemon log line is accepted: a record that is not an
+# overlay flow or a circuit is dropped by the connector's conditions.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
@@ -118,6 +120,37 @@ connectors:
           monotonic: true
 
 processors:
+  # An overlay flow as this node saw it. anchor records a flow by its client and
+  # server, and which of the two this node was (`role`); guardian's counters are
+  # by what this node sent and received, so the two byte and packet counts are
+  # put the other way round where the node was the server. The ends keep anchor's
+  # meaning: source is the client, destination the server and its port. The
+  # `anchor.flow.*` names are guardian's own from here on -- they were anchor's
+  # until its observer replaced its flow table -- kept so that the counters and
+  # their history carry over. A record from the host's interfaces is left alone,
+  # and so dropped below.
+  transform/overlay:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions:
+          - attributes["anchor.observed_flow.source"] == "overlay"
+        statements:
+          - set(attributes["anchor.flow.id"], attributes["anchor.observed_flow.id"])
+          - set(attributes["source.address"], attributes["client.address"])
+          - set(attributes["destination.address"], attributes["anchor.observed_flow.server.ip"])
+          - set(attributes["destination.port"], attributes["server.port"])
+          - set(attributes["anchor.flow.source.ipv4"], attributes["anchor.observed_flow.client.ipv4"]) where attributes["anchor.observed_flow.client.ipv4"] != nil
+          - set(attributes["anchor.flow.destination.ipv4"], attributes["anchor.observed_flow.server.ipv4"]) where attributes["anchor.observed_flow.server.ipv4"] != nil
+          - set(attributes["anchor.flow.out.bytes"], attributes["anchor.observed_flow.to_server.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.in.bytes"], attributes["anchor.observed_flow.to_client.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.out.packets"], attributes["anchor.observed_flow.to_server.packets"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.in.packets"], attributes["anchor.observed_flow.to_client.packets"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.out.bytes"], attributes["anchor.observed_flow.to_client.bytes"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.in.bytes"], attributes["anchor.observed_flow.to_server.bytes"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.out.packets"], attributes["anchor.observed_flow.to_client.packets"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.in.packets"], attributes["anchor.observed_flow.to_server.packets"]) where attributes["anchor.observed_flow.role"] == "server"
+
   # Bounded, because the collector is edge-facing and the machines talking to it
   # are ones an operator may have lost control of.
   memory_limiter:
@@ -177,7 +210,7 @@ service:
       exporters: [prometheus]
     logs/flows:
       receivers: [otlp]
-      processors: [memory_limiter]
+      processors: [memory_limiter, transform/overlay]
       exporters: [signal_to_metrics/flows]
     metrics/flows:
       receivers: [signal_to_metrics/flows]
