@@ -50,7 +50,7 @@ export const GROUPS = [
   'Latency',
   'Orders & knowledge',
   'LAN discovery',
-  'Flow table',
+  'Observer',
 ] as const;
 
 export type Group = (typeof GROUPS)[number];
@@ -320,6 +320,13 @@ export const CATALOGUE: ChartSpec[] = [
     'Stale circuit certificates',
     'per_second',
     rate('anchor_stale_circuit_certs_total'),
+  ),
+  one(
+    'circuit-records-lost',
+    'Relay',
+    'Circuit records lost',
+    'per_second',
+    rate('anchor_circuit_records_lost_total'),
   ),
 
   // --- drops & errors -------------------------------------------------------
@@ -733,21 +740,29 @@ export const CATALOGUE: ChartSpec[] = [
     rate('anchor_lan_groups_joined_total'),
   ),
 
-  // --- the flow table -------------------------------------------------------
-  one('flows', 'Flow table', 'Flows tracked', 'count', gauge('anchor_flows')),
-  one(
-    'flows-evicted',
-    'Flow table',
-    'Flows evicted',
-    'per_second',
-    rate('anchor_flows_evicted_total'),
-  ),
+  // --- the observer: present on a machine brought up with --observe ----------
+  // (cmd/anchord/internal/observer/observer.go, reported through the anchor's
+  // own metrics). anchor's flow table, and its anchor_flows* names, are gone.
   byRate(
-    'flow-records-lost',
-    'Flow table',
-    'Flow records lost',
-    'anchor_flow_records_lost_total',
-    'kind',
+    'observed-flows',
+    'Observer',
+    'Flows observed',
+    'anchor_observed_flows_total',
+    'key_exchange',
+  ),
+  byGauge(
+    'observed-flows-held',
+    'Observer',
+    'Flows held',
+    'anchor_observed_flows',
+    'source',
+  ),
+  one(
+    'capture-dropped',
+    'Observer',
+    'Capture copies dropped',
+    'per_second',
+    rate('anchor_observe_capture_dropped_total'),
   ),
 ];
 

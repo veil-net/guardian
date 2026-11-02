@@ -62,7 +62,7 @@ export function fixtureInBand(n: ConfluxNode): ApiNodeInBand {
     gauge("anchor_overlay_mtu_bytes", t.mtu ?? 1380),
     gauge("anchor_relay_circuits", relay),
     gauge("anchor_routes_served", t.routes),
-    gauge("anchor_flows", seeded(`${k}fl`, 4, 40)),
+    gauge("anchor_observed_flows", seeded(`${k}fl`, 4, 40), { source: "overlay" }),
     gauge("anchor_resource_held", t.conn, { kind: "conns" }),
     gauge("anchor_resource_held", seeded(`${k}st`, 20, 90), { kind: "streams" }),
     gauge("anchor_resource_held", relay, { kind: "circuits" }),
