@@ -14,6 +14,16 @@ export async function guardianAs(page: Page, change: Record<string, unknown>) {
 }
 
 /**
+ * The fixture console signed in as another tier: the session's role comes from
+ * the `guardian_fixture_role` cookie, which only the fixture mode reads. Call it
+ * before the first navigation.
+ */
+export async function asRole(page: Page, role: "user" | "auditor" | "manager" | "admin") {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_role", value: role, url }])
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.

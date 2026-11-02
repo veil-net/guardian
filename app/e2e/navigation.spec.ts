@@ -6,6 +6,7 @@ const PAGES = [
   { link: "Nodes", url: /\/nodes$/, heading: "Nodes" },
   { link: "Renewals", url: /\/renewals$/, heading: "Renewals" },
   { link: "Telemetry", url: /\/telemetry$/, heading: "Telemetry" },
+  { link: "PQC inventory", url: /\/inventory$/, heading: "PQC inventory" },
   { link: "office", url: /\/realms\/office$/, heading: "office" },
   { link: "Stack & compliance", url: /\/deployment$/, heading: "Stack & compliance" },
   { link: "Settings", url: /\/settings$/, heading: "Settings" },
