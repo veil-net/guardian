@@ -146,12 +146,13 @@ export class RealmControlService {
 
     const client = this.adminNodes.adminNodeFor(realmId);
     if (!client) {
-      // A realm that does not exist is a 404, not a missing admin node.
-      await found;
-      const { reason } = this.adminNodes.stateOf({
-        id: realmId,
-        status: 'active',
-      });
+      // A realm that does not exist is a 404, not a missing admin node; one
+      // archived is said as such, since its admin node is never coming up.
+      const realm = await found;
+      if (realm.status !== 'active') {
+        throw new ConflictException('Realm is archived');
+      }
+      const { reason } = this.adminNodes.stateOf(realm);
       throw new ServiceUnavailableException(
         `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
           'so the blocks it holds cannot be read.',
