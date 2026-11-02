@@ -12,7 +12,7 @@
 # rightly refuses to honour -- so it listens on 8443 as a plain user, and compose
 # publishes the host's 443 onto that.
 
-ARG CADDY_IMAGE=caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+ARG CADDY_IMAGE=caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
 
 FROM ${CADDY_IMAGE} AS stage
 

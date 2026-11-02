@@ -585,8 +585,8 @@ docker save \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.163.1 \
-  guardian/prometheus:3.15.0 \
+  guardian/collector:0.164.0 \
+  guardian/prometheus:3.15.1 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 

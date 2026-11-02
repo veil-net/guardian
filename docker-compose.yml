@@ -378,7 +378,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.163.1
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.164.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -423,7 +423,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.1
     <<: *hardening
     logging: *logging
     networks:
@@ -571,7 +571,7 @@ services:
   # name: caddy holds a certificate for that one name, and the tunnel would
   # otherwise ask it for `caddy`.
   cloudflared:
-    image: cloudflare/cloudflared:2026.10.0@sha256:9b49eed8f62806d5d45ddf59ecefb5710429598ea6d3fcccd2af938f621b2b07
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
     profiles: [tunnel]
     <<: *hardening
     logging: *logging
