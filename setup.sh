@@ -431,6 +431,25 @@ ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
 case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
 case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
 INSTALL_EDGE=0
+# own_cert_problem CERT NAME -- why CERT cannot be caddy's for GUARDIAN_HOST (and
+# GUARDIAN_HOST_IP), or nothing; and a warning when it expires within 30 days.
+# The same checks for a certificate named now and for one an earlier run
+# installed, which a changed GUARDIAN_HOST would otherwise leave naming the old.
+own_cert_problem() {
+  local cert="$1" name="$2" check
+  [ -n "$HOST_KIND" ] || return 0
+  if [ "$HOST_KIND" = ip ]; then check=(-checkip "$HOST"); else check=(-checkhost "$HOST"); fi
+  if ! openssl x509 -in "$cert" -noout "${check[@]}" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name ${HOST}; browsers and nodes would refuse it"
+  elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$cert" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
+  elif ! openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
+    echo "${name} has expired; browsers would refuse it, and every node's renewal with them"
+  else
+    openssl x509 -in "$cert" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
+      || warn "${name} expires within 30 days ($(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)); put its renewal at GUARDIAN_TLS_CERT and run setup again"
+  fi
+}
 case "$TLS_MODE" in
   ""|internal) ;;
   own)
@@ -440,23 +459,16 @@ case "$TLS_MODE" in
       elif [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]; then
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
-        if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
-        if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
-        elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$TLS_CERT" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
-        elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
-        else
-          INSTALL_EDGE=1
-          openssl x509 -in "$TLS_CERT" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
-            || warn "GUARDIAN_TLS_CERT ${TLS_CERT} expires within 30 days ($(openssl x509 -in "$TLS_CERT" -noout -enddate | cut -d= -f2)); put its renewal at the same path and run setup again"
-        fi
+        why="$(own_cert_problem "$TLS_CERT" "GUARDIAN_TLS_CERT ${TLS_CERT}")"
+        if [ -n "$why" ]; then problem "$why"; else INSTALL_EDGE=1; fi
       fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
       # Installed into ./secrets/ by an earlier run; the files it came from need
       # not still be there -- on a host restored from a backup they will not be.
+      # Held to the same checks: kept, it is what caddy goes on presenting.
       [ -z "$TLS_CERT" ] || warn "cannot read GUARDIAN_TLS_CERT ${TLS_CERT}; keeping the certificate an earlier run installed"
+      why="$(own_cert_problem "${TLS}/edge/server.crt" "The certificate an earlier run installed (secrets/tls/edge/server.crt)")"
+      [ -z "$why" ] || problem "${why}. Name the current one in GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY."
     else
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
     fi ;;
