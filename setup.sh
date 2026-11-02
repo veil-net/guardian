@@ -1460,12 +1460,14 @@ if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ] \
   skip "keystores (exist)"
 else
   # Intermediate PKCS12 -- keytool cannot import a bare PEM key pair directly.
-  openssl pkcs12 -export \
+  # Every password here goes by environment, never on a command line, where any
+  # local user's ps would show it while setup runs.
+  KS_PASS="$KS_PASS" openssl pkcs12 -export \
     -inkey "${TLS}/keycloak/keycloak.key" \
     -in "${TLS}/keycloak/keycloak.crt" \
     -certfile "${TLS}/ca/ca.crt" \
     -name keycloak \
-    -passout "pass:${KS_PASS}" \
+    -passout env:KS_PASS \
     -out "${TLS}/keycloak/keycloak.p12"
 
   # As whoever is running setup: ./secrets is theirs and 0700, and the image's
@@ -1473,12 +1475,12 @@ else
   # happen to share that uid -- a CI runner's user, typically, does not.
   # The CA certificate is already in the work directory (copy_ca): the CA's key
   # stays out of this container, which needs no network either.
-  docker run --rm --network none \
+  KS_PASS="$KS_PASS" TS_PASS="$TS_PASS" docker run --rm --network none \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -v "${TLS}/keycloak:/work" \
-    -e KS_PASS="$KS_PASS" \
-    -e TS_PASS="$TS_PASS" \
+    -e KS_PASS \
+    -e TS_PASS \
     --entrypoint /bin/bash \
     "$KC_IMAGE" -c '
       set -euo pipefail
@@ -1491,9 +1493,9 @@ else
 
       keytool -importkeystore \
         -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
-        -srcstorepass "$KS_PASS" \
+        -srcstorepass:env KS_PASS \
         -destkeystore /work/keycloak.bcfks -deststoretype BCFKS \
-        -deststorepass "$KS_PASS" \
+        -deststorepass:env KS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1502,7 +1504,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.bcfks -storetype BCFKS \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1517,7 +1519,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.p12 -storetype PKCS12 \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -noprompt
     ' >/dev/null
   rm -f "${TLS}/keycloak/keycloak.p12"
