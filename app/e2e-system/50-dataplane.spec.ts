@@ -1,6 +1,6 @@
 import { eventually } from "./support/docker"
 import { expect, test } from "./support/fixtures"
-import { Machine } from "./support/machine"
+import { INTO_TUN, Machine } from "./support/machine"
 import { load } from "./support/state"
 
 /**
@@ -46,7 +46,7 @@ test("the overlay refuses another compartment, another realm and the genesis tie
   expect(client.run(["ping", "-c", "2", "-W", "2", n.finance.address!]).code, "client ⇢ finance").not.toBe(0)
 
   // Another realm, by the overlay address the tree's /48 routes to it.
-  expect(client.run(["ip", "-6", "route", "get", v6("lab-1")]).out, "lab's address goes into the TUN").toContain("dev anchor0")
+  expect(client.run(["ip", "-6", "route", "get", v6("lab-1")]).out, "lab's address goes into the TUN").toMatch(INTO_TUN)
   expect(client.run(["ping", "-6", "-c", "2", "-W", "2", v6("lab-1")]).code, "client ⇢ lab-1 over IPv6").not.toBe(0)
   expect(client.run(["curl", "-fsS", "--max-time", "5", `http://[${v6("lab-1")}]/`]).code).not.toBe(0)
   expect(client.run(["ping", "-c", "1", "-W", "2", n["lab-1"].address!]).out, "lab's IPv4 range is not routed").toMatch(/unreachable|100% packet loss/i)

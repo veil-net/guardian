@@ -5,6 +5,12 @@ import { join } from "node:path"
 import { docker, eventually, must } from "./docker"
 import { BASE, CA, MACHINE_IMAGE, NETWORK, RUN } from "./env"
 
+/**
+ * A route into the anchor's TUN, as `ip route get` prints it. anchor names its
+ * TUN after itself (`anchor` and its short ID), and a machine runs one anchor.
+ */
+export const INTO_TUN = /\bdev anchor[a-z0-9]+\b/
+
 /** What `conflux status` says about the anchor on a machine. */
 export interface AnchorStatus {
   anchorId: string
