@@ -18,6 +18,12 @@ export const STATE_FILE = need("SYSTEM_STATE")
 export const NETWORK = need("SYSTEM_NETWORK")
 export const MACHINE_IMAGE = need("SYSTEM_MACHINE_IMAGE")
 
+/**
+ * The guardian realm's pathLen, as the run's credential signs it: the CI tree's
+ * (`ci/tree/README.md`, minted path-len 2). Its sub-realms are delegated one less.
+ */
+export const REALM_PATH_LEN = 2
+
 export const HOST = "guardian.test"
 export const BASE = `https://${HOST}`
 export const SECRETS = join(TREE, "secrets")

@@ -1,4 +1,5 @@
 import { call } from "./support/bff"
+import { REALM_PATH_LEN } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
 
 /**
@@ -15,13 +16,13 @@ test("the console reports the credential's verified chain, and whether the tree 
   const { status, body } = await call(page, "GET", "/guardian")
   expect(status).toBe(200)
   expect(body.adopted).toBe(true)
-  expect(body.pathLen).toBe(5)
+  expect(body.pathLen).toBe(REALM_PATH_LEN)
   expect(body.renewal).toBe("offline")
   const lapsed = Date.parse(body.notAfter) <= Date.now()
   expect(body.cut).toBe(lapsed)
 
   await page.goto("/dashboard")
-  await expect(page.getByText("5 — read from the verified chain")).toBeVisible()
+  await expect(page.getByText(`${REALM_PATH_LEN} — read from the verified chain`)).toBeVisible()
   const banner = page.getByText("This tree is cut from the genesis tree. Nothing inside it has stopped.")
   if (lapsed) await expect(banner).toBeVisible()
   else await expect(banner).toHaveCount(0)
@@ -29,6 +30,6 @@ test("the console reports the credential's verified chain, and whether the tree 
 
   await page.getByRole("link", { name: "Settings", exact: true }).click()
   await page.getByRole("tab", { name: "Realm credential" }).click()
-  await expect(page.getByText("pathLen 5")).toBeVisible()
+  await expect(page.getByText(`pathLen ${REALM_PATH_LEN}`)).toBeVisible()
   await evidence(page, "10-settings-realm-credential")
 })
