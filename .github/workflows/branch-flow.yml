@@ -38,7 +38,7 @@ jobs:
           fetch-depth: 0
       # Into main from this repository's dev only, which is the one pull request that asks anchor
       # anything: whether anchor has released the commit the proto lock names. Read access to
-      # anchor's contents, from the organisation's GitHub App, as ci.yml's anchor-bins has it.
+      # anchor's contents, from the organisation's GitHub App, as ci.yml's anchor job has it.
       # Any other head into main is refused by the script without one, and a fork's pull request
       # has no secrets to mint it with.
       - name: a token that can read anchor
