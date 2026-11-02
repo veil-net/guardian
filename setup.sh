@@ -321,6 +321,18 @@ step "Settings, from ${SRC}"
 declare -A CONF=()
 load_conf "$SOURCE" CONF
 
+# What setup derives, and writes into the block at the bottom of secrets/.env
+# (below). Read back as settings, the last run's would be exported over what
+# this run derives -- into the realm it renders and the shell compose runs in,
+# where compose prefers them to secrets/.env -- so a moved GUARDIAN_HOST would
+# render, re-point and start everything at the old address. Recomputed, never
+# read: the block's writer checks it names nothing outside this list.
+DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL NODE_UID)
+for key in "${DERIVED_KEYS[@]}"; do
+  unset "CONF[$key]"
+done
+
 # What the last run derived, before this one replaces it: an address that moved
 # strands nodes and leaves Keycloak's client naming the old one.
 PRIOR_APP_URL=""
@@ -1030,6 +1042,10 @@ DERIVED=(
   "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
+for pair in "${DERIVED[@]}"; do
+  [[ " ${DERIVED_KEYS[*]} " == *" ${pair%%=*} "* ]] ||
+    die "setup.sh derives ${pair%%=*} but DERIVED_KEYS does not name it, so a re-run would read the last run's value as a setting"
+done
 
 rc=0
 python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
