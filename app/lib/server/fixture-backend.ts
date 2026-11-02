@@ -24,6 +24,7 @@ import {
   ACCOUNTS,
   adminNodeOf,
   BLOCKS,
+  CONFLUX,
   CONTROL_EVENTS,
   DEPLOYMENT,
   FIXTURE_TEMPORARY_PASSWORD,
@@ -39,6 +40,15 @@ import {
 } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
+import {
+  fixtureInventory,
+  fixtureInventoryCbom,
+  fixtureInventoryCsv,
+  fixtureInventoryMachines,
+  fixtureInventoryService,
+  inventoryQuery,
+  type Attachment,
+} from "@/lib/server/fixture-inventory"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
@@ -158,6 +168,11 @@ class Answer {
   ) {}
 }
 
+/** A file to save rather than JSON: an export, or a conflux build. */
+class Download {
+  constructor(readonly file: Attachment) {}
+}
+
 /** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
 function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> {
   const out: Partial<T> = { ...record }
@@ -165,7 +180,16 @@ function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> 
   return out as Omit<T, "realm">
 }
 
-export type FixtureBackend = (method: string, path: string, query: URLSearchParams, body: unknown) => { status: number; body: unknown }
+/**
+ * An answer: JSON, or with `headers` a file's text, which the BFF passes on as
+ * the API's own download would arrive (`Content-Type`, `Content-Disposition`).
+ */
+export type FixtureBackend = (
+  method: string,
+  path: string,
+  query: URLSearchParams,
+  body: unknown
+) => { status: number; body: unknown; headers?: Record<string, string> }
 
 /** `length` lower-case hex characters, stable for a seed: what the API prints a key or a taint as. */
 const hex = (seed: string, length: number) =>
@@ -239,6 +263,8 @@ function createFixtureBackend(): FixtureBackend {
     ...(served[nodeId] ?? { entries: [], source: "machine", by: null, at: null, withheld: [], offered: [] }),
   })
   const me = accounts.find((a) => a.self)!
+  // The release this guardian serves, and where its updater stands: a check moves `checkedAt`.
+  let conflux = structuredClone(CONFLUX)
 
   const realmOf = (id: string) => {
     const r = realms.find((x) => x.id === id)
@@ -294,6 +320,25 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (a === "accounts") return accountsRoute(method, id, b, query, body)
+
+    // /conflux: the builds this guardian hands its machines, and an admin's check for a newer one.
+    if (a === "conflux") {
+      if (!id && method === "GET") return conflux
+      if (id === "check" && method === "POST") {
+        conflux = { ...conflux, status: { ...conflux.status, checkedAt: stamp() } }
+        return { changed: false, anchordRestarted: false, status: conflux.status }
+      }
+      if (id && method === "GET") {
+        if (id === "SHA256SUMS") {
+          const sums = conflux.binaries.map((x) => `${x.sha256}  ${x.name}`).join("\n")
+          return new Download({ type: "text/plain; charset=utf-8", filename: "SHA256SUMS", text: `${sums}\n` })
+        }
+        const file = conflux.binaries.find((x) => x.name === id)
+        if (!file) throw new Refusal(404, `No conflux file ${id}`)
+        // A stand-in: the fixtures carry the release's digests, not its bytes.
+        return new Download({ type: "application/octet-stream", filename: file.name, text: `fixture stand-in for ${file.name}\n` })
+      }
+    }
 
     if (a !== "realms") throw new Refusal(404, "Not an operator route.")
 
@@ -420,6 +465,21 @@ function createFixtureBackend(): FixtureBackend {
 
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
+    }
+
+    // /realms/:id/inventory[/services/:serviceId | /machines | /cbom | /csv]: auditor and up.
+    if (id && b === "inventory" && method === "GET") {
+      const realm = realmOf(id)
+      const q = inventoryQuery(query)
+      if (!nodeId) return fixtureInventory(nodes, id, q)
+      if (nodeId === "services" && c) {
+        const detail = fixtureInventoryService(nodes, id, c, q)
+        if (!detail) throw new Refusal(404, "No such service in this realm's inventory")
+        return detail
+      }
+      if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
+      if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
+      if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
     }
 
     // /realms/:id/telemetry
@@ -666,6 +726,10 @@ function createFixtureBackend(): FixtureBackend {
   return (method, path, query, body) => {
     try {
       const answer = route(method, path, query, body)
+      if (answer instanceof Download) {
+        const { type, filename, text } = answer.file
+        return { status: 200, body: text, headers: { "Content-Type": type, "Content-Disposition": `attachment; filename="${filename}"` } }
+      }
       return answer instanceof Answer ? { status: answer.status, body: answer.body } : { status: 200, body: answer }
     } catch (e) {
       if (e instanceof Refusal) return { status: e.status, body: { statusCode: e.status, message: e.message } }

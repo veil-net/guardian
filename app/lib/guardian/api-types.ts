@@ -345,3 +345,182 @@ export interface ApiRealmHour {
   connections?: [number, number][]
   relay?: [number, number][]
 }
+
+/**
+ * The PQC inventory: the key exchanges conflux's observer saw, one row per service
+ * pair (an application and the service it reached), judged by the API. The
+ * console shows the API's risk and never works one out itself.
+ */
+export type InventoryRisk = "critical" | "high" | "medium" | "safe" | "unassessed"
+/** Who must change for a pair at risk: the server refused, the client never offered, or it cannot be told. */
+export type InventoryBlocker = "server" | "client" | "unclear"
+export type InventoryWindow = "24h" | "7d" | "30d" | "90d"
+/** `interfaces`: the machine's own network; `overlay`: between managed machines. */
+export type InventorySource = "interfaces" | "overlay" | "all"
+/** Which groups pass: NIST/OMB takes ML-KEM-768 hybrids, CNSA 2.0 wants ML-KEM-1024. */
+export type InventoryPolicy = "nist" | "cnsa"
+
+/** One service pair, as `GET /realms/:id/inventory` lists it. */
+export interface ApiInventoryService {
+  /** Stable across windows: a hash of source, server, port, transport, protocol and application. */
+  id: string
+  /** The name the flow reached it by, if seen; its address otherwise. */
+  server: string
+  port: number
+  transport: string
+  /** anchor's word for it: tls, quic, ssh, dtls, ikev2, openvpn, dns… */
+  protocol: string | null
+  tlsVersion: string | null
+  /** The process that opened the flow. */
+  application: string | null
+  source: "interfaces" | "overlay"
+  risk: InventoryRisk
+  /** The risk in a few words: "TLS 1.1", "Classical key exchange: harvest now, decrypt later". */
+  riskReason: string
+  /** anchor's verdict: pqc, hybrid, classical, none (in the clear), resumed, unknown. */
+  keyExchange: string
+  group: string | null
+  /** For a pair at critical or high risk only. */
+  blocker: InventoryBlocker | null
+  /** A client-blocked pair whose server was seen quantum-safe with another application or machine. */
+  serverReady: boolean
+  machines: number
+  flows: number
+  firstSeen: string
+  lastSeen: string
+}
+
+/** A pair whose standing changed in the window, or that went quiet. */
+export interface ApiInventoryChange {
+  id: string
+  server: string
+  port: number
+  application: string | null
+  at: string
+}
+
+/** `GET /realms/:id/inventory?window&source&policy`: auditor and up. */
+export interface ApiInventory {
+  window: InventoryWindow
+  source: InventorySource
+  policy: InventoryPolicy
+  coverage: {
+    /** Active nodes in the realm. */
+    machines: number
+    /** Of them, commissioned to observe (`flows`). */
+    observing: number
+    /** Of them, with a record in the window. */
+    reporting: number
+    lastRecordAt: string | null
+  }
+  summary: {
+    pairs: number
+    safe: number
+    critical: number
+    high: number
+    medium: number
+    unassessed: number
+    blockedByServer: number
+    blockedByClient: number
+  }
+  /** Worst risk first, then the most recently seen; at most 1000. */
+  services: ApiInventoryService[]
+  /** Every pair, when `services` is cut. */
+  total: number
+  changes: {
+    becameSafe: ApiInventoryChange[]
+    regressed: ApiInventoryChange[]
+    /** Last seen more than a day ago: never shown as fixed. */
+    noLongerObserved: ApiInventoryChange[]
+  }
+  /** Per day, oldest first. */
+  trend: { day: string; pairs: number; safe: number }[]
+}
+
+/** A machine that observed a pair, in the pair's sheet. */
+export interface ApiInventoryObserver {
+  nodeId: string
+  name: string
+  realmId: string
+  flows: number
+  lastSeen: string
+  /** The overlay peer, for a pair seen on the overlay. */
+  peer: string | null
+}
+
+/**
+ * `GET /realms/:id/inventory/services/:serviceId?window&policy`: one pair with its
+ * evidence. `machines` is the machines themselves here, where the list counts them.
+ */
+export interface ApiInventoryServiceDetail extends Omit<ApiInventoryService, "machines"> {
+  /** The one sentence on who must change: "The client offered ML-KEM-768; the server chose x25519. …" */
+  why: string
+  /** The latest handshake's facts, by the observer's own names. */
+  evidence: Record<string, string | number | boolean | string[]>
+  /** Whether the server was also seen agreeing a classical exchange; null when nothing says. */
+  acceptsClassical: boolean | null
+  bytesToServer: number
+  bytesToClient: number
+  machines: ApiInventoryObserver[]
+}
+
+/** `GET /realms/:id/inventory/machines?window`: who observes, and how it is going. */
+export interface ApiInventoryMachine {
+  nodeId: string
+  name: string
+  realmId: string
+  /** Whether it was commissioned to observe. */
+  flows: boolean
+  /** `silent`: asked to observe, and nothing in the window. */
+  state: "observing" | "not-observing" | "silent"
+  lastRecordAt: string | null
+  records: number
+  /** The share of its pairs that are quantum-safe, 0–100; null with none. */
+  safePct: number | null
+}
+
+/** One conflux build this guardian serves, as `GET /conflux` lists it. */
+export interface ApiConfluxBuild {
+  name: string
+  os: string
+  arch: string
+  bytes: number
+  sha256: string
+}
+
+/** Where this deployment's conflux stands, and what its updater last did. */
+export interface ApiConfluxStatus {
+  /** `latest` on a deployment of guardian's main, `dev-latest` on one of dev; null for a local conflux. */
+  channel: "latest" | "dev-latest" | null
+  source: "image" | "local" | "update" | null
+  tag: string | null
+  commit: string | null
+  publishedAt: string | null
+  /** Whether it asks GitHub for a newer release. */
+  updates: boolean
+  checkedAt: string | null
+  updatedAt: string | null
+  /** The last release not taken, and why; not tried again until the channel moves. */
+  refused: { tag: string; commit: string; reason: string; at: string } | null
+  lastError: string | null
+}
+
+/** `GET /conflux`: any role. The builds of the live release, which machines install. */
+export interface ApiConflux {
+  channel: "latest" | "dev-latest" | null
+  tag: string | null
+  commit: string | null
+  publishedAt: string | null
+  /** The genesis realm id every build's anchord accepts, proven by this guardian's own signer. */
+  pin: string | null
+  /** Each downloads from `GET /conflux/<name>`; `GET /conflux/SHA256SUMS` lists them. */
+  binaries: ApiConfluxBuild[]
+  status: ApiConfluxStatus
+}
+
+/** `POST /conflux/check`: admin. */
+export interface ApiConfluxCheck {
+  changed: boolean
+  anchordRestarted: boolean
+  status: ApiConfluxStatus
+}
