@@ -50,7 +50,26 @@ Docker Hub's rate limit is met with a registry mirror in `/etc/docker/daemon.jso
 interceptor's CA: build local shadows of the Node and Playwright images with it
 (same tags for `docker run`, and passed as `--build-arg NODE_BASE=`/`DEBIAN_BASE=`
 for image builds, since BuildKit resolves a public tag remotely). Nothing of that is
-committed, and it is said in the summary.
+committed, and it is said in the summary. Seen on 2026-11-02:
+- Debian's mirrors are plain HTTP, which an HTTPS-only proxy refuses: the
+  `DEBIAN_BASE` shadow (`mirror.gcr.io/library/debian@<the pinned digest>`) switches
+  `/etc/apt/sources.list.d/debian.sources` to https, sets `Acquire::https::CAInfo`
+  to the CA, and puts the CA in `/usr/local/share/ca-certificates/` as well, so the
+  `ca-certificates` a Dockerfile installs carries it to curl (Keycloak's BC-FIPS
+  jars). Maven Central answers 429 now and then: build again after a pause.
+- A Playwright image is about 2 GB to pull: prune finished scratch images and stale
+  `GUARDIAN_CI_CACHE/node_modules/<package>-<hash>` trees (only the current
+  lockfiles' are used) before a full `e2e/docker.sh` run.
+- pnpm 12 ignores `npm_config_store_dir`: an install without `--store-dir` in a
+  container whose checkout is a mount writes `.pnpm-store/` into the checkout
+  (`pnpm_config_store_dir`, or the flag, avoids it); delete it, never commit it.
+- The collector's pipelines are proved with synthetic records: a scratch copy of
+  `collector/config.yaml` with the receiver on plain OTLP/HTTP at loopback and
+  `otlp_http/inventory` pointed at a listener that writes each request out, then
+  `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
+  each source, a circuit, a daemon line): the listener must get the observed
+  flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
+  and `anchor_circuit_bytes_total` counters.
 
 **Where containers cannot reach the network at all** (an egress proxy on the
 host's loopback, and a policy that refuses relaying it or giving containers the
