@@ -67,8 +67,16 @@ const STAGE_WITHIN_MS = 10 * 60_000;
 /** Refused release ids kept across restarts; dev-latest is a new id per merge. */
 const REFUSED_KEPT = 32;
 
-/** Why a trial did not take: public, and for the log. */
-type TrialFailure = { reason: string; detail: string };
+/**
+ * Why a trial did not take: public, and for the log. `verdict` when it is the
+ * release's fault for certain (its anchord is pinned elsewhere); otherwise it
+ * may be the moment's (a call that timed out under load, a signer slow to
+ * listen), and the release is tried again.
+ */
+type TrialFailure = { reason: string; detail: string; verdict: boolean };
+
+/** Trials of one release that may fail with no verdict before it is refused. */
+const TRIALS_BEFORE_REFUSAL = 3;
 
 /**
  * Keeps this deployment on the newest conflux release of its channel: what the
@@ -86,14 +94,18 @@ type TrialFailure = { reason: string; detail: string };
  * (`AnchorBinary.try`, which moves the signer and nothing else), and the release
  * goes live only once the signer has come up on it and proved its pin: a pin that is
  * not this guardian's genesis, a daemon that will not listen, anything, ends the
- * trial, the signer goes back to the live `anchord`, and the release is refused
- * until the channel moves on. So what machines are handed has always signed here
- * first, beneath this guardian's realm. The admin nodes follow once it is taken.
+ * trial and the signer goes back to the live `anchord`. So what machines are handed
+ * has always signed here first, beneath this guardian's realm. The admin nodes
+ * follow once it is taken.
  *
- * **Refused means it failed a check**: its files are not what the release lists, it
- * is not what this deployment may run (`ReleaseRefused`), or the signer would not
- * start or sign on it. GitHub or a download not answering refuses nothing: the check
- * reports it (`lastError`) and the next asks again from scratch.
+ * **Refused means it failed a check**, and is not tried again until the channel
+ * moves on: its files are not what the release lists, it is not what this
+ * deployment may run (`ReleaseRefused`), its `anchord` is pinned elsewhere
+ * (`PinRefused`), or the signer would not start or sign on it in
+ * `TRIALS_BEFORE_REFUSAL` trials. One such failure is no verdict -- a call that
+ * timed out under load says nothing about the release -- so it is reported
+ * (`lastError`) and tried again at the next check. GitHub or a download not
+ * answering refuses nothing either: the next check asks again from scratch.
  *
  * Checked at boot, hourly, and when an admin asks (`POST /conflux/check`), one check
  * at a time, while updates are on (`GUARDIAN_CONFLUX_UPDATES`). Off, or with a local
@@ -106,6 +118,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 
   private etag: string | null = null;
   private readonly refused: number[];
+  /** Trials that failed with no verdict, by release id, since this process began. */
+  private readonly trials = new Map<number, number>();
   private timer: NodeJS.Timeout | null = null;
   private tail: Promise<unknown> = Promise.resolve();
   private readonly stop = new AbortController();
@@ -313,11 +327,28 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       return outcome(false, true);
     }
     if (tried) {
-      this.refuse(doc, tried.reason, tried.detail);
       rmSync(dir, { recursive: true, force: true });
+      const failures = (this.trials.get(doc.id) ?? 0) + 1;
+      if (tried.verdict || failures >= TRIALS_BEFORE_REFUSAL) {
+        this.trials.delete(doc.id);
+        this.refuse(doc, tried.reason, tried.detail);
+      } else {
+        // No verdict: refused for good on one slow call, a good release would
+        // keep the deployment back until conflux published the next. Asked
+        // again in full at the next check, as any failed one is.
+        this.trials.set(doc.id, failures);
+        this.etag = null;
+        status.lastError =
+          `conflux ${doc.tag_name} did not take (${tried.reason}), ` +
+          `trial ${failures} of ${TRIALS_BEFORE_REFUSAL}; the next check tries again`;
+        this.logger.warn(
+          `${status.lastError}${tried.detail ? `: ${tried.detail}` : ''}`,
+        );
+      }
 
       return outcome(false, true);
     }
+    this.trials.delete(doc.id);
     this.take(next);
 
     return outcome(true, true);
@@ -349,6 +380,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       failure = {
         reason: "this guardian's signer would not start on its anchord",
         detail: error.message,
+        verdict: false,
       };
     } else {
       try {
@@ -358,10 +390,11 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       } catch (proof) {
         failure =
           proof instanceof PinRefused
-            ? { reason: proof.message, detail: '' }
+            ? { reason: proof.message, detail: '', verdict: true }
             : {
                 reason: "this guardian's signer would not sign on its anchord",
                 detail: (proof as Error).message,
+                verdict: false,
               };
       }
     }

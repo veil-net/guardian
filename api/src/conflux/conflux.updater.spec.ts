@@ -256,6 +256,51 @@ describe('ConfluxUpdater', () => {
     expect(readdirSync(config.confluxDir)).toEqual(['refused.json']);
   });
 
+  it('refuses nothing for a trial that failed with no verdict, and takes the release at the next check', async () => {
+    publish(build(true));
+    const next = join(config.confluxDir, 'dev-latest-2', 'anchord');
+    // The signer comes up on it and then times out once, as under load.
+    prove.mockImplementationOnce(() =>
+      Promise.reject(new Error('the call timed out after 5000 ms')),
+    );
+    pinned.add(next);
+
+    const first = await updater.update();
+    expect(first).toMatchObject({ changed: false, anchordRestarted: true });
+    expect(first.status.refused).toBeNull();
+    expect(first.status.lastError).toMatch(
+      /did not take \(this guardian's signer would not sign on its anchord\), trial 1 of 3/,
+    );
+    expect(binary.live?.release.id).toBe(1);
+
+    const second = await updater.update();
+    expect(second).toMatchObject({ changed: true, anchordRestarted: true });
+    expect(binary.live?.release.id).toBe(2);
+    expect(daemon.running).toBe(next);
+  });
+
+  it('refuses a release whose trials keep failing with no verdict', async () => {
+    publish(build(true));
+    prove.mockImplementation(() =>
+      Promise.reject(new Error('the call timed out after 5000 ms')),
+    );
+
+    await updater.update();
+    await updater.update();
+    const third = await updater.update();
+
+    expect(third.status.refused).toMatchObject({
+      tag: 'dev-latest',
+      reason: "this guardian's signer would not sign on its anchord",
+    });
+    expect(binary.live?.release.id).toBe(1);
+    const asked = github.requests.length;
+    await updater.update();
+    // Refused: the release is not staged or tried again.
+    expect(daemon.recycles).toBe(6);
+    expect(github.requests.length).toBeGreaterThan(asked);
+  });
+
   it('does not try a refused release again, even after a restart', async () => {
     publish(build(true));
     await updater.update();
