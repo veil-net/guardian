@@ -111,7 +111,7 @@ The same scripts run locally:
 ```console
 $ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
-$ ci/run.sh node:24-trixie-slim api pnpm exec jest    # the unit suite, on bin/ and ci/tree/
+$ ci/run.sh node:26-trixie-slim api pnpm exec jest    # the unit suite, on bin/ and ci/tree/
 $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/
 ```
 

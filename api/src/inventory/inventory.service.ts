@@ -135,15 +135,46 @@ export class InventoryService
     }
 
     const rows = fold(kept, this.running, now);
+    let refused = 0;
     for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-      await this.upsert(rows.slice(i, i + ROWS_PER_STATEMENT));
+      refused += await this.upsertEach(rows.slice(i, i + ROWS_PER_STATEMENT));
     }
 
     return {
       accepted: kept.length,
-      dropped: dropped + skipped,
-      rows: rows.length,
+      dropped: dropped + skipped + refused,
+      rows: rows.length - refused,
     };
+  }
+
+  /**
+   * A statement for the rows, and if the database refuses it, each row on its
+   * own: one row it will not take must not cost the batch every other node's
+   * records with it, since the collector does not send a batch the API failed
+   * again. Answers how many rows were refused. When every one is, the fault is
+   * not in a row, and the first error is thrown as it came.
+   */
+  private async upsertEach(rows: RowDelta[]): Promise<number> {
+    try {
+      await this.upsert(rows);
+      return 0;
+    } catch (error) {
+      if (rows.length < 2) throw error;
+      let refused = 0;
+      for (const row of rows) {
+        try {
+          await this.upsert([row]);
+        } catch (one) {
+          refused += 1;
+          this.logger.warn(
+            `Dropped an inventory row for node ${row.nodeId} the database ` +
+              `refused: ${(one as Error).message}`,
+          );
+        }
+      }
+      if (refused === rows.length) throw error;
+      return refused;
+    }
   }
 
   /**
@@ -201,16 +232,20 @@ export class InventoryService
   async prune(): Promise<number> {
     this.running.sweep(Date.now());
     try {
-      const deleted = await this.db
+      // Counted, not returned: a quarter's rows can be many, and nothing here
+      // needs their ids.
+      const { rowCount } = await this.db
         .delete(inventoryFlows)
-        .where(lt(inventoryFlows.lastSeen, new Date(Date.now() - RETENTION_MS)))
-        .returning({ id: inventoryFlows.id });
-      if (deleted.length > 0) {
+        .where(
+          lt(inventoryFlows.lastSeen, new Date(Date.now() - RETENTION_MS)),
+        );
+      const deleted = rowCount ?? 0;
+      if (deleted > 0) {
         this.logger.log(
-          `Pruned ${deleted.length} inventory row(s) last seen over 90 days ago`,
+          `Pruned ${deleted} inventory row(s) last seen over 90 days ago`,
         );
       }
-      return deleted.length;
+      return deleted;
     } catch (error) {
       // A timer callback: logged, and tried again in an hour.
       this.logger.error(

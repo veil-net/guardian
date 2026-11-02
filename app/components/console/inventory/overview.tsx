@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowRightIcon, ChevronRightIcon, ShieldCheckIcon } from "lucide-react"
+import { useConsole } from "@/hooks/use-console"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -16,6 +17,7 @@ import { Deadlines, safePct, TrendChart } from "@/components/console/inventory/c
 import {
   inventoryHref,
   linkText,
+  observeCommand,
   RISK_LABEL,
   RiskBadge,
   serviceName,
@@ -39,7 +41,7 @@ import {
 import { rankedServices, type InventoryReport } from "@/hooks/use-inventory"
 import type { ApiInventoryChange, ApiInventoryService, InventoryRisk } from "@/lib/guardian/api-types"
 import { ago, ftime } from "@/lib/guardian/format"
-import { toneFill, riskTone } from "@/lib/guardian/tone"
+import { toneFill, toneText, riskTone } from "@/lib/guardian/tone"
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 /** `19 Sep` */
@@ -437,9 +439,9 @@ function Changes({ report }: { report: InventoryReport }) {
     ...noLongerObserved.map((c) => ({ c, kind: "gone" as const })),
   ]
   const word = {
-    safe: { label: "Became quantum-safe", tone: "ok" as const, text: "text-primary dark:text-sidebar-primary" },
-    regressed: { label: "Regressed: now at risk", tone: "bad" as const, text: "text-destructive" },
-    gone: { label: "No longer observed", tone: "muted" as const, text: "text-muted-foreground" },
+    safe: { label: "Became quantum-safe", tone: "ok" as const },
+    regressed: { label: "Regressed: now at risk", tone: "bad" as const },
+    gone: { label: "No longer observed", tone: "muted" as const },
   }
 
   return (
@@ -453,7 +455,7 @@ function Changes({ report }: { report: InventoryReport }) {
             <li key={`${kind}${c.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2.5">
               <span className="flex w-50 shrink-0 items-center gap-2">
                 <StatusDot tone={word[kind].tone} />
-                <span className={cn("font-medium", word[kind].text)}>{word[kind].label}</span>
+                <span className={cn("font-medium", toneText[word[kind].tone])}>{word[kind].label}</span>
                 {kind === "regressed" && (
                   <InfoTip label="About this change">
                     At risk since {day(c.at)}. A possible downgrade: check the server and anything in between.
@@ -514,7 +516,7 @@ function Trend({ report }: { report: InventoryReport }) {
  * The coverage strip above it says how many machines could.
  */
 export function NothingAssessed({ params }: { params: InventoryParams }) {
-  const command = "sudo conflux up --observe"
+  const command = observeCommand(useConsole().deployment.otlpEndpoint)
   return (
     <Card className="items-center gap-4 px-5 py-14 text-center">
       <span className="flex size-10 items-center justify-center bg-muted">

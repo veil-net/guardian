@@ -13,7 +13,7 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`) |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `dev`, which guardian's `dev` follows; its releases reach `version3` and `latest` from there) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---
@@ -37,7 +37,9 @@ Everything else conflux does not recognise is **round-tripped untouched**. That 
 structural rather than polite: `enrol.Manifest` holds the document as
 `map[string]json.RawMessage`, and the only mutation is `WithRenewal`, which rewrites
 `chain`, `notAfter` and `issuedAt`, and `bootstrap` when the renewal carries a usable
-one. So guardian may add fields, and a renewal will not delete them.
+one, and drops `severedAt`, which a renewal answers with none of (guardian writes no
+`severedAt` into a node's manifest, so this changes nothing here). So guardian may add
+fields, and a renewal will not delete them.
 
 **Guardian must never require conflux to understand a new field.** A field conflux
 ignores is fine; a field conflux must read to function is a coordinated release.

@@ -108,7 +108,7 @@ const API_IMAGE = image('api');
 const COLLECTOR_IMAGE = image('collector');
 const PROMETHEUS_IMAGE = image('prometheus');
 
-const NODE_BASE = process.env.NODE_BASE ?? 'node:24-trixie-slim';
+const NODE_BASE = process.env.NODE_BASE ?? 'node:26-trixie-slim';
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -237,7 +237,7 @@ export const CA_PATH = join(ROOT, 'secrets', 'tls', 'ca-public', 'ca.crt');
 export function blocker(): string | null {
   for (const name of ['anchord-linux-amd64', 'anchorctl-linux-amd64']) {
     if (!existsSync(join(PINNED_BIN, name))) {
-      return `no bin/${name} -- the pinned pair, built from the production pin`;
+      return `no bin/${name} -- the pair pinned to the CI tree: ci/anchor-pair.sh ANCHOR_SRC bin`;
     }
   }
   try {
@@ -285,10 +285,10 @@ export interface Delegation {
 }
 
 /**
- * The credentials a run is deployed from, every one of them the given
- * `guardian.credentials` under the production genesis the pinned pair signs
- * beneath. Nothing is minted. Only unsigned fields differ, in this run's own
- * copies, and only as the cases need:
+ * The credentials a run is deployed from, every one of them the CI tree's
+ * `guardian.credentials`, under the genesis the CI pair is pinned to. Nothing
+ * is minted. Only unsigned fields differ, in this run's own copies, and only
+ * as the cases need:
  *
  *  - `credential`: what the deployment ingests, with a renewal pair pointing at
  *    the stub, so the API renews against it; the run's renewal lead makes it
@@ -392,7 +392,7 @@ export async function withSigner<T>(
     await client.ready();
     return await fn(client);
   } finally {
-    client.onModuleDestroy();
+    client.onApplicationShutdown();
     await daemon.onApplicationShutdown();
     rmSync(runtimeDir, { recursive: true, force: true });
   }

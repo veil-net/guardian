@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 
 import { exportLogs, keyValue, nanos, observedFlow } from '../testing/otlp';
-import { anyValue, attributes, observedFlows } from './otlp.logs';
+import { anyValue, attributes, clean, observedFlows } from './otlp.logs';
 
 const NODE = { id: '6f1c2a5e-0000-4000-8000-000000000001' };
 const P = 'anchor.observed_flow.';
@@ -237,9 +237,52 @@ describe('observedFlows', () => {
       ]),
     ).flows;
 
-    expect(flow.server).toHaveLength(1024);
+    // A DNS name is at most 253 bytes; a row's shape columns are kept short.
+    expect(flow.server).toHaveLength(255);
     expect(flow.evidence['tls.supported_groups']).toHaveLength(128);
     expect(flow.bytesToServer).toBe(0);
+  });
+
+  it('keeps nothing a client could pick that the database would refuse', () => {
+    // A TLS server name is copied from the client's ClientHello, unchecked.
+    const sni = (name: string) =>
+      observedFlows(
+        exportLogs(NODE, [
+          observedFlow({
+            'server.address': name,
+            'tls.client.server_name': name,
+          }),
+        ]),
+      ).flows[0];
+    const bytes = (v: string) => Buffer.byteLength(v, 'utf8');
+
+    // text refuses NUL, and jsonb its escape.
+    const nul = sni('a\u0000b\u0007.example\u007f');
+    expect(nul.server).toBe('ab.example');
+    expect(nul.evidence['tls.client.server_name']).toBe('ab.example');
+
+    // A cut that would leave half of a surrogate pair, which jsonb refuses.
+    const pair = sni(`${'a'.repeat(254)}\u{1F600}`);
+    expect(pair.server).toBe('a'.repeat(254));
+    const lone = sni('a\ud83db');
+    expect(lone.server).toBe('ab');
+
+    // Cut in bytes, between characters: a thousand CJK characters would
+    // otherwise take the shape index past btree's 2704 bytes.
+    const cjk = sni('漢'.repeat(1_000));
+    expect(bytes(cjk.server)).toBeLessThanOrEqual(255);
+    expect(cjk.server).toBe('漢'.repeat(85));
+    expect(bytes(cjk.evidence['tls.client.server_name'] as string)).toBe(1023);
+
+    // What is left of a name that was all control characters is no name.
+    expect(sni('\u0000\u0001')).toBeUndefined();
+  });
+
+  it('cleans by code point and cuts by UTF-8 bytes', () => {
+    expect(clean('héllo', 3)).toBe('hé');
+    expect(clean('\u{1F600}x', 4)).toBe('\u{1F600}');
+    expect(clean('\u{1F600}x', 3)).toBe('');
+    expect(clean('a\tb\nc', 10)).toBe('abc');
   });
 
   it('refuses a body that is not an ExportLogsServiceRequest at all', () => {

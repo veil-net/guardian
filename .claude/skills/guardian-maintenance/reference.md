@@ -35,7 +35,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
-`node:24-trixie-slim`). Host-side commands (`pnpm test:e2e`,
+`node:26-trixie-slim`). Host-side commands (`pnpm test:e2e`,
 `pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
 go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
@@ -50,7 +50,26 @@ Docker Hub's rate limit is met with a registry mirror in `/etc/docker/daemon.jso
 interceptor's CA: build local shadows of the Node and Playwright images with it
 (same tags for `docker run`, and passed as `--build-arg NODE_BASE=`/`DEBIAN_BASE=`
 for image builds, since BuildKit resolves a public tag remotely). Nothing of that is
-committed, and it is said in the summary.
+committed, and it is said in the summary. Seen on 2026-11-02:
+- Debian's mirrors are plain HTTP, which an HTTPS-only proxy refuses: the
+  `DEBIAN_BASE` shadow (`mirror.gcr.io/library/debian@<the pinned digest>`) switches
+  `/etc/apt/sources.list.d/debian.sources` to https, sets `Acquire::https::CAInfo`
+  to the CA, and puts the CA in `/usr/local/share/ca-certificates/` as well, so the
+  `ca-certificates` a Dockerfile installs carries it to curl (Keycloak's BC-FIPS
+  jars). Maven Central answers 429 now and then: build again after a pause.
+- A Playwright image is about 2 GB to pull: prune finished scratch images and stale
+  `GUARDIAN_CI_CACHE/node_modules/<package>-<hash>` trees (only the current
+  lockfiles' are used) before a full `e2e/docker.sh` run.
+- pnpm 12 ignores `npm_config_store_dir`: an install without `--store-dir` in a
+  container whose checkout is a mount writes `.pnpm-store/` into the checkout
+  (`pnpm_config_store_dir`, or the flag, avoids it); delete it, never commit it.
+- The collector's pipelines are proved with synthetic records: a scratch copy of
+  `collector/config.yaml` with the receiver on plain OTLP/HTTP at loopback and
+  `otlp_http/inventory` pointed at a listener that writes each request out, then
+  `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
+  each source, a circuit, a daemon line): the listener must get the observed
+  flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
+  and `anchor_circuit_bytes_total` counters.
 
 **Where containers cannot reach the network at all** (an egress proxy on the
 host's loopback, and a policy that refuses relaying it or giving containers the
@@ -58,7 +77,9 @@ host's network, as on 2026-10-17): run the package commands on the host instead
 of through `ci/run.sh`, and keep containers to the network-free tools (ShellCheck,
 Caddy, actionlint, a `postgres -C` check in the pinned image).
 - pnpm at the pinned version from npm (`npm i --prefix "$S/pnpm" pnpm@<ver>`, then
-  that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12).
+  that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12,
+  0.36 can, and Node 25 and later ship no corepack at all, which is why
+  `ci/run.sh` installs `corepack@0.36.0` from npm into an image that lacks it).
 - protoc from Maven Central as `PROTOC=`
   (`com/google/protobuf/protoc/4.<ver>/protoc-4.<ver>-linux-x86_64.exe`), checked
   against its `.sha1` and `--version`; `proto:check` then proves it byte for byte.
@@ -77,7 +98,9 @@ Caddy, actionlint, a `postgres -C` check in the pinned image).
 **Reading CI's proof** (the job logs, through the GitHub MCP tools where `gh`
 cannot read them), before a merge:
 - `System`: its Playwright summary, `N passed` with no `skipped`.
-- `API · unit`: `Test Suites: N passed`, the three real-`anchord` specs among them.
+- `API · unit`: `Test Suites: N passed`, the four real-`anchord` specs among them
+  (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`: the
+  ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`).
 - `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
   lock's commit. `conflux`: the commit the channel's release names, and
   `conflux-build: …, conflux <version> (<that commit>)`.
@@ -95,7 +118,7 @@ under `allowBuilds`.
 ## API (`api/`)
 
 ```bash
-N=node:24-trixie-slim
+N=node:26-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
@@ -198,9 +221,14 @@ Image builds, as CI's `image-api` and `images` jobs run them:
 `latest`), and `docker build -t guardian-ci/<svc> <svc>` for `app caddy keycloak
 collector prometheus postgres`. The api build fetches the channel's release from
 GitHub inside the image (`NODE_USE_ENV_PROXY=1` honours a proxy); behind an
-intercepting proxy Node 24's fetch has been seen to crash in undici's proxy agent,
-so a sandbox may only manage `--build-arg CONFLUX_CHANNEL=local` with
-`api/conflux-local/conflux` in place, and CI's `image-api` is the channel build.
+intercepting proxy Node 24's fetch crashes in undici's proxy agent (an assertion in
+`Parser.finish`), and Node 26's does not (2026-11-02). Such a proxy's CA has to be
+in the base, so build against a scratch image `FROM` the stock base with the CA
+copied in and `NODE_EXTRA_CA_CERTS` set, passed as `--build-arg NODE_BASE=…`
+together with `--network host --build-arg HTTPS_PROXY=…` (the Dockerfile is never
+edited for it). Failing that, `--build-arg CONFLUX_CHANNEL=local` with
+`api/conflux-local/conflux` in place proves the same staging checks, and CI's
+`image-api` is the channel build.
 Add `--build-arg NODE_BASE=guardian/node-fips:<v>` only if that image already
 exists. Remove the `guardian-ci/*` tags afterwards.
 
@@ -210,8 +238,8 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 
 | Pin | Lives in |
 |---|---|
-| Node base `node:24-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/fips.md`, `docs/compliance.md`. Stays on the current LTS major and Debian stable. |
-| Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), one digest for all four |
+| Node base `node:26-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/ci.md`, `docs/fips.md`, `docs/compliance.md`, and this skill (`audit.md`'s Tests table, the commands here). `@types/node` follows the FIPS base's major, not this one, so nothing type-checks against an API the FIPS base lacks. Stays on the current LTS major and Debian stable. |
+| Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), `setup.sh` (`STAGE_IMAGE`), one digest for all five |
 | pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
 | NestJS | held at 11 while `context.md` names it (12 is out) |
@@ -220,7 +248,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
 | Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job, the same tag@digest), this file's deployment checks |
-| cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose pins the same image by tag; keep the two on one release |
+| cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
 | Go (CI builds) | none here: `ci/anchor-pair.sh` and `ci/conflux-build.sh` run `golang:<the go line of the source's go.mod>` |

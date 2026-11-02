@@ -18,6 +18,17 @@ import { riskBadge, riskDot } from "@/lib/guardian/tone"
  */
 
 /** Worst first: the order the API lists pairs in, and every filter reads in. */
+/**
+ * What turns a machine's observer on so its records reach this guardian:
+ * `--observe` alone keeps a machine commissioned with Observe traffic unticked
+ * from sending them (its export block says flows off), and `--export`, naming
+ * the collector its export block already names, turns flows on and keeps the
+ * block's headers and TLS settings. On a machine that already sends flows it
+ * changes nothing, so it is the one command for every machine.
+ */
+export const observeCommand = (otlpEndpoint: string) =>
+  otlpEndpoint ? `sudo conflux up --observe --export ${otlpEndpoint}` : "sudo conflux up --observe"
+
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed"]
 
 export const RISK_LABEL: Record<InventoryRisk, string> = {

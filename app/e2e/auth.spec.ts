@@ -41,11 +41,17 @@ test.describe("sign out when idle", () => {
     // Fourteen minutes of nothing, then somebody: the clock starts again.
     await page.clock.runFor("14:00")
     await page.mouse.wheel(0, 100)
+    // The wheel reaches the page after the call returns (its listener is
+    // passive, so the browser does not wait for it), and a clock run started
+    // first would sign out before it lands: wait until the console has it.
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem("guardian:activity"))).not.toBeNull()
     await page.clock.runFor("14:00")
     await expect(page).toHaveURL(/\/dashboard$/)
 
-    // Then fifteen with nobody at all.
-    await page.clock.runFor("15:30")
+    // Then fifteen with nobody at all, jumped as a laptop wakes from sleep: each
+    // timer fires at most once. Run minute by minute instead, the clock would
+    // also drive the sign-in page it lands on through those minutes' frames.
+    await page.clock.fastForward("15:30")
     await expect(page).toHaveURL(/\/login$/)
   })
 })

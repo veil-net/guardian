@@ -61,7 +61,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   private currentToken = '';
   private stopping = false;
   private failures = 0;
-  private upSince = 0;
+  /** Forgets the failures once a daemon has stayed up `STABLE_MS`. */
+  private stable?: NodeJS.Timeout;
   private degradedReason: string | null = null;
 
   /**
@@ -112,8 +113,10 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   }
 
   /**
-   * Set while the daemon is down after failing `DEGRADED_AFTER` times in a row.
-   * The supervisor keeps restarting it regardless; the health route reports it.
+   * Set once the daemon has failed `DEGRADED_AFTER` times in a row, and cleared
+   * only when one has stayed up `STABLE_MS`: a daemon that comes up for seconds
+   * at a time between failures is still degraded. The supervisor keeps
+   * restarting it regardless; the health route reports it.
    */
   get degraded(): string | null {
     return this.degradedReason;
@@ -173,12 +176,83 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.recentLogs.length = 0;
     // Read at every spawn: a release switched to reaches the daemon here.
     const binary = this.binary.path();
-    // A file rather than the environment, following the daemon's own
-    // preference: a token on a command line is in every `ps` listing, and one
-    // in the environment is readable by anything running as the same user.
-    writeFile(this.config.tokenFile, this.currentToken);
+    let child: Anchord;
+    try {
+      // A file rather than the environment, following the daemon's own
+      // preference: a token on a command line is in every `ps` listing, and one
+      // in the environment is readable by anything running as the same user.
+      writeFile(this.config.tokenFile, this.currentToken);
+      child = this.start(binary);
+    } catch (error) {
+      // No child, so no 'exit' is coming to carry the backoff: this is the
+      // supervisor's only notice. (At boot it fails the boot instead.)
+      this.onExit(null, null);
+      throw error;
+    }
 
-    const child = spawn(
+    this.child = child;
+    this.childBinary = binary;
+    this.pipeLogs(child);
+
+    // Why this child ended, once it has: the socket wait gives up on it then.
+    let ended: string | null = null;
+    child.once('error', (error) => {
+      this.logger.error(`anchord failed to spawn: ${error.message}`);
+      // A child that never started emits no 'exit', so this is the only notice
+      // the supervisor gets. Without it a missing binary stalls the restarts.
+      if (child.pid === undefined) {
+        ended = `failed to spawn (${error.message})`;
+        this.onExit(null, null);
+      }
+    });
+    child.once('exit', (code, signal) => {
+      ended ??= `exited (${signal ?? `code ${code}`})`;
+      this.onExit(code, signal);
+    });
+
+    // Best-effort: it serves only to reclaim an orphan after a crash of this
+    // process, and the child is already running.
+    if (child.pid) {
+      try {
+        writeFile(this.config.pidFile, String(child.pid));
+      } catch (error) {
+        this.logger.warn(
+          `Could not record anchord's pid (${(error as Error).message}); a ` +
+            `daemon orphaned by a crash of this process would not be reclaimed.`,
+        );
+      }
+    }
+
+    try {
+      await this.waitForSocket(() => ended);
+    } catch (error) {
+      // Take the logs with us. Once the child is killed they are unrecoverable,
+      // and they are the only thing that explains a daemon which started and
+      // then never listened.
+      child.kill('SIGKILL');
+      const tail = this.recentLogs.slice(-20).join('\n  ');
+      throw new Error(
+        `${(error as Error).message}\n\nThe last of anchord's output:\n  ${tail}`,
+        { cause: error },
+      );
+    }
+
+    clearTimeout(this.stable);
+    this.stable = setTimeout(() => {
+      if (this.child !== child) return;
+      this.failures = 0;
+      this.degradedReason = null;
+    }, STABLE_MS);
+    this.stable.unref();
+    this.listened = true;
+    this.generationValue += 1;
+    this.logger.log(`anchord listening on ${this.config.socketPath}`);
+    this.started$.next(this.generationValue);
+  }
+
+  /** The daemon's process, on `binary`, with its flags and a fenced environment. */
+  private start(binary: string): Anchord {
+    return spawn(
       binary,
       [
         '-socket',
@@ -193,6 +267,10 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // telemetry rather than producing its own.
         `-allow-credentials=${this.config.allowCredentials}`,
         '-allow-observability=false',
+        // And the observer off: it would capture this container's traffic for
+        // an inventory of guardian's own, which nothing here reads -- guardian
+        // takes its machines' records from the collector.
+        '-allow-observer=false',
         // Confines every path a control-socket caller can name to one
         // directory: a Credentials `save_path`, every Secret path, an
         // ExportConfig's certificates, a Start config's key files, dir,
@@ -222,51 +300,6 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         detached: true,
       },
     );
-
-    this.child = child;
-    this.childBinary = binary;
-    this.pipeLogs(child);
-
-    // Why this child ended, once it has: the socket wait gives up on it then.
-    let ended: string | null = null;
-    child.once('error', (error) => {
-      this.logger.error(`anchord failed to spawn: ${error.message}`);
-      // A child that never started emits no 'exit', so this is the only notice
-      // the supervisor gets. Without it a missing binary stalls the restarts.
-      if (child.pid === undefined) {
-        ended = `failed to spawn (${error.message})`;
-        this.onExit(null, null);
-      }
-    });
-    child.once('exit', (code, signal) => {
-      ended ??= `exited (${signal ?? `code ${code}`})`;
-      this.onExit(code, signal);
-    });
-
-    if (child.pid) {
-      writeFile(this.config.pidFile, String(child.pid));
-    }
-
-    try {
-      await this.waitForSocket(() => ended);
-    } catch (error) {
-      // Take the logs with us. Once the child is killed they are unrecoverable,
-      // and they are the only thing that explains a daemon which started and
-      // then never listened.
-      child.kill('SIGKILL');
-      const tail = this.recentLogs.slice(-20).join('\n  ');
-      throw new Error(
-        `${(error as Error).message}\n\nThe last of anchord's output:\n  ${tail}`,
-        { cause: error },
-      );
-    }
-
-    this.upSince = Date.now();
-    this.degradedReason = null;
-    this.listened = true;
-    this.generationValue += 1;
-    this.logger.log(`anchord listening on ${this.config.socketPath}`);
-    this.started$.next(this.generationValue);
   }
 
   /**
@@ -301,18 +334,24 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    * into two entries that each look like a different event.
    */
   private pipeLogs(child: Anchord): void {
+    const log = (line: string) => {
+      if (!line) return;
+      this.recentLogs.push(line);
+      if (this.recentLogs.length > 50) this.recentLogs.shift();
+      this.logger.log(line);
+    };
     for (const stream of [child.stdout, child.stderr]) {
       let pending = '';
       stream.setEncoding('utf8');
       stream.on('data', (chunk: string) => {
         const lines = (pending + chunk).split('\n');
         pending = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line) continue;
-          this.recentLogs.push(line);
-          if (this.recentLogs.length > 50) this.recentLogs.shift();
-          this.logger.log(line);
-        }
+        lines.forEach(log);
+      });
+      // A crash's last words often have no newline after them.
+      stream.on('end', () => {
+        log(pending);
+        pending = '';
       });
     }
   }
@@ -326,16 +365,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     // failure fails the boot, and a respawn would outlive it.
     if (this.stopping || !this.listened) return;
 
-    // Reset the failure count only after the daemon has been up long enough to
-    // count as healthy. Resetting on every successful spawn turns a process
-    // that crashes a second after starting into an infinitely fast restart
-    // loop, because each attempt "succeeded" before it failed.
-    if (this.upSince && Date.now() - this.upSince > STABLE_MS) {
-      this.failures = 0;
-    }
-
+    // The count resets only once a daemon has been up `STABLE_MS` (the timer
+    // `spawn` arms). Resetting on every successful spawn turns a process that
+    // crashes a second after starting into an infinitely fast restart loop,
+    // because each attempt "succeeded" before it failed.
+    clearTimeout(this.stable);
     this.failures += 1;
-    this.upSince = 0;
 
     // Reported, never a reason to stop. Nothing can be minted or renewed while
     // the daemon is down, so a supervisor that gave up would keep it that way
@@ -343,12 +378,13 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     // ceiling costs a spawn every half minute. The API stays up either way: an
     // operator still has to be able to sign in and read what state their fleet
     // is in.
-    if (this.failures > DEGRADED_AFTER) {
+    if (this.failures >= DEGRADED_AFTER) {
       this.degradedReason = `anchord has failed ${this.failures} times in a row`;
     }
 
     const delay = backoff(this.failures);
-    const message = `anchord exited (${signal ?? `code ${code}`}); restarting in ${delay}ms`;
+    const how = signal ?? (code === null ? 'never started' : `code ${code}`);
+    const message = `anchord exited (${how}); restarting in ${delay}ms`;
     if (this.degradedReason) {
       this.logger.error(`${this.degradedReason}. ${message}`);
     } else {
@@ -358,7 +394,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     setTimeout(() => {
       if (this.stopping) return;
       void this.spawn().catch((error: Error) => {
-        // Deliberately swallowed: `onExit` fires again and carries the backoff.
+        // Deliberately swallowed: `onExit` fires again and carries the backoff,
+        // from the child's exit, its spawn error, or `spawn` itself when there
+        // was no child.
         this.logger.error(`anchord restart failed: ${error.message}`);
       });
     }, delay).unref();
@@ -368,10 +406,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
+    clearTimeout(this.stable);
 
-    // Cleared by `onExit` the moment it exits, so one still here is running.
+    // Cleared by `onExit` the moment it exits; one that has exited without its
+    // 'exit' handled yet is no longer running either.
     const child = this.child;
-    if (!child) {
+    if (!child || child.exitCode !== null) {
       rmSync(this.config.pidFile, { force: true });
       rmSync(this.config.tokenFile, { force: true });
       return;

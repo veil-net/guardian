@@ -204,7 +204,7 @@ services:
     build:
       context: ./api
       args:
-        NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
         # Where the anchord, and the conflux machines are handed, come from:
         # latest from guardian's main, dev-latest from its dev -- the image
         # fetches that channel's newest release -- or local, the conflux
@@ -378,7 +378,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.163.1
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.164.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -423,7 +423,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.1
     <<: *hardening
     logging: *logging
     networks:
@@ -447,7 +447,7 @@ services:
     build:
       context: ./app
       args:
-        NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/app:0.1.0
     <<: *hardening
     logging: *logging
@@ -483,7 +483,7 @@ services:
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
       GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
-      NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
+      NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
       OIDC_CLIENT_ID: guardian-app
       OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak_app_client_secret
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
@@ -571,7 +571,7 @@ services:
   # name: caddy holds a certificate for that one name, and the tunnel would
   # otherwise ask it for `caddy`.
   cloudflared:
-    image: cloudflare/cloudflared:2026.10.0@sha256:9b49eed8f62806d5d45ddf59ecefb5710429598ea6d3fcccd2af938f621b2b07
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
     profiles: [tunnel]
     <<: *hardening
     logging: *logging

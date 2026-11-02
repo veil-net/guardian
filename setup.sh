@@ -321,6 +321,18 @@ step "Settings, from ${SRC}"
 declare -A CONF=()
 load_conf "$SOURCE" CONF
 
+# What setup derives, and writes into the block at the bottom of secrets/.env
+# (below). Read back as settings, the last run's would be exported over what
+# this run derives -- into the realm it renders and the shell compose runs in,
+# where compose prefers them to secrets/.env -- so a moved GUARDIAN_HOST would
+# render, re-point and start everything at the old address. Recomputed, never
+# read: the block's writer checks it names nothing outside this list.
+DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL NODE_UID)
+for key in "${DERIVED_KEYS[@]}"; do
+  unset "CONF[$key]"
+done
+
 # What the last run derived, before this one replaces it: an address that moved
 # strands nodes and leaves Keycloak's client naming the old one.
 PRIOR_APP_URL=""
@@ -419,6 +431,25 @@ ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
 case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
 case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
 INSTALL_EDGE=0
+# own_cert_problem CERT NAME -- why CERT cannot be caddy's for GUARDIAN_HOST (and
+# GUARDIAN_HOST_IP), or nothing; and a warning when it expires within 30 days.
+# The same checks for a certificate named now and for one an earlier run
+# installed, which a changed GUARDIAN_HOST would otherwise leave naming the old.
+own_cert_problem() {
+  local cert="$1" name="$2" check
+  [ -n "$HOST_KIND" ] || return 0
+  if [ "$HOST_KIND" = ip ]; then check=(-checkip "$HOST"); else check=(-checkhost "$HOST"); fi
+  if ! openssl x509 -in "$cert" -noout "${check[@]}" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name ${HOST}; browsers and nodes would refuse it"
+  elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$cert" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
+  elif ! openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
+    echo "${name} has expired; browsers would refuse it, and every node's renewal with them"
+  else
+    openssl x509 -in "$cert" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
+      || warn "${name} expires within 30 days ($(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)); put its renewal at GUARDIAN_TLS_CERT and run setup again"
+  fi
+}
 case "$TLS_MODE" in
   ""|internal) ;;
   own)
@@ -428,23 +459,16 @@ case "$TLS_MODE" in
       elif [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]; then
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
-        if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
-        if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
-        elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$TLS_CERT" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
-        elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
-        else
-          INSTALL_EDGE=1
-          openssl x509 -in "$TLS_CERT" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
-            || warn "GUARDIAN_TLS_CERT ${TLS_CERT} expires within 30 days ($(openssl x509 -in "$TLS_CERT" -noout -enddate | cut -d= -f2)); put its renewal at the same path and run setup again"
-        fi
+        why="$(own_cert_problem "$TLS_CERT" "GUARDIAN_TLS_CERT ${TLS_CERT}")"
+        if [ -n "$why" ]; then problem "$why"; else INSTALL_EDGE=1; fi
       fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
       # Installed into ./secrets/ by an earlier run; the files it came from need
       # not still be there -- on a host restored from a backup they will not be.
+      # Held to the same checks: kept, it is what caddy goes on presenting.
       [ -z "$TLS_CERT" ] || warn "cannot read GUARDIAN_TLS_CERT ${TLS_CERT}; keeping the certificate an earlier run installed"
+      why="$(own_cert_problem "${TLS}/edge/server.crt" "The certificate an earlier run installed (secrets/tls/edge/server.crt)")"
+      [ -z "$why" ] || problem "${why}. Name the current one in GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY."
     else
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
     fi ;;
@@ -908,7 +932,7 @@ case "$NODE_BASE_IMAGE" in
 
       ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
 
-    Or drop the opt-in: set NODE_BASE=node:24-trixie-slim in ${SRC}. Nothing
+    Or drop the opt-in: set NODE_BASE=node:26-trixie-slim in ${SRC}. Nothing
     Guardian does changes with the base -- what changes is whether its crypto
     runs inside a CMVP-validated module, which matters only where the
     deployment has to assert that. See docs/fips.md."
@@ -1030,6 +1054,10 @@ DERIVED=(
   "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
+for pair in "${DERIVED[@]}"; do
+  [[ " ${DERIVED_KEYS[*]} " == *" ${pair%%=*} "* ]] ||
+    die "setup.sh derives ${pair%%=*} but DERIVED_KEYS does not name it, so a re-run would read the last run's value as a setting"
+done
 
 rc=0
 python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
@@ -1350,7 +1378,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+  STAGE_IMAGE="debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4"
   STAGE_PULL=missing
 fi
 stage_volume() {
@@ -1444,12 +1472,14 @@ if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ] \
   skip "keystores (exist)"
 else
   # Intermediate PKCS12 -- keytool cannot import a bare PEM key pair directly.
-  openssl pkcs12 -export \
+  # Every password here goes by environment, never on a command line, where any
+  # local user's ps would show it while setup runs.
+  KS_PASS="$KS_PASS" openssl pkcs12 -export \
     -inkey "${TLS}/keycloak/keycloak.key" \
     -in "${TLS}/keycloak/keycloak.crt" \
     -certfile "${TLS}/ca/ca.crt" \
     -name keycloak \
-    -passout "pass:${KS_PASS}" \
+    -passout env:KS_PASS \
     -out "${TLS}/keycloak/keycloak.p12"
 
   # As whoever is running setup: ./secrets is theirs and 0700, and the image's
@@ -1457,12 +1487,12 @@ else
   # happen to share that uid -- a CI runner's user, typically, does not.
   # The CA certificate is already in the work directory (copy_ca): the CA's key
   # stays out of this container, which needs no network either.
-  docker run --rm --network none \
+  KS_PASS="$KS_PASS" TS_PASS="$TS_PASS" docker run --rm --network none \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -v "${TLS}/keycloak:/work" \
-    -e KS_PASS="$KS_PASS" \
-    -e TS_PASS="$TS_PASS" \
+    -e KS_PASS \
+    -e TS_PASS \
     --entrypoint /bin/bash \
     "$KC_IMAGE" -c '
       set -euo pipefail
@@ -1475,9 +1505,9 @@ else
 
       keytool -importkeystore \
         -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
-        -srcstorepass "$KS_PASS" \
+        -srcstorepass:env KS_PASS \
         -destkeystore /work/keycloak.bcfks -deststoretype BCFKS \
-        -deststorepass "$KS_PASS" \
+        -deststorepass:env KS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1486,7 +1516,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.bcfks -storetype BCFKS \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1501,7 +1531,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.p12 -storetype PKCS12 \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -noprompt
     ' >/dev/null
   rm -f "${TLS}/keycloak/keycloak.p12"
@@ -1881,9 +1911,18 @@ if policy:
 print("MASTER=%s" % shlex.quote(json.dumps(master)))
 print("MASTER_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
+# And guardian's own, where operators sign in: the realm is imported once, at
+# the first start, so a profile changed later reached master alone. The same
+# keys, with the password policy whole (its forced expiry included).
+own = {k: realm[k] for k in keys if k in realm}
+if realm.get("passwordPolicy"):
+    own["passwordPolicy"] = realm["passwordPolicy"]
+print("OWN=%s" % shlex.quote(json.dumps(own)))
+print("OWN_CHECK=%s" % shlex.quote("\n".join(
+    "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in own.items())))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -1894,10 +1933,11 @@ BANNER
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
-       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
+       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
          -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
+         -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
@@ -1985,6 +2025,21 @@ else
   echo "master_policy=unchanged"
 fi
 
+# And guardian's realm to the same (its password policy whole), so a profile
+# changed after the first start applies where operators sign in too, with no
+# re-import and so no account lost.
+own_moved=0
+while IFS='=' read -r key want; do
+  [ -n "$key" ] || continue
+  [ "$(field guardian "$key")" = "$want" ] || own_moved=1
+done <<<"$OWN_CHECK"
+if [ "$own_moved" -eq 1 ]; then
+  printf '%s' "$OWN" | kc update realms/guardian --merge -f - >/dev/null
+  echo "guardian_policy=set"
+else
+  echo "guardian_policy=unchanged"
+fi
+
 # The first admin, if asked for and not there yet. The default required action
 # adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
 if [ -n "$FIRST_ADMIN" ]; then
@@ -2064,6 +2119,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
+    case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in
       *banner_guardian=set*|*banner_master=set*)
         if [ "$BANNER_ON" -eq 1 ]; then

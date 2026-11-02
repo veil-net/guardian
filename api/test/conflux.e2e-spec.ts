@@ -31,10 +31,10 @@ import { provision, type Keycloak } from './support/keycloak';
  * different anchor has silently orphaned every peer that knew it. Restarting
  * the container is the reboot.
  *
- * conflux is the sibling checkout's own pinned build (its `bin/conflux`), and
- * guardian signs with the production-pinned pair beneath the given
- * `guardian.credentials`: nothing here is minted or unpinned (see the skill's
- * reference, Binaries).
+ * conflux is the sibling checkout's own build (its `bin/conflux`, which
+ * ci/conflux-build.sh builds around the CI pair), and guardian signs with that
+ * pair beneath the CI tree's `guardian.credentials`: nothing here is minted at
+ * run time or unpinned (docs/ci.md, and the skill's reference, Binaries).
  */
 jest.setTimeout(900_000);
 

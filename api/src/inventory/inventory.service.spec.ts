@@ -23,18 +23,21 @@ describe('InventoryService', () => {
   let statements: { text: string; values: unknown[] }[];
   let active: string[];
   let deleted: number;
+  /** A statement the stand-in refuses, as Postgres would a row it cannot take. */
+  let refuses: (text: string, values: unknown[]) => boolean;
 
   const client = {
     query: jest.fn((config: { text: string }, values: unknown[] = []) => {
       statements.push({ text: config.text, values });
+      if (refuses(config.text, values)) {
+        return Promise.reject(new Error('the database refused it'));
+      }
       if (config.text.startsWith('select "id" from "nodes"')) {
         const rows = active.filter((id) => values.includes(id));
         return Promise.resolve({ rows: rows.map((id) => [id]) });
       }
       if (config.text.startsWith('delete from "inventory_flows"')) {
-        return Promise.resolve({
-          rows: Array.from({ length: deleted }, (_, i) => [`row-${i}`]),
-        });
+        return Promise.resolve({ rows: [], rowCount: deleted });
       }
       return Promise.resolve({ rows: [] });
     }),
@@ -58,6 +61,7 @@ describe('InventoryService', () => {
     statements = [];
     active = [A];
     deleted = 0;
+    refuses = () => false;
     jest.clearAllMocks();
   });
 
@@ -124,6 +128,46 @@ describe('InventoryService', () => {
       expect(inserts()).toEqual([]);
     });
 
+    it('loses only the row the database refuses, not the rest of the batch', async () => {
+      // The collector does not send a batch the API failed again, so one bad
+      // row would otherwise cost every other node's records in it.
+      refuses = (text, values) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        values.includes('refused.example');
+      const result = await service().ingest(
+        exportLogs({ id: A }, [
+          observedFlow({ 'server.address': 'a.example' }),
+          observedFlow({ 'server.address': 'refused.example' }),
+          observedFlow({ 'server.address': 'c.example' }),
+        ]),
+      );
+
+      expect(result).toEqual({ accepted: 3, dropped: 1, rows: 2 });
+      // The batch's statement, then each row on its own.
+      expect(inserts()).toHaveLength(4);
+    });
+
+    it('fails the batch when the database refuses every row, as when it is down', async () => {
+      refuses = (text) => text.startsWith('insert into "inventory_flows"');
+
+      const failed = await service()
+        .ingest(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'b.example' }),
+          ]),
+        )
+        .then(
+          () => null,
+          (error: Error) => error,
+        );
+
+      // Drizzle wraps the driver's error; the statement's own is its cause.
+      expect((failed?.cause as Error | undefined)?.message).toBe(
+        'the database refused it',
+      );
+    });
+
     it('drops a record older than the inventory keeps', async () => {
       const old = Date.now() - 91 * 86_400_000;
       const result = await service().ingest(
@@ -169,7 +213,7 @@ describe('InventoryService', () => {
 
       const [{ text, values }] = statements;
       expect(text).toBe(
-        'delete from "inventory_flows" where "inventory_flows"."last_seen" < $1 returning "id"',
+        'delete from "inventory_flows" where "inventory_flows"."last_seen" < $1',
       );
       const cutoff = new Date(values[0] as string).getTime();
       expect(cutoff).toBeGreaterThanOrEqual(before - 90 * 86_400_000);

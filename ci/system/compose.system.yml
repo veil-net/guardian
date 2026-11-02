@@ -6,9 +6,9 @@
 # reach the stack the way a browser or a node in the field does, through caddy
 # under GUARDIAN_HOST. caddy publishes nothing.
 #
-# The credential behind this stack is production-chained and its manifests list
-# the production genesis as a bootstrap address. Sealed, that address resolves to
-# nothing, and the tree runs as it does on an air-gapped host.
+# The credential behind this stack is the CI tree's (ci/tree/), offline and under a
+# genesis nothing real trusts, and it lists no bootstrap address: the tree runs on
+# its own genesis nodes, as it does on an air-gapped host.
 #
 # One deviation from a deployment: the api joins `outside`. Its admin nodes dial
 # the genesis nodes' public addresses over UDP, which in the field leaves through

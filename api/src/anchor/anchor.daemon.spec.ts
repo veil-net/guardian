@@ -2,6 +2,7 @@ import { firstValueFrom } from 'rxjs';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -31,7 +32,8 @@ ${
     ? `fs.rmSync(socket, { force: true });
 const server = net.createServer((c) => c.end()).listen(socket);
 process.on('SIGTERM', () => server.close(() => process.exit(0)));`
-    : 'process.exit(1);'
+    : `process.stderr.write('panic: the last words, with no newline after them');
+process.exitCode = 1;`
 }
 `;
 
@@ -101,6 +103,46 @@ describe('AnchorDaemon', () => {
     // would have run the binary again by now, outliving the boot it failed.
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(runs()).toBe(1);
+  });
+
+  it('explains a daemon that never listened with its last words, newline or not', async () => {
+    daemon = build(false);
+
+    await expect(daemon.onModuleInit()).rejects.toThrow(
+      /The last of anchord's output:\n {2}panic: the last words, with no newline after them$/,
+    );
+  });
+
+  it('goes on restarting when a restart fails before there is a child to exit', async () => {
+    daemon = build(true);
+    await daemon.onModuleInit();
+    // The token file cannot be written while a directory holds its name.
+    rmSync(join(dir, 'token'));
+    mkdirSync(join(dir, 'token'));
+    writeFileSync(join(dir, 'token', 'held'), '');
+
+    const restarted = firstValueFrom(daemon.started$);
+    daemon.recycle(1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(runs()).toBe(1);
+    rmSync(join(dir, 'token'), { recursive: true });
+
+    // No exit was coming for a spawn that made no child: the supervisor's own
+    // notice is what keeps the backoff going.
+    await expect(restarted).resolves.toBe(2);
+    expect(runs()).toBe(2);
+  });
+
+  it('starts though the pid cannot be recorded: the file only serves to reclaim an orphan', async () => {
+    mkdirSync(join(dir, 'anchord.pid'));
+    writeFileSync(join(dir, 'anchord.pid', 'held'), '');
+    daemon = build(true);
+
+    await daemon.onModuleInit();
+    expect(daemon.generation).toBe(1);
+    expect(daemon.degraded).toBeNull();
+    // What the test put in the pid file's place, not the daemon's to remove.
+    rmSync(join(dir, 'anchord.pid'), { recursive: true });
   });
 
   it('restarts a daemon that dies after it listened, and stops it for good on shutdown', async () => {

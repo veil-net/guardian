@@ -81,8 +81,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
-# NODE_BASE=registry.example/node-fips:24.22.0
+./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.2
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -124,8 +124,8 @@ Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
 
 ```bash
-ci/run.sh node:24-trixie-slim api pnpm exec jest
-ci/run.sh node:24-trixie-slim app pnpm lint
+ci/run.sh node:26-trixie-slim api pnpm exec jest
+ci/run.sh node:26-trixie-slim app pnpm lint
 ```
 
 The suites run on **the CI tree** (`ci/tree/`): a genesis, a parent realm and a

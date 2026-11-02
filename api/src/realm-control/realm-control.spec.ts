@@ -344,6 +344,14 @@ describe('RealmControlService', () => {
     );
   });
 
+  it('says an archived realm is archived, not that its admin node will be up soon', async () => {
+    const { service } = setup({}, { running: false, realmStatus: 'archived' });
+
+    await expect(service.blocks('realm-1')).rejects.toThrow(
+      new ConflictException('Realm is archived'),
+    );
+  });
+
   it('moves a node through the admin node holding taint, and keeps the move, never the names in the record', async () => {
     const setPeerTaints = jest.fn(() => Promise.resolve({ gen: 4n }));
     const { service, withPower, recorded, recordTaintMove } = setup({

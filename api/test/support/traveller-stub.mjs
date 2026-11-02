@@ -14,13 +14,15 @@
  * throwaway minted for the run.
  *
  * As traveller does, a bearer that is malformed or names another guardian is a
- * 400 before the state is consulted.
+ * 400 before the state is consulted, and so is a path id of any shape: traveller
+ * routes every single segment and refuses it at the token's id check, so a
+ * malformed id is a 400 there too, never a 404.
  */
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 
 const DIR = process.env.STUB_DIR ?? '/stub';
-const ROUTE = /^\/guardians\/([A-Za-z0-9]{20})\/delegation$/;
+const ROUTE = /^\/guardians\/([^/?]+)\/delegation$/;
 const BEARER = /^Bearer ([A-Za-z0-9]{20})\.(\S+)$/;
 
 const reply = (res, status, body) => {

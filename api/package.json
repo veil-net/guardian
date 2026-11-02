@@ -4,7 +4,7 @@
   "description": "",
   "author": "",
   "private": true,
-  "packageManager": "pnpm@12.14.0",
+  "packageManager": "pnpm@12.16.1",
   "license": "UNLICENSED",
   "scripts": {
     "build": "nest build",
@@ -26,7 +26,7 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.16.0",
-    "@grpc/grpc-js": "^1.14.6",
+    "@grpc/grpc-js": "^1.14.7",
     "@nestjs/common": "^11.2.7",
     "@nestjs/config": "4.0.4",
     "@nestjs/core": "^11.2.7",
@@ -57,10 +57,10 @@
     "@types/supertest": "^7.2.1",
     "ajv": "^8.20.0",
     "drizzle-kit": "^0.31.11",
-    "eslint": "^10.12.0",
+    "eslint": "^10.14.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-prettier": "^5.5.7",
-    "globals": "^17.13.0",
+    "globals": "^17.14.0",
     "jest": "^30.5.2",
     "prettier": "^3.9.10",
     "source-map-support": "^0.5.21",
@@ -68,10 +68,10 @@
     "ts-jest": "^29.4.15",
     "ts-loader": "^9.6.2",
     "ts-node": "^10.9.2",
-    "ts-proto": "^2.15.3",
+    "ts-proto": "^2.18.3",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.71.2"
+    "typescript-eslint": "^8.72.1"
   },
   "jest": {
     "moduleFileExtensions": [

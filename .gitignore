@@ -2,8 +2,9 @@
 # secrets, the PKI and the rendered Keycloak realm. Never commit -- back it up.
 /secrets/
 
-# A realm credential kept beside the checkout rather than in ./secrets/ -- the
-# system suite's, say, before it is set as a CI secret. Same material, same rule.
+# A realm credential kept beside the checkout rather than in ./secrets/ -- one
+# saved here on its way to secrets/guardian_credential, say. Same material, same
+# rule. (The suites sign beneath ci/tree/'s, which nothing real trusts.)
 /guardian.credentials
 
 # The system suite's report and redacted logs (ci/system/run.sh).

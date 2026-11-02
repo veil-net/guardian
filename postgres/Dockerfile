@@ -13,7 +13,7 @@
 # (api/src/crypto/seal.ts), with a key this database never holds. pgcrypto is
 # installed as the design names it, and nothing calls it.
 
-ARG POSTGRES_IMAGE=postgres:18.6-trixie@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+ARG POSTGRES_IMAGE=postgres:18.6-trixie@sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81
 
 FROM ${POSTGRES_IMAGE} AS runtime
 

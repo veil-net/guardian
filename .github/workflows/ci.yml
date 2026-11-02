@@ -56,7 +56,7 @@ concurrency:
 
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
-  NODE_IMAGE: node:24-trixie-slim
+  NODE_IMAGE: node:26-trixie-slim
   # The base's conflux channel: main deploys `latest`, dev `dev-latest`.
   CONFLUX_CHANNEL: ${{ (github.base_ref || github.ref_name) == 'main' && 'latest' || 'dev-latest' }}
 
@@ -227,6 +227,19 @@ jobs:
       - name: Compose file resolves
         run: |
           env="${RUNNER_TEMP}/guardian.env"
+          # The template is filled in by a deployment, never in the repository:
+          # a host committed here would satisfy setup.sh's "not set" check for
+          # everybody, and a deployment's own values would ship as defaults.
+          for key in GUARDIAN_HOST GUARDIAN_HOST_IP; do
+            if ! grep -qx "${key}=" .env.example; then
+              echo "::error file=.env.example::${key} must be empty in the template"
+              exit 1
+            fi
+          done
+          if ! grep -qx 'GUARDIAN_INGRESS=direct' .env.example; then
+            echo "::error file=.env.example::GUARDIAN_INGRESS must default to direct"
+            exit 1
+          fi
           sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
           {
             echo KC_IMPORT_REALM_FILE=standalone.json
@@ -277,7 +290,7 @@ jobs:
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
               -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f \
+              caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5 \
               caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done

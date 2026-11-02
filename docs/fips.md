@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # release job, your registry
-# NODE_BASE=registry.example/node-fips:24.22.0                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.22.2                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -88,7 +88,7 @@ to load.
 ## Node.js does not ship FIPS
 
 Official Node.js builds **do not include the OpenSSL FIPS module**. A stock
-`node:24-trixie-slim` cannot do FIPS crypto no matter how it is configured.
+`node:26-trixie-slim` cannot do FIPS crypto no matter how it is configured.
 Node must be built with `--shared-openssl --openssl-is-fips` against an OpenSSL
 built with `enable-fips`.
 
@@ -105,6 +105,14 @@ supply chain, and we control the pin. It takes 30–60 minutes to build because 
 compiles OpenSSL and Node from source — which is why `build-node-fips.sh` is a
 release job rather than a deployment step. Build it once, push it to your
 registry, and reference it by digest.
+
+It is on Node 24 while the stock base is on 26. The FIPS base follows an LTS
+line and takes every release on it, since that is where Node's security fixes
+land, but it moves to a new line deliberately: a new major means checking the
+shared-OpenSSL build and the provider against it first. `build-node-fips.sh`
+warns when the pin is behind its line's newest release, and says when a newer
+LTS line exists. The API and the console are type-checked against Node 24's
+types (`@types/node` 24), so nothing in them needs the newer runtime.
 
 That script verifies before it pushes. `crypto.getFips()` is 1 on this image —
 its own build refuses to finish otherwise — but `crypto.setFips(true)` succeeds on

@@ -57,8 +57,8 @@ const trim = () =>
  *
  * `address` and `taints` **are** here, and both are optional. The realm's range
  * still decides an address when none is given — lowest free first, inside the
- * transaction that inserts the row — and no taint is still a real answer meaning
- * "this guardian did not decide". What changed is that an operator who has
+ * transaction that inserts the row — and no taint is a real answer too: the
+ * realm's shared compartment. What changed is that an operator who has
  * already written a machine into a routing table, or who runs compartments
  * inside a realm, can say so at commissioning rather than editing each machine
  * afterwards.
@@ -135,7 +135,9 @@ export class CommissionNodeDto {
    * Whether the node exports flow records: who it talks to, on what port, and
    * how much. On unless turned off here. They are recorded by conflux's
    * observer, which the console's commands start (`conflux up --observe`), so
-   * turning them off later is `conflux up --no-observe` on the machine.
+   * turning them off later is `conflux up --no-observe` on the machine, and on
+   * again for one commissioned with them off `conflux up --observe --export
+   * <collector>`: its export block says flows off until `--export` turns them on.
    */
   @IsOptional()
   @IsBoolean()

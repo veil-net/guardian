@@ -58,13 +58,27 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
   // Keycloak out of reach is no reason to sign anyone out: the shell is drawn
   // from the session as it stands, and the console's first read of the fleet
   // answers 503 and offers to try again.
-  const current = await currentSession().catch(async (error: unknown) => {
+  let current = await currentSession().catch(async (error: unknown) => {
     if (!(error instanceof KeycloakUnreachable)) throw error
     const id = (await cookies()).get(SESSION_COOKIE)?.value
     const session = readSession(id)
     return id && session ? { id, session } : undefined
   })
   if (!current) redirect("/login")
+  // Roles change only when the token is refreshed, and the no-role page calls
+  // nothing that would bring a refresh about: a role granted since the last one
+  // would wait out the token, fifteen minutes, reloads and all. So a page that
+  // finds none asks afresh first. A refresh Keycloak refuses ends the session
+  // as any does; one it cannot answer leaves things as they are.
+  if (!highestRole(current.session.user.roles)) {
+    try {
+      const fresh = await currentSession({ refuse: current.session.tokens.accessToken })
+      if (!fresh) redirect("/login")
+      current = fresh
+    } catch (error) {
+      if (!(error instanceof KeycloakUnreachable)) throw error
+    }
+  }
   const { user, idleSeconds } = current.session
   const role = highestRole(user.roles)
   if (!role) return { noRole: user }

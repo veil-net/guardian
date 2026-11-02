@@ -96,6 +96,34 @@ describe('assess', () => {
       }
     });
 
+    // What anchor really sends for a suite Go does not implement: its number.
+    it.each([
+      ['0x003D', 'RSA key transport, no forward secrecy'], // TLS_RSA_WITH_AES_256_CBC_SHA256
+      ['0xC005', 'No forward secrecy'], // TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA
+      ['0x00A8', 'No forward secrecy'], // TLS_PSK_WITH_AES_128_GCM_SHA256
+      ['0x0031', 'No forward secrecy'], // TLS_DH_RSA_WITH_AES_128_CBC_SHA
+      ['0x0034', 'Unauthenticated key exchange'], // TLS_DH_anon_WITH_AES_128_CBC_SHA
+      ['0xc006', 'Sent in the clear'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA, any case
+    ])(
+      'is TLS 1.2 with a suite anchor names by number: %s',
+      (suite, reason) => {
+        expect(assess(tls12(suite, null), 'nist')).toEqual({
+          risk: 'critical',
+          reason,
+        });
+      },
+    );
+
+    it('is TLS 1.2 with a suite named as NULL encryption or anonymous', () => {
+      expect(
+        assess(tls12('TLS_RSA_WITH_NULL_SHA256', null), 'nist').reason,
+      ).toBe('Sent in the clear');
+      expect(
+        assess(tls12('TLS_ECDH_anon_WITH_AES_128_CBC_SHA', null), 'nist')
+          .reason,
+      ).toBe('Unauthenticated key exchange');
+    });
+
     it.each([
       'diffie-hellman-group1-sha1',
       'diffie-hellman-group14-sha1',
@@ -125,9 +153,10 @@ describe('assess', () => {
         tls12('TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', 'x25519'),
       ],
       ['TLS 1.2 with DHE', tls12('TLS_DHE_RSA_WITH_AES_128_GCM_SHA256', null)],
-      // A suite Go has no name for says nothing either way: not critical
-      // without the evidence.
-      ['TLS 1.2 with a suite known by number', tls12('0x009E', null)],
+      // Known only by number, and ephemeral: TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.
+      ['TLS 1.2 with a DHE suite known by number', tls12('0x009E', null)],
+      // A number IANA has not assigned settles nothing either.
+      ['TLS 1.2 with a suite nobody has named', tls12('0xFAFA', null)],
       // anchor's group for TLS 1.2 where no curve was read.
       ['TLS 1.2 with "ecdhe"', tls12('0xC02B', 'ecdhe')],
       [

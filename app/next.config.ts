@@ -14,6 +14,10 @@ const nextConfig: NextConfig = {
   // pages only, and the console is the page an operator acts from: never
   // framed (SameSite=Lax does not stop a sibling subdomain framing it), never
   // sniffed into another type, and never naming itself to the sites it links.
+  // `same-origin` rather than `no-referrer`: both send other sites nothing,
+  // but under `no-referrer` a form posted to the console itself carries
+  // `Origin: null`, and the sign-out, a form POST that refuses any Origin but
+  // the console's, refused every one.
   headers() {
     return [
       {
@@ -22,7 +26,7 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
           { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Referrer-Policy", value: "same-origin" },
         ],
       },
     ];

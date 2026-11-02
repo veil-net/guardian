@@ -41,9 +41,12 @@ import { RealmControlModule } from './realm-control/realm-control.module';
      * A ceiling on every route, and a tighter one on the machine route.
      *
      * Global because the alternative is remembering to decorate each new route
-     * that ever becomes reachable without a session, and the one that is
-     * reachable today was added as a second controller precisely so nobody
-     * would confuse it with the session-authenticated ones. A default this high
+     * that ever becomes reachable without a session. The two reachable today
+     * each have a controller of their own, precisely so nobody would confuse
+     * them with the session-authenticated ones: the machine route, which this
+     * throttles, and the collector's OTLP ingestion, which it skips -- one
+     * caller on the stack's own network, held to its bearer before a byte of
+     * the body is read. A default this high
      * is not a security control on the operator routes -- those need a Keycloak
      * token with an audience and a role -- it is a backstop.
      *

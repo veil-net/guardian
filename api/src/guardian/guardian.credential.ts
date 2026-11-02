@@ -55,7 +55,15 @@ export const CREDENTIAL_FORMAT_VERSION = 1;
  */
 export const CREDENTIAL_KIND = 'realm';
 
-/** The release shelf: where to fetch the binaries, and how to know they are right. */
+/**
+ * The release shelf: where to fetch the binaries, and how to know they are right.
+ *
+ * Traveller's block also names the conflux `channel`, `tag` and `commit` it
+ * resolved, and each binary's `os` and `arch`. Guardian keeps none of them: it
+ * runs the conflux release its own channel names, and stores this block only
+ * for the operator to read (the guardian row's `release`). `release()` keeps the fields
+ * below and drops the rest, so a field traveller adds later breaks nothing.
+ */
 export interface CredentialRelease {
   manifestUrl: string;
   /**

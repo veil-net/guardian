@@ -70,7 +70,7 @@ describe('OtlpController', () => {
 
     const built = module.createNestApplication<INestApplication<App>>();
     // As main.ts mounts it: ahead of Nest's parsers, which init adds.
-    built.use(OTLP_LOGS_PATH, otlpJsonBody());
+    built.use(OTLP_LOGS_PATH, otlpJsonBody(token));
     await built.listen(0, '127.0.0.1');
     return built;
   };
@@ -115,6 +115,16 @@ describe('OtlpController', () => {
       .set('Authorization', `Bearer ${'j'.repeat(43)}`)
       .send(BATCH);
     expect(wrong.status).toBe(401);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('refuses a caller without the bearer before reading its body, however large', async () => {
+    // Past the 4 MiB limit: read, this would be 413. Unread, it is the 401.
+    const res = await supertest(app.getHttpServer())
+      .post(OTLP_LOGS_PATH)
+      .type('json')
+      .send(JSON.stringify({ padding: 'x'.repeat(5 * 1024 * 1024) }));
+    expect(res.status).toBe(401);
     expect(ingest).not.toHaveBeenCalled();
   });
 

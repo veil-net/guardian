@@ -43,8 +43,10 @@ export function ServiceSheet({
   policy: InventoryPolicy
   onClose: () => void
 }) {
-  // Kept while the sheet animates closed, so it closes on what it showed.
-  const [shown] = useLatest(serviceId)
+  // Kept while the sheet animates closed, so it closes on what it showed, and
+  // forgotten once it has: a closed sheet asks nothing, and never asks another
+  // realm (its own once the realm select moves) for this pair.
+  const [shown, forget] = useLatest(serviceId)
   const q = useInventoryService(realmId, shown, { window, policy })
   const phone = useIsMobile()
   // Focus opens on the sheet's own column, not its first control: that is an
@@ -52,7 +54,11 @@ export function ServiceSheet({
   const body = React.useRef<HTMLDivElement>(null)
 
   return (
-    <Sheet open={serviceId !== null} onOpenChange={(open) => !open && onClose()}>
+    <Sheet
+      open={serviceId !== null}
+      onOpenChange={(open) => !open && onClose()}
+      onOpenChangeComplete={(open) => !open && forget()}
+    >
       <SheetContent
         side={phone ? "bottom" : "right"}
         className="gap-0 data-[side=bottom]:top-10 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"

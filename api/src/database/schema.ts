@@ -134,8 +134,8 @@ export const guardian = pgTable(
      * The `<guardianId>.<secret>` bearer presented to that URL, sealed.
      *
      * Sealed rather than hashed, because it has to be *presented* rather than
-     * merely recognised — the opposite of a node's renewal secret one table
-     * down, which this deployment only ever compares against.
+     * merely recognised. A node's renewal secret, one table down, is sealed
+     * for the same kind of reason: every manifest download hands it back.
      */
     renewalToken: jsonb('renewal_token').$type<Sealed>(),
 
@@ -492,9 +492,11 @@ export const nodes = pgTable(
      * bound the cardinality of a value it cannot see, so the whole grammar,
      * anchor's limit of 32 included, is `CommissionNodeDto`'s to enforce.
      *
-     * Null is a real answer and is the default: this guardian did not decide,
-     * conflux mints one and says so loudly, and nobody has been put anywhere by a
-     * silent default here either.
+     * Null is a real answer and is the default: no taints, which is the realm's
+     * shared compartment (contract §4). conflux takes an issued manifest's
+     * empty set as exactly that (`importedTaints`); it mints a taint only for an
+     * identity it draws itself. An empty list is stored as null: one
+     * representation of "none" is enough.
      */
     taints: jsonb('taints').$type<Sealed>(),
 
