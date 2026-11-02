@@ -1175,6 +1175,8 @@ if [ ! -s "${SECRETS}/keycloak_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; 
   ACCOUNTS_SECRET_NEW=1
 fi
 
+# inventory_token is the bearer the collector hands observed flows to the API
+# with; compose mounts it into those two and nothing else.
 for s in \
   postgres_superuser_password \
   keycloak_db_password \
@@ -1184,7 +1186,8 @@ for s in \
   keycloak_truststore_password \
   keycloak_app_client_secret \
   keycloak_accounts_client_secret \
-  guardian_seal_key
+  guardian_seal_key \
+  inventory_token
 do
   gen_secret "$s"
 done

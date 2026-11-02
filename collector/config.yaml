@@ -1,19 +1,26 @@
 # What the collector accepts, and from whom.
 #
-# One receiver, one authenticator, one exporter, and two kinds of signal:
-# metrics, and flow records. Traces and daemon logs are deliberately absent: an
-# anchor's logs are already on its own machine's journal, and control-plane
-# spans are a debugging tool rather than something an operator reads.
+# One receiver, one authenticator, and two kinds of signal: metrics, and flow
+# records. Traces and daemon logs are deliberately absent: an anchor's logs are
+# already on its own machine's journal, and control-plane spans are a debugging
+# tool rather than something an operator reads.
 #
-# **Flows arrive as OTLP log records and leave as Prometheus counters.** A node
-# whose observer runs (`conflux up --observe`) exports one `anchor.observed_flow`
-# record per flow per interval, from its host's interfaces and from its anchor's
-# overlay; `transform/overlay` below puts each overlay record into the terms of
-# the node's own side, and the connector sums their byte and packet counts into
-# counters keyed by the flow's ends, because Prometheus is the one store here --
-# Loki would be a second, and AGPL. Nothing else in a log record reaches
-# Prometheus, and no daemon log line is accepted: a record that is not an
-# overlay flow or a circuit is dropped by the connector's conditions.
+# **Flows arrive as OTLP log records and leave two ways.** A node whose observer
+# runs (`conflux up --observe`) exports one `anchor.observed_flow` record per
+# flow per interval, from its host's interfaces and from its anchor's overlay.
+#
+#  - As Prometheus counters (`logs/flows`): `transform/overlay` below puts each
+#    overlay record into the terms of the node's own side, and the connector
+#    sums their byte and packet counts into counters keyed by the flow's ends,
+#    because Prometheus is the one metrics store here -- Loki would be a second,
+#    and AGPL. Nothing else in a log record reaches Prometheus, and a record
+#    that is not an overlay flow or a circuit is dropped by the connector's
+#    conditions.
+#  - To the API, whole (`logs/inventory`): every observed flow, from either
+#    source, with its handshake's facts, which the API folds into the
+#    post-quantum inventory in Postgres (api/src/inventory/). Nothing else
+#    reaches it: `filter/inventory` drops every record that is not an observed
+#    flow -- circuits, and any daemon log line -- first.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
@@ -158,9 +165,34 @@ processors:
     limit_percentage: 75
     spike_limit_percentage: 15
 
-  # No `batch`. The Prometheus exporter is scraped, not pushed to, so batching
-  # in front of it only delays a reading by the batch's timeout; and a node's
+  # No `batch` in front of Prometheus. Its exporter is scraped, not pushed to,
+  # so batching there only delays a reading by the batch's timeout; and a node's
   # export is already one request per interval, so there is nothing to gather.
+
+  # The inventory's records and nothing else: an observed flow is a record
+  # carrying anchor's flow id. A circuit, or a daemon log line, is dropped here.
+  filter/inventory:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'attributes["anchor.observed_flow.id"] == nil'
+
+  # The one list the inventory never reads, and the longest a record carries:
+  # every cipher suite the client offered. What the server chose is kept.
+  attributes/inventory:
+    actions:
+      - key: tls.client.supported_ciphers
+        action: delete
+
+  # The inventory's batches *are* gathered: every node's records for five
+  # seconds, up to 512, become one request to the API and one statement in
+  # Postgres. Bounded at 512, so a batch stays well inside the 4 MiB the API's
+  # route reads -- a record with every handshake fact is a few kilobytes of
+  # OTLP JSON.
+  batch/inventory:
+    timeout: 5s
+    send_batch_size: 512
+    send_batch_max_size: 512
 
   # The connector stamps its own instance id on what it produces; with every
   # resource attribute a label, that would be a label whose value changes each
@@ -201,6 +233,35 @@ exporters:
     resource_constant_labels:
       included: ["*"]
 
+  # Observed flows to the API, which keeps the inventory. OTLP over HTTP, as
+  # JSON, on the compose network: `/otlp/v1/logs` (the exporter appends
+  # `/v1/logs`), a route caddy does not forward and the console's
+  # backend-for-frontend does not allow, so nothing outside the stack reaches
+  # it. The bearer is `secrets/inventory_token`, which compose mounts here and
+  # into the API and nowhere else, read at start by the `file` provider.
+  #
+  # Uncompressed: a hop between two containers on one host, where gzip would
+  # cost CPU at both ends to save nothing that matters. Retried on failure --
+  # the API restarting, Postgres busy -- from a queue bounded at 64 batches, so
+  # an API that is down for long costs records rather than the collector's
+  # memory, which the node metrics share.
+  otlp_http/inventory:
+    endpoint: http://api:3001/otlp
+    encoding: json
+    compression: none
+    headers:
+      Authorization: "Bearer ${file:/run/secrets/inventory_token}"
+    timeout: 30s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 10m
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 64
+
 service:
   extensions: [bearertokenauth/nodes]
   pipelines:
@@ -216,6 +277,10 @@ service:
       receivers: [signal_to_metrics/flows]
       processors: [resource/flows, delta_to_cumulative]
       exporters: [prometheus]
+    logs/inventory:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/inventory, attributes/inventory, batch/inventory]
+      exporters: [otlp_http/inventory]
   telemetry:
     logs:
       level: info
