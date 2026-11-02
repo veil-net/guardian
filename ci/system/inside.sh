@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 #
 # The system suite, inside the runner (run.sh starts it there). Never run by
-# hand: it expects run.sh's mounts and environment -- RUN, ROOT, BIN, WORK,
-# CACHE, LOCKDIR, ARTIFACTS, KEEP, GREP -- and the credential at $WORK/credential.
+# hand: it expects run.sh's mounts and environment -- RUN, ROOT, WORK, CACHE,
+# LOCKDIR, ARTIFACTS, KEEP, GREP -- the credential at $WORK/credential, and the
+# conflux to run at $WORK/conflux.
 #
 #   1. One run per host: a lock, then whatever an earlier run left is swept.
-#   2. The run's own tree: a copy of the checkout's files, the pinned anchor
-#      pair, the credential, and ci/system/system.env as its settings.
-#   3. conflux from its public release, checked against conflux.lock.json, in
-#      the machine image.
+#   2. The run's own tree: a copy of the checkout's files, the credential, and
+#      ci/system/system.env as its settings.
+#   3. The conflux given, in the machine image.
 #   4. The stack, by setup.sh -- the deployment path, sealed by
-#      compose.system.yml -- with its first admin.
+#      compose.system.yml -- with its first admin, its API image built from
+#      the same conflux (setup.sh --conflux).
 #   5. The runner leaves the default bridge for the stack's `outside` network,
 #      so it too has no way off the host, and the specs run.
 #   6. Always: logs collected and redacted, then everything torn down.
@@ -89,31 +90,14 @@ git config --global --add safe.directory "$ROOT"
 git -C "$ROOT" ls-files -co --exclude-standard -z |
   grep -zv -e '^secrets/' -e '^bin/' -e '^guardian\.credentials$' |
   tar --null -C "$ROOT" -T - -cf - | tar -C "$TREE" -xf -
-mkdir -p "${TREE}/bin" "${TREE}/secrets"
-cp "${BIN}/anchord-linux-amd64" "${BIN}/anchorctl-linux-amd64" "${TREE}/bin/"
-chmod 755 "${TREE}"/bin/*
+mkdir -p "${TREE}/secrets"
 (umask 077 && cp "${WORK}/credential" "${TREE}/secrets/guardian_credential")
 sed "s/@RUN@/${RUN}/g" "${ROOT}/ci/system/system.env" >"${TREE}/.env.example"
 
-say "conflux, from its release"
-LOCK="${ROOT}/ci/system/conflux.lock.json"
-read -r REPO RELEASE ASSET SHA SUMS < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["repository"], d["release"], d["asset"], d["sha256"], d["sha256sums"])' "$LOCK")
-CONFLUX="${CACHE}/conflux/${SHA}"
-if ! echo "${SHA}  ${CONFLUX}" | sha256sum -c --status 2>/dev/null; then
-  mkdir -p "${CACHE}/conflux"
-  base="https://github.com/${REPO}/releases/download/${RELEASE}"
-  curl -fsSL --retry 3 -o "${CACHE}/conflux/SHA256SUMS.new" "${base}/SHA256SUMS"
-  echo "${SUMS}  ${CACHE}/conflux/SHA256SUMS.new" | sha256sum -c --status \
-    || die "${REPO} ${RELEASE}'s SHA256SUMS is not the one conflux.lock.json names: the release was rebuilt. Check it and bump the lock"
-  grep -q "^${SHA}  ${ASSET}\$" "${CACHE}/conflux/SHA256SUMS.new" \
-    || die "SHA256SUMS does not list ${ASSET} at the digest conflux.lock.json names"
-  curl -fsSL --retry 3 -o "${CONFLUX}.new" "${base}/${ASSET}"
-  echo "${SHA}  ${CONFLUX}.new" | sha256sum -c --status || die "${ASSET} does not match its digest"
-  mv "${CONFLUX}.new" "$CONFLUX"
-fi
+say "conflux: $("${WORK}/conflux" version 2>&1 | head -1)"
 mkdir -p "${WORK}/machine"
 cp "${ROOT}"/ci/system/machine/* "${WORK}/machine/"
-install -m 0755 "$CONFLUX" "${WORK}/machine/conflux"
+install -m 0755 "${WORK}/conflux" "${WORK}/machine/conflux"
 docker build -q -f "${ROOT}/ci/system/machine.Dockerfile" -t "${RUN}/machine:run" "${WORK}/machine" >/dev/null
 
 say "Can this host run the machines?"
@@ -153,7 +137,7 @@ export COREPACK_HOME="${CACHE}/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 (cd "${TREE}/app" && pnpm install --frozen-lockfile --store-dir "${CACHE}/pnpm-store" >/dev/null)
 
 say "The stack"
-(cd "$TREE" && ./setup.sh --first-admin sysadmin)
+(cd "$TREE" && ./setup.sh --first-admin sysadmin --conflux "${WORK}/conflux")
 
 say "Sealing the runner in with the stack"
 docker network connect "$NETWORK" "$SELF"

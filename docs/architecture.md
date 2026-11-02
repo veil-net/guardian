@@ -206,7 +206,10 @@ node ──OTLP/gRPC, TLS, Basic per node──> caddy ──h2c──> collecto
         TLS ends at caddy; the hops behind it are plaintext (compliance.md, gap 1)
 
 api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
-        the one outbound call off the overlay, and it is allowed to fail
+        renewal, off the overlay, and it is allowed to fail
+api  ──HTTPS──> GitHub (api.github.com, github.com and its release files)
+        conflux's newest release of the image's channel, hourly; allowed to fail,
+        and off with GUARDIAN_CONFLUX_UPDATES=off
 api  ──TLS (internal CA), client_credentials──> keycloak admin API
         people, as guardian-accounts: four realm-management roles, no more
 ```
@@ -230,7 +233,8 @@ api  ──TLS (internal CA), client_credentials──> keycloak admin API
   on every spawn, and the binaries it runs are root-owned and not writable by the
   uid that supervises them — a supervisor that could rewrite its own daemon hands
   an RCE a persistent foothold for free.
-- **The one outbound call off the overlay is allowed to fail.** A delegation that lapses cuts
+- **The outbound calls off the overlay are allowed to fail.** The conflux updater's
+  leaves the release running as it is. A delegation that lapses cuts
   this tree from the one above and stops nothing inside it: sub-realms and nodes
   go on being issued and renewed with a root key held here.
 

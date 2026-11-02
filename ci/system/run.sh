@@ -4,11 +4,13 @@
 # sub-realms and real machines exchanging data, and every role driven through
 # the console -- accounts made in the console, first sign-ins and all.
 #
-#   ci/system/run.sh --credential FILE      a realm credential that can delegate
-#   GUARDIAN_SYSTEM_CREDENTIAL=… ci/system/run.sh   the same, from the environment (CI)
+#   ci/system/run.sh --conflux FILE
 #
-#   --bin DIR         the pinned anchor pair, if not ./bin (CI fetches it there; locally,
-#                     `ci/anchor-bins.mjs` into a scratch checkout keeps ./bin as it is)
+#   --conflux FILE    the conflux the stack and its machines run: a linux/amd64 build
+#                     whose anchord is pinned to the credential's genesis. CI builds it
+#                     around the pair pinned to the CI tree (ci/conflux-build.sh)
+#   --credential FILE the realm credential, one that can delegate (default
+#                     ci/tree/guardian.credentials, the CI tree's: docs/ci.md)
 #   --artifacts DIR   where the report and the redacted logs go (default ./system-report)
 #   --keep            leave the stack and machines up afterwards, to look at
 #   --evidence        save screenshots of the key pages (sensitive fields masked) to ARTIFACTS/evidence
@@ -16,11 +18,10 @@
 #   --sweep           remove whatever earlier runs left on this host, and stop
 #
 # **Nothing a run starts can reach anything outside this host**
-# (compose.system.yml), so the credential's production chain is never presented
-# anywhere; and it must be an offline one, with no renewal pair. It is never
-# this host's own deployment credential: the run works in a private copy of the
-# tree, under names of its own, and leaves the host's stack, images and volumes
-# alone.
+# (compose.system.yml), so the credential's chain is never presented anywhere;
+# and it must be an offline one, with no renewal pair. It is never this host's
+# own deployment credential: the run works in a private copy of the tree, under
+# names of its own, and leaves the host's stack, images and volumes alone.
 #
 # This host needs Docker and bash. Everything else runs in the runner image
 # (runner.Dockerfile), which drives the host's Docker through its socket.
@@ -29,8 +30,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="${ROOT}/ci/system"
 
-CREDENTIAL_FILE=""
-BIN="${ROOT}/bin"
+CREDENTIAL_FILE="${ROOT}/ci/tree/guardian.credentials"
+CONFLUX=""
 ARTIFACTS="${ROOT}/system-report"
 KEEP=0
 GREP=""
@@ -38,7 +39,7 @@ EVIDENCE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --credential) CREDENTIAL_FILE="${2:?--credential wants a file}"; shift 2 ;;
-    --bin) BIN="$(cd "${2:?--bin wants a directory}" && pwd)"; shift 2 ;;
+    --conflux) CONFLUX="${2:?--conflux wants a conflux build}"; shift 2 ;;
     --artifacts) ARTIFACTS="${2:?--artifacts wants a directory}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --evidence) EVIDENCE=1; shift ;;
@@ -58,20 +59,15 @@ while [ $# -gt 0 ]; do
         rm -rf "$dir" 2>/dev/null || { echo "run.sh: could not remove ${dir}" >&2; status=1; }
       done
       exit "$status" ;;
-    -h | --help) sed -n '3,25p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,27p' "$0"; exit 0 ;;
     *) echo "run.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 
-if [ -n "$CREDENTIAL_FILE" ]; then
-  [ -r "$CREDENTIAL_FILE" ] || { echo "run.sh: cannot read ${CREDENTIAL_FILE}" >&2; exit 2; }
-elif [ -z "${GUARDIAN_SYSTEM_CREDENTIAL:-}" ]; then
-  echo "run.sh: no realm credential: --credential FILE, or GUARDIAN_SYSTEM_CREDENTIAL" >&2
-  exit 2
-fi
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  [ -f "${BIN}/${binary}" ] || { echo "run.sh: ${BIN}/${binary} is missing -- the pinned pair (ci/anchor-bins.mjs)" >&2; exit 2; }
-done
+[ -r "$CREDENTIAL_FILE" ] || { echo "run.sh: cannot read ${CREDENTIAL_FILE}" >&2; exit 2; }
+[ -n "$CONFLUX" ] || { echo "run.sh: no conflux: --conflux FILE, a linux/amd64 build pinned to the credential's genesis (ci/conflux-build.sh)" >&2; exit 2; }
+[ -f "$CONFLUX" ] || { echo "run.sh: ${CONFLUX}: no such file" >&2; exit 2; }
+CONFLUX="$(cd "$(dirname -- "$CONFLUX")" && pwd)/$(basename -- "$CONFLUX")"
 
 # The runner follows the Playwright version the app's lockfile resolved, as
 # app/e2e/docker.sh does.
@@ -88,12 +84,11 @@ LOCKDIR="${GUARDIAN_SYSTEM_LOCKDIR:-/tmp/guardian-system-lock}"
 mkdir -p "$CACHE" "$LOCKDIR" "$ARTIFACTS" "${WORK}/home"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 
-# The credential, as a file only this user can read -- never an argument, and
-# never the runner's environment, which `docker inspect` would show.
-(
-  umask 077
-  if [ -n "$CREDENTIAL_FILE" ]; then cat "$CREDENTIAL_FILE"; else printf '%s' "$GUARDIAN_SYSTEM_CREDENTIAL"; fi > "${WORK}/credential"
-)
+# The credential and conflux, copied into the run's own directory: the
+# credential as a file only this user can read -- never an argument, and never
+# the runner's environment, which `docker inspect` would show.
+(umask 077 && cat "$CREDENTIAL_FILE" >"${WORK}/credential")
+install -m 0755 "$CONFLUX" "${WORK}/conflux"
 
 # shellcheck disable=SC2329 # run by the EXIT trap
 cleanup() {
@@ -112,13 +107,12 @@ docker run --rm --init --ipc=host \
   --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" \
   --volume /var/run/docker.sock:/var/run/docker.sock \
   --volume "${ROOT}:${ROOT}:ro" \
-  --volume "${BIN}:${BIN}:ro" \
   --volume "${WORK}:${WORK}" \
   --volume "${CACHE}:${CACHE}" \
   --volume "${LOCKDIR}:${LOCKDIR}" \
   --volume "${ARTIFACTS}:${ARTIFACTS}" \
   --env "HOME=${WORK}/home" \
-  --env "RUN=${RUN}" --env "ROOT=${ROOT}" --env "BIN=${BIN}" --env "WORK=${WORK}" --env "CACHE=${CACHE}" \
+  --env "RUN=${RUN}" --env "ROOT=${ROOT}" --env "WORK=${WORK}" --env "CACHE=${CACHE}" \
   --env "LOCKDIR=${LOCKDIR}" --env "ARTIFACTS=${ARTIFACTS}" --env "KEEP=${KEEP}" --env "GREP=${GREP}" \
   --env "SYSTEM_EVIDENCE=${EVIDENCE:+${ARTIFACTS}/evidence}" \
   --env CI --env NEXT_TELEMETRY_DISABLED=1 \

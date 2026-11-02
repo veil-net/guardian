@@ -69,7 +69,11 @@ describe('guardian and conflux', () => {
   const GENESIS = 'guardian-e2e-conflux-genesis';
   const LABELS = ['--label', 'guardian-e2e=true'];
 
-  /** Installs a manifest and brings the machine up, as its operator would. */
+  /**
+   * Installs a manifest and brings the machine up, as its operator would: with
+   * the observer, as the console says for a node that exports flows (every node
+   * here), since anchor records a flow only through it.
+   */
   const enrolAndUp = (machine: ConfluxNode, name: string, manifest: string) => {
     const path = installManifest(machine, name, manifest);
     machine.must(
@@ -80,7 +84,7 @@ describe('guardian and conflux', () => {
       '--api',
       'http://api:3001',
     );
-    machine.must('conflux', 'up');
+    machine.must('conflux', 'up', '--observe');
   };
 
   /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
@@ -262,7 +266,7 @@ describe('guardian and conflux', () => {
    */
   it('shows an operator the address and the collector guardian chose', () => {
     // Registers the boot service and starts it.
-    node.must('conflux', 'up');
+    node.must('conflux', 'up', '--observe');
 
     const status = node.must('conflux', 'status');
 

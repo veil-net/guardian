@@ -4,7 +4,7 @@ import { call } from "./support/bff"
 import { docker, eventually, must } from "./support/docker"
 import { MACHINE_IMAGE, NETWORK, RUN } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
-import { Machine } from "./support/machine"
+import { INTO_TUN, Machine } from "./support/machine"
 import { load, node } from "./support/state"
 
 /**
@@ -208,7 +208,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     // connection to a host on it goes through db.
     await eventually(
       "client routes the LAN over the overlay",
-      () => /dev anchor0/.test(client.run(["ip", "route", "get", "192.168.77.10"]).out),
+      () => INTO_TUN.test(client.run(["ip", "route", "get", "192.168.77.10"]).out),
       60_000,
       2_000
     )

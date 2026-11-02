@@ -138,7 +138,10 @@ The true, narrower claim:
 > the transport, the destination port, and bytes and packets each way. Never a payload,
 > and never anything about traffic it relays for others but the two hops and the bytes.
 > They are read only at the `guardian-auditor` tier, kept as long as every other series
-> (90 days as shipped), and can be turned off per node at commissioning.
+> (90 days as shipped), and can be turned off per node at commissioning. The observer
+> that records them also records the machine's own traffic beyond the overlay — the
+> servers it reaches and each handshake's cryptography — which the node exports and the
+> collector drops today.
 
 That is honest, and for this product it is also fine: there is one operator here.
 The narrower claim would only be a problem in a multi-tenant guardian, which this is
@@ -266,18 +269,27 @@ compose-managed volume. That is a starting point rather than a recommendation:
 ## Flows
 
 A **flow** is one protocol, two addresses and two ports between a node and one peer,
-counted both ways. anchor exports one OTLP **log record** per interval of each flow
-(`anchor.flow`) — every 60 s while it runs, and one as it ends — and the same for each
-circuit it relays (`anchor.circuit`: the hops either side and the bytes and envelopes
-carried, no addresses). A record also carries the source port, the flow id and the
-relays the traffic took, which the collector drops (below).
+counted both ways. A flow is recorded by conflux's **observer**, which runs beside the
+anchor when the machine was brought up with `conflux up --observe`: anchor exports one
+OTLP **log record** per interval of each flow it sees (`anchor.observed_flow`) — every
+60 s while it runs, and one as it ends — and one for each circuit it relays
+(`anchor.circuit`: the hops either side and the bytes and envelopes carried, no
+addresses). The observer sees two sources: the anchor's **overlay**, which is what this
+section is about, and the machine's own **interfaces**, its traffic beyond the overlay
+with the cryptography of each handshake, which the collector does not keep today. A
+record also carries the source port, the flow id, the relays the traffic took and the
+handshake's facts, which the collector drops (below).
 
 - **On by default.** Every node guardian commissions carries the export block with
-  `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
-  block is seeded on the machine at enrolment and never again, so turning flows on or off
-  later is `export.flows` in that machine's `conflux.json` and a restart.
-- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline sums each
-  record's bytes and packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
+  `flows: true`, unless "Export flow records" was unticked when it was commissioned, and
+  the console's commands for it bring the machine up with `--observe`. The block is
+  seeded on the machine at enrolment and never again; turning flows off later is
+  `conflux up --no-observe` on the machine, and on again `conflux up --observe`.
+- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline takes the
+  overlay's records, puts each in the terms of the node's own side (`transform/overlay`:
+  anchor records a flow by its client and server and which of the two the node was; the
+  source here is the client, the destination the server), and sums their bytes and
+  packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
   `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by
   the peer, both addresses, the transport and the **destination** port — never the source
   port, the flow id or the relay path, each of which would make a series per connection.

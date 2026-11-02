@@ -145,8 +145,8 @@ export const guardian = pgTable(
     bootstrap: jsonb('bootstrap').$type<string[]>().notNull().default([]),
 
     /**
-     * The tree's telemetry secret, hex, sealed, written into every manifest as
-     * `telemetrySecret`.
+     * The tree's telemetry secret, hex, sealed. Written into no manifest any
+     * more (`docs/contracts/guardian-node.md` §6).
      *
      * **Generated once and never again**, which the single-row rule above
      * already enforces: re-adopting a fresh credential leaves it alone. Current
@@ -410,7 +410,8 @@ export const nodes = pgTable(
     anchorId: text('anchor_id').notNull(),
 
     /**
-     * The 32-byte identity seed, sealed.
+     * The 64-byte identity seed, sealed: the signing seed and the transport
+     * secret beside it, as anchor draws one.
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
      * daemon keeps nothing. It leaves here only inside the machine's manifest:
@@ -755,7 +756,7 @@ export const adminNodes = pgTable(
     anchorId: text('anchor_id').notNull(),
 
     /**
-     * The 32-byte identity seed, sealed. Kept so the admin node is the same
+     * The 64-byte identity seed, sealed. Kept so the admin node is the same
      * anchor across restarts: a fresh identity each boot would leave every
      * member a stale peer record per restart.
      */

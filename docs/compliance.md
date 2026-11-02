@@ -113,7 +113,7 @@ server log either (`log_parameter_max_length = 0`).
 |---|---|
 | CM-6 | Crunchy Data PostgreSQL STIG applies (stock Postgres, not a fork); host STIG is the deployer's |
 | CM-7 | `cap_drop: ALL`, `no-new-privileges`, `read_only` on API and BFF, non-root users; runtime layers carry what their slim base does and nothing added |
-| CM-14 | Base images pinned by **digest** — Keycloak, Postgres, the collector, Prometheus, Caddy, Debian — except the stock Node base, a tag (`node:24-trixie-slim`) so a stock build takes Node's patch releases; the FIPS base is built from source by SHA-256. BC-FIPS jars verified against SHA-256 values recorded in `keycloak/Dockerfile`, never a checksum fetched beside them; OpenSSL and Node tarballs verified by SHA-256 |
+| CM-14 | Base images pinned by **digest** — Keycloak, Postgres, the collector, Prometheus, Caddy, Debian — except the stock Node base, a tag (`node:24-trixie-slim`) so a stock build takes Node's patch releases; the FIPS base is built from source by SHA-256. BC-FIPS jars verified against SHA-256 values recorded in `keycloak/Dockerfile`, never a checksum fetched beside them; OpenSSL and Node tarballs verified by SHA-256. conflux, which carries the `anchord` and `anchorctl` the API runs: every file held to the digest GitHub's release API gives and to the release's own `SHA256SUMS`, at build and by the updater, `anchorctl` required to be the lockdown build, and `anchord` proven at boot to be pinned to this guardian's genesis |
 | SI-2 | Upstream CVE feeds; offline patch bundle; SBOM per image |
 
 ## Known gaps
@@ -210,9 +210,12 @@ Unix socket behind a token regenerated on every spawn. The admin nodes' daemons 
 host one each, and are spawned with `-allow-credentials=false` as well: they hold no
 key but their own identity, issue no credential, and sign only their own orders,
 blocks and taint records.
-**Evidence for the package:** the pinned `anchord` and `anchorctl` digests, the
-build-time proof in `api/Dockerfile` that the shipped `anchorctl` is the lockdown
-build and not the unrestricted `anchoradmin`, and the sealed-at-rest path in
+**Evidence for the package:** the conflux release the API runs, its builds'
+digests and the pin it was proven against (`GET /conflux`), the build-time proof in
+`api/Dockerfile` (`api/src/conflux/conflux.release.ts`) that the shipped
+`anchorctl` is the lockdown build and not the unrestricted `anchoradmin`, the
+boot-time proof that `anchord` is pinned to this guardian's genesis
+(`api/src/conflux/conflux.pin.ts`), and the sealed-at-rest path in
 `api/src/crypto/seal.ts`.
 
 > **Ask an accreditor about this early.** It is the one item in the stack where
@@ -271,12 +274,15 @@ guardian holds for the machine as that proof.
 ### Flow records are traffic metadata — by design, and auditor-only
 
 Every node guardian commissions exports **flow records** unless the operator turns them
-off at commissioning: a record per minute of each flow, and as it ends, with the peer,
-both overlay addresses and ports, the transport, the relays it took and bytes and
-packets each way, and one per minute of each circuit it relays. The collector keeps of
-them the peer, both addresses, the transport, the **destination** port and the byte
-and packet counts — never the source port, the flow id or the relays — as Prometheus
-counters for as long as every other series (90 days as shipped).
+off at commissioning: conflux's observer, which the console's commands start with the
+anchor (`conflux up --observe`), records a flow per minute and as it ends, with the
+peer, both overlay addresses and ports, the transport, the relays it took and bytes and
+packets each way, and one per minute of each circuit it relays. The observer also
+records the machine's own traffic beyond the overlay, with the cryptography of each
+handshake; the collector drops those records today. Of the overlay's it keeps the peer,
+both addresses, the transport, the **destination** port and the byte and packet counts —
+never the source port, the flow id or the relays — as Prometheus counters for as long as
+every other series (90 days as shipped).
 
 **Contained by:** never a payload, and nothing of relayed traffic but two hops and a
 byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of
@@ -428,8 +434,8 @@ rather than against mocks. Capture its output for the package.
 
 `pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
 Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
-empty database, runs on the given `guardian.credentials` with the
-production-pinned `anchord`, and drives the
+empty database, runs on the CI tree's credential (`ci/tree/`) with an `anchord`
+pinned to that tree, and drives the
 whole surface **over the HTTP routes through the real `RolesGuard`**: credential
 ingestion, sub-realm minting, node commissioning, manifest issuance, machine
 renewal without a session, and revocation. It publishes nothing and labels

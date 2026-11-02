@@ -90,23 +90,43 @@ export function mapGrpcError(error: ServiceError): HttpException {
  * so it is logged rather than read as the caller's mistake.
  *
  * Every root and chain guardian signs with is its own, so a pinned daemon
- * refusing one (`REASON_REALM_ROOT_PINNED`) means `bin/` was built for another
- * genesis than the credential descends from. And every taint set guardian
- * issues under is one it chose, so `REASON_CRED_TAINTS` is a bug here.
+ * refusing one (`REASON_REALM_ROOT_PINNED`) means the conflux release this API
+ * runs is pinned to another genesis than the credential descends from. And
+ * every taint set guardian issues under is one it chose, so
+ * `REASON_CRED_TAINTS` is a bug here.
+ *
+ * The refusal is kept as the cause, so a caller that has to tell a pin from
+ * anything else can (`isPinnedRefusal`).
  */
 function ourFault(error: ServiceError): HttpException | null {
   switch (anchorReason(error)) {
     case Reason.REASON_REALM_ROOT_PINNED:
       return new InternalServerErrorException(
-        `${error.details}. The anchord in this image is pinned to a different ` +
-          'genesis than the realm credential descends from: rebuild it from ' +
-          "the credential's release pin.",
+        `${error.details}. The anchord this API runs is pinned to a different ` +
+          'genesis than the realm credential descends from: deploy from the ' +
+          "branch whose conflux channel is pinned to it (the credential's " +
+          'release pin), or give setup.sh --conflux one that is.',
+        { cause: error },
       );
     case Reason.REASON_CRED_TAINTS:
       return new InternalServerErrorException(error.details);
     default:
       return null;
   }
+}
+
+/**
+ * Whether an error, as `AnchorClient` throws it, is the daemon refusing a root or
+ * chain because it is pinned to another genesis: the one refusal no request can fix.
+ */
+export function isPinnedRefusal(error: unknown): error is HttpException & {
+  cause: ServiceError;
+} {
+  return (
+    error instanceof HttpException &&
+    isServiceError(error.cause) &&
+    anchorReason(error.cause) === Reason.REASON_REALM_ROOT_PINNED
+  );
 }
 
 /** Whether an error is a gRPC one, so a caller can tell it from a bug. */

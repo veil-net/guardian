@@ -137,7 +137,7 @@ the root seed into Postgres, and never returns it.
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
 | `issuedAt` | when it was issued. A later one for the same realm is a fresh credential, and adopted |
-| `release` | the release shelf the issuer serves: where, which genesis its binaries are pinned to, and their digests. Kept, and never fetched: the anchor pair is baked into the image, and the pinned `anchord` itself refuses a tree that is not its genesis |
+| `release` | the issuer's record of the anchor release its tree runs: where, which genesis its binaries are pinned to, and their digests. Kept, and never fetched: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
 
 **Online, offline, expired.** With a renewal pair, guardian renews its delegation in
 the background as it nears `notAfter`; a failure is recorded and stops nothing. A
@@ -233,7 +233,7 @@ as something else.
 ### The manifest
 
 Base64 of JSON, handed over exactly once. It carries the identity seed inline, the
-credential chain, the bootstrap list, the telemetry secret, the renewal URL and the
+credential chain, the bootstrap list, the renewal URL and the
 per-node renewal bearer — so **anyone holding it is that anchor, and can keep it
 current.** Treat it the way you would treat an SSH host key.
 
@@ -391,13 +391,18 @@ POST /realms/<office>/nodes
      { "name": "gateway-2", "taints": ["office"], "address": "10.20.0.50" }
 ```
 
-Then, on each machine:
+Then, on each machine, with the conflux build this guardian serves for its
+platform (`GET /conflux` lists them; it is the release the API itself runs):
 
 ```console
 $ sudo install -m 0755 conflux /usr/local/bin/conflux
 $ sudo conflux enrol --manifest gateway-1.b64
-$ sudo conflux up --subnet 192.168.20.0/24
+$ sudo conflux up --observe --subnet 192.168.20.0/24
 ```
+
+`--observe` because the node exports flow records, the default, and only conflux's
+observer records them ([observability.md](observability.md#flows)); a node
+commissioned with `"flows": false` comes up without it.
 
 It comes up, renews itself against this guardian on a timer, exports telemetry, and
 returns to the same overlay address after a reboot — because the address is derived

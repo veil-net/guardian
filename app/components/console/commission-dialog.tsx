@@ -228,7 +228,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <LabelWithInfo
                 htmlFor="c-flows"
                 infoLabel="About flow records"
-                info="Turning it off later is an edit to the machine’s conflux.json and a restart."
+                info="conflux’s observer records them (conflux up --observe), and it sees the machine’s own traffic as well as the overlay’s. Turning it off later is conflux up --no-observe on the machine."
               >
                 Export flow records
               </LabelWithInfo>

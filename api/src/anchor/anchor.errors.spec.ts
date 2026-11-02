@@ -8,7 +8,7 @@ import {
 import { status } from '@grpc/grpc-js';
 
 import { refusal } from '../testing/anchord.errors';
-import { anchorReason, mapGrpcError } from './anchor.errors';
+import { anchorReason, isPinnedRefusal, mapGrpcError } from './anchor.errors';
 import { Reason } from './gen/anchor/v1/common';
 
 describe('anchorReason', () => {
@@ -34,7 +34,7 @@ describe('anchorReason', () => {
 describe('mapGrpcError', () => {
   it('reads a pinned refusal as a deployment fault, and names the fix', () => {
     // Every root and chain guardian signs with is its own, so a pinned daemon
-    // refusing one means bin/ was built for another genesis.
+    // refusing one means the conflux it runs is pinned to another genesis.
     const pinned = mapGrpcError(
       refusal(
         status.INVALID_ARGUMENT,
@@ -43,7 +43,13 @@ describe('mapGrpcError', () => {
       ),
     );
     expect(pinned).toBeInstanceOf(InternalServerErrorException);
-    expect(pinned.message).toMatch(/release pin/);
+    expect(pinned.message).toMatch(/conflux channel/);
+    expect(isPinnedRefusal(pinned)).toBe(true);
+    expect(
+      isPinnedRefusal(
+        mapGrpcError(refusal(status.INVALID_ARGUMENT, 'member: bad id')),
+      ),
+    ).toBe(false);
 
     expect(
       mapGrpcError(refusal(status.INVALID_ARGUMENT, 'member: bad id')),

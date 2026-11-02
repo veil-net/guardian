@@ -1,10 +1,11 @@
 import { call } from "./support/bff"
+import { REALM_PATH_LEN } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
 import { save } from "./support/state"
 
 /**
- * Two sub-realms, made by an admin in the console, each delegated pathLen 4
- * from the guardian realm's 5: `office`, for the machines that serve and use
+ * Two sub-realms, made by an admin in the console, each delegated a pathLen one
+ * less than the guardian realm's (REALM_PATH_LEN): `office`, for the machines that serve and use
  * services, and `lab`, which must never exchange data with it.
  */
 
@@ -50,8 +51,8 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
   const realms = await call(page, "GET", "/realms?status=active")
   const byName = Object.fromEntries((realms.body as { name: string; id: string; pathLen: number; depth: number }[]).map((r) => [r.name, r]))
   const root = (realms.body as { depth: number; id: string; pathLen: number }[]).find((r) => r.depth === 0)!
-  expect(root.pathLen).toBe(5)
-  for (const r of REALMS) expect(byName[r.name].pathLen).toBe(4)
+  expect(root.pathLen).toBe(REALM_PATH_LEN)
+  for (const r of REALMS) expect(byName[r.name].pathLen).toBe(REALM_PATH_LEN - 1)
   save((s) => {
     s.realms.root = root.id
     for (const r of REALMS) s.realms[r.name] = byName[r.name].id

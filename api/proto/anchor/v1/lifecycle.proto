@@ -4,6 +4,7 @@ syntax = "proto3";
 package anchor.v1;
 
 import "anchor/v1/common.proto";
+import "anchor/v1/observer.proto";
 
 option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
 
@@ -79,7 +80,7 @@ message Config {
   // Identity is this anchor's long-lived keypair. Required.
   //
   // Any of the three forms the Credentials service hands one out in, inline or at a path:
-  // the key file a save_path receives, the 32-byte seed returned without one, or that seed
+  // the key file a save_path receives, the 64-byte seed returned without one, or that seed
   // as hex, around which whitespace is ignored. identity_passphrase applies to the key file
   // alone, and is refused beside a seed.
   Secret identity = 1;
@@ -113,9 +114,10 @@ message Config {
   // "anchorxxx@host:port" to name the anchor expected to answer.
   repeated string bootstrap = 7;
 
-  // Dir is where the anchor keeps its files: the bootstrap cache, and the realm links it
-  // has adopted, which a long-running anchor in a delegated realm needs across a restart.
-  // Empty disables both.
+  // Dir is where the anchor keeps its files: the bootstrap cache; the realm links it has
+  // adopted, which a long-running anchor in a delegated realm needs across a restart; the
+  // realm's knowledge; and what a Taints or Subnets order changed about it. Empty keeps none
+  // of them, and those orders are refused.
   string dir = 8;
 
   // EnableTun gives the host kernel an interface on the overlay. It needs
@@ -366,6 +368,13 @@ message StatusRequest {}
 message StatusResponse {
   bool running = 1;
 
+  // Fips140 is whether the daemon runs in FIPS 140-3 mode, and Fips140Module the Go
+  // Cryptographic Module it was built against: its frozen version, such as "v1.26.0", or
+  // "latest" for the toolchain's own. Properties of the daemon rather than of an anchor, so
+  // set whether one is running or not. See docs/security.md, "FIPS 140-3 and CMVP".
+  bool fips140 = 18;
+  string fips140_module = 19;
+
   // StartedUnixNanos is when the running anchor started, or zero when none is.
   int64 started_unix_nanos = 2;
 
@@ -423,6 +432,18 @@ message StatusResponse {
   // a backend that is refusing connections looks identical to one nobody has asked for
   // until Failed and LastError are visible.
   repeated ReverseProxy reverse_proxies = 14;
+
+  // Observer is what the daemon's observer is doing, where the daemon serves the Observer
+  // (-allow-observer), whether an anchor runs or not; absent where it does not. Here as well as
+  // behind GetObserver for the reason the proxies are: status is what an operator runs to see
+  // what the daemon is doing, and reading the start of every flow the host carries is that.
+  ObserverState observer = 20;
+
+  // TunName is the host interface the anchor holds in TUN mode, as the platform named it: the
+  // one asked for where the platform gives it — by default the anchor's own, "anchor" and the
+  // start of its identifier, on Linux and Windows — and utunN or tunN where it names its own.
+  // Empty in userspace, and for an adopted device that declines to be named.
+  string tun_name = 21;
 }
 
 

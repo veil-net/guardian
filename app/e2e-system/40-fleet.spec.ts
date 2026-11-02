@@ -108,8 +108,12 @@ test("a manager commissions every machine in the console, and each one comes up"
     expect(seen.interval, "the suite's 5 s export interval").toBe(5_000_000_000)
     expect(seen.flows).toBe(m.flows !== false)
 
+    // `up` as the dialog says: with the observer where the node exports flows,
+    // since anchor records a flow only through it.
+    if (m.flows === false) await expect(shown).not.toContainText("--observe")
+    else await expect(shown).toContainText("sudo conflux up --observe")
     const machine = await new Machine(m.name).start({ forwarding: m.router })
-    machine.enrol(manifest)
+    machine.enrol(manifest, { up: m.flows === false ? [] : ["--observe"] })
     await shown.getByRole("button", { name: "I have stored it" }).click()
     await expect(shown).toBeHidden()
   }

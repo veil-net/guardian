@@ -123,8 +123,9 @@ returns a Promise there, so an effect written `() => el.scrollIntoView()` hands
 React a cleanup that is not a function, and closing the form throws. Effects
 take a block body.
 
-`e2e-system/` needs the stack, real machines and the realm credential, so it
-runs in CI only; the change it needs is proved there.
+`e2e-system/` needs the whole stack and real machines running conflux built for
+the CI tree (`ci/system/run.sh --conflux FILE`, `docs/ci.md`), so it is proved by
+CI's `system` job on the pull request into `dev`, before the merge.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
   redesign. Refresh them only through `e2e/docker.sh --update-snapshots` (the

@@ -169,7 +169,7 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       days: 2 / 24,
     });
 
-    expect(minted.identitySeed).toHaveLength(32);
+    expect(minted.identitySeed).toHaveLength(64);
     const read = await signer.inspectCredential(
       Buffer.from(minted.chain, 'base64'),
       inline(given.genesis),

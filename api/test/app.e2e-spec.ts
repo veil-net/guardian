@@ -92,7 +92,6 @@ interface Manifest {
   notAfter: string;
   bootstrap: string[];
   taints: string[];
-  telemetrySecret: string;
   renewalUrl: string;
   renewalAuth: string;
   renewalSecret: string;
@@ -609,18 +608,13 @@ describe('Guardian (e2e)', () => {
 
       // The inline raw seed. Decomposed to a file and named with -identity it is
       // refused as "identity: file is corrupt".
-      expect(manifest.identity).toMatch(/^[0-9a-f]{64}$/);
+      // 64 bytes: the signing seed and the transport secret beside it.
+      expect(manifest.identity).toMatch(/^[0-9a-f]{128}$/);
 
       expect(manifest.chain.length).toBeGreaterThan(0);
       expect(manifest.realm).toBe(deployment.realmId);
-      expect(manifest.telemetrySecret).toMatch(/^[0-9a-f]{64}$/);
-    });
-
-    it('never shows the telemetry secret anywhere but a manifest', async () => {
-      for (const path of ['/guardian', '/realms', `/realms/${realmId}/nodes`]) {
-        const raw = (await as('admin').get(path).expect(200)).text;
-        expect(raw).not.toContain(manifest.telemetrySecret);
-      }
+      // anchor reads no telemetry secret any more, and a manifest carries none.
+      expect(manifest).not.toHaveProperty('telemetrySecret');
     });
 
     /**
@@ -1344,9 +1338,9 @@ describe('Guardian (e2e)', () => {
     let manifest: Manifest;
 
     /**
-     * Commissions, mints and renews: the tree working, from its own root. The
-     * new member's manifest carries the telemetry secret the survivor's did,
-     * which is what "nothing re-commissioned" means to a fleet already out.
+     * Commissions, mints and renews: the tree working, from its own root, with a
+     * new member commissioned beside a fleet already out and nothing of that fleet
+     * re-commissioned.
      */
     const treeWorks = async () => {
       const genesis = body<RealmView[]>(
@@ -1359,15 +1353,10 @@ describe('Guardian (e2e)', () => {
           publicAddr: `genesis-${Date.now()}.e2e:4700`,
         })
         .expect(201);
-      const member = body<CommissionedNodeView>(
-        await as('admin')
-          .post(`/realms/${realmId}/nodes`)
-          .send({ name: `member-${Date.now()}` })
-          .expect(201),
-      );
-      expect(openManifest(member.manifest).telemetrySecret).toBe(
-        manifest.telemetrySecret,
-      );
+      await as('admin')
+        .post(`/realms/${realmId}/nodes`)
+        .send({ name: `member-${Date.now()}` })
+        .expect(201);
       await anonymous()
         .post(`/nodes/${node.node.id}/credential`)
         .set('Authorization', `Bearer ${manifest.renewalSecret}`)

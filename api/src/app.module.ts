@@ -13,6 +13,7 @@ import { RolesGuard } from './auth/roles.guard';
 import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
+import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
@@ -69,6 +70,11 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     RealmModule,
     ConfluxNodeModule,
     GuardianModule,
+
+    // conflux: what the machines are handed and what the signer runs, the live
+    // release of this deployment's channel. Above the realm, because a release
+    // goes live only once the signer has signed on it beneath this guardian's.
+    ConfluxModule,
 
     // A view over the tree rather than part of it, so it depends on both and
     // nothing depends on it. A node that could not be commissioned because a

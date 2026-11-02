@@ -1,0 +1,129 @@
+# CI, branches and the CI tree
+
+## Branches
+
+Two long-lived branches, and every change reaches both the same way:
+
+| Branch | Takes | A merge |
+|---|---|---|
+| `dev` | a pull request from a feature or maintenance branch cut from `dev` | publishes nothing |
+| `main` | a pull request from `dev`, opened by the owner | is what `setup.sh` deploys, and is merged back into `dev` |
+
+1. Cut a branch from `dev`, do the work, and open its pull request against `dev`
+   (`gh pr create --base dev`: `main` is the default branch, so the base is always named).
+   `ci.yml` runs in full on it.
+2. Merge it when it is green.
+3. When `dev` is to be deployed, the owner opens a pull request from `dev` into `main`.
+   `ci.yml` runs on it in full again; merged, `main` is deployed with `setup.sh`, and `main` is
+   merged back into `dev`.
+
+Nothing is built or published by a merge: guardian has no release. Its images are built where
+it is deployed, and the conflux they run and serve is the newest of the channel the branch
+names: `latest` on `main`, `dev-latest` on `dev` ([deployment.md](deployment.md)).
+
+**`dev` stays ahead of `main`.** Nothing reaches `main` but `dev`, and after every push to `main`
+[`back-merge.yml`](../.github/workflows/back-merge.yml) (`.github/scripts/back-merge.sh`) pushes
+it back to `dev`: a fast-forward, since the merge into `main` is one whose second parent is
+`dev`'s tip, or a merge where `dev` has taken something since. A `main` that will not merge
+cleanly is one that holds something pushed to it directly, and the job stops and says so rather
+than guessing. The checkout persists no token: the script hands the workflow's to git through
+git's environment, for the push alone, and a push refused because `dev` moved while it ran says
+so, which a second run settles.
+
+**guardian follows anchor's branches.** `dev` is synced from anchor's `dev`: the contract in
+`api/proto/`, and the lock that names its commit (`pnpm proto:sync`, `pnpm proto`). `main` is
+deployed, so it takes only an anchor that anchor has released: a pull request into `main`
+whose lock names a commit anchor's `main` does not hold fails. Release anchor first (its `dev`
+into its `main`), then guardian.
+
+**[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branches to that**
+(`.github/scripts/branch-flow.sh`), on every pull request:
+- one into `main` whose head is not this repository's `dev` fails;
+- one into `main` locked to an anchor commit anchor's `main` does not hold fails. It asks
+  GitHub with the organisation's anchor read App, as `ci.yml`'s `anchor` job does;
+- one into `dev` whose merge does not hold `main`'s tip fails: a back-merge did not land;
+- one into any other base fails.
+
+It is a workflow of its own because it runs on `edited` too, which is what moving a pull
+request's base fires, and an edit should cost a checkout rather than the suite. `main` is still
+the default branch, so a pull request opened from the web lands against `main` and is failed
+there until it is retargeted.
+
+**Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
+checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
+let GitHub Actions push, for the back-merge: GitHub Actions on a ruleset's bypass list. Without
+that the push is refused, and `back-merge` fails saying what to do: merge `main` into `dev` by
+pull request.
+
+Dependencies move by the same road: the maintenance pass
+(`.claude/skills/guardian-maintenance`) is a branch from `dev`.
+
+## What CI runs
+
+`.github/workflows/ci.yml`, on every pull request from this repository (a fork's runs nothing),
+on the organisation's self-hosted runner, each check in a container. The base decides the
+channel: conflux `latest` into `main`, `dev-latest` into `dev`.
+
+| Job | What it establishes |
+|---|---|
+| `anchor` | anchor's linux pair, built from its source at the lock's commit and pinned to the CI tree (`ci/anchor-pair.sh`) |
+| `conflux` | conflux, built from the commit the channel's release was built from, around that pair (`ci/conflux-build.sh`) |
+| `api` | the API's unit suite, on that pair, signing beneath the CI tree's credential |
+| `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots) |
+| `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
+| `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
+| `images` | every other image builds |
+| `system` | the whole product, sealed, on real machines in real sub-realms, every role through the console (`ci/system/run.sh`) |
+
+Lint, format, ShellCheck, actionlint, dependency and licence scans and the proto check run
+locally, in the maintenance pass, not here. The API's e2e suite and the app's live suite stay
+manual: one writes the stack's named volumes, the other needs a deployed stack.
+
+## The CI tree
+
+A pinned `anchord` starts and signs only beneath its own genesis, and every `anchord` anchor
+publishes, conflux's included, is pinned to the production genesis or the dev genesis, whose
+keys CI does not hold. So guardian's suites run on a tree of their own: `ci/tree/`, a genesis,
+a parent realm and a guardian realm minted with anchor's own `anchoradmin`, whose guardian
+credential is committed, since nothing real trusts it ([ci/tree/README.md](../ci/tree/README.md)).
+The suites need no credential secret on either branch.
+
+What runs under it is built here:
+
+- **The pair** (`ci/anchor-pair.sh ANCHOR_SRC OUT`): anchor at the commit the proto lock
+  names, built as `make release` builds a release, garbled, for linux/amd64 alone, with
+  `GENESIS_DIR=ci/tree`, so `anchord` is pinned to the CI tree. The `anchorctl` must be the
+  lockdown build.
+- **conflux** (`ci/conflux-build.sh CONFLUX_SRC PAIR OUT`): conflux at the commit its release
+  for the channel was built from, `make build` around that pair. It must report carrying
+  exactly the pair it was given. So the system suite runs that release's conflux with only its
+  pin changed.
+
+Both build in Go's image at the version the source's `go.mod` names (the pair in one with
+`patch` added, `guardian-ci/golang:<version>`, which anchor's Makefile needs to build garble), so
+the runner needs Docker and nothing else, and both are kept under `GUARDIAN_CI_CACHE` by commit
+and pin: a pull request that moves neither anchor's lock nor the channel builds nothing.
+`GUARDIAN_CI_DOCKER_ARGS` adds to the builds' `docker run`, and `GUARDIAN_CI_DOCKER_BUILD_ARGS`
+to that image's `docker build`, for a host that reaches the network through a proxy.
+
+The same scripts run locally:
+
+```console
+$ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
+$ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
+$ ci/run.sh node:24-trixie-slim api pnpm exec jest    # the unit suite, on bin/ and ci/tree/
+$ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/
+```
+
+The deployment path is checked beside the tree, not under it: `image-api` builds the API image
+from the channel's real conflux release, verified by its digests and its lockdown `anchorctl`,
+which is what a deployment builds.
+
+## The self-hosted runner
+
+Every job runs on the organisation's self-hosted runner, labelled `Docker`, which outlives the
+job. So nothing a job writes in the checkout is root's (every container runs as the runner's
+user), the anchor pair and the conflux build are kept between runs (`GUARDIAN_CI_CACHE`, by
+default `~/.cache/guardian-ci`), and the system suite takes a lock per host, since two runs
+side by side would contend for its machines. No job runs a fork's pull request: the machine
+survives the job, holds a Docker socket, and can mint a token that reads anchor.

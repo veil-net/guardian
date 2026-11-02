@@ -5,9 +5,9 @@
 # same reason: restarting the container is the reboot, and what comes back up
 # with nothing typed is the property worth testing.
 #
-# conflux is the published release, checked against ci/system/conflux.lock.json
-# by run.sh before it is copied into this build's context: a pinned build, so it
-# accepts exactly the production-chained tree the suite's credential belongs to.
+# conflux is the one run.sh was given, copied into this build's context: CI's
+# build around the pair pinned to the CI tree (ci/conflux-build.sh), so it
+# accepts exactly the tree the suite's credential belongs to.
 #
 # nftables because a machine told to serve a network is a router, and anchor
 # sets the host up to forward with nft (anchor's internal/hostsetup).

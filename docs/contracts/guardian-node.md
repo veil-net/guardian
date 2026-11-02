@@ -55,7 +55,6 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `renewalAuth` | yes | `"node-secret"`; see §3 |
 | `renewalSecret` | yes | the bearer; see §3 |
 | `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it as the issuer gave them (traveller's may be `anchorId@host:port`, which conflux and anchor also take) |
-| `telemetrySecret` | yes | hex, one value for the whole tree, forever; see §6 |
 | `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
 | `ipv4` | no | see §4 |
 | `export` | no | see §5 |
@@ -342,20 +341,15 @@ on every boot, which is why the exit flags are refused outright and this is not.
 
 ---
 
-## 6. `telemetrySecret`: once, and never twice
+## 6. No telemetry secret in a manifest
 
-One value for the **whole tree**, generated when the guardian realm is created and
-never regenerated.
-
-Guardian enforces single-generation with a uniqueness constraint in the database rather
-than with a code path that remembers, and re-adopting a fresh realm credential leaves it
-alone.
-
-**Current anchor and conflux read no such field.** In-band telemetry is gated by
-`CAPABILITY_TELEMETRY` now, which guardian grants no node: its own admin node in each
-realm orders every member's report, and nothing on the node is configured for it.
-The fleet also reports over the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
-nothing on a node; it stays because guardian's design names one secret per tree.
+Guardian keeps one telemetry secret for the **whole tree**, generated when the
+guardian realm is created and never regenerated (a uniqueness constraint in the
+database, not a code path that remembers), because its design names one. It is
+written into **no manifest**: anchor and conflux read no such field. In-band
+telemetry is gated by `CAPABILITY_TELEMETRY`, which guardian grants no node: its own
+admin node in each realm orders every member's report, and nothing on the node is
+configured for it. The fleet also reports over the OTLP `export` block in §5.
 
 ---
 
@@ -398,7 +392,7 @@ the kind conflux already installs and runs to its expiry.
 | `relay` | `false`, anchor's own field: it carries nothing for other members |
 | `useExit` | `false` |
 | `renewalUrl`, `renewalAuth`, `renewalSecret` | **absent, all three.** conflux reads that as fixed-term (`FixedTerm` in `internal/enrol/auth.go`) and renews nothing; a `renewalAuth` or `renewalSecret` with no URL is refused |
-| `ipv4`, `export`, `listenPort`, `telemetrySecret`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
+| `ipv4`, `export`, `listenPort`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
 
 The operator installs it on a machine holding no conflux credential — `conflux enrol`
 refuses a second — and sends anchorctl's orders through conflux, which passes every word

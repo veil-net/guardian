@@ -52,14 +52,16 @@ service Node {
   //
   // A pull, once, on demand, to that anchor alone: on the connection this anchor holds to it,
   // or along the path a frame to it would take through relays. Nothing is dialled for it.
-  // The call's deadline is the order's lifetime, how long the answer is waited for.
+  // The call's deadline is the order's lifetime, how long the answer is waited for, cut short at
+  // ten minutes and at the expiry of this anchor's own credential.
   //
   // PERMISSION_DENIED with REASON_ORDER_REFUSED when a rule refuses it, here or at the target,
   // and the message says which: the capability, another realm, the target itself, the
   // order's lifetime, or one that does not verify. UNAVAILABLE with REASON_ORDER_UNREACHABLE
-  // when there is no path to the target; DEADLINE_EXCEEDED with REASON_ORDER_TIMEOUT when the
-  // answer did not come in time; UNAVAILABLE with REASON_ORDER_FAILED when the target answered
-  // with an error of its own.
+  // when there is no path to the target; DEADLINE_EXCEEDED with REASON_ORDER_TIMEOUT when a
+  // lifetime cut short ended before the answer came (one that is the call's deadline ends the
+  // call on the caller's side first, as DEADLINE_EXCEEDED); UNAVAILABLE with
+  // REASON_ORDER_FAILED when the target answered with an error of its own.
   rpc CollectTelemetry(CollectTelemetryRequest) returns (CollectTelemetryResponse);
 
   // BlockPeer blocks one anchor of this realm: every member treats it as an outsider, as it

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -30,6 +31,7 @@ import {
   PINNED_ANCHORD,
   PINNED_BIN,
 } from '../../src/testing/credential';
+import { confluxSource } from './conflux';
 
 /**
  * A whole Guardian deployment, brought up for the run and taken down after.
@@ -51,15 +53,18 @@ import {
  * traveller's contract and answering `POST /guardians/:id/delegation` over
  * HTTPS as `deployment.traveller` tells it to. No test reaches the live API.
  *
- * The realm credential is **the given `guardian.credentials`**
- * (`src/testing/credential.ts`) — dedicated, offline, under the production
- * genesis — and never `secrets/guardian_credential`, a deployment's own, whose
+ * The realm credential is **the CI tree's**, `ci/tree/guardian.credentials`
+ * (`src/testing/credential.ts`) — offline, under a genesis nothing real trusts —
+ * and never `secrets/guardian_credential`, a deployment's own, whose
  * renewal bearer a suite that ingested it would present to a real
- * `renewalUrl`. The API image is built from the production-pinned pair in
- * `bin/`, as a deployment's is, so the API signs under the pin and verifies
+ * `renewalUrl`. The API image takes its anchord out of conflux, as a
+ * deployment's does: the conflux checkout's build (`CONFLUX_SRC`), handed to
+ * the image as a local conflux, as `setup.sh --conflux` does. That build has
+ * to carry the pair pinned to the credential's genesis, or the API refuses to
+ * boot on it. So the API signs under the pin and verifies
  * chains that were actually signed, and the `pathLen` it enforces is the one
- * the realm above put there. Its chain is production's, which is why the
- * network has no way out.
+ * the realm above put there. The network has no way out all the same, so
+ * nothing a test does can reach anything beyond this host.
  *
  * Every image is built under this suite's own tag, so nothing it builds ever
  * takes a tag the deployment runs.
@@ -619,15 +624,22 @@ export async function deploy(): Promise<Deployment> {
     // the machine would pass just as happily against last week's tree. Docker's
     // layer cache makes an unchanged one cheap.
     const tree = await givenTree();
+    // Where the image's conflux-local stage takes a conflux given, as
+    // `setup.sh --conflux` puts one there.
+    const local = join(ROOT, 'api', 'conflux-local');
+    rmSync(local, { recursive: true, force: true });
+    mkdirSync(local);
+    copyFileSync(
+      join(confluxSource(), 'bin', 'conflux'),
+      join(local, 'conflux'),
+    );
     docker(
       'build',
       '-q',
       '--build-arg',
       `NODE_BASE=${NODE_BASE}`,
-      // The named context compose declares: the production-pinned pair, as a
-      // deployment's.
-      '--build-context',
-      `anchorbin=${PINNED_BIN}`,
+      '--build-arg',
+      'CONFLUX_CHANNEL=local',
       '-t',
       API_IMAGE,
       join(ROOT, 'api'),

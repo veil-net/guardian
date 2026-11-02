@@ -113,12 +113,19 @@ forks, and no paid tier anywhere.
   host. The FIPS base (`build-node-fips.sh`, 30–60 minutes) is opt-in via
   `NODE_BASE`. Keycloak is strict FIPS regardless.
 - **Binaries:**
-  - The API image bakes in a pinned `anchord` and a lockdown `anchorctl`
-    (`linux-amd64`), pinned to the production genesis guardian descends from.
-  - They come from anchor's `make release`, or the `shelf` release verified
-    against its manifest. For air-gapped installs they are provided in `bin/`.
-  - They are never committed (`bin/` is gitignored). `anchoradmin` never enters
-    guardian.
+  - The API runs the pinned `anchord` and lockdown `anchorctl` (`linux-amd64`)
+    out of conflux, which carries them: the newest conflux release of the
+    branch's channel (`latest` on `main`, pinned to the production genesis;
+    `dev-latest` on `dev`, pinned to the dev genesis), checked and staged when
+    the image is built, and replaced by a newer release of the same channel by
+    the hourly updater once its `anchord` has proven it signs beneath this
+    realm (off with `GUARDIAN_CONFLUX_UPDATES=off`). An air-gapped install hands
+    one over (`setup.sh --conflux`), which is never replaced.
+  - Machines get conflux from the console (`GET /conflux/:name`), every platform
+    of the release the API runs.
+  - Nothing binary is committed. `anchoradmin` never enters guardian. The suites
+    run a pair and a conflux built pinned to the CI tree (`ci/tree/`), which no
+    deployment uses.
 - **`secrets/` is the deployment.** `setup.sh` never overwrites anything in it
   without `--force`.
 - **Relationships:**

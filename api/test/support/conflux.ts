@@ -20,8 +20,9 @@ import { ROOT } from './deployment';
  *
  * The binary comes from a conflux checkout rather than from a release, so what
  * runs is what that repository currently produces. `CONFLUX_SRC` overrides the
- * location; the default assumes the two are siblings, which is the same
- * assumption guardian's own `./bin` makes about the anchor repository.
+ * location; the default assumes the two are siblings. Its `bin/conflux` must
+ * carry the pair pinned to the CI tree, which `ci/conflux-build.sh` builds there:
+ * conflux's own `make build` embeds whatever pair its `anchor/bin/` holds.
  */
 
 const IMAGE = 'guardian-e2e/conflux:test';
@@ -56,9 +57,10 @@ export function confluxSource(): string {
 
   if (!existsSync(join(src, 'bin', 'conflux'))) {
     throw new Error(
-      `${src} has no bin/conflux. Run \`make build\` there first — the binary ` +
-        'is deliberately built from the checkout rather than downloaded, so ' +
-        'what runs is what that repository currently produces.',
+      `${src} has no bin/conflux. Build it there around the CI pair first: ` +
+        `ci/conflux-build.sh ${src} bin ${src}/bin/conflux (docs/ci.md). It is ` +
+        'built from the checkout rather than downloaded, so what runs is what ' +
+        'that repository currently produces, with only its pin changed.',
     );
   }
 

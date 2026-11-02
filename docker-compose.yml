@@ -203,17 +203,15 @@ services:
   api:
     build:
       context: ./api
-      # ./bin holds the given anchord-linux-amd64 and anchorctl-linux-amd64,
-      # under the names `make release` in the anchor repository produced them.
-      #
-      # A named context rather than widening the primary one to this directory,
-      # which would sweep ./secrets into every build upload. It is the one thing
-      # here that assumes a layout outside ./api; setup.sh checks for both files
-      # and says so plainly when they are missing.
-      additional_contexts:
-        anchorbin: ./bin
       args:
         NODE_BASE: "${NODE_BASE:-node:24-trixie-slim}"
+        # Where the anchord, and the conflux machines are handed, come from:
+        # latest from guardian's main, dev-latest from its dev -- the image
+        # fetches that channel's newest release -- or local, the conflux
+        # setup.sh --conflux copied into api/conflux-local/. setup.sh reads the
+        # channel off the branch and writes it into secrets/.env; without one the
+        # build stops and says so, and nothing else here needs it.
+        CONFLUX_CHANNEL: "${CONFLUX_CHANNEL:-unset}"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging
@@ -312,6 +310,12 @@ services:
       # would work and be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key
       SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
+
+      # Whether the API asks GitHub, hourly, for a newer conflux of the image's
+      # channel, and moves onto it once its anchord has signed here (on unless
+      # turned off). Off, it never reaches out, and runs the image's release; a
+      # local conflux never does either way. The channel is the image's own.
+      GUARDIAN_CONFLUX_UPDATES: "${GUARDIAN_CONFLUX_UPDATES:-on}"
     secrets:
       - guardian_database_url
       - guardian_credential
@@ -329,6 +333,11 @@ services:
       # Postgres and passed to the daemon inline, so this volume holds no key
       # material at any point and losing it costs a restart.
       - guardian_anchor:/var/lib/anchor
+      # The conflux releases the updater fetched since the image was built, and
+      # which it has refused. Writable, so nothing here runs again after a restart
+      # until GitHub vouches for its bytes; losing it costs a boot on the image's
+      # release and a fetch of the newest.
+      - guardian_conflux:/var/lib/conflux
       # One credential per node, for the collector to check. Written here and
       # read there, which is why it is a volume rather than a file in either
       # image: it changes whenever a node is commissioned or revoked, and
@@ -625,6 +634,7 @@ volumes:
   # Compose-managed rather than external, unlike the TLS volumes above: nothing
   # is staged into them before the stack starts, and the images own their layout.
   guardian_anchor:
+  guardian_conflux:
   guardian_collector:
   promdata:
 

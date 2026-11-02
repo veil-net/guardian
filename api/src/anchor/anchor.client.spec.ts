@@ -65,11 +65,13 @@ describe('AnchorClient against a real anchord', () => {
   it('draws an identity whose seed comes back inline', async () => {
     const identity = await client.generateIdentity();
 
-    // Inline, and 32 bytes of it. The manifest carries this verbatim because
+    // Inline, and 64 bytes of it: the signing seed and the transport secret beside
+    // it, as anchor's GenerateIdentity has given since the two halves split. The
+    // manifest carries this verbatim because
     // conflux hands the whole document to `anchorctl start -manifest -`; a seed
     // written to a file and named with -identity is refused as "file is
     // corrupt", which is a confusing way to learn the wrong format was made.
-    expect(Buffer.from(identity.identity).length).toBe(32);
+    expect(Buffer.from(identity.identity).length).toBe(64);
     expect(identity.id).toMatch(/^anchor/);
 
     // Nothing was written. The daemon keeps no copy, which is what lets the
