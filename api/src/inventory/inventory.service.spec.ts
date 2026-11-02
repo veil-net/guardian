@@ -37,9 +37,7 @@ describe('InventoryService', () => {
         return Promise.resolve({ rows: rows.map((id) => [id]) });
       }
       if (config.text.startsWith('delete from "inventory_flows"')) {
-        return Promise.resolve({
-          rows: Array.from({ length: deleted }, (_, i) => [`row-${i}`]),
-        });
+        return Promise.resolve({ rows: [], rowCount: deleted });
       }
       return Promise.resolve({ rows: [] });
     }),
@@ -215,7 +213,7 @@ describe('InventoryService', () => {
 
       const [{ text, values }] = statements;
       expect(text).toBe(
-        'delete from "inventory_flows" where "inventory_flows"."last_seen" < $1 returning "id"',
+        'delete from "inventory_flows" where "inventory_flows"."last_seen" < $1',
       );
       const cutoff = new Date(values[0] as string).getTime();
       expect(cutoff).toBeGreaterThanOrEqual(before - 90 * 86_400_000);

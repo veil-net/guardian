@@ -232,16 +232,20 @@ export class InventoryService
   async prune(): Promise<number> {
     this.running.sweep(Date.now());
     try {
-      const deleted = await this.db
+      // Counted, not returned: a quarter's rows can be many, and nothing here
+      // needs their ids.
+      const { rowCount } = await this.db
         .delete(inventoryFlows)
-        .where(lt(inventoryFlows.lastSeen, new Date(Date.now() - RETENTION_MS)))
-        .returning({ id: inventoryFlows.id });
-      if (deleted.length > 0) {
+        .where(
+          lt(inventoryFlows.lastSeen, new Date(Date.now() - RETENTION_MS)),
+        );
+      const deleted = rowCount ?? 0;
+      if (deleted > 0) {
         this.logger.log(
-          `Pruned ${deleted.length} inventory row(s) last seen over 90 days ago`,
+          `Pruned ${deleted} inventory row(s) last seen over 90 days ago`,
         );
       }
-      return deleted.length;
+      return deleted;
     } catch (error) {
       // A timer callback: logged, and tried again in an hour.
       this.logger.error(
