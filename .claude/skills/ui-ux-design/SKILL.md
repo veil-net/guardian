@@ -66,7 +66,10 @@ Load the `artifact-design` skill, then make the mock-up with the Artifact tool:
 names. One artboard per screen or state, laid out in rows:
 
 - desktop at 1440 wide as a fluid page (`expand: "fill"`), sheets and dialogs
-  at their real width (a sheet is 672, a dialog 512, a stepped dialog 576),
+  at their real width: a sheet is 672 (`sm:max-w-2xl`), a dialog 448
+  (`sm:max-w-md`, most forms) or 512 (`sm:max-w-lg`, one with a table or a
+  long value), a stepped dialog 576 (`stepsDialog`, `sm:max-w-xl`), as is the
+  command palette. None is left at the primitive's own 384,
   and a phone at 390 × 844 for every screen that changes on a phone;
 - a step-by-step flow is one interactive artboard (`is_interactive: true`) the
   user can click through;
@@ -84,9 +87,9 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
 
 ### 4. Implement what was approved
 
-- Add `motion` to `app/` once (`pnpm add motion`) if `package.json` lacks it,
-  and wrap the console once in `MotionConfig reducedMotion="user"` from a client
-  component (patterns.md, Motion).
+- Animate with `motion` through the presets in `components/console/motion.tsx`,
+  which already wraps the console in `MotionConfig reducedMotion="user"`
+  (patterns.md, Motion); never a second wrapper or a hand-rolled keyframe.
 - Build or reuse the composites in patterns.md before touching a view, so every
   page gets the same one. Extend `components/console/primitives.tsx` rather than
   restyling a page locally.
