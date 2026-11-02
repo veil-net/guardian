@@ -80,7 +80,8 @@ test("a manager commissions every machine in the console, and each one comes up"
     if (m.publicAddr) await form.getByLabel("Public address", { exact: true }).fill(m.publicAddr)
     if (m.taints) await form.getByLabel("Compartments", { exact: true }).fill(m.taints)
     await next.click()
-    const flows = form.getByRole("checkbox", { name: "Export flow records" })
+    // Observe traffic: still the API's `flows`, which feeds flows and the PQC inventory.
+    const flows = form.getByRole("checkbox", { name: "Observe traffic" })
     await expect(flows).toBeChecked()
     if (m.flows === false) await flows.uncheck()
     await next.click()

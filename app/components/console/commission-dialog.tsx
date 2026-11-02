@@ -76,9 +76,10 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     addr: "",
     desc: "",
   })
-  // On by default: every node guardian commissions exports its flows unless the
-  // operator says otherwise here. The block is seeded at enrolment, so this is
-  // the one place it is decided without editing the machine.
+  // On by default: every node guardian commissions observes its traffic — its
+  // flow records and the PQC inventory, the API's `flows` — unless the operator
+  // says otherwise here. The block is seeded at enrolment, so this is the one
+  // place it is decided without editing the machine.
   const [flows, setFlows] = React.useState(true)
   const [error, setError] = React.useState("")
   const commission = useCommissionNode()
@@ -227,12 +228,12 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             <FieldContent>
               <LabelWithInfo
                 htmlFor="c-flows"
-                infoLabel="About flow records"
-                info="conflux’s observer records them (conflux up --observe), and it sees the machine’s own traffic as well as the overlay’s. Turning it off later is conflux up --no-observe on the machine."
+                infoLabel="About observing traffic"
+                info="The machine comes up with conflux up --observe. It records which services and applications the machine reaches, on its own network and the overlay, never what they carry: its flow records and the PQC inventory. Turning it off later is conflux up --no-observe, on the machine."
               >
-                Export flow records
+                Observe traffic
               </LabelWithInfo>
-              <FieldDescription>Auditors see who it talks to, on which port, and how much.</FieldDescription>
+              <FieldDescription>Auditors see who it talks to, how much, and its quantum risk.</FieldDescription>
             </FieldContent>
           </Field>
         </FieldGroup>
@@ -255,7 +256,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                   ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", 2],
-            ["Flow records", flows ? "exported" : "not exported", 2],
+            ["Observe traffic", flows ? "on · flows and the PQC inventory" : "off", 2],
           ]}
         >
           <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>

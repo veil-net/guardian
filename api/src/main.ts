@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
+import { OTLP_LOGS_PATH, otlpJsonBody } from './inventory/otlp.body';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -38,6 +39,12 @@ async function bootstrap() {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+
+  // The collector's observed flows, a few megabytes a batch: read by a parser
+  // of their own, 4 MiB, ahead of Nest's, which then leaves the body alone.
+  // Every other route keeps Nest's default 100 KB, which the console's
+  // backend-for-frontend matches.
+  app.use(OTLP_LOGS_PATH, otlpJsonBody());
 
   app.useGlobalPipes(
     new ValidationPipe({

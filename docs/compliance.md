@@ -174,8 +174,10 @@ and authenticated in its service by constant-time comparison against a sealed
 per-node secret, throttled per source address. Every operator route is reached
 through the app and nowhere else, with a Keycloak token carrying an audience
 and a role. The collector accepts only OTLP/gRPC behind a per-node credential —
-metrics, and flow records it turns into counters, nothing else — and exports to
-Prometheus, which is not on caddy's network at all.
+metrics, and flow records, nothing else — and exports to Prometheus, which is not
+on caddy's network at all, and the observed flows to the API's ingestion route,
+which caddy does not forward: the collector reaches it on the compose network,
+with a bearer only the two of them are given (`secrets/inventory_token`).
 **Against:** a strict reading of SC-7 — machines on an untrusted network reach
 one route of the API and the collector, rather than nothing.
 **To close:** an allow-list of the deployment's own node addresses at caddy,
@@ -277,19 +279,31 @@ Every node guardian commissions exports **flow records** unless the operator tur
 off at commissioning: conflux's observer, which the console's commands start with the
 anchor (`conflux up --observe`), records a flow per minute and as it ends, with the
 peer, both overlay addresses and ports, the transport, the relays it took and bytes and
-packets each way, and one per minute of each circuit it relays. The observer also
-records the machine's own traffic beyond the overlay, with the cryptography of each
-handshake; the collector drops those records today. Of the overlay's it keeps the peer,
-both addresses, the transport, the **destination** port and the byte and packet counts —
-never the source port, the flow id or the relays — as Prometheus counters for as long as
-every other series (90 days as shipped).
+packets each way, and one per minute of each circuit it relays. Of the overlay's the
+collector keeps the peer, both addresses, the transport, the **destination** port and
+the byte and packet counts — never the source port, the flow id or the relays — as
+Prometheus counters for as long as every other series (90 days as shipped).
+
+The observer also records the machine's own traffic beyond the overlay, with the
+cryptography of each handshake, and **those records are kept too**, as the post-quantum
+inventory: a row in Postgres (`inventory_flows`) per machine and handshake shape — the
+server's name or address and port, the transport and protocol, the process that reached
+it and its systemd unit, how the keys were agreed (group, TLS version, cipher, which
+side held it back), the server name the client asked for, the certificate's algorithms
+where TLS 1.2 shows them, SSH's methods and software banners, flows, bytes and packets
+each way, and the first and last sightings — deleted 90 days after the last
+([observability.md](observability.md#the-post-quantum-inventory)). Never the client's
+address or port, the user, the process id, the flow id or the relays.
 
 **Contained by:** never a payload, and nothing of relayed traffic but two hops and a
-byte count; read only through `GET …/flows` at the `guardian-auditor` tier, the class of
-record a renewal's source address already is; per-node opt-out, recorded on the node
-(`nodes.flows`); Prometheus is internal-only.
-**To review with an accreditor:** whether 90-day retention of who-talks-to-whom suits the
-deployment, and whether the default should be off. Both are configuration.
+byte count; read only at the `guardian-auditor` tier — the flows through `GET …/flows`,
+the inventory through `GET /realms/:id/inventory…` — the class of record a renewal's
+source address already is; per-node opt-out, recorded on the node (`nodes.flows`), which
+turns both off; Prometheus is internal-only, and the inventory's ingestion route is
+reached only by the collector, with its own bearer.
+**To review with an accreditor:** whether 90-day retention of who-talks-to-whom — and,
+for the inventory, of which process on a machine talks to which outside server — suits
+the deployment, and whether the default should be off. Both are configuration.
 
 ### 10. A schema change starts guardian's database over
 
@@ -297,8 +311,8 @@ Guardian is in development and keeps one migration, the initial schema,
 regenerated with every schema change. An upgrade that changes the schema starts the
 guardian database over: the realm root returns from the mounted credential and
 accounts are Keycloak's, but every sub-realm, node, renewal record, account and
-control event, and the telemetry secret are lost, and the fleet is commissioned
-again. See [deployment.md](deployment.md#upgrades).
+control event, the post-quantum inventory, and the telemetry secret are lost, and the
+fleet is commissioned again. See [deployment.md](deployment.md#upgrades).
 
 **Against:** CP-10 (recovery and reconstitution) and CM-3 (change control), for a
 deployment that must carry its records across a release.

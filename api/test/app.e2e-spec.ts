@@ -1,10 +1,12 @@
 import request from 'supertest';
 
 import { PINNED_ANCHORD } from '../src/testing/credential';
+import { exportLogs, observedFlow } from '../src/testing/otlp';
 import {
   blocker,
   deploy,
   renewalAnswer,
+  secret,
   withSigner,
   type Deployment,
 } from './support/deployment';
@@ -929,6 +931,162 @@ describe('Guardian (e2e)', () => {
       expect(nodeId).toMatch(/^[0-9a-f-]{36}$/);
       expect(secret).not.toBe(manifest.renewalSecret);
       expect(secret.length).toBeGreaterThan(20);
+    });
+  });
+
+  // ==========================================================================
+  // the post-quantum inventory
+  // ==========================================================================
+
+  /**
+   * Observed flows in, as the collector hands them over, and the inventory out,
+   * to auditors only. No machine observes anything in this suite, so the batch
+   * is the one the collector would send for one: anchor's records, as
+   * `src/testing/otlp.ts` builds them, for a node commissioned here.
+   */
+  describe('the post-quantum inventory', () => {
+    const P = 'anchor.observed_flow.';
+    let realmId: string;
+    let nodeId: string;
+    let inventoryToken: string;
+
+    interface ServiceRowView {
+      id: string;
+      server: string;
+      port: number;
+      risk: string;
+      blocker: string | null;
+      machines: number;
+    }
+
+    const ingest = (batch: object, bearer = inventoryToken) =>
+      anonymous()
+        .post('/otlp/v1/logs')
+        .set('Authorization', `Bearer ${bearer}`)
+        .send(batch);
+
+    beforeAll(async () => {
+      inventoryToken = secret('inventory_token')!;
+
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+
+      nodeId = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'observer' })
+          .expect(201),
+      ).node.id;
+    });
+
+    it('takes the collector’s batch with its bearer, and nothing without it', async () => {
+      const batch = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow({ [`${P}id`]: 1 }),
+        observedFlow({
+          [`${P}id`]: 2,
+          'server.address': 'legacy.example.gov',
+          [`${P}key_exchange`]: 'classical',
+          [`${P}group`]: 'x25519',
+          [`${P}standing`]: undefined,
+          [`${P}lagging`]: 'server',
+          [`${P}tls.key_share_groups`]: ['X25519MLKEM768', 'x25519'],
+        }),
+      ]);
+
+      await anonymous().post('/otlp/v1/logs').send(batch).expect(401);
+      await ingest(batch, 'x'.repeat(inventoryToken.length)).expect(401);
+      expect(body<object>(await ingest(batch).expect(200))).toEqual({});
+
+      // A node this guardian never commissioned is dropped, not refused.
+      await ingest(
+        exportLogs({ id: '6f1c2a5e-0000-4000-8000-00000000dead' }, [
+          observedFlow({ 'server.address': 'stranger.example.gov' }),
+        ]),
+      ).expect(200);
+    });
+
+    it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
+      const view = body<{
+        coverage: { reporting: number; lastRecordAt: string | null };
+        summary: { pairs: number; safe: number; high: number };
+        services: ServiceRowView[];
+      }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory?window=24h`)
+          .expect(200),
+      );
+
+      expect(view.coverage.reporting).toBe(1);
+      expect(view.coverage.lastRecordAt).not.toBeNull();
+      expect(view.services.map((s) => [s.server, s.risk, s.blocker])).toEqual([
+        ['legacy.example.gov', 'high', 'server'],
+        ['api.example.com', 'safe', null],
+      ]);
+      expect(view.summary).toMatchObject({ pairs: 2, safe: 1, high: 1 });
+
+      const detail = body<{
+        why: string;
+        machines: { nodeId: string; name: string }[];
+      }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/services/${view.services[0].id}`)
+          .expect(200),
+      );
+      expect(detail.why).toBe(
+        'The client offered ML-KEM-768; the server chose x25519. The server must change.',
+      );
+      expect(detail.machines).toEqual([
+        expect.objectContaining({ nodeId, name: 'observer' }),
+      ]);
+      await as('auditor')
+        .get(`/realms/${realmId}/inventory/services/${'0'.repeat(32)}`)
+        .expect(404);
+
+      const machines = body<{ nodeId: string; state: string }[]>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/machines`)
+          .expect(200),
+      );
+      expect(machines.find((m) => m.nodeId === nodeId)?.state).toBe(
+        'observing',
+      );
+    });
+
+    it('exports it as a CycloneDX CBOM and as CSV', async () => {
+      const cbom = await as('auditor')
+        .get(`/realms/${realmId}/inventory/cbom`)
+        .expect(200);
+      expect(cbom.headers['content-type']).toBe(
+        'application/vnd.cyclonedx+json',
+      );
+      expect(cbom.headers['content-disposition']).toMatch(
+        /^attachment; filename=".+-cbom\.json"$/,
+      );
+      expect(JSON.parse(cbom.text)).toMatchObject({
+        bomFormat: 'CycloneDX',
+        specVersion: '1.6',
+      });
+
+      const csv = await as('auditor')
+        .get(`/realms/${realmId}/inventory/csv`)
+        .expect(200);
+      expect(csv.headers['content-type']).toBe('text/csv; charset=utf-8');
+      expect(csv.text.split('\r\n')[0]).toMatch(/^System,Service,Port,/);
+      expect(csv.text).toContain('observer,legacy.example.gov,443,');
+    });
+
+    it('is no route for a user', async () => {
+      for (const path of [
+        '',
+        '/machines',
+        `/services/${'0'.repeat(32)}`,
+        '/cbom',
+        '/csv',
+      ]) {
+        await as('user').get(`/realms/${realmId}/inventory${path}`).expect(403);
+      }
     });
   });
 

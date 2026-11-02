@@ -245,7 +245,11 @@ export function blocker(): string | null {
   } catch (error) {
     return (error as Error).message;
   }
-  for (const name of ['postgres_superuser_password', 'guardian_seal_key']) {
+  for (const name of [
+    'postgres_superuser_password',
+    'guardian_seal_key',
+    'inventory_token',
+  ]) {
     if (!secret(name)) return `no secrets/${name} -- run ./setup.sh first`;
   }
   if (!existsSync(join(ROOT, 'secrets', 'realms'))) {
@@ -950,6 +954,10 @@ export async function deploy(): Promise<Deployment> {
       'GUARDIAN_OTLP_INSECURE=true',
       '-e',
       'GUARDIAN_COLLECTOR_TOKENS=/srv/app/collector/nodes.tokens',
+      // The bearer on the inventory's ingestion route, which the collector
+      // below presents: setup.sh's, mounted into both, as compose does.
+      '-e',
+      'GUARDIAN_INVENTORY_TOKEN_FILE=/run/secrets/inventory_token',
       // A real Prometheus, queried by container alias exactly as under compose.
       // No node is exporting in this suite, so what it answers is an empty
       // result -- which is the interesting case: "nothing is reporting" and
@@ -972,6 +980,8 @@ export async function deploy(): Promise<Deployment> {
       secretMount('guardian_database_url'),
       '-v',
       secretMount('guardian_seal_key'),
+      '-v',
+      secretMount('inventory_token'),
       '-v',
       `${credentialFile}:/run/secrets/guardian_credential:ro`,
       '-v',
@@ -1052,6 +1062,10 @@ export async function deploy(): Promise<Deployment> {
       'collector',
       '-v',
       `${COLLECTOR_VOLUME}:/etc/otelcol/credentials:ro`,
+      // Its bearer for the inventory's route on the API, which its
+      // configuration reads at start: without it, it does not start.
+      '-v',
+      secretMount('inventory_token'),
       // The same uid the API wrote that file with. It is 0600 and owned by the
       // writer, and the upstream collector image runs as 10001 -- so without
       // this it exits at startup with "permission denied" on a file that is

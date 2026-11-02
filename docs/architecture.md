@@ -14,7 +14,8 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                its sign-in page carries the profile's AC-8 notice
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
-├── api          NestJS 11 — OIDC resource server; overlay realms and nodes
+├── api          NestJS 11 — OIDC resource server; overlay realms and nodes;
+│   │            the post-quantum inventory, from the collector's observed flows
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
 │   │            hosts no anchor: no UDP listener, no membership, no peers
 │   └── admin    one more anchord per realm, made with the realm, Credentials
@@ -23,7 +24,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                outbound UDP to this guardian's genesis nodes only
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
-│                credential per node
+│                credential per node; observed flows on to the api
 ├── prometheus   the anchor_* metrics, under anchor's own names
 └── caddy        TLS on 443, the one published port, routing by path
 ```
@@ -40,7 +41,9 @@ on an expired credential, so the machine has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
 unauthenticated surface is two health probes and exactly one machine route, which
-authenticates in its service against a sealed per-node secret.
+authenticates in its service against a sealed per-node secret. The route the
+collector hands observed flows to is not among them: caddy does not forward it,
+and it takes a bearer only the collector and the API are given.
 
 Peer connectivity is not this stack's job. anchor does its own NAT traversal and
 relaying, and the relaying is done by the operator's **own** genesis nodes rather
@@ -204,6 +207,10 @@ admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
 node ──TLS, Bearer <nodeId>.<secret>──> caddy ──http──> api      renew a credential
 node ──OTLP/gRPC, TLS, Basic per node──> caddy ──h2c──> collector ──internal──> prometheus
         TLS ends at caddy; the hops behind it are plaintext (compliance.md, gap 1)
+
+collector ──http, compose network, Bearer inventory_token──> api ──> postgres
+        observed flows, OTLP/HTTP JSON on POST /otlp/v1/logs: the post-quantum
+        inventory. caddy does not forward it; the collector is its only caller
 
 api  ──TLS, Bearer <guardianId>.<secret>──> whoever delegated this realm
         renewal, off the overlay, and it is allowed to fail

@@ -283,6 +283,10 @@ services:
       GUARDIAN_OTLP_CA_FILE: "${GUARDIAN_OTLP_CA_FILE:-}"
 
       GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
+      # The bearer the collector presents on POST /otlp/v1/logs, the route it
+      # hands observed flows to for the post-quantum inventory. Not routed by
+      # caddy; the collector, on this network, is its only caller.
+      GUARDIAN_INVENTORY_TOKEN_FILE: /run/secrets/inventory_token
 
       # Where per-node state is read from. Internal-only, and the only thing
       # that talks to it -- Prometheus has no authentication of its own and
@@ -321,6 +325,7 @@ services:
       - guardian_credential
       - guardian_seal_key
       - keycloak_accounts_client_secret
+      - inventory_token
     volumes:
       - guardian_catls:/srv/app/tls:ro
       # anchord's socket, its bearer token and its pid file. A named volume
@@ -387,6 +392,11 @@ services:
     volumes:
       # Read-only here. The API writes it; this only checks against it.
       - guardian_collector:/etc/otelcol/credentials:ro
+    # What it presents to the API with the observed flows it hands on for the
+    # post-quantum inventory (collector/config.yaml, `otlp_http/inventory`),
+    # read at start by the configuration's `file` provider.
+    secrets:
+      - inventory_token
     # **As the same uid the API writes that file with**, which is the whole
     # reason this line exists. The credential file is 0600 and owned by the uid
     # that created it; the upstream collector image runs as 10001, so without
@@ -665,6 +675,10 @@ secrets:
   # The guardian-accounts client's secret: the API's, and nothing else's.
   keycloak_accounts_client_secret:
     file: ./secrets/keycloak_accounts_client_secret
+  # The bearer the collector hands observed flows to the API with, for the
+  # post-quantum inventory: those two's, and nothing else's.
+  inventory_token:
+    file: ./secrets/inventory_token
 
   # The realm credential Traveller issued this guardian, as it was handed over.
   # setup.sh validates it and never rewrites it.

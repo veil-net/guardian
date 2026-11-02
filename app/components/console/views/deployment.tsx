@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table"
+import { ConfluxPanel } from "@/components/console/conflux"
 import { InfoTip } from "@/components/console/info-tip"
 import { FactList, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
@@ -30,7 +31,7 @@ const PORTS = [
 const linkClass =
   "mt-1.5 inline-flex items-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline dark:text-sidebar-primary"
 
-/** What this stack can check about itself after setup, and what it publishes. */
+/** What this stack can check about itself after setup, what it publishes, and the conflux it hands out. */
 export function DeploymentView() {
   const g = useConsole()
   const { deployment } = g
@@ -118,6 +119,8 @@ export function DeploymentView() {
           text: "Host prerequisites (FIPS kernel, encrypted volumes, time sync, PKI, log shipping) are yours and are not verified here.",
         }}
       />
+
+      <ConfluxPanel />
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <Card className="gap-0 py-0">

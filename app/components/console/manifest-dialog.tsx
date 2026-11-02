@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import { KeyRoundIcon } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -13,8 +14,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { CodeBlock } from "@/components/console/code-block"
+import { defaultBuild, GetConflux, installLines } from "@/components/console/conflux"
 import { ManifestFile } from "@/components/console/manifest-file"
 import { Eyebrow } from "@/components/console/primitives"
+import { useConflux } from "@/hooks/use-conflux"
 import { useLatest } from "@/hooks/use-latest"
 import { useNodeManifest } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
@@ -62,6 +65,10 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
   const file = `${n.name}.b64`
   const realm = g.realmById(n.realm)
   const genesis = realm?.depth === 0
+  // The conflux this guardian serves, for the machine's platform: the commands follow the build picked.
+  const conflux = useConflux()
+  const [picked, setPicked] = React.useState<string | null>(null)
+  const build = defaultBuild(conflux.data, picked)
 
   return (
     <>
@@ -75,31 +82,29 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
       </DialogHeader>
 
       <div className="-mx-4 flex flex-col gap-4 overflow-y-auto px-4">
-        <Alert className="bg-muted">
-          <KeyRoundIcon className="text-destructive" />
-          <AlertDescription className="text-foreground">
-            <b className="font-semibold">Shown once.</b> It carries the identity seed and the renewal bearer — anyone
-            holding it is this anchor and can keep it current. Treat it the way you would an SSH host key.
-          </AlertDescription>
-        </Alert>
+        <GetConflux conflux={conflux.data} pending={conflux.isPending} platform={build} onPlatform={setPicked} />
 
-        <ManifestFile
-          blob={blob}
-          file={file}
-          pending={fetched.isError ? fetched.error.message : "Fetching the manifest…"}
-        />
+        <section aria-label="Store its manifest" className="flex flex-col gap-2">
+          <Eyebrow>2 · Store its manifest</Eyebrow>
+          <Alert className="bg-muted">
+            <KeyRoundIcon className="text-destructive" />
+            <AlertDescription className="text-foreground">
+              <b className="font-semibold">Shown once.</b> It carries the identity seed and the renewal bearer — anyone
+              holding it is this anchor and can keep it current. Treat it the way you would an SSH host key.
+            </AlertDescription>
+          </Alert>
+
+          <ManifestFile
+            blob={blob}
+            file={file}
+            pending={fetched.isError ? fetched.error.message : "Fetching the manifest…"}
+          />
+        </section>
 
         <section className="flex flex-col gap-2">
-          <Eyebrow>Then, on the machine</Eyebrow>
-          <CodeBlock
-            prompt
-            lines={[
-              "sudo install -m 0755 conflux /usr/local/bin/conflux",
-              `sudo conflux enrol --manifest ${file}`,
-              // Flow records come from conflux's observer, which runs only when asked.
-              n.flows ? "sudo conflux up --observe" : "sudo conflux up",
-            ]}
-          />
+          <Eyebrow>3 · Then, on the machine</Eyebrow>
+          {/* Flow records and the PQC inventory come from conflux's observer, which runs only when asked. */}
+          <CodeBlock prompt lines={installLines(build, file, n.flows)} />
           <p className="text-xs text-muted-foreground">
             It comes up, renews itself against this guardian on a timer, and returns to {n.address ?? "its overlay address"} after a reboot.
           </p>

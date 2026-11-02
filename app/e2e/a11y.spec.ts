@@ -1,4 +1,4 @@
-import { cliMode, commissionToReview, dialog, expect, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
+import { cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -138,6 +138,19 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
   })
 
+  test("a service pair's sheet, and the exports", async ({ page, expectAccessible }) => {
+    await page.goto("/inventory?tab=services")
+    await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
+    await expect(dialog(page, "10.20.0.12:5432")).toContainText("Why this risk")
+    await expectAccessible("[data-slot=sheet-content]")
+    await page.keyboard.press("Escape")
+    await expectNoOverlay(page)
+
+    await page.getByRole("button", { name: "Export" }).click()
+    await expect(page.getByRole("menu")).toBeVisible()
+    await expectAccessible("[role=menu]")
+  })
+
   test("the user menu", async ({ page, expectAccessible }) => {
     await page.goto("/dashboard")
     await (await sidebar(page)).getByRole("button", { name: /Rhea Okafor/ }).click()
@@ -155,6 +168,8 @@ test("rows that open a node keep their role, and open from their name @a11y", as
     ["/nodes", "gateway-1"],
     ["/realms/office", "gateway-1"],
     ["/telemetry", "genesis-1"],
+    ["/inventory?tab=machines", "gateway-1"],
+    ["/inventory?tab=services", "10.20.0.12:5432"],
   ] as const) {
     await page.goto(path)
     if (path === "/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()

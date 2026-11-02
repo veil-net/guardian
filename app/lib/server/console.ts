@@ -9,6 +9,9 @@ import { currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
 import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 
+const FIXTURE_ROLE = "guardian_fixture_role"
+const FIXTURE_ROLES = ["user", "auditor", "manager", "admin"] as const
+
 const initials = (name: string) =>
   name
     .split(/[\s._@-]+/)
@@ -29,9 +32,13 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
   // the console and serves it to every live operator.
   await connection()
   if (dataMode() === "fixtures") {
+    // A fixture session may be tried as another tier: the `guardian_fixture_role`
+    // cookie names it (the UI suite's role checks set it). Never read live.
+    const asked = (await cookies()).get(FIXTURE_ROLE)?.value
+    const role = FIXTURE_ROLES.find((r) => r === asked) ?? SESSION.role
     return {
       mode: "fixtures",
-      session: SESSION,
+      session: { ...SESSION, role },
       settings: {
         appUrl: DEPLOYMENT.appUrl,
         apiUrl: DEPLOYMENT.apiUrl,
