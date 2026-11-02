@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -343,6 +344,8 @@ export class ConfluxNodeService {
     realm: RealmRow,
     held?: GuardianRow,
   ): Promise<string> {
+    // First: a node whose compartments will not unseal is issued nothing.
+    const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
     const bootstrap = await this.bootstrap(guardianRow.bootstrap);
     const exportConfig = this.exportConfig(node, realm);
@@ -353,7 +356,7 @@ export class ConfluxNodeService {
         realm,
         genesis: guardianRow.genesis,
         identitySeed: this.sealer.open(node.identitySeed),
-        taints: this.taintsOf(node),
+        taints,
         renewalSecret: `${node.id}.${this.sealer
           .open(node.renewalSecret)
           .toString('utf8')}`,
@@ -537,6 +540,15 @@ export class ConfluxNodeService {
       'guardian.nodeCredentialDays',
     );
 
+    // Read before anything is signed: a node whose compartments will not
+    // unseal is refused, never handed a credential for some other set.
+    let taints: string[];
+    try {
+      taints = this.taintsOf(row);
+    } catch {
+      throw await refuse("the node's compartments could not be read");
+    }
+
     // Signed, and the bootstrap list read, side by side. A window that has
     // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
     // any other, and recorded with its reason.
@@ -546,7 +558,7 @@ export class ConfluxNodeService {
         realm,
         rootSeed: this.realms.rootSeed(realm),
         anchorId: row.anchorId,
-        taints: this.taintsOf(row),
+        taints,
         days,
       }).catch(async (error: unknown) => {
         if (error instanceof ConflictException) {
@@ -803,12 +815,16 @@ export class ConfluxNodeService {
   /**
    * The compartments a node was commissioned into, unsealed.
    *
-   * Tolerant of a value it cannot read, and deliberately so: this is called on
-   * the manifest path, and a node whose taints will not unseal is still a node
-   * whose identity, chain and renewal bearer are all fine. Refusing to issue the
-   * document would turn one damaged column into a machine that cannot be
-   * rebuilt. It is logged at error, because a seal that will not open is either
-   * a rotated key or a corrupted row and both want somebody looking.
+   * Strict, and deliberately so. These are signed into every credential the
+   * node is given and committed to: it must start under exactly these names.
+   * A value that will not unseal has no safe stand-in. Empty is the realm's
+   * default compartment, a different and wider set than the one guardian
+   * decided, so a renewal signed with it would move the node there; and a
+   * manifest carrying it could not even start the chain already signed for
+   * the node. So nothing is signed or issued for it until the row is mended,
+   * and the renewal route records the refusal. Logged at error, because a seal
+   * that will not open is either a rotated key or a corrupted row, and both
+   * want somebody looking.
    */
   private taintsOf(node: NodeRow): string[] {
     if (!node.taints) {
@@ -823,11 +839,13 @@ export class ConfluxNodeService {
       this.logger.error(
         `Could not read the taints for ${node.anchorId}: ${
           (error as Error).message
-        }. The manifest is issued without them, in the realm's default ` +
-          'compartment.',
+        }. Nothing is signed or issued for it until that row is mended.`,
       );
 
-      return [];
+      throw new InternalServerErrorException(
+        "This node's compartments could not be read, so nothing is signed or " +
+          'issued for it. The API log says why.',
+      );
     }
   }
 

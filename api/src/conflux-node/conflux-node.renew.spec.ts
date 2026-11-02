@@ -1,4 +1,8 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
@@ -84,6 +88,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       manifest: () => service.manifest(REALM.id, NODE.id),
       where,
       recorded,
+      anchor,
     };
   };
 
@@ -119,5 +124,42 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
 
     await expect(manifest()).rejects.toThrow(ConflictException);
     expect(recorded).toEqual([]);
+  });
+
+  // Compartments that will not unseal (a rotated key, a damaged row) have no
+  // safe stand-in: empty is the realm's default compartment, a wider set than
+  // the one the node was commissioned into.
+  const unreadable = { ...NODE, taints: Buffer.from('not the sealed set') };
+
+  it('signs nothing, and records why, for a node whose compartments will not unseal', async () => {
+    const { renew, anchor, recorded, where } = setup(
+      [{ id: NODE.id }],
+      unreadable,
+    );
+
+    await expect(renew()).rejects.toThrow(ForbiddenException);
+    expect(anchor.issueAnchorCred).not.toHaveBeenCalled();
+    expect(where).not.toHaveBeenCalled();
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        outcome: 'refused',
+        reason: "the node's compartments could not be read",
+      }),
+    ]);
+  });
+
+  it('issues no manifest, re-signed or not, for a node whose compartments will not unseal', async () => {
+    for (const notAfter of [
+      new Date(Date.now() + 86_400_000),
+      new Date(Date.now() - 86_400_000),
+    ]) {
+      const { manifest, anchor } = setup([{ id: NODE.id }], {
+        ...unreadable,
+        notAfter,
+      });
+
+      await expect(manifest()).rejects.toThrow(InternalServerErrorException);
+      expect(anchor.issueAnchorCred).not.toHaveBeenCalled();
+    }
   });
 });
