@@ -22,6 +22,8 @@
  * parameter and a change to these rules applies to everything kept.
  */
 
+import { SUITES, type SuiteClass } from './inventory.suites';
+
 export type Risk = 'critical' | 'high' | 'medium' | 'safe' | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
 export type Blocker = 'server' | 'client' | 'unclear';
@@ -82,6 +84,7 @@ export const REASONS = {
   clear: 'Sent in the clear',
   rsa: 'RSA key transport, no forward secrecy',
   noForwardSecrecy: 'No forward secrecy',
+  anonymous: 'Unauthenticated key exchange',
   sshSha1: 'SHA-1 SSH key exchange',
   classical: 'Classical key exchange: harvest now, decrypt later',
   notNist: 'Post-quantum, not NIST-standard',
@@ -116,19 +119,15 @@ function classical(h: Handshake): Assessment {
   // TLS 1.2 and older choose their key exchange with the cipher suite. anchor
   // names the group "rsa" for RSA key transport where the suite showed no curve.
   if (version && !version.tls13) {
-    const cipher = h.cipher ?? '';
-    if (h.group === 'rsa' || cipher.startsWith('TLS_RSA_')) {
-      return { risk: 'critical', reason: REASONS.rsa };
-    }
-    // A suite named for what it is and agreeing no ephemeral key: static
-    // (EC)DH, PSK alone. A suite only known by number says nothing either way.
-    if (
-      cipher.startsWith('TLS_') &&
-      !/_(ECDHE|DHE)_/.test(cipher) &&
-      h.group !== 'ecdhe' &&
-      h.group !== 'dhe'
-    ) {
-      return { risk: 'critical', reason: REASONS.noForwardSecrecy };
+    switch (suiteClass(h.cipher ?? '', h.group)) {
+      case 'clear':
+        return { risk: 'critical', reason: REASONS.clear };
+      case 'rsa':
+        return { risk: 'critical', reason: REASONS.rsa };
+      case 'static':
+        return { risk: 'critical', reason: REASONS.noForwardSecrecy };
+      case 'anon':
+        return { risk: 'critical', reason: REASONS.anonymous };
     }
   }
 
@@ -139,6 +138,34 @@ function classical(h: Handshake): Assessment {
   }
 
   return { risk: 'high', reason: REASONS.classical };
+}
+
+/**
+ * What a TLS 1.2 suite settles on its own, or null for an ephemeral,
+ * authenticated key exchange (classical, High). By IANA codepoint for a suite
+ * anchor names only by number (`0x003D`), which is every one Go does not
+ * implement; by name otherwise.
+ */
+function suiteClass(cipher: string, group: string | null): SuiteClass | null {
+  if (/^0x[0-9a-f]{4}$/i.test(cipher)) {
+    return SUITES.get(parseInt(cipher.slice(2), 16)) ?? null;
+  }
+  if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
+    return 'clear';
+  }
+  if (/^TLS_(DH|ECDH)_anon_/.test(cipher)) return 'anon';
+  if (group === 'rsa' || cipher.startsWith('TLS_RSA_')) return 'rsa';
+  // Named for what it is and agreeing no ephemeral key: static (EC)DH, PSK
+  // alone.
+  if (
+    cipher.startsWith('TLS_') &&
+    !/_(ECDHE|DHE)_/.test(cipher) &&
+    group !== 'ecdhe' &&
+    group !== 'dhe'
+  ) {
+    return 'static';
+  }
+  return null;
 }
 
 function postQuantum(h: Handshake, policy: Policy): Assessment {

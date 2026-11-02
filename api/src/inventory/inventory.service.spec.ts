@@ -152,16 +152,22 @@ describe('InventoryService', () => {
     it('fails the batch when the database refuses every row, as when it is down', async () => {
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
 
-      await expect(
-        service().ingest(
+      const failed = await service()
+        .ingest(
           exportLogs({ id: A }, [
             observedFlow({ 'server.address': 'a.example' }),
             observedFlow({ 'server.address': 'b.example' }),
           ]),
-        ),
-      ).rejects.toMatchObject({
-        cause: expect.objectContaining({ message: 'the database refused it' }),
-      });
+        )
+        .then(
+          () => null,
+          (error: Error) => error,
+        );
+
+      // Drizzle wraps the driver's error; the statement's own is its cause.
+      expect((failed?.cause as Error | undefined)?.message).toBe(
+        'the database refused it',
+      );
     });
 
     it('drops a record older than the inventory keeps', async () => {
