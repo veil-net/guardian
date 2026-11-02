@@ -17,6 +17,7 @@ import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
 import { fdate, ftime } from "@/lib/guardian/format"
+import { toneText } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { cn } from "cn"
 
@@ -55,7 +56,9 @@ export function NodeSheet() {
         className="gap-0 data-[side=bottom]:top-10 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
       >
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
-        {node && <NodeSheetBody n={g.nodeView(node)} tabRef={tabRef} />}
+        {/* Keyed, so another node chosen while the sheet is open starts afresh:
+            an open edit, a typed set or networks shown are never carried over. */}
+        {node && <NodeSheetBody key={node.id} n={g.nodeView(node)} tabRef={tabRef} />}
       </SheetContent>
     </Sheet>
   )
@@ -100,7 +103,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
       >
         <div className="flex flex-col gap-1.5">
           <div className="flex items-baseline gap-2">
-            <span className={cn("font-mono text-xl font-semibold", d < 0 && !n.revoked && "text-destructive")}>
+            <span className={cn("font-mono text-xl font-semibold", d < 0 && !n.revoked && toneText.bad)}>
               {Math.abs(d)}
             </span>
             <span className="text-xs text-foreground/60">

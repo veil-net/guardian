@@ -25,6 +25,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { ftime, getNow, short } from "@/lib/guardian/format"
+import { toneText } from "@/lib/guardian/tone"
 import { useConsole, useRefreshRenewals } from "@/hooks/use-console"
 import type { RenewalRecord } from "@/lib/guardian/types"
 
@@ -175,7 +176,7 @@ function RenewalRecordCard() {
                     <span className="truncate font-medium">{r.node}</span>
                     <span className="shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
                   </span>
-                  <span className={cn("block truncate text-xs", r.outcome === "refused" ? "text-destructive" : "text-muted-foreground")}>
+                  <span className={cn("block truncate text-xs", toneText[r.outcome === "refused" ? "bad" : "muted"])}>
                     {r.outcome === "refused" ? r.reason : "renewed"} · <span className="font-mono">{r.source}</span>
                   </span>
                 </span>

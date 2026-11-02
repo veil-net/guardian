@@ -32,7 +32,7 @@ import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/cha
 import { useConsole, useRefreshTelemetry } from "@/hooks/use-console"
 import { useRealmHour } from "@/hooks/use-telemetry"
 import type { ApiMetricChart } from "@/lib/guardian/api-types"
-import { toneText } from "@/lib/guardian/tone"
+import { toneFill, toneText } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
 
 type TelemetryTab = "overview" | "nodes"
@@ -415,9 +415,10 @@ function LastHourCard({ realmId, className }: { realmId: string; className?: str
 
 /** How each known reachability class is drawn; its name is anchor's, from `REACHABILITY`. */
 const REACH_FILL: [Exclude<Reachability, "unknown">, string][] = [
-  ["public", "bg-sidebar-primary"],
+  ["public", toneFill.ok],
+  // Neither good nor bad, so a chart colour rather than a status tone.
   ["cone NAT", "bg-chart-1"],
-  ["symmetric NAT", "bg-destructive/60"],
+  ["symmetric NAT", toneFill.warn],
 ]
 
 function ReachCard({ live, total }: { live: { t: Reading }[]; total: number }) {

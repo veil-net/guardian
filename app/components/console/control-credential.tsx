@@ -71,9 +71,13 @@ export function ControlCredentialDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === "control-credential" ? modal : null
-  const [shown] = useLatest(mine)
+  const [shown, forget] = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
-  const [issued, setIssued] = React.useState<ApiControlCredential | null>(null)
+  // Kept with the opening it was issued in, and shown only there: a dialog
+  // closed by another taking its place (from the command palette, say) gets no
+  // onOpenChange, so this is also forgotten once any close has finished.
+  const [held, setHeld] = React.useState<{ for: NonNullable<typeof mine>; c: ApiControlCredential } | null>(null)
+  const issued = held && held.for === shown ? held.c : null
   // The dialog open now. A credential that lands after its dialog was closed,
   // or reopened for another realm, is dropped: it lapses unused, and is never
   // shown under a name it was not issued for.
@@ -88,7 +92,12 @@ export function ControlCredentialDialog() {
       onOpenChange={(o) => {
         if (o) return
         g.closeModal()
-        setIssued(null)
+        setHeld(null)
+      }}
+      onOpenChangeComplete={(o) => {
+        if (o) return
+        setHeld(null)
+        forget()
       }}
     >
       <DialogContent className={issued ? "max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" : stepsDialog}>
@@ -100,7 +109,7 @@ export function ControlCredentialDialog() {
               key={realm.id}
               realmId={realm.id}
               realmName={realm.name}
-              onIssued={(c) => open.current === mine && setIssued(c)}
+              onIssued={(c) => mine && open.current === mine && setHeld({ for: mine, c })}
             />
           ))}
       </DialogContent>
