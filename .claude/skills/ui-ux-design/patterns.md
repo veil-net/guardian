@@ -13,11 +13,14 @@ the code is the reference, and this page says when to reach for which.
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
-| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows` | `hooks/` |
+| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshInventory`, `useRefreshInventoryMachines` | `hooks/` |
 | A node row on a phone | `NodeListItem` | `node-list.tsx` |
-| Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`) | `primitives.tsx` |
+| Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`; `info` for a tip beside the label, which then becomes the stretched link) | `primitives.tsx` |
 | A card that opens a page | `LiftLink` | `primitives.tsx` |
-| A card's or sheet's facts | `FactGrid` (name over value); `FactList` for a narrow column | `primitives.tsx` |
+| A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column | `primitives.tsx` |
+| Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
+| A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
+| A PQC risk tier | `RiskBadge` (colours from `riskBadge`/`riskDot` in `tone.ts`); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` | `primitives.tsx` |

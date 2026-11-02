@@ -17,6 +17,10 @@ test.describe("screens @visual", () => {
     ["renewals", "/renewals"],
     ["telemetry", "/telemetry"],
     ["telemetry-nodes", "/telemetry?view=nodes"],
+    ["inventory", "/inventory"],
+    ["inventory-services", "/inventory?tab=services"],
+    ["inventory-machines", "/inventory?tab=machines"],
+    ["inventory-empty", "/inventory?realm=lab"],
     ["accounts", "/accounts"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
@@ -54,6 +58,20 @@ test.describe("screens @visual", () => {
     })
   }
 
+  test("inventory sheet and exports", async ({ page }) => {
+    await page.goto("/inventory?tab=services")
+    await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
+    const sheet = dialog(page, "10.20.0.12:5432")
+    await expect(sheet).toContainText("Machines that observed it")
+    await settle(page)
+    await expect(sheet).toHaveScreenshot("inventory-sheet.png")
+    await page.keyboard.press("Escape")
+    await page.getByRole("button", { name: "Export" }).click()
+    await expect(page.getByRole("menu")).toBeVisible()
+    await settle(page)
+    await expect(page.getByRole("menu")).toHaveScreenshot("inventory-export.png")
+  })
+
   test("commission and manifest", async ({ page }) => {
     await page.goto("/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
@@ -65,6 +83,9 @@ test.describe("screens @visual", () => {
     await settle(page)
     await expect(form).toHaveScreenshot("commission-identity.png")
     await form.getByRole("button", { name: "Next" }).click()
+    await expect(form.getByRole("checkbox", { name: "Observe traffic" })).toBeChecked()
+    await settle(page)
+    await expect(form).toHaveScreenshot("commission-options.png")
     await form.getByRole("button", { name: "Next" }).click()
     await settle(page)
     await expect(form).toHaveScreenshot("commission-review.png")

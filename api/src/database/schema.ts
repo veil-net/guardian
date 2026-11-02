@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   type AnyPgColumn,
@@ -10,6 +11,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -931,6 +933,167 @@ export const controlEvents = pgTable(
   ],
 );
 
+/**
+ * The post-quantum inventory: what each machine's observer saw of the services
+ * it reached, served or passed on, and how each handshake agreed its keys.
+ *
+ * **One row per machine and handshake shape, not per flow.** conflux's observer
+ * exports one `anchor.observed_flow` record per flow per interval; the collector
+ * hands the API those records (`api/src/inventory/`), and each is folded into
+ * the row for its node, where it was seen, the host's part in it, the service,
+ * the application, and what the handshake agreed — key exchange, group, which
+ * side held it back, TLS version and cipher. A row is what the console's
+ * service pair is made of, one machine at a time. A flow is counted once, from
+ * its first record, as anchor's own inventory counts it.
+ *
+ * **Traffic metadata, and read as such.** A row names a server and a port this
+ * machine talked to, the process that did, and when: the same class of record
+ * as the flow counters, so the routes that read it are `guardian-auditor`, and
+ * it is kept 90 days from its last sighting and then deleted (`last_seen`
+ * below), the retention Prometheus keeps the flow counters for. Never a payload.
+ *
+ * **Absent is null, and null matches null.** A flow with no TLS has no version
+ * and no cipher, and a flow whose owner was not found has no application; the
+ * unique constraint is `NULLS NOT DISTINCT` so that two such records are one
+ * row, which is what lets a batch be one `INSERT … ON CONFLICT` rather than a
+ * read before every write.
+ *
+ * Deleted with nothing else: a node is never deleted (RESTRICT, like every
+ * relation here), and this table is not a record of who was admitted to what.
+ */
+export const inventoryFlows = pgTable(
+  'inventory_flows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * The machine that saw it: the `guardian_node` its export block names,
+     * checked against an active node here before anything is written.
+     */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'restrict' }),
+
+    /** `interfaces`, the host's own traffic, or `overlay`, its anchor's. */
+    source: text('source').notNull(),
+
+    /** The host's part: `client`, `server`, `forwarded` or `unknown`. */
+    role: text('role').notNull(),
+
+    /** The server's name where one was seen, else its address. */
+    server: text('server').notNull(),
+    serverPort: integer('server_port').notNull(),
+    transport: text('transport').notNull(),
+
+    /** What the flow turned out to be: `tls`, `quic`, `ssh`, `ikev2` … */
+    protocol: text('protocol'),
+
+    /** The process that owned the host's end, where the observer found it. */
+    application: text('application'),
+
+    /** anchor's verdict: `pqc`, `hybrid`, `classical`, `none`, `resumed`, `unknown`. */
+    keyExchange: text('key_exchange').notNull(),
+
+    /** The TLS group, SSH method or IKE methods the keys were agreed with. */
+    group: text('kex_group'),
+
+    /** For a flow that is not post-quantum: who held it back. */
+    lagging: text('lagging'),
+
+    tlsVersion: text('tls_version'),
+    cipher: text('cipher'),
+
+    /**
+     * Flows, and IP bytes and packets each way, since the row was made. Not a
+     * window's: the window chooses which rows are read.
+     */
+    flows: bigint('flows', { mode: 'number' }).notNull().default(0),
+    bytesToServer: bigint('bytes_to_server', { mode: 'number' })
+      .notNull()
+      .default(0),
+    bytesToClient: bigint('bytes_to_client', { mode: 'number' })
+      .notNull()
+      .default(0),
+    packetsToServer: bigint('packets_to_server', { mode: 'number' })
+      .notNull()
+      .default(0),
+    packetsToClient: bigint('packets_to_client', { mode: 'number' })
+      .notNull()
+      .default(0),
+
+    /** Whether the client offered post-quantum on any of its flows. */
+    clientOfferedPq: boolean('client_offered_pq').notNull().default(false),
+
+    /** Where a post-quantum group stands: `nist`, `obsolete`, `non-nist`. */
+    standing: text('standing'),
+
+    /** The class of the server's authentication, or `unobservable`. */
+    authentication: text('authentication'),
+
+    /** The anchor at the overlay's far side, for an overlay flow. */
+    peer: text('peer'),
+
+    /** The systemd unit that owned the process, where there was one. */
+    unit: text('unit'),
+
+    /**
+     * The latest record's handshake facts, as the detail sheet shows them:
+     * offered and key-share groups, signature schemes, ALPN, ECH, the
+     * certificate, SSH's lists. Names and booleans, never a payload.
+     */
+    evidence: jsonb('evidence')
+      .$type<Record<string, string | number | boolean | string[]>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    firstSeen: timestamp('first_seen', { withTimezone: true }).notNull(),
+    lastSeen: timestamp('last_seen', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check(
+      'inventory_flows_source_valid',
+      sql`${table.source} IN ('interfaces', 'overlay')`,
+    ),
+    check(
+      'inventory_flows_role_valid',
+      sql`${table.role} IN ('client', 'server', 'forwarded', 'unknown')`,
+    ),
+    check(
+      'inventory_flows_key_exchange_valid',
+      sql`${table.keyExchange} IN ('pqc', 'hybrid', 'classical', 'none', 'resumed', 'unknown')`,
+    ),
+
+    // What a record is folded into. Every column that tells two handshakes
+    // apart, in the order the routes group them.
+    unique('inventory_flows_shape')
+      .on(
+        table.nodeId,
+        table.source,
+        table.role,
+        table.server,
+        table.serverPort,
+        table.transport,
+        table.protocol,
+        table.application,
+        table.keyExchange,
+        table.group,
+        table.lagging,
+        table.tlsVersion,
+        table.cipher,
+      )
+      .nullsNotDistinct(),
+
+    // A realm's rows in a window: its nodes, newest first.
+    index('inventory_flows_node_last_seen').on(
+      table.nodeId,
+      table.lastSeen.desc(),
+    ),
+
+    // The hourly prune, which reads nothing else.
+    index('inventory_flows_last_seen').on(table.lastSeen),
+  ],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
@@ -938,3 +1101,4 @@ export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
 export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
+export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;

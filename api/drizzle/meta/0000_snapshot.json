@@ -1,5 +1,5 @@
 {
-  "id": "dae73ddb-2987-4fc1-b393-ae645dc41595",
+  "id": "dde8c299-4ae9-4c63-99b3-d1854ce77f4f",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -468,6 +468,273 @@
         "guardian_renewal_pair": {
           "name": "guardian_renewal_pair",
           "value": "(\"guardian\".\"renewal_url\" IS NULL) = (\"guardian\".\"renewal_token\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.inventory_flows": {
+      "name": "inventory_flows",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "node_id": {
+          "name": "node_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "server": {
+          "name": "server",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "server_port": {
+          "name": "server_port",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "transport": {
+          "name": "transport",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "protocol": {
+          "name": "protocol",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "application": {
+          "name": "application",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "key_exchange": {
+          "name": "key_exchange",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kex_group": {
+          "name": "kex_group",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lagging": {
+          "name": "lagging",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tls_version": {
+          "name": "tls_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cipher": {
+          "name": "cipher",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "flows": {
+          "name": "flows",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bytes_to_server": {
+          "name": "bytes_to_server",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bytes_to_client": {
+          "name": "bytes_to_client",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "packets_to_server": {
+          "name": "packets_to_server",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "packets_to_client": {
+          "name": "packets_to_client",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "client_offered_pq": {
+          "name": "client_offered_pq",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "standing": {
+          "name": "standing",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "authentication": {
+          "name": "authentication",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "peer": {
+          "name": "peer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "unit": {
+          "name": "unit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "first_seen": {
+          "name": "first_seen",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_seen": {
+          "name": "last_seen",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "inventory_flows_node_last_seen": {
+          "name": "inventory_flows_node_last_seen",
+          "columns": [
+            {
+              "expression": "node_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "last_seen",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "inventory_flows_last_seen": {
+          "name": "inventory_flows_last_seen",
+          "columns": [
+            {
+              "expression": "last_seen",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "inventory_flows_node_id_nodes_id_fk": {
+          "name": "inventory_flows_node_id_nodes_id_fk",
+          "tableFrom": "inventory_flows",
+          "tableTo": "nodes",
+          "columnsFrom": [
+            "node_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "inventory_flows_shape": {
+          "name": "inventory_flows_shape",
+          "nullsNotDistinct": true,
+          "columns": [
+            "node_id",
+            "source",
+            "role",
+            "server",
+            "server_port",
+            "transport",
+            "protocol",
+            "application",
+            "key_exchange",
+            "kex_group",
+            "lagging",
+            "tls_version",
+            "cipher"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "inventory_flows_source_valid": {
+          "name": "inventory_flows_source_valid",
+          "value": "\"inventory_flows\".\"source\" IN ('interfaces', 'overlay')"
+        },
+        "inventory_flows_role_valid": {
+          "name": "inventory_flows_role_valid",
+          "value": "\"inventory_flows\".\"role\" IN ('client', 'server', 'forwarded', 'unknown')"
+        },
+        "inventory_flows_key_exchange_valid": {
+          "name": "inventory_flows_key_exchange_valid",
+          "value": "\"inventory_flows\".\"key_exchange\" IN ('pqc', 'hybrid', 'classical', 'none', 'resumed', 'unknown')"
         }
       },
       "isRLSEnabled": false

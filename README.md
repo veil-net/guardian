@@ -211,7 +211,7 @@ postgres/
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
 bin/                    CI-built      anchord + anchorctl pinned to ci/tree, for the suites; gitignored
-collector/              Dockerfile    OTLP collector, one credential per node
+collector/              Dockerfile    OTLP collector, one credential per node; observed flows on to the API
 prometheus/             Dockerfile    the anchor_* metrics, anchor's own names
 api/
   src/anchor/           The daemon supervisor and its gRPC client
@@ -222,6 +222,7 @@ api/
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
   src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
+  src/inventory/        The post-quantum inventory: the collector's observed flows in, risk out to auditors
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
   e2e/                  the browser suite on fixtures, with its screenshots

@@ -1,0 +1,254 @@
+import { BadRequestException } from '@nestjs/common';
+
+import { exportLogs, keyValue, nanos, observedFlow } from '../testing/otlp';
+import { anyValue, attributes, observedFlows } from './otlp.logs';
+
+const NODE = { id: '6f1c2a5e-0000-4000-8000-000000000001' };
+const P = 'anchor.observed_flow.';
+
+describe('anyValue', () => {
+  it('reads each AnyValue OTLP’s JSON writes', () => {
+    expect(anyValue({ stringValue: 'tls' })).toBe('tls');
+    expect(anyValue({ boolValue: false })).toBe(false);
+    // An int64 is a decimal string, exactly, past 2^53 too; a number is taken.
+    // anchor writes its uint64 flow id as an int64, so a large one is negative.
+    expect(anyValue({ intValue: '-6917529027641081857' })).toBe(
+      -6917529027641081857n,
+    );
+    expect(anyValue({ intValue: '9223372036854775807' })).toBe(
+      9223372036854775807n,
+    );
+    expect(anyValue({ intValue: 443 })).toBe(443n);
+    expect(anyValue({ doubleValue: 0.5 })).toBe(0.5);
+    expect(
+      anyValue({
+        arrayValue: { values: [{ stringValue: 'h2' }, { stringValue: 'h3' }] },
+      }),
+    ).toEqual(['h2', 'h3']);
+    // protobuf's JSON writes an empty list as an empty message.
+    expect(anyValue({ arrayValue: {} })).toEqual([]);
+  });
+
+  it('carries nothing for what it does not read, or cannot', () => {
+    expect(anyValue({})).toBeUndefined();
+    expect(anyValue(null)).toBeUndefined();
+    expect(anyValue({ kvlistValue: { values: [] } })).toBeUndefined();
+    expect(anyValue({ bytesValue: 'AAE=' })).toBeUndefined();
+    expect(anyValue({ intValue: '12abc' })).toBeUndefined();
+    // Past int64, which the collector itself refuses.
+    expect(anyValue({ intValue: '18446744073709551615' })).toBeUndefined();
+    expect(anyValue({ intValue: 1.5 })).toBeUndefined();
+  });
+
+  it('keeps the last of a key given twice, and skips what is not a KeyValue', () => {
+    const map = attributes([
+      keyValue('a', 'one'),
+      keyValue('a', 'two'),
+      { key: 3, value: { stringValue: 'x' } },
+      'junk',
+      { key: 'b' },
+    ]);
+    expect([...map.entries()]).toEqual([['a', 'two']]);
+  });
+});
+
+describe('observedFlows', () => {
+  it('reads one of anchor’s records whole', () => {
+    const end = Date.UTC(2026, 10, 2, 12, 0, 0);
+    const { flows, skipped } = observedFlows(
+      exportLogs(NODE, [observedFlow({}, { start: end - 30_000, end })]),
+    );
+
+    expect(skipped).toBe(0);
+    expect(flows).toEqual([
+      {
+        nodeId: NODE.id,
+        flowId: '1',
+        endReason: 'closed',
+        start: new Date(end - 30_000),
+        end: new Date(end),
+        source: 'interfaces',
+        role: 'client',
+        server: 'api.example.com',
+        serverPort: 443,
+        transport: 'tcp',
+        protocol: 'tls',
+        application: 'curl',
+        keyExchange: 'hybrid',
+        group: 'X25519MLKEM768',
+        standing: 'nist',
+        lagging: null,
+        clientOfferedPq: true,
+        authentication: 'unobservable',
+        tlsVersion: 'TLS 1.3',
+        cipher: 'TLS_AES_128_GCM_SHA256',
+        peer: null,
+        unit: null,
+        bytesToServer: 1_400,
+        bytesToClient: 9_800,
+        packetsToServer: 12,
+        packetsToClient: 15,
+        evidence: {
+          incomplete: false,
+          joined: false,
+          'tls.protocol.version': 'TLS 1.3',
+          'tls.cipher': 'TLS_AES_128_GCM_SHA256',
+          'tls.curve': 'X25519MLKEM768',
+          'tls.client.server_name': 'api.example.com',
+          'tls.resumed': false,
+          'tls.supported_groups': ['X25519MLKEM768', 'x25519', 'secp256r1'],
+          'tls.key_share_groups': ['X25519MLKEM768', 'x25519'],
+          'tls.signature_schemes': ['ECDSAWithP256AndSHA256', 'PSSWithSHA256'],
+          'tls.alpn': ['h2', 'http/1.1'],
+          'tls.ech': false,
+        },
+      },
+    ]);
+  });
+
+  it('reads an overlay flow’s peer, an SSH handshake, and a flow id past 2^53', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          [`${P}id`]: -6917529027641081857n,
+          [`${P}source`]: 'overlay',
+          [`${P}role`]: 'server',
+          'anchor.peer': 'anchorpeer1',
+          [`${P}relays`]: [],
+          [`${P}protocol`]: 'ssh',
+          [`${P}key_exchange`]: 'classical',
+          [`${P}group`]: 'curve25519-sha256',
+          [`${P}standing`]: undefined,
+          [`${P}lagging`]: 'server',
+          [`${P}ssh.kex`]: 'curve25519-sha256',
+          [`${P}ssh.client_kex`]: [
+            'mlkem768x25519-sha256',
+            'curve25519-sha256',
+          ],
+          [`${P}ssh.server_software`]: 'SSH-2.0-OpenSSH_8.9',
+          [`${P}unit`]: 'sshd.service',
+          'tls.protocol.version': undefined,
+          'tls.cipher': undefined,
+          'process.executable.name': 'sshd',
+          'server.port': 22,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow).toMatchObject({
+      flowId: '-6917529027641081857',
+      source: 'overlay',
+      role: 'server',
+      peer: 'anchorpeer1',
+      protocol: 'ssh',
+      keyExchange: 'classical',
+      standing: null,
+      lagging: 'server',
+      tlsVersion: null,
+      cipher: null,
+      application: 'sshd',
+      unit: 'sshd.service',
+      serverPort: 22,
+    });
+    expect(flow.evidence).toMatchObject({
+      'ssh.kex': 'curve25519-sha256',
+      'ssh.client_kex': ['mlkem768x25519-sha256', 'curve25519-sha256'],
+      'ssh.server_software': 'SSH-2.0-OpenSSH_8.9',
+    });
+  });
+
+  it('skips what is not a whole observed flow, and keeps the rest', () => {
+    const body = exportLogs(NODE, [
+      observedFlow(),
+      // A daemon log line, or a circuit: no flow id.
+      { body: { stringValue: 'anchor started' }, attributes: [] },
+      observedFlow({ [`${P}id`]: undefined }),
+      observedFlow({ [`${P}source`]: 'elsewhere' }),
+      observedFlow({ 'server.address': undefined }),
+      observedFlow({ 'server.port': 70_000 }),
+      observedFlow({ 'network.transport': '' }),
+      observedFlow({ [`${P}key_exchange`]: undefined }),
+      'not a record',
+    ] as Record<string, unknown>[]);
+
+    expect(observedFlows(body)).toMatchObject({ skipped: 8 });
+    expect(observedFlows(body).flows).toHaveLength(1);
+  });
+
+  it('skips every record of a resource that names no node', () => {
+    const body = exportLogs(NODE, [observedFlow()]) as {
+      resourceLogs: { resource: { attributes: unknown[] } }[];
+    };
+    body.resourceLogs[0].resource.attributes = [];
+
+    expect(observedFlows(body)).toEqual({ flows: [], skipped: 1 });
+  });
+
+  it('takes a verdict or a role it does not know as unknown', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          [`${P}key_exchange`]: 'quantum',
+          [`${P}role`]: 'bystander',
+        }),
+      ]),
+    ).flows;
+
+    expect(flow).toMatchObject({ keyExchange: 'unknown', role: 'unknown' });
+  });
+
+  it('dates a record by its interval, or by the record when the interval is absent', () => {
+    const end = Date.UTC(2026, 10, 1);
+    const record = observedFlow(
+      {
+        [`${P}start_time_unix_nano`]: undefined,
+        [`${P}end_time_unix_nano`]: undefined,
+      },
+      { end },
+    );
+    const [flow] = observedFlows(exportLogs(NODE, [record])).flows;
+    expect(flow.start).toEqual(new Date(end));
+    expect(flow.end).toEqual(new Date(end));
+
+    // A start after its end is the end.
+    const [odd] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow(
+          { [`${P}start_time_unix_nano`]: nanos(end + 5_000) },
+          {
+            end,
+          },
+        ),
+      ]),
+    ).flows;
+    expect(odd.start).toEqual(new Date(end));
+  });
+
+  it('bounds what one record can make a row hold', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'server.address': 'x'.repeat(5_000),
+          [`${P}tls.supported_groups`]: Array.from({ length: 500 }, (_, i) =>
+            String(i),
+          ),
+          [`${P}to_server.bytes`]: -5,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.server).toHaveLength(1024);
+    expect(flow.evidence['tls.supported_groups']).toHaveLength(128);
+    expect(flow.bytesToServer).toBe(0);
+  });
+
+  it('refuses a body that is not an ExportLogsServiceRequest at all', () => {
+    for (const body of [null, [], 'x', {}, { resourceLogs: {} }]) {
+      expect(() => observedFlows(body)).toThrow(BadRequestException);
+    }
+    expect(observedFlows({ resourceLogs: [] })).toEqual({
+      flows: [],
+      skipped: 0,
+    });
+  });
+});

@@ -276,7 +276,7 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 | mint, rename or archive an overlay realm | ✓ | | | |
 | block, unblock; read or move a node's compartments | ✓ | | | |
 | set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
-| read flow records and control activity | ✓ | ✓ | ✓ | |
+| read flow records, the post-quantum inventory and control activity | ✓ | ✓ | ✓ | |
 | read accounts and their change record | ✓ | ✓ | ✓ | |
 | create, re-role, disable, reset or delete an account | ✓ | | | |
 

@@ -1,0 +1,329 @@
+import { BadRequestException } from '@nestjs/common';
+
+/**
+ * anchor's `anchor.observed_flow` records, out of an OTLP/HTTP JSON
+ * `ExportLogsServiceRequest`, as the collector's `otlp_http/inventory` exporter
+ * sends them (collector/config.yaml).
+ *
+ * **What each value means is anchor's** (`cmd/anchord/internal/export/
+ * observed.go`, and `internal/inspect/facts.go` for the verdict); this reads
+ * it and decides nothing. OTLP's JSON is protobuf's mapping with OTLP's own
+ * rules: field names in lowerCamelCase, a 64-bit integer as a decimal string
+ * (a number is accepted too), and each value an `AnyValue` with one of
+ * `stringValue`, `intValue`, `boolValue`, `doubleValue` or `arrayValue` set —
+ * `kvlistValue` and `bytesValue` carry nothing read here.
+ *
+ * A record missing what makes it one — the node it came from, its flow, the
+ * server, the verdict — is counted and skipped rather than failing the batch:
+ * the rest of a batch is worth keeping, and a 400 would only make the
+ * collector drop all of it.
+ */
+
+/** One `AnyValue`, decoded. A 64-bit integer stays exact as a bigint. */
+export type Value = string | bigint | number | boolean | Value[];
+
+/** One flow interval, as the inventory folds it. */
+export interface ObservedFlow {
+  /** The `guardian_node` resource attribute: the node's id, as its export block names it. */
+  nodeId: string;
+  /** anchor's flow id, the same on every record of the flow, as a decimal string. */
+  flowId: string;
+  /** Why the record was made: `active` while the flow goes on, else how it ended. */
+  endReason: string;
+  start: Date;
+  end: Date;
+  source: 'interfaces' | 'overlay';
+  role: 'client' | 'server' | 'forwarded' | 'unknown';
+  server: string;
+  serverPort: number;
+  transport: string;
+  protocol: string | null;
+  application: string | null;
+  keyExchange: string;
+  group: string | null;
+  standing: string | null;
+  lagging: string | null;
+  clientOfferedPq: boolean;
+  authentication: string | null;
+  tlsVersion: string | null;
+  cipher: string | null;
+  peer: string | null;
+  unit: string | null;
+  bytesToServer: number;
+  bytesToClient: number;
+  packetsToServer: number;
+  packetsToClient: number;
+  /** The handshake's facts, for the detail sheet: see `EVIDENCE`. */
+  evidence: Record<string, string | number | boolean | string[]>;
+}
+
+/** What one request held. */
+export interface Batch {
+  flows: ObservedFlow[];
+  /** Log records that were not observed flows, or were missing what makes one. */
+  skipped: number;
+}
+
+const P = 'anchor.observed_flow.';
+
+const ROLES = new Set(['client', 'server', 'forwarded', 'unknown']);
+const KEY_EXCHANGES = new Set([
+  'pqc',
+  'hybrid',
+  'classical',
+  'none',
+  'resumed',
+  'unknown',
+]);
+
+/**
+ * The longest string kept, and the most entries of a list. A server name is at
+ * most 253 characters and an offered list a few dozen; these bound what a
+ * misbehaving machine can make one row hold, nothing more.
+ */
+const MAX_TEXT = 1024;
+const MAX_LIST = 128;
+
+/**
+ * The handshake facts kept as evidence, by the name the detail sheet shows:
+ * the attribute's own, less anchor's `anchor.observed_flow.` prefix.
+ */
+export const EVIDENCE = [
+  'network.protocol.name',
+  `${P}payload`,
+  `${P}incomplete`,
+  `${P}joined`,
+  'tls.protocol.version',
+  'tls.cipher',
+  'tls.curve',
+  'tls.client.server_name',
+  'tls.resumed',
+  `${P}tls.supported_groups`,
+  `${P}tls.key_share_groups`,
+  `${P}tls.signature_schemes`,
+  `${P}tls.alpn`,
+  `${P}tls.ech`,
+  `${P}tls.certificate.public_key`,
+  `${P}tls.certificate.key_bits`,
+  `${P}tls.certificate.signature`,
+  `${P}quic.version`,
+  `${P}ssh.kex`,
+  `${P}ssh.host_key`,
+  `${P}ssh.cipher`,
+  `${P}ssh.client_software`,
+  `${P}ssh.server_software`,
+  `${P}ssh.client_kex`,
+] as const;
+
+/**
+ * Every observed flow in a request. Throws 400 only for a body that is not an
+ * `ExportLogsServiceRequest` at all.
+ */
+export function observedFlows(body: unknown): Batch {
+  if (!isObject(body) || !Array.isArray(body.resourceLogs)) {
+    throw new BadRequestException(
+      'Expected an OTLP ExportLogsServiceRequest: {"resourceLogs": [...]}',
+    );
+  }
+
+  const flows: ObservedFlow[] = [];
+  let skipped = 0;
+
+  for (const resourceLogs of body.resourceLogs) {
+    if (!isObject(resourceLogs)) continue;
+    const resource = attributes(
+      isObject(resourceLogs.resource) ? resourceLogs.resource.attributes : [],
+    );
+    const scopes = Array.isArray(resourceLogs.scopeLogs)
+      ? resourceLogs.scopeLogs
+      : [];
+
+    for (const scope of scopes) {
+      if (!isObject(scope) || !Array.isArray(scope.logRecords)) continue;
+
+      for (const record of scope.logRecords) {
+        const flow = isObject(record) ? observedFlow(resource, record) : null;
+        if (flow) flows.push(flow);
+        else skipped += 1;
+      }
+    }
+  }
+
+  return { flows, skipped };
+}
+
+/** One record, or null when it is not a whole observed flow. */
+function observedFlow(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+): ObservedFlow | null {
+  const a = attributes(record.attributes);
+  const text = (key: string) => bounded(a.get(key));
+  const int = (key: string) => integer(a.get(key));
+
+  const nodeId = bounded(resource.get('guardian_node'));
+  const flowId = a.get(`${P}id`);
+  const source = text(`${P}source`);
+  const server = text('server.address');
+  const serverPort = int('server.port');
+  const transport = text('network.transport');
+  const keyExchange = text(`${P}key_exchange`);
+
+  if (
+    !nodeId ||
+    (typeof flowId !== 'bigint' && typeof flowId !== 'number') ||
+    (source !== 'interfaces' && source !== 'overlay') ||
+    !server ||
+    serverPort === null ||
+    serverPort < 0 ||
+    serverPort > 65_535 ||
+    !transport ||
+    !keyExchange
+  ) {
+    return null;
+  }
+
+  const recordTime = nanos(record.timeUnixNano);
+  const end = nanos(a.get(`${P}end_time_unix_nano`)) ?? recordTime;
+  if (!end) return null;
+  const start = nanos(a.get(`${P}start_time_unix_nano`)) ?? end;
+  const role = text(`${P}role`) ?? 'unknown';
+
+  return {
+    nodeId,
+    flowId: String(flowId),
+    endReason: text(`${P}end_reason`) ?? 'unknown',
+    start: start <= end ? start : end,
+    end,
+    source,
+    role: (ROLES.has(role) ? role : 'unknown') as ObservedFlow['role'],
+    server,
+    serverPort,
+    transport,
+    protocol: text(`${P}protocol`),
+    application: text('process.executable.name'),
+    keyExchange: KEY_EXCHANGES.has(keyExchange) ? keyExchange : 'unknown',
+    group: text(`${P}group`),
+    standing: text(`${P}standing`),
+    lagging: text(`${P}lagging`),
+    clientOfferedPq: a.get(`${P}client_offered_pq`) === true,
+    authentication: text(`${P}authentication`),
+    tlsVersion: text('tls.protocol.version'),
+    cipher: text('tls.cipher'),
+    peer: text('anchor.peer'),
+    unit: text(`${P}unit`),
+    bytesToServer: count(int(`${P}to_server.bytes`)),
+    bytesToClient: count(int(`${P}to_client.bytes`)),
+    packetsToServer: count(int(`${P}to_server.packets`)),
+    packetsToClient: count(int(`${P}to_client.packets`)),
+    evidence: evidence(a),
+  };
+}
+
+function evidence(
+  a: Map<string, Value>,
+): Record<string, string | number | boolean | string[]> {
+  const out: Record<string, string | number | boolean | string[]> = {};
+  for (const key of EVIDENCE) {
+    const value = a.get(key);
+    const name = key.startsWith(P) ? key.slice(P.length) : key;
+    if (typeof value === 'string' || typeof value === 'boolean') {
+      out[name] = typeof value === 'string' ? value.slice(0, MAX_TEXT) : value;
+    } else if (typeof value === 'bigint' || typeof value === 'number') {
+      const n = integer(value);
+      if (n !== null) out[name] = n;
+    } else if (Array.isArray(value)) {
+      out[name] = value
+        .filter((v): v is string => typeof v === 'string')
+        .slice(0, MAX_LIST)
+        .map((v) => v.slice(0, MAX_TEXT));
+    }
+  }
+  return out;
+}
+
+/** A `KeyValue` list as a map; a key seen twice keeps its last value. */
+export function attributes(list: unknown): Map<string, Value> {
+  const out = new Map<string, Value>();
+  if (!Array.isArray(list)) return out;
+  for (const kv of list) {
+    if (!isObject(kv) || typeof kv.key !== 'string') continue;
+    const value = anyValue(kv.value);
+    if (value !== undefined) out.set(kv.key, value);
+  }
+  return out;
+}
+
+/** One `AnyValue`, or undefined for one that carries nothing read here. */
+export function anyValue(v: unknown): Value | undefined {
+  if (!isObject(v)) return undefined;
+  if (typeof v.stringValue === 'string') return v.stringValue;
+  if (typeof v.boolValue === 'boolean') return v.boolValue;
+  if ('intValue' in v) return int64(v.intValue);
+  if (typeof v.doubleValue === 'number') return v.doubleValue;
+  if (isObject(v.arrayValue)) {
+    const values = Array.isArray(v.arrayValue.values)
+      ? v.arrayValue.values
+      : [];
+    return values.map(anyValue).filter((x): x is Value => x !== undefined);
+  }
+  // An empty array is `{"arrayValue": {}}` in protobuf's JSON, which the
+  // branch above takes; an AnyValue with nothing set is no value.
+  return undefined;
+}
+
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+
+/**
+ * An int64 as OTLP's JSON writes it: a decimal string, or a number. anchor
+ * writes its uint64 flow id as one, so a large id is negative; past int64's
+ * range is no int64 at all, as the collector would have said first.
+ */
+function int64(v: unknown): bigint | undefined {
+  const n =
+    typeof v === 'string' && /^-?\d{1,20}$/.test(v)
+      ? BigInt(v)
+      : typeof v === 'number' && Number.isSafeInteger(v)
+        ? BigInt(v)
+        : undefined;
+  return n !== undefined && n >= INT64_MIN && n <= INT64_MAX ? n : undefined;
+}
+
+/** A value as a safe integer, or null. */
+function integer(v: Value | undefined): number | null {
+  if (typeof v === 'bigint') {
+    return v >= BigInt(Number.MIN_SAFE_INTEGER) &&
+      v <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(v)
+      : null;
+  }
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return v;
+  return null;
+}
+
+/** A counter: never negative, absent as zero. */
+const count = (n: number | null): number => (n !== null && n > 0 ? n : 0);
+
+/** A non-empty string, cut to `MAX_TEXT`, or null. */
+function bounded(v: Value | undefined): string | null {
+  return typeof v === 'string' && v.length > 0 ? v.slice(0, MAX_TEXT) : null;
+}
+
+/** Nanoseconds since the epoch, as a `fixed64` string or an int attribute. */
+function nanos(v: unknown): Date | null {
+  const n =
+    typeof v === 'bigint'
+      ? v
+      : typeof v === 'string' && /^\d{1,20}$/.test(v)
+        ? BigInt(v)
+        : typeof v === 'number' && Number.isSafeInteger(v)
+          ? BigInt(v)
+          : null;
+  if (n === null || n <= 0n) return null;
+  return new Date(Number(n / 1_000_000n));
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}

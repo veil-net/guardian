@@ -35,3 +35,43 @@ export const toneFill: Record<Tone, string> = {
 
 /** A credential's colour by the days it has left. */
 export const toneForDays = (d: number): Tone => (d < 0 ? "bad" : d <= 7 ? "warn" : "default")
+
+/**
+ * The PQC inventory's risk tiers, on the same four states: exposed now is
+ * failed, quantum-vulnerable needs attention, post-quantum but not NIST's is
+ * plain, quantum-safe is healthy, and what could not be seen is muted, never
+ * healthy.
+ */
+export type RiskTier = "critical" | "high" | "medium" | "safe" | "unassessed"
+
+export const riskTone: Record<RiskTier, Tone> = {
+  critical: "bad",
+  high: "warn",
+  medium: "default",
+  safe: "ok",
+  unassessed: "muted",
+}
+
+/**
+ * A risk badge, by tier, over the outline badge's own shape. Critical is the
+ * one solid fill: white on the light theme's red, and the page's own dark on
+ * the dark theme's brighter red, which white would not reach AA on. High is
+ * outlined in red, Medium a plain outline, Quantum-safe the accent's tint and
+ * Not assessed muted.
+ */
+export const riskBadge: Record<RiskTier, string> = {
+  critical: "border-transparent bg-destructive text-primary-foreground dark:text-background",
+  high: "border-destructive/50 text-destructive",
+  medium: "border-border text-foreground",
+  safe: "border-transparent bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary",
+  unassessed: "border-border text-muted-foreground",
+}
+
+/** The dot inside a risk badge: the tier's fill, or the text's colour on the solid one. */
+export const riskDot: Record<RiskTier, string> = {
+  critical: "bg-primary-foreground dark:bg-background",
+  high: toneFill.warn,
+  medium: toneFill.default,
+  safe: toneFill.ok,
+  unassessed: toneFill.muted,
+}

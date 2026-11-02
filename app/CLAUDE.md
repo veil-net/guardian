@@ -27,7 +27,8 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 ## Hooks — one file per resource, requests inline
 
 `hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
-`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-control.ts`,
+`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-inventory.ts`,
+`use-conflux.ts`, `use-control.ts`,
 `use-accounts.ts`, `use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,

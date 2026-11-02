@@ -113,7 +113,7 @@ test("commissions a member, hands over its manifest once, and lists it", async (
   expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", renewalAuth: "node-secret", ipv4: "10.20.0.2/24", taints: ["office"] })
   expect(doc.realm).toMatch(/^realm/)
 
-  await manifest.getByRole("button", { name: "Copy" }).click()
+  await manifest.getByRole("button", { name: "Copy", exact: true }).click()
   await expect(manifest.getByRole("button", { name: "Copied" })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(Buffer.from(JSON.stringify(doc)).toString("base64"))
 
@@ -204,6 +204,29 @@ test("a genesis node asks for its public address instead of compartments", async
   await expect(form).toContainText("guardian realm · genesis")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(dialog(page, "genesis-4 is commissioned")).toContainText("Signed from the guardian realm root")
+})
+
+test("observe traffic is on unless unticked, and the machine is brought up as it says", async ({ page }) => {
+  const form = dialog(page, "Commission a node")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Name", { exact: true }).fill("kiosk-1")
+  await form.getByRole("button", { name: "Next" }).click()
+  // Still the API's `flows`: one switch for flow records and the PQC inventory.
+  const observe = form.getByRole("checkbox", { name: "Observe traffic" })
+  await expect(observe).toBeChecked()
+  await expect(form.getByText("Auditors see who it talks to, how much, and its quantum risk.")).toBeVisible()
+  await observe.uncheck()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form.getByRole("definition").filter({ hasText: /^off\s*Edit$/ })).toBeVisible()
+
+  const [sent] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/nodes") && r.method() === "POST"),
+    form.getByRole("button", { name: "Commission and sign" }).click(),
+  ])
+  expect(sent.postDataJSON()).toMatchObject({ name: "kiosk-1", flows: false })
+  const manifest = dialog(page, "kiosk-1 is commissioned")
+  await expect(manifest).toContainText("sudo conflux up")
+  await expect(manifest).not.toContainText("--observe")
 })
 
 test("cancel commissions nothing", async ({ page }) => {
