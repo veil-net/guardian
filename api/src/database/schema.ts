@@ -145,8 +145,8 @@ export const guardian = pgTable(
     bootstrap: jsonb('bootstrap').$type<string[]>().notNull().default([]),
 
     /**
-     * The tree's telemetry secret, hex, sealed, written into every manifest as
-     * `telemetrySecret`.
+     * The tree's telemetry secret, hex, sealed. Written into no manifest any
+     * more (`docs/contracts/guardian-node.md` §6).
      *
      * **Generated once and never again**, which the single-row rule above
      * already enforces: re-adopting a fresh credential leaves it alone. Current

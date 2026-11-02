@@ -53,9 +53,9 @@ import { confluxSource } from './conflux';
  * traveller's contract and answering `POST /guardians/:id/delegation` over
  * HTTPS as `deployment.traveller` tells it to. No test reaches the live API.
  *
- * The realm credential is **the given `guardian.credentials`**
- * (`src/testing/credential.ts`) — dedicated, offline, under the production
- * genesis — and never `secrets/guardian_credential`, a deployment's own, whose
+ * The realm credential is **the CI tree's**, `ci/tree/guardian.credentials`
+ * (`src/testing/credential.ts`) — offline, under a genesis nothing real trusts —
+ * and never `secrets/guardian_credential`, a deployment's own, whose
  * renewal bearer a suite that ingested it would present to a real
  * `renewalUrl`. The API image takes its anchord out of conflux, as a
  * deployment's does: the conflux checkout's build (`CONFLUX_SRC`), handed to
@@ -63,8 +63,8 @@ import { confluxSource } from './conflux';
  * to carry the pair pinned to the credential's genesis, or the API refuses to
  * boot on it. So the API signs under the pin and verifies
  * chains that were actually signed, and the `pathLen` it enforces is the one
- * the realm above put there. Its chain is production's, which is why the
- * network has no way out.
+ * the realm above put there. The network has no way out all the same, so
+ * nothing a test does can reach anything beyond this host.
  *
  * Every image is built under this suite's own tag, so nothing it builds ever
  * takes a tag the deployment runs.

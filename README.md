@@ -45,9 +45,6 @@ attention to the known-gaps register.
 ## Quick start
 
 ```bash
-# 0. The anchor pair, given rather than built. The API supervises anchord.
-cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
-
 # 1. The realm credential issued for this guardian, into secrets/.
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
@@ -63,6 +60,14 @@ $EDITOR .env.example
 #    it is made in the console's Accounts page.
 ./setup.sh --first-admin <name>
 ```
+
+Nothing anchor-related is copied in. The API image takes conflux's release for
+the branch this checkout is on — `latest` on `main`, `dev-latest` on `dev` —
+and its `anchord` comes out of that, pinned to the genesis the credential must
+descend from: the API checks at boot, and will not run on one pinned elsewhere.
+The same release is what the console hands to machines, and the API moves onto
+a newer one of its channel within the hour unless `GUARDIAN_CONFLUX_UPDATES=off`.
+See [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
 Nothing asks questions, so the same three steps are an unattended install.
 `secrets/` is the deployment: back it up. Re-running setup is always safe —
@@ -91,11 +96,15 @@ assessment.
 
 ## CI
 
+Work goes through `dev`: a branch is cut from `dev` and its pull request opened
+against it, and `main` takes only `dev`, by a pull request the owner opens.
 `.github/workflows/ci.yml` runs on the organisation's self-hosted runner, on
-every pull request and push to `main`: the API's build and unit tests; the
-app's typecheck and browser tests (in Playwright's image, where its screenshot
+every pull request into either: the API's build and unit tests; the app's
+typecheck and browser tests (in Playwright's image, where its screenshot
 baselines are recorded); setup.sh, the compose file and the Caddyfile; and every
-image build. Lint, format and ShellCheck run locally, in the maintenance pass.
+image build, the API's from the base's conflux channel. Lint, format and
+ShellCheck run locally, in the maintenance pass. [docs/ci.md](docs/ci.md) has
+the branches, the jobs and the CI tree.
 
 On every pull request it also runs **the system suite** (`ci/system/run.sh`):
 the whole product, deployed by `setup.sh` with a real realm credential and
@@ -108,7 +117,7 @@ first sign-ins with a one-time code, demotion, disabling, reset and deletion.
 It runs here too:
 
 ```bash
-ci/system/run.sh --credential <offline realm credential> --bin <the pinned pair> [--keep]
+ci/system/run.sh --conflux <a conflux built around the CI pair> [--keep]
 ```
 
 Every check runs in a container, through `ci/run.sh` — the runner needs Docker
@@ -119,12 +128,18 @@ ci/run.sh node:24-trixie-slim api pnpm exec jest
 ci/run.sh node:24-trixie-slim app pnpm lint
 ```
 
-The anchord pair is never committed. CI fetches anchor's pinned build from the
-`shelf` release of `veil-net/anchor`, verified against its manifest, with a
-one-hour token minted from the organisation's GitHub App — as conflux does
-(`.github/actions/anchor-bins`). With access to anchor, the same fetch fills
-`bin/` locally: `ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs`.
-Copying the pair in by hand works as ever.
+The suites run on **the CI tree** (`ci/tree/`): a genesis, a parent realm and a
+guardian realm, minted for tests and committed, since nothing real trusts it. A
+pinned `anchord` signs only beneath its own genesis, so CI builds the pair from
+anchor's source at the commit `api/proto/anchor.lock.json` names, pinned to that
+tree (`ci/anchor-pair.sh`), and a conflux around it from the commit the
+channel's release was built from (`ci/conflux-build.sh`). No binary is
+committed, and no credential secret is needed. The same scripts run locally:
+
+```bash
+ci/anchor-pair.sh ../anchor bin                    # anchor checked out at the lock's commit
+ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release's commit
+```
 
 The API's e2e suite and the app's live suite stay manual: one writes the
 stack's named volumes, the other needs a deployed stack. The system suite needs
@@ -143,13 +158,14 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
 | `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor caps none, so Guardian's ninety-day node window is its own |
-| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, on the given `guardian.credentials` with the production-pinned `anchord` |
+| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, on the CI tree's credential with an `anchord` pinned to it |
 | The delegation above — online renewal, a failing or slow traveller, offline re-issue and rejoin | Verified against a stub built from traveller's contract, on a network with no egress; issuing beneath an expired delegation, by the real-`anchord` unit specs |
-| conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux's own pinned build from its checkout |
+| conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux built from its checkout around the CI pair |
+| conflux by channel — the image's release fetched and checked, the pin proven at boot, the hourly updater, `GET /conflux` | Verified by the unit specs against the CI-pinned `anchord`; the API image from the base's channel in CI |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
 | Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
-| The whole product, sealed — a production-chained credential, the pinned pair, conflux's release on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
+| The whole product, sealed — the CI tree's credential, conflux built from the channel release's commit around the CI pair, in the API image and on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
 Run it yourself — [api/README.md](api/README.md) has the prerequisites:
@@ -168,14 +184,14 @@ from an empty database and the schema's one migration is applied on each one. Ev
 named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
 the next one.
 
-**Everything runs the production-pinned pair, on `guardian.credentials`** — the
-dedicated offline realm credential the maintainers hold, put at the repository
-root — so what the API verifies is the production chain, signed by the realm
-above. It never reads `secrets/guardian_credential`. Traveller is a stub built
+**Everything runs on the CI tree** — `ci/tree/guardian.credentials`, offline,
+with the pair in `bin/` pinned to its genesis — so what the API verifies is a
+real chain, signed by the realm above, under a pinned `anchord` that refuses any
+other. It never reads `secrets/guardian_credential`. Traveller is a stub built
 from its contract, which the suite drives through failure, a slow answer and a
 renewal, and then the deployment is handed the credential re-issued for
-offline. Beside it, `conflux.e2e-spec.ts` runs three machines on conflux's own
-pinned build against the same stack.
+offline. Beside it, `conflux.e2e-spec.ts` runs three machines on a conflux built
+around the same pair, which the API image runs too.
 
 ## Layout
 
@@ -194,11 +210,12 @@ postgres/
   Dockerfile            Stock PostgreSQL + pgaudit
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
-bin/                    given         anchord + anchorctl, gitignored, ~40 MB
+bin/                    CI-built      anchord + anchorctl pinned to ci/tree, for the suites; gitignored
 collector/              Dockerfile    OTLP collector, one credential per node
 prometheus/             Dockerfile    the anchor_* metrics, anchor's own names
 api/
   src/anchor/           The daemon supervisor and its gRPC client
+  src/conflux/          conflux's release: fetched, checked, served, kept current
   src/realm/            The overlay realm tree
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
@@ -211,6 +228,9 @@ app/                    Next.js BFF and console
   e2e-system/           the system suite's specs
 ci/
   run.sh                any check, in a container
+  tree/                 the CI tree: genesis, parent and guardian realm, for tests only
+  anchor-pair.sh        anchor's pair, from source, pinned to the CI tree
+  conflux-build.sh      conflux, from source, around that pair
   system/               the system suite: sealed stack, machines, runner
 docs/                   The documents indexed above
 ```

@@ -65,6 +65,7 @@ Every named volume holds something that must be encrypted at rest:
 | `pgaudit` | Audit records |
 | `keycloak-data` | Keycloak's working directory. The rendered realm it imports, client secrets among it, is staged on a tmpfs and never lands here |
 | `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
+| `guardian_conflux` | The conflux releases the updater fetched since the image was built, and those it refused. No secret; losing it costs a boot on the image's release |
 | `guardian_collector` | The collector's per-node credentials (unhashed, by design — compliance gap 8) |
 | `promdata` | Every node's metrics and flow records — traffic metadata |
 | `caddy-data` | caddy's certificates and their keys, an ACME account's included |
@@ -165,13 +166,18 @@ manifest.
 
 **Outbound**: one call to the credential's `renewalUrl`, to renew the delegation,
 over HTTPS with no redirect followed. It is allowed to fail, and a credential with
-no renewal pair never makes it. And the admin nodes' overlay traffic, UDP from the api
-container to **this guardian's own** genesis nodes and nowhere else — wherever those
-are, which is a route the operator already provides for the fleet. Nothing in the
-stack needs the internet: with `GUARDIAN_TLS` at `internal` or `own`, a standalone or
-in-infrastructure brokered identity provider, and the anchor pair in `./bin`, a
-deployment with no egress at all sets up, boots, commissions, issues, renews,
-revokes and collects telemetry.
+no renewal pair never makes it. The conflux updater, unless
+`GUARDIAN_CONFLUX_UPDATES=off`: once an hour, HTTPS to GitHub for the newest
+conflux release of the image's channel (`api.github.com`, then `github.com` and
+the host its release files redirect to); it too is allowed to fail, and the
+release running goes on running
+([below](#conflux-and-the-anchor-pair)). And the admin nodes' overlay traffic, UDP
+from the api container to **this guardian's own** genesis nodes and nowhere else —
+wherever those are, which is a route the operator already provides for the fleet.
+Nothing in the stack needs the internet: with `GUARDIAN_TLS` at `internal` or
+`own`, a standalone or in-infrastructure brokered identity provider, and
+`GUARDIAN_CONFLUX_UPDATES=off`, a deployment with no egress at all sets up, boots,
+commissions, issues, renews, revokes and collects telemetry.
 
 **Online, offline, expired:**
 
@@ -288,13 +294,6 @@ storage this page already assumes. See
 ## First run
 
 ```bash
-# 0. The anchor pair. Given, never built here -- the API supervises anchord and
-#    the image will not build without it. `anchorctl` must be the lockdown
-#    build; one with a `root` command is refused at build time, because an
-#    unrestricted anchoradmin renamed would ship a realm-root minting tool into
-#    this deployment.
-cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
-
 # 1. The realm credential issued for this guardian, into secrets/. It is the
 #    one file there that is yours to provide; setup makes everything else.
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
@@ -306,7 +305,8 @@ $EDITOR .env.example
 
 # 3. Setup. It checks every setting and the credential, and stops naming every
 #    problem before it changes anything; then populates secrets/ and builds and
-#    starts the stack.
+#    starts the stack. Run it from main (or dev): the branch names the conflux
+#    channel the API image is built with.
 ./setup.sh
 ```
 
@@ -318,7 +318,7 @@ from the host there, beside the credential:
 | In `secrets/` | What it is |
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
-| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
+| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
 | `postgres_superuser_password` … `guardian_seal_key` | nine generated secrets and the database URL, mounted as docker secrets |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
@@ -363,17 +363,59 @@ Docker Hub's; it never builds one, so a deployment can be timed. On the host tha
 built it, the local name (`--tag guardian/node-fips:24.22.0`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
+### conflux and the anchor pair
+
+Nothing anchor-related is built or copied in by hand. The API image takes
+**conflux**, the tool every machine this guardian commissions runs, from conflux's
+release for the branch this checkout is on:
+
+| Branch | conflux channel | Its `anchord` is pinned to |
+|---|---|---|
+| `main` | `latest`, conflux's release, with anchor's | the production genesis |
+| `dev` | `dev-latest`, conflux's dev build, with anchor's | the dev genesis |
+
+Every conflux build carries the pinned `anchord` and the lockdown `anchorctl`.
+The image fetches the channel's newest release, holds every file to its digest and
+to the release's `SHA256SUMS`, refuses one that carries an `anchoradmin` or whose
+`anchorctl` answers `root`, and keeps the release in `/opt/conflux`; the API runs
+its `anchord` as the signer and as each realm's admin node, and hands each
+platform's build to operators (`GET /conflux`, and `GET /conflux/<name>` for one
+build or `SHA256SUMS`, to any signed-in tier). Any other branch, a detached HEAD
+or a checkout with no git is refused unless `--channel latest` or
+`--channel dev-latest` names one.
+
+**The credential has to descend from the genesis the channel is pinned to**: a
+production credential on `main`, one under the dev genesis on `dev`. Setup prints
+the pin the credential needs, and the API proves at boot that its `anchord` is
+pinned there — it asks the daemon to sign beneath this guardian's realm — and
+will not start on one pinned elsewhere, naming both realm ids.
+
+**Kept current.** Once an hour, and when an admin asks (`POST /conflux/check`),
+the API asks GitHub for the newest release of its channel. A new one is fetched
+and checked as the image's was, into the `guardian_conflux` volume; when its
+`anchord` differs, the signer is restarted onto it on trial and put back if it
+will not start or will not sign here. `GUARDIAN_CONFLUX_UPDATES=off` (in
+`secrets/.env`, then `./setup.sh`) turns this off: the API never reaches out, and
+runs the image's release until the next build.
+
+**A conflux handed over**, for a host that cannot reach GitHub to build:
+`./setup.sh --conflux FILE` takes one linux/amd64 build, `--conflux DIR` a release
+directory — `SHA256SUMS` and every build it lists, so the console serves every
+platform. It is checked as a fetched one is, marked `local`, and never replaced by
+the updater.
+
 ### What setup.sh does
 
-1. Checks, changing nothing: docker, compose, openssl and python3; `./bin` for
-   the anchor pair, refusing without it — at setup rather than at
-   `docker compose build`, where the failure is a `COPY` that reads as a
-   registry pull and says nothing about what is missing; every setting, from
+1. Checks, changing nothing: docker, compose, openssl and python3; the conflux
+   channel, from the branch, `--channel` or `--conflux`
+   ([above](#conflux-and-the-anchor-pair)), refusing any other branch — or, with
+   `--skip-build`, the one the loaded API image was built with; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
    problem at once; the realm credential — `formatVersion` and `kind` by
    **equality**, then every required field; and, with
    `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
-   token. Warns loudly when the tier's
+   token. Prints the pin the credential needs conflux's `anchord` to carry.
+   Warns loudly when the tier's
    `pathLen` is 0, because sub-realms are then unavailable and that is better
    learned now than after a tree has been designed. Checks the image
    `NODE_BASE` names is present or pullable when it opts into FIPS, and reads
@@ -554,12 +596,14 @@ it changes anything, stages the TLS volumes with the loaded
 `guardian/postgres` image rather than pulling a helper, and starts the stack with
 `--no-build --pull never`.
 
-**The anchor binaries travel inside `guardian/api`**, baked in at build time from
-`./bin`, and the same pair goes to the target in `./bin` as well: setup checks the
-pair is there and that `anchorctl` is the lockdown build before it does anything,
-`--skip-build` or not. Nothing is fetched on the target host, which is why the
-credential's `release` block (a manifest URL and a digest per binary) is carried
-for an operator to read rather than acted on.
+**conflux travels inside `guardian/api`**, every platform's build of the channel's
+release, checked when the image was built; setup reads the channel off the loaded
+image. Set `GUARDIAN_CONFLUX_UPDATES=off` on the target, so the API never asks
+GitHub for a newer one. A build host that cannot reach GitHub either builds
+with a conflux release directory carried in by hand (`./setup.sh --conflux DIR`),
+then saves the images as above. Nothing is fetched on the target host, which is
+why the credential's `release` block (a manifest URL and a digest per binary) is
+carried for an operator to read rather than acted on.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
@@ -615,7 +659,7 @@ the keystore is unreadable; losing `guardian_seal_key` makes everything sealed
 in the database unreadable. A backup that contains both the database and the
 keys protecting it is a single point of compromise.
 
-**Restoring** onto a fresh host is a checkout, the anchor pair in `./bin`,
+**Restoring** onto a fresh host is a checkout of the same branch,
 `./secrets/` copied back, and the dump loaded **before** anything else starts —
 an API that boots on an empty database ingests the credential afresh and
 generates a telemetry secret, and Keycloak imports its realm, both of which the
@@ -746,8 +790,9 @@ For everything else:
    are one-way
 2. Back up `pgdata` and `./secrets/`
 3. Update the pinned **digest** in the relevant Dockerfile, not just the tag
-4. Refresh `./bin` if the anchor pair changed — the image will not build without
-   it, and an `anchorctl` with a `root` command is refused at build time
+4. Pull the branch (`git pull --ff-only`). The API image is rebuilt on the newest
+   conflux of its channel; between builds the updater takes new conflux releases
+   itself, unless `GUARDIAN_CONFLUX_UPDATES` is off
 5. Rebuild, bring up one service at a time, verify health
 6. Regenerate the SBOM
 

@@ -12,18 +12,24 @@ Run commands the way CI does, in a container, from the repository root:
 
 ## The anchor binaries
 
-One pair, never committed: the production-pinned `anchord` and lockdown
-`anchorctl` in `../bin/`, from anchor's `make release` or its `shelf` release
-([docs/deployment.md](../docs/deployment.md)). The image a deployment runs bakes
-it in, and every suite runs it — there is no unpinned build.
+The image takes them out of conflux: the newest release of its channel
+(`CONFLUX_CHANNEL`, `latest` or `dev-latest`, which `setup.sh` reads off the
+branch), or a conflux handed over (`local`). Each build carries the pinned
+`anchord` and the lockdown `anchorctl`; the image checks both and keeps them in
+`/opt/conflux`, and `src/conflux/` proves at boot that the `anchord` is pinned to
+this guardian's genesis, serves every build at `GET /conflux`, and moves onto a
+newer release of the channel within the hour (`GUARDIAN_CONFLUX_UPDATES`)
+([docs/deployment.md](../docs/deployment.md#conflux-and-the-anchor-pair)). There
+is no unpinned build anywhere.
 
 ## Tests
 
-A pinned `anchord` issues only beneath its own genesis, so the suites sign
-beneath a realm credential under it: `guardian.credentials` at the repository
-root (or `GUARDIAN_TEST_CREDENTIAL`), the dedicated offline credential the
-maintainers hold, gitignored and never a deployment's. Without it, or without
-`../bin/`, they fail rather than skip (`src/testing/credential.ts`).
+A pinned `anchord` issues only beneath its own genesis, so the suites run on the
+CI tree ([docs/ci.md](../docs/ci.md#the-ci-tree)): the pair in `../bin/`, built
+from anchor's source pinned to it (`ci/anchor-pair.sh`), and its credential,
+`ci/tree/guardian.credentials` (or `GUARDIAN_TEST_CREDENTIAL`), offline and
+committed since nothing real trusts it. Without either they fail rather than
+skip (`src/testing/credential.ts`).
 
 ```bash
 pnpm exec jest                                        # unit, including cases against the pinned anchord
@@ -33,13 +39,15 @@ E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up 
 ```
 
 The e2e suite needs `../secrets/` and the stack's TLS volumes
-(`./setup.sh --no-start` stages both), Docker, `bin/`, and for
-`test/conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` (`CONFLUX_SRC`,
-default `../../conflux`). It runs on the given `guardian.credentials` (unsigned
-fields changed in the run's own copy), never reads `secrets/guardian_credential`,
-and renews against a stub built from traveller's
-contract (`test/support/traveller-stub.mjs`). Everything it builds or starts is
-named `guardian-e2e-*`.
+(`./setup.sh --no-start` stages both), Docker, `../bin/`, and a conflux checkout
+(`CONFLUX_SRC`, default `../../conflux`) whose `bin/conflux` carries that same
+pair: the API image is built from it as a local conflux, and
+`test/conflux.e2e-spec.ts` runs it on its machines. `ci/conflux-build.sh
+../conflux bin ../conflux/bin/conflux`, from the repository root, builds one. It
+runs on the CI tree's credential (unsigned fields changed in the run's own
+copy), never reads `secrets/guardian_credential`, and renews against a stub
+built from traveller's contract (`test/support/traveller-stub.mjs`). Everything
+it builds or starts is named `guardian-e2e-*`.
 
 ## The anchor contract
 
