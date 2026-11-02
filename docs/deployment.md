@@ -61,7 +61,7 @@ Every named volume holds something that must be encrypted at rest:
 
 | Volume | Contents |
 |---|---|
-| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns |
+| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns and the post-quantum inventory, which is traffic metadata |
 | `pgaudit` | Audit records |
 | `keycloak-data` | Keycloak's working directory. The rendered realm it imports, client secrets among it, is staged on a tmpfs and never lands here |
 | `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
@@ -110,8 +110,10 @@ is set, and routes by path:
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
 Nothing else is published. The API's operator routes are reached only through
-the app; Postgres and Prometheus are not even on caddy's network. Genesis-node
-UDP is not this host's — those listeners are on the operators' own machines (see
+the app, and the route the collector hands observed flows to (`/otlp/v1/logs`)
+only by the collector, on the compose network; Postgres and Prometheus are not
+even on caddy's network. Genesis-node UDP is not this host's — those listeners
+are on the operators' own machines (see
 [overlay.md](overlay.md#ports)). The admin nodes inside the api container send UDP
 **out** to those genesis nodes and are dialled by nobody, so they need no published
 port either.
@@ -319,7 +321,8 @@ from the host there, beside the credential:
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
 | `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
-| `postgres_superuser_password` … `guardian_seal_key` | nine generated secrets and the database URL, mounted as docker secrets |
+| `postgres_superuser_password` … `inventory_token` | ten generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
+| `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
 | `test-users.env` | only with `--seed-test-users` |
@@ -426,7 +429,7 @@ the updater.
    comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
    `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`, and
    `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`. Links `./.env` to it for compose
-3. Generates nine secrets under `./secrets/` (never environment variables —
+3. Generates ten secrets under `./secrets/` (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
@@ -716,8 +719,12 @@ recreates the roles and databases the first start already made, so psql's
 >
 > **What it costs:** the realm root comes back from the credential, and people's
 > accounts are Keycloak's, so both stay. Everything else guardian held is gone —
-> every sub-realm, node, renewal record, account and control event, and the
-> telemetry secret — so every machine in the fleet is commissioned again.
+> every sub-realm, node, renewal record, account and control event, the
+> post-quantum inventory's ninety days, and the telemetry secret — so every machine
+> in the fleet is commissioned again, and the inventory starts empty and fills as
+> their observers report. The `inventory_flows` table is such a change, and with it
+> comes the `inventory_token` secret, which compose will not start without and
+> `./setup.sh` draws.
 
 > ### A database's audit settings are set when it is created
 >
