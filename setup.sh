@@ -1899,9 +1899,18 @@ if policy:
 print("MASTER=%s" % shlex.quote(json.dumps(master)))
 print("MASTER_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
+# And guardian's own, where operators sign in: the realm is imported once, at
+# the first start, so a profile changed later reached master alone. The same
+# keys, with the password policy whole (its forced expiry included).
+own = {k: realm[k] for k in keys if k in realm}
+if realm.get("passwordPolicy"):
+    own["passwordPolicy"] = realm["passwordPolicy"]
+print("OWN=%s" % shlex.quote(json.dumps(own)))
+print("OWN_CHECK=%s" % shlex.quote("\n".join(
+    "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in own.items())))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -1912,10 +1921,11 @@ BANNER
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
-       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
+       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
          -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
+         -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
 trap 'rm -f /tmp/kcadm.config' EXIT
@@ -2003,6 +2013,21 @@ else
   echo "master_policy=unchanged"
 fi
 
+# And guardian's realm to the same (its password policy whole), so a profile
+# changed after the first start applies where operators sign in too, with no
+# re-import and so no account lost.
+own_moved=0
+while IFS='=' read -r key want; do
+  [ -n "$key" ] || continue
+  [ "$(field guardian "$key")" = "$want" ] || own_moved=1
+done <<<"$OWN_CHECK"
+if [ "$own_moved" -eq 1 ]; then
+  printf '%s' "$OWN" | kc update realms/guardian --merge -f - >/dev/null
+  echo "guardian_policy=set"
+else
+  echo "guardian_policy=unchanged"
+fi
+
 # The first admin, if asked for and not there yet. The default required action
 # adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
 if [ -n "$FIRST_ADMIN" ]; then
@@ -2082,6 +2107,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
+    case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in
       *banner_guardian=set*|*banner_master=set*)
         if [ "$BANNER_ON" -eq 1 ]; then
