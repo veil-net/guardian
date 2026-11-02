@@ -78,7 +78,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
     manifest.getByRole("button", { name: `Download ${nodeName}.b64` }).click(),
   ])
   const doc = JSON.parse(Buffer.from((await readFile((await download.path())!, "utf8")).trim(), "base64").toString())
-  // Only the public parts are asserted; identity, renewalSecret and telemetrySecret stay unread.
+  // Only the public parts are asserted; identity and renewalSecret stay unread.
   expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", renewalAuth: "node-secret", taints: [realmName] })
   expect(doc.realm).toMatch(/^realm/)
   const address = doc.ipv4.split("/")[0]

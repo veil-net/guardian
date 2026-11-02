@@ -23,10 +23,10 @@ import {
  *
  * Postgres, Keycloak in strict FIPS, and the API with a real `anchord` inside
  * it, brought up from a clean database on every run, on a network with no
- * egress. The realm credential is the given `guardian.credentials`, beneath
- * which the production-pinned anchord signs, so what the API verifies is a
- * chain that was actually signed rather than a document shaped like one, and
- * traveller is a stub built from its contract.
+ * egress. The realm credential is the CI tree's (`ci/tree/guardian.credentials`),
+ * beneath which the anchord pinned to that tree signs, so what the API verifies
+ * is a chain that was actually signed rather than a document shaped like one,
+ * and traveller is a stub built from its contract.
  *
  * Nothing is mocked and nothing is skipped. A machine that cannot bring this up
  * fails the run rather than passing a suite that covered nothing.
@@ -394,7 +394,7 @@ describe('Guardian (e2e)', () => {
 
       // Neither by name nor by value: the realm's root key in either encoding,
       // and the secret half of the renewal token. Asked as a yes or no, so a
-      // failure names which, and never prints the production key it found.
+      // failure names which, and never prints the key it found.
       const { key, renewal } = deployment.tree.credential;
       for (const name of [
         'key',

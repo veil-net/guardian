@@ -280,10 +280,10 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     issuedAt: n.issuedAt,
     bootstrap: [`${deployment.host}:4700`, "gen2.example.gov:4700"],
     taints: n.taints ?? [],
-    telemetrySecret: h32(`${n.name}t`, 64),
     renewalUrl: `${deployment.apiUrl}/nodes/${n.id}/credential`,
     renewalAuth: "node-secret",
     renewalSecret: `${n.id}.${h32(`${n.name}b`, 40)}`,
+    useExit: false,
     ...(n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
   }
   return btoa(JSON.stringify(doc))

@@ -30,7 +30,7 @@ test("nothing in the run can reach anything outside this host", async () => {
 test("a machine reaches the stack as guardian.test, and trusts it only through the stack's CA", async () => {
   const probe = await new Machine("probe").start({ trustCa: false })
   try {
-    // The production genesis every manifest lists resolves to nothing here.
+    // Nothing outside resolves or answers here, the production bootstrap host included.
     expect(probe.run(["getent", "hosts", "genesis.veilnet.com.au"]).code).not.toBe(0)
     expect(probe.run(["curl", "-sS", "--max-time", "5", "https://1.1.1.1"]).code).not.toBe(0)
 
