@@ -14,6 +14,7 @@ import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/comp
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
+import { lowestFree } from "@/lib/guardian/address"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
 import type { OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
@@ -95,10 +96,12 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   const cr = g.realms.find((r) => r.id === f.realm) ?? g.realms[0]
   const genesis = cr.depth === 0
-  const taken = g.nodes.filter((n) => n.realm === cr.id && n.address).map((n) => Number(n.address!.split(".").pop()))
-  let free = 1
-  while (taken.includes(free)) free++
-  const nextAddr = `${cr.cidr.split("/")[0].split(".").slice(0, 3).join(".")}.${free}`
+  // As the API will allocate it: active nodes only, within the realm's range.
+  const nextAddr =
+    lowestFree(
+      cr.cidr,
+      g.nodes.filter((n) => n.realm === cr.id && n.status === "active" && n.address).map((n) => n.address!)
+    ) ?? "none free"
   const addr = f.addr.trim() || nextAddr
 
   /** What is wrong with the identity step, or null: the API's rules, before anything is asked. */

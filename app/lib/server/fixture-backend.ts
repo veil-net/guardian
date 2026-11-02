@@ -38,6 +38,7 @@ import {
   telemetryFor,
   uptimeFor,
 } from "@/lib/guardian/fixtures"
+import { lowestFree } from "@/lib/guardian/address"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
 import {
@@ -505,13 +506,15 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         const input = body as CommissionBody
         const at = getNow()
-        // Like the API: with no address asked for, the lowest free one in the range.
-        const taken = new Set(nodes.filter((n) => n.realmId === id && n.address).map((n) => n.address))
-        const prefix = realm.cidr.split("/")[0].split(".").slice(0, 3).join(".")
-        let host = 1
-        while (taken.has(`${prefix}.${host}`)) host++
+        // As the API allocates: with no address asked for, the lowest one in the
+        // range no active node holds.
+        const free = lowestFree(
+          realm.cidr,
+          nodes.filter((n) => n.realmId === id && n.status === "active" && n.address).map((n) => n.address!)
+        )
+        if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full. Every address in it is held by an active node.`)
         const made = {
-          ...makeNode(id, input.name, input.address ?? `${prefix}.${host}`, {
+          ...makeNode(id, input.name, input.address ?? free!, {
             pub: input.publicAddr ?? null,
             taints: input.taints ?? [],
             na: new Date(at + DEPLOYMENT.nodeCredentialDays * DAY).toISOString(),
