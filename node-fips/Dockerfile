@@ -87,17 +87,23 @@ RUN ./Configure \
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN_BASE} AS node-build
 
-# The newest *Active LTS*, which is not the newest release, and the same major
-# as the stock base (node:24-*). Node's even-numbered lines enter LTS about six
-# months after they ship and the odd ones never do, so tracking "latest" would
-# put a runtime with a six-month support window under the thing that signs
-# guardian credentials. build-node-fips.sh warns when the line has moved on.
+# An LTS line, never "latest", and always that line's newest release. Node's
+# even-numbered lines enter LTS about six months after they ship and the odd
+# ones never do, so tracking "latest" would put a runtime with a six-month
+# support window under the thing that signs guardian credentials.
+#
+# The line moves deliberately, not with the stock base: a new major means
+# re-checking the shared-OpenSSL build and the FIPS provider against it, so this
+# base can stay a line behind the stock one (node:26-* there, 24 here) while
+# its own line is supported. What must not lag is the release within the line,
+# which is where Node's security fixes land: build-node-fips.sh warns when the
+# pin is not its line's newest, and says when a newer LTS line exists.
 # Bump NODE_VERSION and NODE_SHA256 together:
 #
-#   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.lts))[0].version'
+#   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.version | startswith("v24.")))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.22.0
-ARG NODE_SHA256=41f97cff2c666f1f8293dc5f85c65e8dd605c16b43fd9febd49ede32ee1e0329
+ARG NODE_VERSION=24.22.2
+ARG NODE_SHA256=8fe2ec1723bb9f8d0b683907c82708debbeda64af21cb2aa214c4241eed0a061
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

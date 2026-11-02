@@ -9,7 +9,7 @@
 #
 # NODE_BASE mirrors api/Dockerfile: stock Node by default, FIPS opt-in.
 
-ARG NODE_BASE=node:24-trixie-slim
+ARG NODE_BASE=node:26-trixie-slim
 ARG PNPM_VERSION=12.14.0
 
 # ---------------------------------------------------------------------------

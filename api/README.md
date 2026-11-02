@@ -7,7 +7,7 @@ does and why is in [docs/architecture.md](../docs/architecture.md) and
 [docs/overlay.md](../docs/overlay.md).
 
 Run commands the way CI does, in a container, from the repository root:
-`ci/run.sh node:24-trixie-slim api <command>`. Host-side commands need
+`ci/run.sh node:26-trixie-slim api <command>`. Host-side commands need
 `pnpm install --frozen-lockfile` here first.
 
 ## The anchor binaries

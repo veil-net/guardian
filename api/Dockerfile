@@ -15,9 +15,9 @@
 # NODE_BASE defaults to the stock Node image, so this builds on any host without
 # first compiling one. FIPS is opt-in -- setup.sh checks the base when NODE_BASE
 # names it, and it can be passed here directly:
-#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.0 api
+#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.2 api
 
-ARG NODE_BASE=node:24-trixie-slim
+ARG NODE_BASE=node:26-trixie-slim
 ARG PNPM_VERSION=12.14.0
 
 # Where this deployment's anchord, and the conflux its machines are handed, come

@@ -908,7 +908,7 @@ case "$NODE_BASE_IMAGE" in
 
       ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
 
-    Or drop the opt-in: set NODE_BASE=node:24-trixie-slim in ${SRC}. Nothing
+    Or drop the opt-in: set NODE_BASE=node:26-trixie-slim in ${SRC}. Nothing
     Guardian does changes with the base -- what changes is whether its crypto
     runs inside a CMVP-validated module, which matters only where the
     deployment has to assert that. See docs/fips.md."

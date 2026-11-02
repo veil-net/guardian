@@ -56,7 +56,7 @@ concurrency:
 
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
-  NODE_IMAGE: node:24-trixie-slim
+  NODE_IMAGE: node:26-trixie-slim
   # The base's conflux channel: main deploys `latest`, dev `dev-latest`.
   CONFLUX_CHANNEL: ${{ (github.base_ref || github.ref_name) == 'main' && 'latest' || 'dev-latest' }}
 

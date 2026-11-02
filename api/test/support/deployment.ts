@@ -108,7 +108,7 @@ const API_IMAGE = image('api');
 const COLLECTOR_IMAGE = image('collector');
 const PROMETHEUS_IMAGE = image('prometheus');
 
-const NODE_BASE = process.env.NODE_BASE ?? 'node:24-trixie-slim';
+const NODE_BASE = process.env.NODE_BASE ?? 'node:26-trixie-slim';
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {

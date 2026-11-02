@@ -356,14 +356,14 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
+./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
 and re-run setup.sh. It checks the image is present or pullable and stops if it
 is not — and pulls only a name with a registry host in it, since one without is
 Docker Hub's; it never builds one, so a deployment can be timed. On the host that
-built it, the local name (`--tag guardian/node-fips:24.22.0`, no `--push`) does
+built it, the local name (`--tag guardian/node-fips:24.22.2`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
 ### conflux and the anchor pair
