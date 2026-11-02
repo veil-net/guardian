@@ -278,8 +278,8 @@ export class RealmService {
    * Refuses a credential for another realm by what it says, before anything is
    * signed or compared: its root key, and its realm id when it gives one. The
    * realm id is the key's, so the two cannot disagree in a genuine document.
+   * Answers the root it was checked against.
    */
-  /** Refuses another realm's credential; the root it was checked against. */
   async refuseAnotherRealm(credential: GuardianCredential): Promise<RealmRow> {
     const root = await this.root();
     this.assertSameRealm(root, credential.realmId, credential.pub);
