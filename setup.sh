@@ -29,6 +29,12 @@
 #
 #   ./setup.sh
 #   ./setup.sh --no-start
+#   ./setup.sh --conflux /path/to/conflux-linux-amd64
+#
+# The API's anchord, and the conflux its machines are handed, come from conflux's
+# release for the branch this checkout is on: `latest` on main, `dev-latest` on
+# dev. --channel names one for any other checkout; --conflux builds from a conflux
+# given instead, with no channel at all.
 #
 # See docs/deployment.md.
 
@@ -44,6 +50,8 @@ CREDENTIAL="${SECRETS}/guardian_credential"
 
 FORCE=0
 SKIP_BUILD=0
+CHANNEL_FLAG=""
+CONFLUX_FROM=""
 START=1
 SEED_TEST_USERS=0
 FIRST_ADMIN=""
@@ -108,7 +116,19 @@ Options:
   --skip-build         Build nothing, and pull nothing: use the images already
                        loaded, as an air-gapped install does
                        (docker load). Every image the stack runs must be
-                       present; setup names any that is not.
+                       present; setup names any that is not. The conflux is the
+                       one the loaded API image carries.
+  --channel CHANNEL    The conflux channel the API image is built with, latest or
+                       dev-latest, for a checkout on neither main (latest) nor
+                       dev (dev-latest): another branch, a detached HEAD, or no
+                       git at all. Without it such a checkout is refused.
+  --conflux PATH       Build the API image from this conflux instead of
+                       fetching one: a linux/amd64 build, or a release directory
+                       (SHA256SUMS and every build it lists, as conflux's dist/
+                       is). It is checked as a fetched one is -- its anchorctl the
+                       lockdown build, its pair extracted, its anchord run --
+                       handed out to the machines, and never replaced by the
+                       API: for CI, and an install with no way out to GitHub.
   --first-admin NAME   Create the first guardian admin, NAME, if there is no
                        account by that name yet: standalone only, once the
                        stack is up. Its temporary password is written to
@@ -138,6 +158,12 @@ while [ $# -gt 0 ]; do
     --no-start)   START=0; shift ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
+    --channel)
+      [ $# -ge 2 ] || { usage >&2; die "--channel wants latest or dev-latest"; }
+      CHANNEL_FLAG="$2"; shift 2 ;;
+    --conflux)
+      [ $# -ge 2 ] || { usage >&2; die "--conflux wants a conflux build or a release directory"; }
+      CONFLUX_FROM="$2"; shift 2 ;;
     --seed-test-users) SEED_TEST_USERS=1; shift ;;
     --first-admin)
       [ $# -ge 2 ] || { usage >&2; die "--first-admin wants a username"; }
@@ -163,53 +189,82 @@ docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
 info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?'), compose $(docker compose version --short 2>/dev/null || echo '?')"
 info "openssl $(openssl version | awk '{print $2}')"
 
-# Given, never built here. `make release` in the anchor repository produces them
-# -- garbled, with the genesis realm compiled into anchord -- and they are copied
-# into ./bin before the API image is built. docker-compose.yml declares ./bin as
-# a named build context so the image can take them without widening the primary
-# one to this directory, which would sweep ./secrets into every build upload.
+# --------------------------------------------------------------------------
+# the conflux channel
+# --------------------------------------------------------------------------
 #
-# Checked here rather than at `docker compose build`, where the failure is a COPY
-# that cannot resolve a context and says nothing about what is missing.
-ANCHOR_BIN_MISSING=0
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  if [ ! -f "${ROOT}/bin/${binary}" ]; then
-    warn "bin/${binary} is missing"
-    ANCHOR_BIN_MISSING=1
+# Nothing anchor-related is copied in by hand. The API image fetches conflux,
+# which carries the pinned anchord and the lockdown anchorctl, and it is both what
+# the API's own anchord comes out of and what GET /conflux hands to every machine
+# this guardian commissions. The channel is the checkout's: main is the release
+# (conflux's `latest`, with anchor's `latest`), dev the dev build (`dev-latest`,
+# with anchor's `dev-latest`). Any other branch, a detached HEAD or a checkout
+# with no git is refused unless --channel names one, rather than built for a
+# guessed channel. The image keeps the channel, and the API's updater follows it
+# from then on (GUARDIAN_CONFLUX_UPDATES).
+#
+# Or --conflux: a conflux given, for CI -- which builds one around a pair pinned
+# to its own tree (ci/tree/) -- and for an install with no way out to GitHub.
+# The image takes it in place of a channel (CONFLUX_CHANNEL=local), checks it as
+# it would a fetched one, and the updater never replaces it.
+#
+# With --skip-build nothing is built: the conflux is whatever the loaded API
+# image was built with, read off it below.
+#
+# Only checked here. api/conflux-local/, where a given conflux is copied for the
+# build, is written once every check has passed.
+CONFLUX_CHANNEL=""
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  [ -z "$CHANNEL_FLAG" ] && [ -z "$CONFLUX_FROM" ] \
+    || die "--channel and --conflux choose what the API image is built with, and --skip-build builds nothing: the conflux is the one the loaded image carries."
+elif [ -n "$CONFLUX_FROM" ]; then
+  [ -z "$CHANNEL_FLAG" ] || die "--channel and --conflux are two answers to one question: a channel to fetch, or a conflux given. Name one."
+  [ -e "$CONFLUX_FROM" ] || die "--conflux ${CONFLUX_FROM}: no such file or directory"
+  CONFLUX_FROM="$(cd "$(dirname -- "$CONFLUX_FROM")" && pwd)/$(basename -- "$CONFLUX_FROM")"
+  if [ -f "$CONFLUX_FROM" ]; then
+    CONFLUX_SOURCE="${CONFLUX_FROM}, one build, as conflux-linux-amd64"
+  elif [ -d "$CONFLUX_FROM" ]; then
+    # anchoradmin is the one build that can mint a realm root, and conflux never
+    # carries it. The image build refuses one too; said here, before anything.
+    ! compgen -G "${CONFLUX_FROM}/anchoradmin*" >/dev/null \
+      || die "--conflux ${CONFLUX_FROM} holds an anchoradmin build, the one that can create a realm root. It never reaches a deployment: remove it."
+    [ -f "${CONFLUX_FROM}/SHA256SUMS" ] \
+      || die "--conflux ${CONFLUX_FROM} is a directory with no SHA256SUMS. A directory is taken as a release: SHA256SUMS, and every build it lists beside it."
+    CONFLUX_BUILDS=()
+    while IFS= read -r name; do
+      [ -f "${CONFLUX_FROM}/${name}" ] || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists ${name}, and it is not there."
+      CONFLUX_BUILDS+=("$name")
+    done < <(sed -n 's/^[0-9a-f]\{64\} [ *]\(conflux-[a-z0-9]*-[a-z0-9]*\(\.exe\)\{0,1\}\)$/\1/p' "${CONFLUX_FROM}/SHA256SUMS")
+    printf '%s\n' "${CONFLUX_BUILDS[@]}" | grep -qx 'conflux-linux-amd64' \
+      || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists no conflux-linux-amd64, which the API runs."
+    CONFLUX_SOURCE="${CONFLUX_FROM}, ${#CONFLUX_BUILDS[@]} builds"
+  else
+    die "--conflux ${CONFLUX_FROM} is neither a conflux build nor a release directory"
   fi
-done
-
-if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
-  die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
+  CONFLUX_CHANNEL=local
+  info "conflux      local: ${CONFLUX_SOURCE}"
+elif [ -n "$CHANNEL_FLAG" ]; then
+  case "$CHANNEL_FLAG" in
+    latest|dev-latest) CONFLUX_CHANNEL="$CHANNEL_FLAG" ;;
+    *) die "--channel ${CHANNEL_FLAG}: the channels are latest (guardian's main) and dev-latest (its dev)" ;;
+  esac
+  info "conflux      ${CONFLUX_CHANNEL}, named by --channel"
+else
+  command -v git >/dev/null 2>&1 \
+    || die "git is not installed, so this checkout's branch cannot be read. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 \
+    || die "${ROOT} is not a git checkout, so it is on no branch. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
+  branch="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
+    || die "this checkout is not on a branch (a detached HEAD). Deploy from main (conflux latest) or dev (conflux dev-latest), or name the channel with --channel."
+  case "$branch" in
+    main) CONFLUX_CHANNEL=latest ;;
+    dev) CONFLUX_CHANNEL=dev-latest ;;
+    *) die "this checkout is on ${branch}. Only main (conflux latest) and dev (conflux dev-latest) are deployed as they are; name the channel with --channel to build ${branch} with one." ;;
+  esac
+  info "conflux      ${CONFLUX_CHANNEL}, for the ${branch} branch"
 fi
-
-# A pair carried in on removable media or out of an archive often arrives
-# without its execute bit, and the probe below would then report a refusal to
-# run as an anchorctl that is not the lockdown build.
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  if [ ! -x "${ROOT}/bin/${binary}" ]; then
-    chmod 0755 "${ROOT}/bin/${binary}" || die "bin/${binary} is not executable, and could not be made so"
-    info "made bin/${binary} executable"
-  fi
-done
-
-# And anchorctl must be the *locked* build. Asked, not read off its help, as
-# anchor's own scripts/client-is-locked.sh asks: the lockdown build answers
-# `root` as an unknown command with exit status 2, and anything else -- the
-# unrestricted build failing to dial a socket that is not there, a placeholder,
-# a help text laid out differently -- is refused. Only on the platform the pair
-# is for; elsewhere the image build asks the same question.
-if [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
-  lockdown_status=0
-  lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
-    -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
-  if [ "$lockdown_status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$lockdown_answer"; then
-    die "bin/anchorctl-linux-amd64 is not the lockdown anchorctl: asked for 'root', it answered (exit ${lockdown_status}) ${lockdown_answer}. The unrestricted build is anchoradmin under the wrong name, and would ship a realm-root minting tool into this deployment."
-  fi
-fi
-
-info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
-info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1) (lockdown)"
+# For compose, which would otherwise read the last run's from secrets/.env.
+[ -z "$CONFLUX_CHANNEL" ] || export CONFLUX_CHANNEL
 
 # --------------------------------------------------------------------------
 # settings
@@ -509,6 +564,13 @@ case "${CONF[GUARDIAN_CONSOLE_CONTROL]:-on}" in
   *) problem "GUARDIAN_CONSOLE_CONTROL=${CONF[GUARDIAN_CONSOLE_CONTROL]} must be on or off" ;;
 esac
 
+# Whether the API asks GitHub for a newer conflux of its channel, on unless
+# turned off. The API refuses anything else at boot.
+case "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" in
+  on | off) ;;
+  *) problem "GUARDIAN_CONFLUX_UPDATES=${CONF[GUARDIAN_CONFLUX_UPDATES]} must be on or off" ;;
+esac
+
 # What this stack's images and TLS volumes are called. Both default to
 # `guardian`, and are set only to run a second stack on the same host -- the
 # system suite does (ci/system/) -- because neither is scoped by the compose
@@ -657,6 +719,24 @@ if url and token:
     elif doc.get('guardianId') and doc['guardianId'] != named:
         mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
 
+# The pin: the realm id the genesis key names, as anchor derives it
+# (internal/id): "realm" and the lowercase, unpadded base32 of
+# SHA3-256("veilnet/anchor/id/v1" || 0x00 || suite || key), the suite the one
+# byte a key of that length has. The anchord this guardian runs must be pinned
+# to it, and the API proves it is at boot (api/src/conflux/conflux.pin.ts).
+import base64, hashlib
+try:
+    genesis = bytes.fromhex(doc['genesis'])
+except ValueError:
+    sys.exit(f'{path} has a genesis that is not hex.')
+suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
+if suite is None:
+    sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
+             'public key anchor knows.')
+pin = 'realm' + base64.b32encode(hashlib.sha3_256(
+    b'veilnet/anchor/id/v1' + bytes([0x00, suite]) + genesis
+).digest()).decode().lower().rstrip('=')
+
 now = datetime.now(timezone.utc)
 not_after, severed = when('notAfter'), when('severedAt')
 when('issuedAt')
@@ -678,6 +758,7 @@ print('|'.join([
     # the verified chain at ingestion.
     str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
     mismatch,
+    pin,
 ]))
 PYEOF
 )"; then
@@ -701,6 +782,7 @@ GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
 GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
 GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
 GUARDIAN_PAIR_MISMATCH="$(printf '%s' "$SUMMARY" | cut -d'|' -f8)"
+GUARDIAN_PIN="$(printf '%s' "$SUMMARY" | cut -d'|' -f9)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -732,6 +814,7 @@ if [ "$SOURCE" = "$CONFIG" ]; then
 fi
 
 info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+info "pin          ${GUARDIAN_PIN}: the genesis it descends from, which the conflux's anchord must be pinned to (the API checks at boot)"
 # Adopted, never refused for expiry alone: a cut realm keeps running everything
 # beneath it, and a fresh credential rejoins it without re-commissioning.
 [ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
@@ -793,6 +876,15 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
     || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
   UID_IMAGE="$(grep '/api:' <<<"$STACK_IMAGES" || true)"
   skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
+  # The conflux it carries, which it was built with and keeps: written into
+  # secrets/.env below, so a later build by hand takes the same channel.
+  CONFLUX_CHANNEL="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$UID_IMAGE" 2>/dev/null \
+    | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
+  case "$CONFLUX_CHANNEL" in
+    latest|dev-latest|local) info "conflux      ${CONFLUX_CHANNEL}, as the loaded API image was built" ;;
+    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel: it was built before guardian took its anchord from conflux. Build it again from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
+  esac
+  export CONFLUX_CHANNEL
 else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*|*/node-fips@*)
@@ -921,7 +1013,8 @@ fi
 # The block at the bottom is setup's: what follows from the settings above, and
 # what compose needs spelled out -- the realm file for the mode, the three URLs
 # built from the address, the OTLP endpoint and the CA nodes verify it with, the
-# compose profile for the ingress, the uid read off the base image. It is
+# compose profile for the ingress, the conflux channel the API image is built
+# with, the uid read off the base image. It is
 # recomputed on every run, and written only when it comes out different, so a
 # run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
 # GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
@@ -934,6 +1027,7 @@ DERIVED=(
   "GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}"
   "GUARDIAN_OTLP_CA_FILE=${OTLP_CA_FILE}"
   "COMPOSE_PROFILES=${PROFILES}"
+  "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
 
@@ -982,10 +1076,33 @@ except BaseException:
     raise
 DERIVE
 case "$rc" in
-  0)  info "derived the URLs, OTLP endpoint, compose profile and node uid into secrets/.env" ;;
+  0)  info "derived the URLs, OTLP endpoint, compose profile, conflux channel and node uid into secrets/.env" ;;
   10) skip "derived settings (unchanged)" ;;
   *)  die "could not write the derived settings into secrets/.env" ;;
 esac
+
+# A given conflux, copied into the API's build context: the image's conflux-local
+# stage takes it from api/conflux-local/ (gitignored), and checks it there as it
+# would a fetched one. Cleared for a channel build, which never reads it, so a
+# conflux given once is not left behind. Untouched by --skip-build, which builds
+# nothing.
+CONFLUX_LOCAL="${ROOT}/api/conflux-local"
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  rm -rf "$CONFLUX_LOCAL"
+  if [ "$CONFLUX_CHANNEL" = local ]; then
+    mkdir -p "$CONFLUX_LOCAL"
+    if [ -f "$CONFLUX_FROM" ]; then
+      cp -- "$CONFLUX_FROM" "${CONFLUX_LOCAL}/conflux"
+    else
+      cp -- "${CONFLUX_FROM}/SHA256SUMS" "${CONFLUX_LOCAL}/"
+      for name in "${CONFLUX_BUILDS[@]}"; do
+        cp -- "${CONFLUX_FROM}/${name}" "${CONFLUX_LOCAL}/"
+      done
+    fi
+    chmod -R a+rX "$CONFLUX_LOCAL"
+    info "copied the conflux given into api/conflux-local/ for the image build"
+  fi
+fi
 
 # Nodes renew against the address their manifest names, so a new one strands
 # every node already out there until it is given a fresh manifest. Said by the
@@ -1989,6 +2106,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   profile     ${PROFILE} (${MODE}), $([ "$BANNER_ON" -eq 1 ] && echo "its login banner before every sign-in" || echo "no login banner")
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
+  conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.

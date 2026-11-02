@@ -1,0 +1,491 @@
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
+} from '@nestjs/common';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, join } from 'node:path';
+import {
+  filter,
+  firstValueFrom,
+  fromEvent,
+  map,
+  race,
+  take,
+  timeout,
+} from 'rxjs';
+
+import {
+  AnchorBinary,
+  updatesOn,
+  type LiveRelease,
+} from '../anchor/anchor.binary';
+import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
+import { AnchorDaemon } from '../anchor/anchor.daemon';
+import { GuardianService } from '../guardian/guardian.service';
+import type { ConfluxCheck } from './conflux.dto';
+import { ConfluxPin, PinRefused, type Tree } from './conflux.pin';
+import {
+  ANCHORD_FILE,
+  fetchReleaseDocument,
+  ReleaseRefused,
+  stageRelease,
+  type Channel,
+  type ReleaseDocument,
+} from './conflux.release';
+
+/**
+ * How often the channel is asked about between updates.
+ *
+ * A timer, because nothing tells this API a release was published short of an
+ * inbound webhook, and a self-hosted guardian takes none. It is the anti-entropy
+ * behind the admin route, which is the event: an hourly conditional request costs
+ * one 304 while nothing has moved.
+ */
+const CHECK_EVERY_MS = 60 * 60 * 1000;
+
+/** How long the signer has to come up on a new anchord before it is put back. */
+const START_WITHIN_MS = 120_000;
+
+/** How long GitHub has to answer for the channel. */
+const ASK_WITHIN_MS = 30_000;
+
+/** How long a release has to download and pass its checks: seven builds and a sum. */
+const STAGE_WITHIN_MS = 10 * 60_000;
+
+/** Refused release ids kept across restarts; dev-latest is a new id per merge. */
+const REFUSED_KEPT = 32;
+
+/** Why a trial did not take: public, and for the log. */
+type TrialFailure = { reason: string; detail: string };
+
+/**
+ * Keeps this deployment on the newest conflux release of its channel: what the
+ * machines it commissions are handed, and the `anchord` this API signs with.
+ *
+ * **At boot, the release running is proven** pinned to this guardian's tree
+ * (`ConfluxPin`), and one pinned elsewhere fails the boot, naming both realm ids: a
+ * guardian that cannot sign beneath its own realm has nothing to serve. Without a
+ * realm credential there is nothing to prove against, and the pin stays unproven
+ * until one is ingested.
+ *
+ * **One release, both halves, or neither.** A release is fetched into
+ * `CONFLUX_STATE_DIR` and checked (`stageRelease`). When its `anchord` is the one
+ * already running, only what is served moves. Otherwise the signer tries it
+ * (`AnchorBinary.try`, which moves the signer and nothing else), and the release
+ * goes live only once the signer has come up on it and proved its pin: a pin that is
+ * not this guardian's genesis, a daemon that will not listen, anything, ends the
+ * trial, the signer goes back to the live `anchord`, and the release is refused
+ * until the channel moves on. So what machines are handed has always signed here
+ * first, beneath this guardian's realm. The admin nodes follow once it is taken.
+ *
+ * **Refused means it failed a check**: its files are not what the release lists, it
+ * is not what this deployment may run (`ReleaseRefused`), or the signer would not
+ * start or sign on it. GitHub or a download not answering refuses nothing: the check
+ * reports it (`lastError`) and the next asks again from scratch.
+ *
+ * Checked at boot, hourly, and when an admin asks (`POST /conflux/check`), one check
+ * at a time, while updates are on (`GUARDIAN_CONFLUX_UPDATES`). Off, or with a local
+ * conflux, nothing is ever asked of GitHub. A check that fails changes nothing; the
+ * API goes on serving whatever is live.
+ */
+@Injectable()
+export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(ConfluxUpdater.name);
+
+  private etag: string | null = null;
+  private readonly refused: number[];
+  private timer: NodeJS.Timeout | null = null;
+  private tail: Promise<unknown> = Promise.resolve();
+  private readonly stop = new AbortController();
+
+  constructor(
+    @Inject(ANCHOR_CONFIG) private readonly config: AnchorConfig,
+    private readonly binary: AnchorBinary,
+    private readonly daemon: AnchorDaemon,
+    private readonly pin: ConfluxPin,
+    private readonly guardian: GuardianService,
+  ) {
+    this.refused = this.readRefused();
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    const live = this.binary.live;
+    if (!live) return;
+
+    await this.proveLive(live);
+    if (updatesOn(this.config)) this.arm(0);
+  }
+
+  onModuleDestroy(): void {
+    this.stop.abort();
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /**
+   * Checks the channel now, after any check already running, and takes a newer
+   * release if there is one.
+   */
+  update(): Promise<ConfluxCheck> {
+    if (!updatesOn(this.config)) {
+      throw new ConflictException(
+        this.config.confluxChannel === 'local'
+          ? 'This deployment runs the conflux its image was given: nothing ' +
+              'replaces it but another image.'
+          : this.config.confluxChannel
+            ? 'GUARDIAN_CONFLUX_UPDATES is off: this deployment never asks ' +
+              'GitHub for a newer conflux, and runs its image’s.'
+            : 'This deployment runs no conflux (CONFLUX_CHANNEL is unset), so ' +
+              'there is nothing to update.',
+      );
+    }
+    const run = this.tail.then(() => this.check());
+    this.tail = run.catch(() => undefined);
+
+    return run;
+  }
+
+  // --- at boot -------------------------------------------------------------
+
+  /**
+   * Proves the release the boot runs is pinned to this guardian's tree, once the
+   * mounted credential has been ingested or refused. Pinned elsewhere fails the
+   * boot; anything else is logged, and the pin stays unproven.
+   */
+  private async proveLive(live: LiveRelease): Promise<void> {
+    await this.guardian.ready();
+    const what = `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}, ${live.source})`;
+    const tree = await this.pin.tree();
+    if (!tree) {
+      this.logger.warn(
+        `No realm credential, so the pin of ${what} is not proven: until one is ` +
+          'ingested, GET /conflux names none.',
+      );
+      return;
+    }
+
+    try {
+      const pin = await this.pin.prove(tree, live.release.anchordSha256);
+      this.logger.log(`${what} is pinned to ${pin}, this guardian's genesis`);
+    } catch (error) {
+      if (error instanceof PinRefused) {
+        throw new Error(
+          `${what} cannot run this guardian: ${error.message}. Deploy from the ` +
+            "branch whose conflux channel is pinned to this guardian's genesis " +
+            '(main: latest, dev: dev-latest), or give setup.sh --conflux one ' +
+            'that is.',
+          { cause: error },
+        );
+      }
+      this.logger.error(
+        `Could not prove the pin of ${what}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  // --- the check -----------------------------------------------------------
+
+  private arm(delayMs: number): void {
+    if (this.stop.signal.aborted) return;
+    this.timer = setTimeout(() => {
+      void this.update()
+        .catch((error: Error) =>
+          this.logger.error(`conflux update failed: ${error.message}`),
+        )
+        .finally(() => this.arm(CHECK_EVERY_MS));
+    }, delayMs);
+    this.timer.unref();
+  }
+
+  private async check(): Promise<ConfluxCheck> {
+    const status = this.binary.status;
+    const live = this.binary.live!;
+    const channel = this.config.confluxChannel as Channel;
+    const outcome = (
+      changed: boolean,
+      anchordRestarted: boolean,
+    ): ConfluxCheck => ({ changed, anchordRestarted, status: { ...status } });
+    // Asked again in full next time: a 304 would skip the release this one missed.
+    // `lastError` is shown to operators, so it names what failed and the log says
+    // the rest.
+    const failed = (what: string, error: Error): ConfluxCheck => {
+      this.etag = null;
+      status.lastError = `${what}; the next check tries again`;
+      this.logger.warn(`${status.lastError}: ${error.message}`);
+
+      return outcome(false, false);
+    };
+
+    status.checkedAt = new Date().toISOString();
+    let doc: ReleaseDocument;
+    try {
+      const fetched = await fetchReleaseDocument({
+        channel,
+        api: this.config.confluxApi,
+        etag: this.etag,
+        signal: AbortSignal.any([
+          this.stop.signal,
+          AbortSignal.timeout(ASK_WITHIN_MS),
+        ]),
+      });
+      status.lastError = null;
+      if (fetched.status === 'unchanged') return outcome(false, false);
+      this.etag = fetched.etag;
+      doc = fetched.doc;
+    } catch (error) {
+      return failed(
+        `GitHub did not answer for conflux ${channel}`,
+        error as Error,
+      );
+    }
+
+    if (doc.id === live.release.id || this.refused.includes(doc.id)) {
+      return outcome(false, false);
+    }
+
+    const dir = join(this.config.confluxDir, `${doc.tag_name}-${doc.id}`);
+    let next: LiveRelease;
+    try {
+      mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
+      // A directory a crash left half-staged is never resumed.
+      rmSync(dir, { recursive: true, force: true });
+      const release = await stageRelease({
+        doc,
+        channel,
+        dir,
+        downloads: this.config.confluxDownloads,
+        signal: AbortSignal.any([
+          this.stop.signal,
+          AbortSignal.timeout(STAGE_WITHIN_MS),
+        ]),
+      });
+      next = { dir, release, source: 'update' };
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      if (this.stop.signal.aborted) return outcome(false, false);
+      if (!(error instanceof ReleaseRefused)) {
+        return failed(
+          `conflux ${doc.tag_name} could not be fetched`,
+          error as Error,
+        );
+      }
+      this.refuse(doc, `it failed a check: ${error.message}`, error.detail);
+
+      return outcome(false, false);
+    }
+
+    if (next.release.anchordSha256 === live.release.anchordSha256) {
+      this.take(next);
+
+      return outcome(true, false);
+    }
+
+    // A new anchord is taken only once it has signed beneath this guardian's
+    // realm, and with no realm there is nothing to sign beneath.
+    const tree = await this.pin.tree().catch(() => null);
+    if (!tree) {
+      rmSync(dir, { recursive: true, force: true });
+
+      return failed(
+        `conflux ${doc.tag_name} carries a new anchord, and with no realm ` +
+          'credential ingested its pin cannot be proven',
+        new Error('no realm credential'),
+      );
+    }
+
+    const tried = await this.tryOn(next, tree);
+    if (tried && this.stop.signal.aborted) {
+      // Shutting down is no verdict on the release: the next boot asks again.
+      rmSync(dir, { recursive: true, force: true });
+
+      return outcome(false, true);
+    }
+    if (tried) {
+      this.refuse(doc, tried.reason, tried.detail);
+      rmSync(dir, { recursive: true, force: true });
+
+      return outcome(false, true);
+    }
+    this.take(next);
+
+    return outcome(true, true);
+  }
+
+  /**
+   * Restarts the signer onto `next`'s `anchord` without making it live, proves its
+   * pin there, and puts the signer back onto the live one if either fails. Null
+   * when it took; else why not.
+   */
+  private async tryOn(
+    next: LiveRelease,
+    tree: Tree,
+  ): Promise<TrialFailure | null> {
+    const live = this.binary.live!;
+    const short = (r: LiveRelease) =>
+      `${r.release.tag} (${r.release.commit.slice(0, 12)})`;
+    const from = this.daemon.generation;
+    const started = this.firstStartAfter(from);
+    this.logger.log(
+      `Restarting the signer onto the anchord of conflux ${short(next)}`,
+    );
+    this.binary.try(next);
+    this.daemon.recycle(from);
+
+    let failure: TrialFailure;
+    const error = await started;
+    if (error) {
+      failure = {
+        reason: "this guardian's signer would not start on its anchord",
+        detail: error.message,
+      };
+    } else {
+      try {
+        await this.pin.prove(tree, next.release.anchordSha256);
+
+        return null;
+      } catch (proof) {
+        failure =
+          proof instanceof PinRefused
+            ? { reason: proof.message, detail: '' }
+            : {
+                reason: "this guardian's signer would not sign on its anchord",
+                detail: (proof as Error).message,
+              };
+      }
+    }
+
+    const stopping = this.stop.signal.aborted;
+    if (!stopping) {
+      this.logger.error(
+        `The signer would not take the anchord of conflux ${short(next)}: ` +
+          `${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}. ` +
+          `Going back to ${short(live)}.`,
+      );
+    }
+    const back = this.firstStartAfter(this.daemon.generation);
+    this.binary.endTrial();
+    // A daemon still running the new anchord is restarted; one between spawns,
+    // because the new one would not listen, runs the live one at its next spawn.
+    if (this.daemon.runs(join(next.dir, ANCHORD_FILE))) {
+      this.daemon.recycle(this.daemon.generation);
+    }
+    if (stopping) return failure;
+    const again = await back;
+    if (again) {
+      this.logger.error(
+        `The signer did not come back on ${short(live)} either: ${again.message}. ` +
+          `The supervisor goes on restarting it.`,
+      );
+    }
+
+    return failure;
+  }
+
+  /**
+   * The first spawn of the signer newer than `generation` to reach its socket:
+   * null, or why none did in time. Settles at once when the API is stopping.
+   */
+  private firstStartAfter(generation: number): Promise<Error | null> {
+    if (this.stop.signal.aborted) {
+      return Promise.resolve(new Error('the API is stopping'));
+    }
+    const stopped = fromEvent(this.stop.signal, 'abort').pipe(
+      map(() => new Error('the API is stopping')),
+    );
+
+    return firstValueFrom(
+      race(
+        this.daemon.started$.pipe(
+          filter((started) => started > generation),
+          map(() => null),
+        ),
+        stopped,
+      ).pipe(
+        take(1),
+        timeout({
+          first: START_WITHIN_MS,
+          with: () => {
+            throw new Error(
+              `no anchord answered within ${START_WITHIN_MS / 1000}s`,
+            );
+          },
+        }),
+      ),
+    ).catch((error: Error) => error);
+  }
+
+  // --- bookkeeping ---------------------------------------------------------
+
+  /** Makes `next` live and kept, and sweeps the releases nothing runs. */
+  private take(next: LiveRelease): void {
+    this.binary.use(next);
+    this.binary.status.updatedAt = new Date().toISOString();
+    const keep = new Set(['current', 'refused.json', basename(next.dir)]);
+    for (const name of existsSync(this.config.confluxDir)
+      ? readdirSync(this.config.confluxDir)
+      : []) {
+      if (keep.has(name)) continue;
+      rmSync(join(this.config.confluxDir, name), {
+        recursive: true,
+        force: true,
+      });
+    }
+  }
+
+  /**
+   * Refuses `doc` until the channel moves. `reason` is shown to operators, so it
+   * never names a local path; `detail` goes to the log alone.
+   */
+  private refuse(doc: ReleaseDocument, reason: string, detail = ''): void {
+    this.refused.push(doc.id);
+    this.refused.splice(0, Math.max(0, this.refused.length - REFUSED_KEPT));
+    this.binary.status.refused = {
+      tag: doc.tag_name,
+      commit: doc.target_commitish,
+      reason,
+      at: new Date().toISOString(),
+    };
+    this.logger.error(
+      `Refused conflux ${doc.tag_name} (${doc.target_commitish.slice(0, 12)}, release ` +
+        `${doc.id}): ${reason}${detail ? ` (${detail.trim()})` : ''}. Not tried ` +
+        `again until the channel moves.`,
+    );
+    try {
+      mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
+      const file = join(this.config.confluxDir, 'refused.json');
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(this.refused)}\n`);
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      this.logger.warn(
+        `Could not keep the refusal: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  private readRefused(): number[] {
+    const file = join(this.config.confluxDir, 'refused.json');
+    try {
+      const ids: unknown = existsSync(file)
+        ? JSON.parse(readFileSync(file, 'utf8'))
+        : [];
+
+      return Array.isArray(ids)
+        ? ids.filter((id): id is number => Number.isInteger(id))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+}

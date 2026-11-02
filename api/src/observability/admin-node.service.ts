@@ -10,7 +10,9 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { eq } from 'drizzle-orm';
 import { join } from 'node:path';
+import type { Subscription } from 'rxjs';
 
+import { AnchorBinary } from '../anchor/anchor.binary';
 import {
   ANCHOR_CONFIG,
   assertSocketPath,
@@ -131,6 +133,9 @@ export class AdminNodeService
   private timer?: NodeJS.Timeout;
   private stopping = false;
 
+  /** Moves every admin node onto a conflux release once it is taken. */
+  private moves?: Subscription;
+
   /** How often the admin nodes are brought in line with the realms. */
   private readonly tickMs: number;
 
@@ -145,6 +150,7 @@ export class AdminNodeService
     private readonly guardian: GuardianService,
     private readonly sealer: SealService,
     config: ConfigService,
+    private readonly binary: AnchorBinary,
   ) {
     this.firstRound = new Promise(
       (resolve) => (this.settleFirstRound = resolve),
@@ -164,6 +170,19 @@ export class AdminNodeService
    * side effect of the telemetry rounds.
    */
   onApplicationBootstrap(): void {
+    // Each admin node runs the live release's anchord, never one on trial: a
+    // release reaches them once the signer has proved it (`ConfluxUpdater`), and
+    // then at once, through the crash path, which starts each anchor again.
+    this.moves = this.binary.changed$.subscribe(() => {
+      const anchord = this.binary.livePath();
+      for (const running of this.running.values()) {
+        if (running.daemon.runs(anchord)) continue;
+        this.logger.log(
+          `Restarting the admin node of ${running.realm.name} onto ${anchord}`,
+        );
+        running.daemon.recycle(running.daemon.generation);
+      }
+    });
     void this.guardian.ready().then(
       () => this.loop(),
       () => undefined,
@@ -481,7 +500,7 @@ export class AdminNodeService
     if (!row) throw new Error(`${realm.name} has no admin node`);
 
     const config = adminNodeDaemonConfig(this.base, realm);
-    const daemon = new AnchorDaemon(config);
+    const daemon = new AnchorDaemon(config, this.binary.liveAnchord);
     const client = new AdminNodeClient(daemon, config);
     const running: Running = {
       realm,
@@ -690,6 +709,7 @@ export class AdminNodeService
 
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
+    this.moves?.unsubscribe();
     if (this.timer) clearTimeout(this.timer);
     await this.syncing.catch(() => undefined);
     await this.stopAll();

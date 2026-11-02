@@ -1,5 +1,12 @@
 import { join } from 'node:path';
 
+import {
+  CONFLUX_API,
+  CONFLUX_DOWNLOADS,
+  isChannel,
+  type Channel,
+} from '../conflux/conflux.release';
+
 /**
  * How guardian runs `anchord`, and why it runs one at all.
  *
@@ -34,8 +41,51 @@ import { join } from 'node:path';
  * quoting surface, and an output format that was never meant to be parsed.
  */
 export interface AnchorConfig {
-  /** The `anchord` executable. Root-owned and not writable by this uid. */
+  /**
+   * The `anchord` executable where no conflux release runs: `start:dev` and the
+   * specs, which run the CI-pinned pair in `bin/`. With `confluxChannel` set the
+   * daemon runs the live conflux release's own `anchord` instead (`AnchorBinary`),
+   * and naming one here as well is refused rather than one of the two ignored.
+   */
   binary: string;
+
+  /**
+   * Where this deployment's `anchord`, and the conflux its machines are handed,
+   * come from: `CONFLUX_CHANNEL`, which the image is built with and carries.
+   *
+   *  - `latest` or `dev-latest`: the newest conflux release of that channel, as
+   *    the image was built with it and, updates on, kept current since. A
+   *    deployment from `main` runs `latest`, one from `dev` `dev-latest`.
+   *  - `local`: the conflux the image was given (`setup.sh --conflux`), which
+   *    nothing replaces but another image.
+   *  - null: no conflux here, and the daemon runs `binary`.
+   */
+  confluxChannel: Channel | 'local' | null;
+
+  /**
+   * `GUARDIAN_CONFLUX_UPDATES`, on unless turned off: whether this API asks
+   * GitHub for a newer release of its channel, at boot, hourly and when an admin
+   * asks. Off, it never reaches out, and runs the image's release.
+   */
+  confluxUpdates: boolean;
+
+  /**
+   * The release the image was built with: root-owned and read-only, so it is
+   * what every boot can fall back on whatever `confluxDir` holds.
+   */
+  confluxSeedDir: string;
+
+  /**
+   * The releases `ConfluxUpdater` fetched since, one directory each, `current`
+   * naming the live one and `refused.json` what it will not take again: a volume
+   * of its own, writable by this process, so nothing in it runs again after a
+   * restart until GitHub vouches for its bytes (`AnchorBinary`).
+   */
+  confluxDir: string;
+
+  /** GitHub's API and download bases for conflux; a stand-in in the specs. */
+  confluxApi: string;
+  confluxDownloads: string;
 
   /**
    * What its log lines are prefixed with. `anchord` for the signer; an
@@ -96,19 +146,50 @@ export const ANCHOR_CONFIG = 'ANCHOR_CONFIG';
 /**
  * Reads the configuration, with defaults that work in the shipped image.
  *
- * `/var/lib/anchor` is the one writable path in the API container — created in
- * the Dockerfile and owned by `node`, because Docker only inherits ownership
- * onto a fresh named volume from a directory that already exists in the image,
- * and a container running `read_only: true` that cannot write its socket does
- * not boot at all.
+ * `/var/lib/anchor` and `/var/lib/conflux` are the writable paths in the API
+ * container that are the daemon's and the updater's — created in the Dockerfile
+ * and owned by `node`, because Docker only inherits ownership onto a fresh named
+ * volume from a directory that already exists in the image, and a container
+ * running `read_only: true` that cannot write its socket does not boot at all.
  */
 export function loadAnchorConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): AnchorConfig {
   const runtimeDir = env.ANCHOR_RUNTIME_DIR ?? '/var/lib/anchor';
 
+  const confluxChannel = env.CONFLUX_CHANNEL?.trim() || null;
+  if (
+    confluxChannel !== null &&
+    confluxChannel !== 'local' &&
+    !isChannel(confluxChannel)
+  ) {
+    throw new Error(
+      `CONFLUX_CHANNEL is ${confluxChannel}, and wants latest, dev-latest or ` +
+        'local: the image is built for one, and carries it.',
+    );
+  }
+  if (confluxChannel && env.ANCHORD_BIN) {
+    throw new Error(
+      `ANCHORD_BIN is set beside CONFLUX_CHANNEL=${confluxChannel}: with a ` +
+        "channel the daemon runs the conflux release's own anchord. Remove " +
+        'ANCHORD_BIN.',
+    );
+  }
+  const updates = env.GUARDIAN_CONFLUX_UPDATES?.trim() || 'on';
+  if (updates !== 'on' && updates !== 'off') {
+    throw new Error(
+      `GUARDIAN_CONFLUX_UPDATES is ${updates}, and wants on or off`,
+    );
+  }
+
   const config: AnchorConfig = {
     binary: env.ANCHORD_BIN ?? '/usr/local/bin/anchord',
+    confluxChannel,
+    confluxUpdates: updates === 'on',
+    confluxSeedDir: env.CONFLUX_SEED_DIR ?? '/opt/conflux',
+    confluxDir: env.CONFLUX_STATE_DIR ?? '/var/lib/conflux',
+    confluxApi: env.CONFLUX_API ?? CONFLUX_API,
+    confluxDownloads: env.CONFLUX_DOWNLOADS ?? CONFLUX_DOWNLOADS,
     runtimeDir,
     credentialsDir: env.ANCHOR_CREDENTIALS_DIR ?? join(runtimeDir, 'creds'),
     socketPath: env.ANCHOR_SOCKET ?? join(runtimeDir, 'anchord.sock'),

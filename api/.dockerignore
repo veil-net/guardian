@@ -12,3 +12,5 @@ Dockerfile
 .bin
 bin
 scripts
+# The one script the image runs: it stages conflux.
+!scripts/conflux.mjs

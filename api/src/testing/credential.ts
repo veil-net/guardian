@@ -24,7 +24,11 @@ import {
  */
 export const ROOT = join(__dirname, '..', '..', '..');
 
-/** The pinned pair, as setup.sh and the API image take it. */
+/**
+ * The pinned pair the specs run, built by CI from anchor's source at the lock and
+ * pinned to the CI tree (`ci/tree/`). Not what a deployment runs: its API image
+ * takes the pair out of conflux (`src/conflux/`).
+ */
 export const PINNED_BIN = join(ROOT, 'bin');
 export const PINNED_ANCHORD = join(PINNED_BIN, 'anchord-linux-amd64');
 

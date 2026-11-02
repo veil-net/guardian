@@ -1,0 +1,433 @@
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  confluxStandIn,
+  fakeConfluxBuild,
+  fakePair,
+  sha256Of,
+  withSums,
+} from '../testing/conflux.fake';
+import {
+  fetchReleaseDocument,
+  readRelease,
+  ReleaseRefused,
+  stageLocal,
+  stageRelease,
+  verifyRelease,
+  type ConfluxRelease,
+  type ReleaseDocument,
+} from './conflux.release';
+
+/**
+ * A release fetched from a stand-in GitHub, or handed over, built around script
+ * stand-ins for the pair: what is under test is what is asked of a build and what
+ * is refused, not the daemon, which conflux.pin.spec.ts runs for real.
+ * traveller's conflux.release.spec.ts covers the same fetch.
+ */
+describe('conflux releases', () => {
+  let dir: string;
+  let github: Awaited<ReturnType<typeof confluxStandIn>>;
+
+  const publish = (
+    options: {
+      lockdown?: boolean;
+      extra?: Record<string, string>;
+      id?: number;
+    } = {},
+  ) => {
+    const pair = fakePair(dir, { lockdown: options.lockdown });
+    const build = join(dir, `conflux-${options.id ?? 1}`);
+    fakeConfluxBuild(build, pair);
+    const darwin = join(dir, 'darwin');
+    writeFileSync(darwin, 'a darwin build');
+    const files = withSums(dir, {
+      'conflux-linux-amd64': build,
+      'conflux-darwin-arm64': darwin,
+      ...options.extra,
+    });
+    github.publish({
+      tag: 'dev-latest',
+      id: options.id ?? 1,
+      commit: 'c0ffee'.padEnd(40, '0'),
+      publishedAt: '2026-11-01T16:33:17Z',
+      files,
+    });
+
+    return { pair, files };
+  };
+
+  const doc = async (): Promise<ReleaseDocument> => {
+    const fetched = await fetchReleaseDocument({
+      channel: 'dev-latest',
+      api: github.api,
+    });
+    if (fetched.status !== 'found') throw new Error('no release');
+
+    return fetched.doc;
+  };
+
+  const stage = async (into = join(dir, 'set'), only?: string[]) =>
+    stageRelease({
+      doc: await doc(),
+      channel: 'dev-latest',
+      dir: into,
+      downloads: github.downloads,
+      only,
+    });
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'conflux-release-'));
+    github = await confluxStandIn();
+  });
+
+  afterEach(async () => {
+    await github.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('stages every build, and the pair its linux build carries', async () => {
+    const { pair, files } = publish();
+
+    const release = await stage();
+
+    expect(release.assets.map((a) => [a.name, a.os, a.arch])).toEqual([
+      ['conflux-darwin-arm64', 'darwin', 'arm64'],
+      ['conflux-linux-amd64', 'linux', 'amd64'],
+    ]);
+    expect(
+      release.assets.find((a) => a.name === 'conflux-darwin-arm64')?.sha256,
+    ).toBe(sha256Of(files['conflux-darwin-arm64']));
+    expect(release.anchordSha256).toBe(sha256Of(pair.anchord));
+    expect(release.anchorctlSha256).toBe(sha256Of(pair.anchorctl));
+    expect(sha256Of(join(dir, 'set', 'anchord'))).toBe(sha256Of(pair.anchord));
+    // The lockdown anchorctl beside it, for an operator in the container.
+    expect(sha256Of(join(dir, 'set', 'anchorctl'))).toBe(
+      sha256Of(pair.anchorctl),
+    );
+    expect(statSync(join(dir, 'set', 'anchorctl')).mode & 0o777).toBe(0o555);
+    expect(release).toMatchObject({ channel: 'dev-latest', id: 1 });
+    expect(release.local).toBeUndefined();
+    expect(readRelease(join(dir, 'set'))).toEqual(release);
+  });
+
+  it('stages the linux build whatever else it is asked for', async () => {
+    publish();
+
+    const release = await stage(join(dir, 'set'), ['conflux-darwin-arm64']);
+
+    expect(release.assets.map((a) => a.name)).toEqual([
+      'conflux-darwin-arm64',
+      'conflux-linux-amd64',
+    ]);
+  });
+
+  it('refuses a build whose anchorctl can mint a realm root, and leaves no release', async () => {
+    publish({ lockdown: false });
+
+    const refusal = stage();
+
+    await expect(refusal).rejects.toThrow(
+      /its anchorctl is not the lockdown build/,
+    );
+    await expect(refusal).rejects.toBeInstanceOf(ReleaseRefused);
+    expect(readRelease(join(dir, 'set'))).toBeNull();
+  });
+
+  it('refuses a release whose GitHub listing gives a file no digest', async () => {
+    publish();
+    const listed = await doc();
+    listed.assets.find((a) => a.name === 'conflux-darwin-arm64')!.digest = null;
+
+    await expect(
+      stageRelease({
+        doc: listed,
+        channel: 'dev-latest',
+        dir: join(dir, 'set'),
+        downloads: github.downloads,
+      }),
+    ).rejects.toThrow(
+      new ReleaseRefused('GitHub lists no digest for conflux-darwin-arm64'),
+    );
+  });
+
+  it('refuses nothing when a download does not answer: that is tried again', async () => {
+    publish();
+
+    const failure = stageRelease({
+      doc: await doc(),
+      channel: 'dev-latest',
+      dir: join(dir, 'set'),
+      downloads: 'http://127.0.0.1:1/download',
+    });
+
+    await expect(failure).rejects.toThrow();
+    await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+  });
+
+  it('fetches and serves only the builds a release lists, not its other files', async () => {
+    const script = join(dir, 'install.sh');
+    writeFileSync(script, '#!/bin/sh\n');
+    publish({ extra: { 'install.sh': script } });
+
+    const release = await stage();
+
+    expect(release.assets.map((a) => a.name)).toEqual([
+      'conflux-darwin-arm64',
+      'conflux-linux-amd64',
+    ]);
+    expect(existsSync(join(dir, 'set', 'install.sh'))).toBe(false);
+  });
+
+  it('refuses a file that is not what SHA256SUMS lists, before it has its name', async () => {
+    const { files } = publish();
+    // The document is read first, as it was published; the bytes change after.
+    const listed = await doc();
+    appendFileSync(files['conflux-darwin-arm64'], ' and then some');
+
+    await expect(
+      stageRelease({
+        doc: listed,
+        channel: 'dev-latest',
+        dir: join(dir, 'set'),
+        downloads: github.downloads,
+      }),
+    ).rejects.toThrow(/not the [0-9a-f]{64} the release lists/);
+    expect(existsSync(join(dir, 'set', 'conflux-darwin-arm64'))).toBe(false);
+  });
+
+  it('refuses a release that lists an anchoradmin build, without fetching anything', async () => {
+    const admin = join(dir, 'admin');
+    writeFileSync(admin, 'a realm-root minting tool');
+    publish({ extra: { 'anchoradmin-linux-amd64': admin } });
+
+    await expect(stage()).rejects.toThrow(
+      new ReleaseRefused('it lists an anchoradmin build'),
+    );
+    expect(existsSync(join(dir, 'set'))).toBe(false);
+  });
+
+  it('answers an unchanged release from its ETag alone', async () => {
+    publish();
+    const first = await fetchReleaseDocument({
+      channel: 'dev-latest',
+      api: github.api,
+    });
+    if (first.status !== 'found') throw new Error('no release');
+
+    await expect(
+      fetchReleaseDocument({
+        channel: 'dev-latest',
+        api: github.api,
+        etag: first.etag,
+      }),
+    ).resolves.toEqual({ status: 'unchanged' });
+    expect(github.requests.at(-1)).toBe(
+      `GET /repos/veil-net/conflux/releases/tags/dev-latest ${first.etag}`,
+    );
+  });
+
+  describe('a staged release kept in a writable directory', () => {
+    it('is vouched for while GitHub lists the very bytes it holds', async () => {
+      publish();
+      const release = await stage();
+
+      await expect(
+        verifyRelease(join(dir, 'set'), release, await doc()),
+      ).resolves.toBe(true);
+    });
+
+    it('is not, once its anchord or its anchorctl has been swapped', async () => {
+      publish();
+      const release = await stage();
+      const other = join(dir, 'other');
+      writeFileSync(other, '#!/bin/sh\necho -socket\n');
+
+      for (const name of ['anchord', 'anchorctl']) {
+        const kept = join(dir, `kept-${name}`);
+        copyFileSync(join(dir, 'set', name), kept);
+        rmSync(join(dir, 'set', name));
+        copyFileSync(other, join(dir, 'set', name));
+
+        await expect(
+          verifyRelease(join(dir, 'set'), release, await doc()),
+        ).resolves.toBe(false);
+
+        rmSync(join(dir, 'set', name));
+        copyFileSync(kept, join(dir, 'set', name));
+      }
+    });
+
+    it('is not, once a build and its line in release.json have both been swapped', async () => {
+      publish();
+      const release = await stage();
+      const swapped = join(dir, 'swapped');
+      writeFileSync(swapped, 'another darwin build');
+      copyFileSync(swapped, join(dir, 'set', 'conflux-darwin-arm64'));
+      const rewritten: ConfluxRelease = {
+        ...release,
+        assets: release.assets.map((a) =>
+          a.name === 'conflux-darwin-arm64'
+            ? { ...a, sha256: sha256Of(swapped) }
+            : a,
+        ),
+      };
+
+      await expect(
+        verifyRelease(join(dir, 'set'), rewritten, await doc()),
+      ).resolves.toBe(false);
+    });
+
+    it('is not, when its release.json leaves out a build GitHub lists', async () => {
+      publish();
+      const release = await stage();
+      const trimmed: ConfluxRelease = {
+        ...release,
+        assets: release.assets.filter((a) => a.name === 'conflux-linux-amd64'),
+      };
+
+      await expect(
+        verifyRelease(join(dir, 'set'), trimmed, await doc()),
+      ).resolves.toBe(false);
+    });
+
+    it('is not, once the channel has moved to another release', async () => {
+      publish();
+      const release = await stage();
+      publish({ id: 2 });
+
+      await expect(
+        verifyRelease(join(dir, 'set'), release, await doc()),
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('a local conflux', () => {
+    it('stages one build as the linux build, marked local, and asks it what a fetched one is asked', async () => {
+      const pair = fakePair(dir);
+      const build = join(dir, 'conflux-ci');
+      fakeConfluxBuild(build, { ...pair, commit: 'f00d'.padEnd(40, '0') });
+
+      const release = await stageLocal({ from: build, dir: join(dir, 'set') });
+
+      expect(release).toMatchObject({
+        channel: null,
+        local: true,
+        tag: 'local',
+        id: 0,
+        commit: 'f00d'.padEnd(40, '0'),
+        anchordSha256: sha256Of(pair.anchord),
+        anchorctlSha256: sha256Of(pair.anchorctl),
+      });
+      expect(release.assets).toEqual([
+        {
+          name: 'conflux-linux-amd64',
+          os: 'linux',
+          arch: 'amd64',
+          bytes: statSync(build).size,
+          sha256: sha256Of(build),
+        },
+      ]);
+      // A SHA256SUMS of exactly what is served, for `sha256sum -c`.
+      expect(readFileSync(join(dir, 'set', 'SHA256SUMS'), 'utf8')).toBe(
+        `${sha256Of(build)}  conflux-linux-amd64\n`,
+      );
+      expect(readRelease(join(dir, 'set'))).toEqual(release);
+    });
+
+    it('stages every build a release directory lists, each held to its line', async () => {
+      const pair = fakePair(dir);
+      const release = join(dir, 'dist');
+      mkdirSync(release);
+      fakeConfluxBuild(join(release, 'conflux-linux-amd64'), pair);
+      writeFileSync(join(release, 'conflux-windows-amd64.exe'), 'a windows');
+      writeFileSync(join(release, 'notes.txt'), 'not a build');
+      withSums(release, {
+        'conflux-linux-amd64': join(release, 'conflux-linux-amd64'),
+        'conflux-windows-amd64.exe': join(release, 'conflux-windows-amd64.exe'),
+        'notes.txt': join(release, 'notes.txt'),
+      });
+
+      const staged = await stageLocal({ from: release, dir: join(dir, 'set') });
+
+      expect(staged.assets.map((a) => [a.name, a.os, a.arch])).toEqual([
+        ['conflux-linux-amd64', 'linux', 'amd64'],
+        ['conflux-windows-amd64.exe', 'windows', 'amd64'],
+      ]);
+      expect(existsSync(join(dir, 'set', 'notes.txt'))).toBe(false);
+
+      appendFileSync(join(release, 'conflux-windows-amd64.exe'), ' changed');
+      await expect(
+        stageLocal({ from: release, dir: join(dir, 'again') }),
+      ).rejects.toThrow(/conflux-windows-amd64.exe is [0-9a-f]{64}, not the/);
+    });
+
+    it('refuses a directory with no SHA256SUMS, or an anchoradmin in it', async () => {
+      const release = join(dir, 'dist');
+      mkdirSync(release);
+      fakeConfluxBuild(join(release, 'conflux-linux-amd64'), fakePair(dir));
+
+      await expect(
+        stageLocal({ from: release, dir: join(dir, 'set') }),
+      ).rejects.toThrow(/it has no SHA256SUMS/);
+
+      writeFileSync(join(release, 'anchoradmin'), 'a realm-root minting tool');
+      await expect(
+        stageLocal({ from: release, dir: join(dir, 'set') }),
+      ).rejects.toThrow(new ReleaseRefused('it holds an anchoradmin build'));
+    });
+
+    it('refuses a build whose anchorctl can mint a realm root', async () => {
+      const build = join(dir, 'conflux-open');
+      fakeConfluxBuild(build, fakePair(dir, { lockdown: false }));
+
+      await expect(
+        stageLocal({ from: build, dir: join(dir, 'set') }),
+      ).rejects.toThrow(/its anchorctl is not the lockdown build/);
+      expect(readRelease(join(dir, 'set'))).toBeNull();
+    });
+  });
+
+  it('reads nothing from a directory a crash left without release.json', () => {
+    writeFileSync(join(dir, 'anchord'), readFileSync(__filename));
+
+    expect(readRelease(dir)).toBeNull();
+  });
+
+  it('reads nothing from a release.json that does not parse, or from no directory', async () => {
+    publish();
+    await stage();
+    writeFileSync(join(dir, 'set', 'release.json'), '{"assets": [');
+
+    expect(readRelease(join(dir, 'set'))).toBeNull();
+    expect(readRelease(join(dir, 'set', 'anchord'))).toBeNull();
+    expect(readRelease(join(dir, 'missing'))).toBeNull();
+  });
+
+  it('reads nothing from a release whose anchorctl is gone', async () => {
+    publish();
+    await stage();
+    rmSync(join(dir, 'set', 'anchorctl'));
+
+    expect(readRelease(join(dir, 'set'))).toBeNull();
+  });
+
+  it('refuses outright a directory holding an anchoradmin build', async () => {
+    publish();
+    await stage();
+    writeFileSync(join(dir, 'set', 'anchoradmin'), 'a realm-root minting tool');
+
+    expect(() => readRelease(join(dir, 'set'))).toThrow(/anchoradmin/);
+  });
+});

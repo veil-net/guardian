@@ -7,6 +7,7 @@ import { RealmService } from './realm.service';
 @Module({
   controllers: [RealmController],
   providers: [RealmService, RealmChainVerifier],
-  exports: [RealmService],
+  // The verifier too: ConfluxModule proves a conflux release's pin with it.
+  exports: [RealmService, RealmChainVerifier],
 })
 export class RealmModule {}
