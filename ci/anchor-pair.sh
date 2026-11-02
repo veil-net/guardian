@@ -13,9 +13,11 @@
 # refused, since the contract the API was generated from is that commit's.
 #
 # Built as anchor's own `make release` builds a release, garbled, for linux/amd64 alone, in
-# Go's image at the version anchor's go.mod names: the runner needs Docker and nothing else.
-# Kept under GUARDIAN_CI_CACHE by commit and pin, so the same pair a second time is a copy.
-# GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run` (a proxy, say).
+# Go's image at the version anchor's go.mod names, with `patch` added (the Makefile patches
+# garble before it builds it): the runner needs Docker and nothing else. Kept under
+# GUARDIAN_CI_CACHE by commit and pin, so the same pair a second time is a copy.
+# GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run`, and
+# GUARDIAN_CI_DOCKER_BUILD_ARGS to the `docker build` of that image (a proxy, say).
 set -euo pipefail
 
 SRC="$(cd "${1:?usage: ci/anchor-pair.sh ANCHOR_SRC OUT}" && pwd)"
@@ -37,7 +39,13 @@ kept="${CACHE}/anchor-pair/${commit:0:12}-$(printf '%s' "$pin" | sha256sum | cut
 mkdir -p "$OUT" "${CACHE}/go"
 
 if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd64" ]; then
-  echo "anchor-pair: building anchor ${commit:0:12} for linux/amd64, pinned to ${pin}, in golang:${go}"
+  image="guardian-ci/golang:${go}"
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_BUILD_ARGS is a list of arguments
+    printf 'FROM golang:%s\nRUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*\n' "$go" |
+      docker build -q ${GUARDIAN_CI_DOCKER_BUILD_ARGS:-} -t "$image" - >/dev/null
+  fi
+  echo "anchor-pair: building anchor ${commit:0:12} for linux/amd64, pinned to ${pin}, in ${image}"
   # GENESIS_DIR is read, never written: the pin is there, so make mints nothing.
   # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_ARGS is a list of arguments
   docker run --rm --user "$(id -u):$(id -g)" \
@@ -45,7 +53,7 @@ if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd
     --env GOCACHE=/cache/build --env GOMODCACHE=/cache/mod --env GOPATH=/cache/path \
     --volume "${SRC}:/src" --volume "${REPO}/ci/tree:/tree:ro" --volume "${CACHE}/go:/cache" \
     --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
-    "golang:${go}" \
+    "$image" \
     make release DIST_TARGETS=linux/amd64 GENESIS_DIR=/tree RELEASE=release
   mkdir -p "${kept}.new"
   cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${kept}.new/"

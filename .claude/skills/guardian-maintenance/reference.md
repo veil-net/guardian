@@ -283,8 +283,13 @@ git -C ../conflux worktree remove --force "$S/conflux-src"  # at teardown
 ```
 
 The scripts cache under `GUARDIAN_CI_CACHE` (default `~/.cache/guardian-ci`) by
-commit and pin, and `GUARDIAN_CI_DOCKER_ARGS` adds `docker run` arguments
-(`--network host --env HTTPS_PROXY=… --volume <CA>…` behind a proxy).
+commit and pin. `GUARDIAN_CI_DOCKER_ARGS` adds `docker run` arguments
+(`--network host --env HTTPS_PROXY --env HTTP_PROXY --env SSL_CERT_FILE=/ca.crt
+--volume <CA>:/ca.crt:ro` behind a proxy), and `GUARDIAN_CI_DOCKER_BUILD_ARGS` the
+`docker build` of `guardian-ci/golang:<version>` (Go's image plus `patch`, which
+anchor's Makefile needs for garble: `--network host --build-arg HTTP_PROXY=…
+--build-arg HTTPS_PROXY=…`). A cold pair, garble included, takes about two
+minutes.
 
 **Verify:**
 - `ls bin` is exactly the two files, `git ls-files bin` is empty, and

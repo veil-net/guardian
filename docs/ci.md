@@ -99,10 +99,12 @@ What runs under it is built here:
   exactly the pair it was given. So the system suite runs that release's conflux with only its
   pin changed.
 
-Both build in Go's image at the version the source's `go.mod` names, so the runner needs Docker
-and nothing else, and both are kept under `GUARDIAN_CI_CACHE` by commit and pin: a pull request
-that moves neither anchor's lock nor the channel builds nothing. `GUARDIAN_CI_DOCKER_ARGS` adds
-to the builds' `docker run`, for a host that reaches the network through a proxy.
+Both build in Go's image at the version the source's `go.mod` names (the pair in one with
+`patch` added, `guardian-ci/golang:<version>`, which anchor's Makefile needs to build garble), so
+the runner needs Docker and nothing else, and both are kept under `GUARDIAN_CI_CACHE` by commit
+and pin: a pull request that moves neither anchor's lock nor the channel builds nothing.
+`GUARDIAN_CI_DOCKER_ARGS` adds to the builds' `docker run`, and `GUARDIAN_CI_DOCKER_BUILD_ARGS`
+to that image's `docker build`, for a host that reaches the network through a proxy.
 
 The same scripts run locally:
 
