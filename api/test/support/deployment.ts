@@ -392,7 +392,7 @@ export async function withSigner<T>(
     await client.ready();
     return await fn(client);
   } finally {
-    client.onModuleDestroy();
+    client.onApplicationShutdown();
     await daemon.onApplicationShutdown();
     rmSync(runtimeDir, { recursive: true, force: true });
   }

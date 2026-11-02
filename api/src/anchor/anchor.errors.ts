@@ -5,6 +5,7 @@ import {
   GatewayTimeoutException,
   HttpException,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   NotImplementedException,
   ServiceUnavailableException,
@@ -38,9 +39,16 @@ export function mapGrpcError(error: ServiceError): HttpException {
       }
       return ourFault(error) ?? new ConflictException(error.details);
 
-    /** What the channel reports when the socket has gone. Worth retrying. */
+    /**
+     * What the channel reports when the socket has gone. Worth retrying. The
+     * channel's own words (`No connection established … connect ENOENT
+     * /run/anchor/control.sock`) carry no reason and name a local path, so they
+     * are answered in ours and logged.
+     */
     case status.UNAVAILABLE:
-      return new ServiceUnavailableException(error.details);
+      return new ServiceUnavailableException(
+        daemonSaid(error, 'The anchor is not reachable'),
+      );
 
     case status.NOT_FOUND:
       return new NotFoundException(error.details);
@@ -80,8 +88,11 @@ export function mapGrpcError(error: ServiceError): HttpException {
     case status.DEADLINE_EXCEEDED:
       return new GatewayTimeoutException('The anchor did not answer in time');
 
+    /** grpc-js's own among them (`CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`), whose words are not the daemon's. */
     default:
-      return new InternalServerErrorException(error.details);
+      return new InternalServerErrorException(
+        daemonSaid(error, 'The anchor failed the call'),
+      );
   }
 }
 
@@ -113,6 +124,21 @@ function ourFault(error: ServiceError): HttpException | null {
     default:
       return null;
   }
+}
+
+const logger = new Logger('AnchorErrors');
+
+/**
+ * The daemon's own words when the daemon said them, else `ours`, with theirs in
+ * the log. A refusal anchord sends carries a `Reason`; one grpc-js makes up (a
+ * socket that has gone, a stream cut short) carries none and can name local
+ * paths, which a response body must not.
+ */
+function daemonSaid(error: ServiceError, ours: string): string {
+  if (anchorReason(error) !== Reason.REASON_UNSPECIFIED) return error.details;
+  logger.warn(`anchord call failed (${status[error.code]}): ${error.details}`);
+
+  return ours;
 }
 
 /**

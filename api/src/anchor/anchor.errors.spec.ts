@@ -72,6 +72,33 @@ describe('mapGrpcError', () => {
     ).toBeInstanceOf(ConflictException);
   });
 
+  it('answers in its own words what the channel says, never the channel’s', () => {
+    // grpc-js's own, with no reason: it names the socket's path.
+    const gone = mapGrpcError(
+      refusal(
+        status.UNAVAILABLE,
+        'No connection established. Last error: connect ENOENT /run/anchor/control.sock',
+      ),
+    );
+    expect(gone).toBeInstanceOf(ServiceUnavailableException);
+    expect(gone.message).toBe('The anchor is not reachable');
+
+    const cut = mapGrpcError(refusal(status.CANCELLED, 'Call cancelled'));
+    expect(cut).toBeInstanceOf(InternalServerErrorException);
+    expect(cut.message).toBe('The anchor failed the call');
+
+    // The daemon's own, with its reason: what it said is the answer.
+    expect(
+      mapGrpcError(
+        refusal(
+          status.UNAVAILABLE,
+          'no connection to peer',
+          Reason.REASON_NO_CONNECTION,
+        ),
+      ).message,
+    ).toBe('no connection to peer');
+  });
+
   it('reads a bare UNIMPLEMENTED as the Credentials service turned off', () => {
     expect(mapGrpcError(refusal(status.UNIMPLEMENTED, ''))).toBeInstanceOf(
       NotImplementedException,
