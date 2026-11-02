@@ -37,6 +37,16 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   const origin = live
     ? new URL(liveConfig().appUrl).origin
     : `${request.nextUrl.protocol}//${request.headers.get("host")}`
+  // Reads included: a page on a sibling subdomain can have the browser fetch a
+  // route here, an <img> say, and SameSite=Lax lets the cookie ride along. Some
+  // reads are acts -- a manifest fetch is logged against the operator, and a
+  // node's networks are asked of the machine -- so anything a browser marks as
+  // not this origin's own (or typed in, "none") is refused. No header at all is
+  // no current browser, and no cookie rides on it.
+  const site = request.headers.get("sec-fetch-site")
+  if (site !== null && site !== "same-origin" && site !== "none") {
+    return NextResponse.json({ message: "Cross-site request refused." }, { status: 403 })
+  }
   if (request.method !== "GET" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }

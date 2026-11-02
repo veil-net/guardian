@@ -49,6 +49,17 @@ test("no page can be framed, sniffed or name itself to the sites it links", asyn
   }
 })
 
+test("the console's backend answers its own pages only, reads included", async ({ page }) => {
+  for (const site of ["same-site", "cross-site"]) {
+    const res = await page.request.get("/api/guardian/guardian", { headers: { "sec-fetch-site": site } })
+    expect(res.status(), site).toBe(403)
+  }
+  for (const site of ["same-origin", "none"]) {
+    const res = await page.request.get("/api/guardian/guardian", { headers: { "sec-fetch-site": site } })
+    expect(res.status(), site).toBe(200)
+  }
+})
+
 test("a form the console posts names the console's origin, which signing out requires", async ({ page, baseURL }) => {
   // Every sign-out (the menu, idle, no role) is a form POST, and the route refuses
   // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`
