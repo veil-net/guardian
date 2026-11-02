@@ -184,11 +184,23 @@ processors:
       - key: tls.client.supported_ciphers
         action: delete
 
+  # No string longer than the API keeps (1024 bytes; less in a row's shape).
+  # Some are chosen by whoever talks to an observed host -- anchor copies a TLS
+  # server name, up to about 16 KB, from the client's ClientHello -- and a
+  # batch of 512 such records would otherwise pass the API's 4 MiB body limit
+  # and be refused whole.
+  transform/inventory:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - truncate_all(attributes, 1024)
+
   # The inventory's batches *are* gathered: every node's records for five
   # seconds, up to 512, become one request to the API and one statement in
   # Postgres. Bounded at 512, so a batch stays well inside the 4 MiB the API's
   # route reads -- a record with every handshake fact is a few kilobytes of
-  # OTLP JSON.
+  # OTLP JSON once transform/inventory has cut its strings.
   batch/inventory:
     timeout: 5s
     send_batch_size: 512
@@ -279,7 +291,7 @@ service:
       exporters: [prometheus]
     logs/inventory:
       receivers: [otlp]
-      processors: [memory_limiter, filter/inventory, attributes/inventory, batch/inventory]
+      processors: [memory_limiter, filter/inventory, attributes/inventory, transform/inventory, batch/inventory]
       exporters: [otlp_http/inventory]
   telemetry:
     logs:

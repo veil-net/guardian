@@ -77,11 +77,20 @@ const KEY_EXCHANGES = new Set([
 ]);
 
 /**
- * The longest string kept, and the most entries of a list. A server name is at
- * most 253 characters and an offered list a few dozen; these bound what a
- * misbehaving machine can make one row hold, nothing more.
+ * The most a string may hold, in UTF-8 bytes, and the most entries of a list.
+ *
+ * Some of these strings are chosen by whoever talks to an observed host, not
+ * by the host: anchor copies a TLS client's server name from its ClientHello,
+ * unchecked and up to about 16 KB, into `server.address` and
+ * `tls.client.server_name`. So every string is cleaned (`clean`) and cut in
+ * bytes, and the columns of a row's shape far shorter than the rest: together
+ * they form one unique-index entry, which btree refuses past 2704 bytes, and
+ * one refused row would otherwise fail the statement for the whole batch. A
+ * DNS name is at most 253 bytes, and a process name far less.
  */
 const MAX_TEXT = 1024;
+const MAX_NAME = 255;
+const MAX_SHAPE = 128;
 const MAX_LIST = 128;
 
 /**
@@ -158,13 +167,14 @@ function observedFlow(
   record: Record<string, unknown>,
 ): ObservedFlow | null {
   const a = attributes(record.attributes);
-  const text = (key: string) => bounded(a.get(key));
+  // In a row's shape, so short (MAX_SHAPE); the rest, MAX_TEXT.
+  const text = (key: string, bytes = MAX_SHAPE) => bounded(a.get(key), bytes);
   const int = (key: string) => integer(a.get(key));
 
-  const nodeId = bounded(resource.get('guardian_node'));
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
   const flowId = a.get(`${P}id`);
   const source = text(`${P}source`);
-  const server = text('server.address');
+  const server = text('server.address', MAX_NAME);
   const serverPort = int('server.port');
   const transport = text('network.transport');
   const keyExchange = text(`${P}key_exchange`);
@@ -192,7 +202,7 @@ function observedFlow(
   return {
     nodeId,
     flowId: String(flowId),
-    endReason: text(`${P}end_reason`) ?? 'unknown',
+    endReason: text(`${P}end_reason`, MAX_TEXT) ?? 'unknown',
     start: start <= end ? start : end,
     end,
     source,
@@ -201,17 +211,17 @@ function observedFlow(
     serverPort,
     transport,
     protocol: text(`${P}protocol`),
-    application: text('process.executable.name'),
+    application: text('process.executable.name', MAX_NAME),
     keyExchange: KEY_EXCHANGES.has(keyExchange) ? keyExchange : 'unknown',
     group: text(`${P}group`),
-    standing: text(`${P}standing`),
+    standing: text(`${P}standing`, MAX_TEXT),
     lagging: text(`${P}lagging`),
     clientOfferedPq: a.get(`${P}client_offered_pq`) === true,
-    authentication: text(`${P}authentication`),
+    authentication: text(`${P}authentication`, MAX_TEXT),
     tlsVersion: text('tls.protocol.version'),
     cipher: text('tls.cipher'),
-    peer: text('anchor.peer'),
-    unit: text(`${P}unit`),
+    peer: text('anchor.peer', MAX_TEXT),
+    unit: text(`${P}unit`, MAX_TEXT),
     bytesToServer: count(int(`${P}to_server.bytes`)),
     bytesToClient: count(int(`${P}to_client.bytes`)),
     packetsToServer: count(int(`${P}to_server.packets`)),
@@ -228,7 +238,7 @@ function evidence(
     const value = a.get(key);
     const name = key.startsWith(P) ? key.slice(P.length) : key;
     if (typeof value === 'string' || typeof value === 'boolean') {
-      out[name] = typeof value === 'string' ? value.slice(0, MAX_TEXT) : value;
+      out[name] = typeof value === 'string' ? clean(value, MAX_TEXT) : value;
     } else if (typeof value === 'bigint' || typeof value === 'number') {
       const n = integer(value);
       if (n !== null) out[name] = n;
@@ -236,7 +246,7 @@ function evidence(
       out[name] = value
         .filter((v): v is string => typeof v === 'string')
         .slice(0, MAX_LIST)
-        .map((v) => v.slice(0, MAX_TEXT));
+        .map((v) => clean(v, MAX_TEXT));
     }
   }
   return out;
@@ -305,9 +315,32 @@ function integer(v: Value | undefined): number | null {
 /** A counter: never negative, absent as zero. */
 const count = (n: number | null): number => (n !== null && n > 0 ? n : 0);
 
-/** A non-empty string, cut to `MAX_TEXT`, or null. */
-function bounded(v: Value | undefined): string | null {
-  return typeof v === 'string' && v.length > 0 ? v.slice(0, MAX_TEXT) : null;
+/** A string, cleaned and cut to `bytes`, or null where nothing is left. */
+function bounded(v: Value | undefined, bytes: number): string | null {
+  const s = typeof v === 'string' ? clean(v, bytes) : '';
+  return s.length > 0 ? s : null;
+}
+
+/**
+ * A string as Postgres will store it, whatever the sender put in it: no
+ * control characters (text refuses NUL, and jsonb its escape), no half of a
+ * surrogate pair (jsonb refuses one), and at most `bytes` of UTF-8, cut
+ * between characters rather than inside one.
+ */
+export function clean(v: string, bytes: number): string {
+  let out = '';
+  let used = 0;
+  // By code point: a well-formed pair comes as one, a lone half as itself.
+  for (const ch of v) {
+    const cp = ch.codePointAt(0)!;
+    if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) continue;
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const n = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (used + n > bytes) break;
+    out += ch;
+    used += n;
+  }
+  return out;
 }
 
 /** Nanoseconds since the epoch, as a `fixed64` string or an int attribute. */
