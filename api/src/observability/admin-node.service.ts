@@ -617,10 +617,12 @@ export class AdminNodeService
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
     // Clamped to a sub-realm's delegation, a standing credential can be no
     // longer than it already is until that delegation is renewed: signing it
-    // again would only write the same date, every round.
+    // again would only write the same date, every round. One nothing can
+    // renew is not clamped (`credentialWindow`, the run cut), so it is signed.
     if (
       running.realm.parentRealmId !== null &&
-      running.row.notAfter.getTime() >= running.realm.notAfter.getTime()
+      running.row.notAfter.getTime() >= running.realm.notAfter.getTime() &&
+      (await this.realms.resignable())
     ) {
       return;
     }

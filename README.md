@@ -285,7 +285,9 @@ These are covered properly in the docs, but they surprise people:
   delegated this realm a switch that stops an operator's fleet a month after a
   billing lapse. anchor cuts rather than revokes: every anchor beneath keeps its
   credential, its address and its realm, and two anchors in one realm exchange
-  data however badly the tree above them is broken.
+  data however badly the tree above them is broken. Nor, after a downgrade to
+  `pathLen` 0, to a sub-realm's own delegation that nothing can renew any more:
+  that sub-realm runs cut at its date rather than stopping.
   → [overlay.md](docs/overlay.md#who-renews-what)
 
 - **Two sub-realms may use the same address range.** An address is only ever

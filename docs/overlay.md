@@ -114,6 +114,16 @@ That is why a node credential is clamped to its **sub-realm's** delegation and n
 to this guardian's delegation from above. The argument is at the clamp site, in
 `api/src/conflux-node/conflux-node.credential.ts`.
 
+**And clamped only while this guardian can re-sign that sub-realm.** A credential
+that buys no level of delegation (`pathLen` 0, after a downgrade) leaves the
+sub-realms this guardian already has with nothing that renews them. Clamped, every
+node in one would stop with its delegation, and renewal could only sign a window
+that had closed: an outage where anchor has a cut. So their nodes get the ordinary
+window, as a genesis node does. At the sub-realm's date it is cut from the
+guardian realm, and its nodes go on exchanging data with each other; the Realms
+page says so. A credential that buys a level again re-signs them, and the clamp
+returns at each node's next renewal.
+
 ---
 
 ## The credential this guardian is given
