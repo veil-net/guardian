@@ -9,7 +9,7 @@ import {
   type Unit,
 } from './node-metrics.catalogue';
 import { PrometheusClient, type Series } from './prometheus.client';
-import { escapeLabel, nodeSelector } from './promql';
+import { nodeSelector, nodesMatcher } from './promql';
 
 /** One chart of the panel's history, as Prometheus answered it. */
 export interface MetricChartView {
@@ -95,9 +95,10 @@ export class NodeMetricsService {
   /**
    * A realm's last hour, summed across its nodes: connections and relay
    * circuits, every 30 s. What the Telemetry page's live card draws, from the
-   * store rather than invented.
+   * store rather than invented. The nodes are the realm's as the database has
+   * them, never its `guardian_realm` label (`nodesMatcher`).
    */
-  async realmHour(realmAnchorId: string): Promise<{
+  async realmHour(nodeIds: readonly string[]): Promise<{
     start: number;
     end: number;
     connections: [number, number][];
@@ -105,7 +106,9 @@ export class NodeMetricsService {
   }> {
     const end = Math.floor(Date.now() / 1000);
     const start = end - 3600;
-    const selector = `{guardian_realm="${escapeLabel(realmAnchorId)}"}`;
+    const matcher = nodesMatcher(nodeIds);
+    if (!matcher) return { start, end, connections: [], relay: [] };
+    const selector = `{${matcher}}`;
     const [connections, relay] = await Promise.all([
       this.prometheus.range(
         `sum(anchor_connections${selector})`,

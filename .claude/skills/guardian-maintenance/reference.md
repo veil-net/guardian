@@ -69,7 +69,11 @@ committed, and it is said in the summary. Seen on 2026-11-02:
   `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
   each source, a circuit, a daemon line): the listener must get the observed
   flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
-  and `anchor_circuit_bytes_total` counters.
+  and `anchor_circuit_bytes_total` counters. Keep `bearertokenauth/nodes` and
+  `include_metadata` on the scratch receiver, with a tokens file holding one
+  node's line, and send records whose `guardian_node` names another node: every
+  series and inventory record must come out under the token's node, and no
+  label or attribute may carry the header.
 
 **Where containers cannot reach the network at all** (an egress proxy on the
 host's loopback, and a policy that refuses relaying it or giving containers the

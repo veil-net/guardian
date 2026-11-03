@@ -77,7 +77,7 @@ export class TelemetryController {
       this.nodes.findAll(realmId, 'active'),
     ]);
     const { prometheus, reported } = await this.otlp(() =>
-      this.telemetry.forRealm(realm.realmId),
+      this.telemetry.forNodes(nodes.map((node) => node.id)),
     );
 
     return {

@@ -308,6 +308,11 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
 }
 ```
 
+`guardian_node` is written here for a collector that does not check it, and the one in
+a guardian stack does: it replaces it with the node named in the `authorization`
+header it accepted, so a node cannot report as another. The other attributes are
+display labels; guardian maps a node to its realm from its own records.
+
 The exactness is the point. conflux renders this straight into `anchord`'s own
 `-config` file, `anchord` parses that as protojson, and **an unknown field there is an
 error** — so any friendlier spelling either side invented would be a second schema able

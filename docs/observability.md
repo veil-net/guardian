@@ -206,6 +206,18 @@ node's line disappears and the collector refuses it on its next export. That is
 the half of revocation that bites immediately; the other half — its anchor
 credential — lapses on its own schedule.
 
+**The token is also what says which node a report is from.** A node writes its own
+resource attributes, so a machine an operator has lost control of could otherwise
+report as another node and put its numbers and its flows on that node's page. The
+collector deletes the `guardian_node` a report carries and stamps the one in the
+`Authorization` header it has just accepted (`resource/identity` and
+`transform/identity` in `collector/config.yaml`), on metrics, flow counters and
+inventory records alike. The header is read into a scratch attribute that a last
+processor deletes whatever happened before it, since every resource attribute
+becomes a Prometheus label. A realm is never read from a report: the API finds a
+realm's series by its nodes as the database lists them, and the inventory takes
+each record's realm from its node's row.
+
 `basicauth`, the obvious choice, reads its htpasswd once at start. Under it every
 node commissioned after the collector started would be refused, and every node
 revoked after it would go on reporting, until something restarted the collector —
@@ -357,8 +369,9 @@ QUIC version. A batch is one `INSERT … ON CONFLICT DO UPDATE`.
 **What is not:** the client's address and port, the user and process id, the flow id,
 the relays, the offered cipher suites, and any payload. A record from a node this
 guardian does not know, or has revoked, is dropped; so is one older than the retention.
-A record is attributed by the `guardian_node` its export block names, as the Prometheus
-series are, and its realm is that node's, never what the record says.
+A record is attributed by the `guardian_node` the collector stamps from the token the
+node authenticated with, as the Prometheus series are, and its realm is that node's,
+never what the record says.
 
 **Kept 90 days from a service's last sighting**, then deleted, hourly from the API's
 start — the retention the flow counters have in Prometheus.
@@ -467,6 +480,9 @@ anchor exports the `anchor_*` series under its own names and nothing else, so
 the only thing saying which machine a series came from is the resource
 attributes guardian writes into each node's export block: `guardian_node`,
 `guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`.
+The collector replaces `guardian_node` with the node its token names, so that one
+is the collector's word, not the node's; the rest are labels for a reader, and
+guardian decides nothing by them.
 
 Underscored rather than the dotted convention OpenTelemetry prefers, because
 they become Prometheus label names directly and a dot is not one — letting the
