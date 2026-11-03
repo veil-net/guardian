@@ -4,7 +4,7 @@
 # CI does: as the calling user, with pnpm on PATH, after a frozen install.
 #
 #   ci/run.sh <image> <package> <command...>
-#   ci/run.sh node:26-trixie-slim api pnpm exec jest
+#   ci/run.sh node:26-trixie-slim api pnpm test
 #
 # The whole checkout is mounted at /repo, so a package still reaches ../bin.
 # Nothing it writes into the checkout is owned by root -- on a self-hosted runner

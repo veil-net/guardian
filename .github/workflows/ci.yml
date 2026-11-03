@@ -168,7 +168,7 @@ jobs:
       # An artifact keeps no file modes.
       - run: chmod 0755 bin/*
       - name: Unit tests
-        run: ci/run.sh "$NODE_IMAGE" api pnpm exec jest
+        run: ci/run.sh "$NODE_IMAGE" api pnpm test
 
   app:
     name: App · typecheck

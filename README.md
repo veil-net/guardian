@@ -14,7 +14,7 @@ whatever happens to the one edge that reaches upward.
 ```
 keycloak 26.8.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
-api               NestJS 11 — OIDC resource server; overlay realms and nodes
+api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
   │               no anchor: no listener, no membership, no peers
   └── admin nodes one anchord per realm, made with it, Credentials off: asks
