@@ -128,10 +128,10 @@ export function IdleSignOut() {
             <DialogTitle>Still there?</DialogTitle>
             <DialogDescription>
               You&apos;ll be signed out in{" "}
-              <span aria-hidden className="font-medium text-foreground tabular-nums">
-                {clock}
+              <span aria-hidden>
+                <span className="font-medium text-foreground tabular-nums">{clock}</span>.
               </span>
-              <span className="sr-only">less than a minute</span>.
+              <span className="sr-only">less than a minute.</span>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

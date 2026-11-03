@@ -30,8 +30,14 @@ test("after a downgrade, says the sub-realms can no longer be renewed, and what 
   await expect(main.getByRole("button", { name: "New sub-realm" })).toBeDisabled()
 
   await main.getByRole("button", { name: "What happens when they lapse" }).click()
-  await expect(page.getByRole("tooltip")).toContainText("cut from the guardian realm")
-  await expect(page.getByRole("tooltip")).toContainText("its nodes go on working with each other")
+  const tip = page.locator("[data-slot=tooltip-content]")
+  await expect(tip).toContainText("cut from the guardian realm")
+  await expect(tip).toContainText("its nodes go on working with each other")
+
+  // Still in sight, with their nodes: the fleet runs on, cut at each date.
+  for (const name of ["office", "field", "lab"]) {
+    await expect(main.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible()
+  }
 })
 
 test("an overlay realm lists its nodes and opens them", async ({ page }) => {
