@@ -187,9 +187,11 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   page follows a role change within seconds.
 - **The cookie has no lifetime; presence does.** The session lasts as long as
   its refresh token, and the console signs out after the idle period Keycloak
-  gave the sign-in with no key, click, scroll or touch in any tab
-  (`components/console/idle-sign-out.tsx`, AC-11). Polls never count: they
-  refresh the token, which to Keycloak is a session in use.
+  gave the sign-in with no key, click, scroll, touch or return to the window in
+  any tab, warning a minute before (`components/console/idle-sign-out.tsx`,
+  AC-11, WCAG 2.2.1). Polls never count: they refresh the token, which to
+  Keycloak is a session in use; nor does an element taking focus, so the
+  warning focusing its own button does not close it.
 - **Nothing is held for a caller with no session** beyond a bounded set of
   sign-ins in progress (`lib/server/session.ts`), and a request body is read
   only after its session is checked, up to the API's own 100 KB.

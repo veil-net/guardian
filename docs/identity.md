@@ -348,8 +348,11 @@ maximum lifespan — when Keycloak refuses a refresh (the account was disabled,
 reset or deleted), or when nobody has used the console for the idle period
 Keycloak gave the sign-in: the console polls, and a poll that refreshes the
 token would otherwise keep an unattended tab signed in to the maximum, so the
-console itself watches for a key, a click, a scroll or a touch in any of its
-tabs and signs out without one. A Keycloak that cannot be reached ends nothing:
+console itself watches for a key, a click, a scroll, a touch or the window
+brought back into focus in any of its tabs and signs out without one. A minute
+before, it asks: "Still there?", an alert dialog counting down, with "Stay
+signed in" focused, so Enter, Escape or any activity keeps the session in every
+tab (WCAG 2.2.1). A Keycloak that cannot be reached ends nothing:
 the console says so and tries again.
 
 ## x509 / CAC / PIV / smartcard
