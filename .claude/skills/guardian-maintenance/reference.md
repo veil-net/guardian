@@ -69,7 +69,11 @@ committed, and it is said in the summary. Seen on 2026-11-02:
   `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
   each source, a circuit, a daemon line): the listener must get the observed
   flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
-  and `anchor_circuit_bytes_total` counters.
+  and `anchor_circuit_bytes_total` counters. Keep `bearertokenauth/nodes` and
+  `include_metadata` on the scratch receiver, with a tokens file holding one
+  node's line, and send records whose `guardian_node` names another node: every
+  series and inventory record must come out under the token's node, and no
+  label or attribute may carry the header.
 
 **Where containers cannot reach the network at all** (an egress proxy on the
 host's loopback, and a policy that refuses relaying it or giving containers the
@@ -122,7 +126,7 @@ N=node:26-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
-ci/run.sh $N api pnpm exec jest [path]          # unit; the real-anchord specs run on bin/ and ci/tree/ (Binaries)
+ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-modules (Nest 12 is ESM only; a bare `jest` fails every suite); the real-anchord specs run on bin/ and ci/tree/ (Binaries)
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
 (cd api && pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) ')   # one area, with the describes it builds on (nodes needs realms' sub-realms). pnpm 12 passes `--` on literally, and jest then finds no tests
 (cd api && E2E_KEEP=1 pnpm test:e2e)             # keep guardian-e2e-* up for inspection, swept by the next run
@@ -242,8 +246,9 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), `setup.sh` (`STAGE_IMAGE`), one digest for all five |
 | pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
+| NestJS | a major moves with its official migration guide (docs.nestjs.com/migration-guide) and the release notes of each `@nestjs/*` package, read item by item against `src/`; then the installed source where the guide is vague. For 12 (2026-11-03): ESM only, so Jest needs Node ≥ 24.9 **and** `--experimental-vm-modules` (the `test` scripts); passport's `defaultStrategy` belongs in `PassportModule.register` (it is); config 12 changed only the `validationSchema`/`validationOptions` path, which guardian does not use; and lifecycle hooks within a module now run by dependency level (`hierarchyLevel`, one more than the deepest constructor dependency): init and bootstrap dependencies first, shutdown dependents first, where 11 ran a module's hooks in parallel. A hook may await what it depends on (`daemon.ensureStarted()`, `guardian.ready()`, `adminNodes.firstRound`), never a provider that depends on it, which would now deadlock. |
 | NestJS | held at 11 while `context.md` names it (12 is out) |
-| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep its Node major equal to the stock base's. Hash the tarballs yourself. |
+| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep it on a Node LTS line, at that line's newest release; move it to another line deliberately, never just because the stock base moved (it may trail it). Hash the tarballs yourself. |
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |

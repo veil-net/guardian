@@ -69,7 +69,9 @@ function Realms() {
           value={Math.max(0, g.pathLen - levelsUsed)}
           note={
             noDelegation
-              ? "no sub-realms at all"
+              ? subs.length > 0
+                ? "no new sub-realms"
+                : "no sub-realms at all"
               : levelsUsed >= g.pathLen
                 ? "more sub-realms, but none beneath them"
                 : "sub-realms may have sub-realms"
@@ -77,7 +79,22 @@ function Realms() {
         />
       </StatGrid>
 
-      {noDelegation && (
+      {/* After a downgrade the sub-realms are still here, and nothing renews them:
+          they run cut at their dates (conflux-node.credential.ts, the run cut). */}
+      {noDelegation && subs.length > 0 && (
+        <Note className="flex items-center gap-2 text-sm/relaxed text-foreground">
+          <b className="font-semibold">
+            {subs.length === 1 ? "This sub-realm" : `These ${subs.length} sub-realms`} can no longer be renewed.
+          </b>
+          <InfoTip label="What happens when they lapse">
+            This guardian&apos;s delegation now carries pathLen 0, so it cannot re-sign them. Each keeps its delegation
+            until the date on its card; past it, the sub-realm is cut from the guardian realm and its nodes go on
+            working with each other. A credential that buys a level of delegation again renews them.
+          </InfoTip>
+        </Note>
+      )}
+
+      {noDelegation && subs.length === 0 && (
         <Note className="flex items-center gap-2 text-sm/relaxed text-foreground">
           <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b>
           <InfoTip label="Why there are no sub-realms">

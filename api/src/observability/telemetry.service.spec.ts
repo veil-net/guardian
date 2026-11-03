@@ -1,4 +1,6 @@
 import type { PrometheusClient, Sample } from './prometheus.client';
+import { NodeMetricsService } from './node-metrics.service';
+import { nodesMatcher } from './promql';
 import { TelemetryService } from './telemetry.service';
 
 /**
@@ -46,5 +48,59 @@ describe('TelemetryService', () => {
       (await service({ anchor_reachability: 0 }).forNode(node)).reachability,
     ).toBe(1);
     expect((await service({}).forNode(node)).reachability).toBeNull();
+  });
+});
+
+/**
+ * A realm's series are found by its nodes as the database has them, never by
+ * `guardian_realm`: the collector stamps `guardian_node` from the token a
+ * report authenticated with, and the realm label is whatever the node wrote.
+ */
+describe('a realm, by its nodes', () => {
+  const a = 'b3c3d5d2-0000-4000-8000-000000000001';
+  const b = 'b3c3d5d2-0000-4000-8000-000000000002';
+
+  const recording = () => {
+    const asked: string[] = [];
+    const prometheus = {
+      instant: (query: string) => {
+        asked.push(query);
+        return Promise.resolve([]);
+      },
+      range: (query: string) => {
+        asked.push(query);
+        return Promise.resolve([]);
+      },
+    } as unknown as PrometheusClient;
+
+    return { asked, prometheus };
+  };
+
+  it('names every node, and never the realm label', async () => {
+    const { asked, prometheus } = recording();
+
+    await new TelemetryService(prometheus).forNodes([a, b]);
+    await new NodeMetricsService(prometheus).realmHour([a, b]);
+
+    expect(asked).toHaveLength(4);
+    for (const query of asked) {
+      expect(query).toContain(`guardian_node=~"${a}|${b}"`);
+      expect(query).not.toContain('guardian_realm');
+    }
+  });
+
+  it('asks nothing for a realm with no nodes, rather than every node', async () => {
+    const { asked, prometheus } = recording();
+
+    expect((await new TelemetryService(prometheus).forNodes([])).size).toBe(0);
+    expect(
+      (await new NodeMetricsService(prometheus).realmHour([])).connections,
+    ).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it('escapes what it is given, for the regex and then the label', () => {
+    expect(nodesMatcher([])).toBeNull();
+    expect(nodesMatcher(['a.b', 'c"d'])).toBe('guardian_node=~"a\\\\.b|c\\"d"');
   });
 });

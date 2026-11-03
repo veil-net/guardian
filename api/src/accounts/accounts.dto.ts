@@ -131,22 +131,36 @@ export interface CreatedAccountView {
 
 export interface AccountEventView {
   id: string;
+  /** When it took effect; for one that failed or never settled, when it was asked. */
   at: string;
   actor: string;
   action: AccountEventRow['action'];
   target: string;
+  /**
+   * How Keycloak answered: `done`; `failed`, with the error given to the admin
+   * who asked; or `pending`, asked and never settled because the API stopped
+   * while Keycloak was answering (`AccountsService.change`).
+   */
+  outcome: AccountEventOutcome;
+  /** The role before and after, or the one it had: nothing else. */
   details: Record<string, unknown>;
   sourceAddr: string | null;
 }
 
+export type AccountEventOutcome = 'done' | 'failed' | 'pending';
+
 export function toAccountEventView(row: AccountEventRow): AccountEventView {
+  const { outcome, ...details } = row.details;
+
   return {
     id: row.id,
     at: row.at.toISOString(),
     actor: row.actorUsername ?? row.actorSubject,
     action: row.action,
     target: row.targetUsername,
-    details: row.details,
+    // A creation is recorded once it is done, and carries no outcome.
+    outcome: outcome === 'failed' || outcome === 'pending' ? outcome : 'done',
+    details,
     sourceAddr: row.sourceAddr,
   };
 }

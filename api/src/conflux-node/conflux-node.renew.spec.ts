@@ -73,6 +73,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     const realms = {
       findActive: () => Promise.resolve(REALM),
       rootSeed: () => Buffer.alloc(32),
+      resignable: () => Promise.resolve(true),
     };
     const service = new ConfluxNodeService(
       db as unknown as Database,

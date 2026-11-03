@@ -135,6 +135,38 @@ test("changes a role, disables, resets and deletes", async ({ page }) => {
   await expect(page.getByText("r.okafor deleted t.nguyen")).toBeVisible()
 })
 
+/**
+ * A change is recorded before Keycloak is asked, so the record can say how it
+ * went: one Keycloak refused reads failed, and one the API never settled -- it
+ * stopped while Keycloak was answering -- reads not confirmed. A change that
+ * was done says nothing more than it always has.
+ */
+test("the activity says which changes failed or were not confirmed", async ({ page }) => {
+  await page.route("**/api/guardian/accounts/events*", async (route) => {
+    const response = await route.fetch()
+    const events = (await response.json()) as object[]
+    await route.fulfill({
+      response,
+      json: [
+        { id: "x1", at: "2026-11-03T06:20:00Z", actor: "r.okafor", action: "signed-out", target: "t.nguyen", outcome: "failed", details: {}, sourceAddr: "10.4.0.12" },
+        { id: "x2", at: "2026-11-03T06:12:00Z", actor: "r.okafor", action: "role-changed", target: "s.ibarra", outcome: "pending", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.12" },
+        ...events,
+      ],
+    })
+  })
+  await page.goto("/accounts")
+
+  const activity = page.locator("main").getByRole("table").filter({ hasText: "When (UTC)" })
+  await expect(activity.getByRole("row").filter({ hasText: "signed out t.nguyen" })).toContainText("signed out t.nguyen · failed")
+  await expect(activity.getByRole("row").filter({ hasText: "changed the role of s.ibarra" })).toContainText(
+    "changed the role of s.ibarra · not confirmed",
+  )
+  await expect(activity.getByRole("row").filter({ hasText: "disabled j.wren" })).not.toContainText("·")
+
+  await page.getByRole("searchbox", { name: "Search activity" }).fill("failed")
+  await expect(activity.getByRole("row").filter({ hasText: "r.okafor" })).toHaveCount(1)
+})
+
 test("searches and filters the people, and says when nothing matches", async ({ page }) => {
   await page.goto("/accounts")
   const people = page.locator("[data-slot=card]").filter({ hasText: "People" })

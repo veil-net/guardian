@@ -68,6 +68,10 @@ receivers:
         # A node's report is small. This bounds what one machine can make the
         # collector hold.
         max_recv_msg_size_mib: 4
+        # The request's headers ride with its data as far as the first
+        # processors, which read the node out of the one that authenticated it
+        # (`resource/identity`). Nothing past them sees the header.
+        include_metadata: true
 
 connectors:
   # Flow records into counters. Keyed by both ends and the destination port --
@@ -127,6 +131,45 @@ connectors:
           monotonic: true
 
 processors:
+  # **Which node sent this is what its token says, never what it wrote.**
+  #
+  # `guardian_node` names the machine on every series and every inventory row,
+  # and a node writes its own resource attributes: a machine an operator has
+  # lost control of could otherwise report as another node, and put its
+  # telemetry and its flows on that node's page. So the sender's value is
+  # deleted and the node is read from the `Authorization: Basic
+  # base64(nodeId:secret)` header the authenticator has just accepted: the
+  # header goes into a scratch attribute, `transform/identity` cuts it down to
+  # the node id, and `resource/identity-scrub` deletes the scratch attribute
+  # whatever happened in between -- every resource attribute becomes a
+  # Prometheus label, and the secret must never be one. A header that does not
+  # decode leaves no `guardian_node` at all: the API drops such a record, and
+  # a series without the label belongs to no node's page.
+  #
+  # The realm is never read from a record: the API maps node to realm from its
+  # own database. `guardian_realm` and the names stay as written, display only.
+  resource/identity:
+    attributes:
+      - key: guardian_node
+        action: delete
+      - key: guardian.authorization
+        from_context: metadata.authorization
+        action: upsert
+  transform/identity:
+    error_mode: ignore
+    log_statements: &identity
+      - context: resource
+        statements:
+          - replace_pattern(attributes["guardian.authorization"], "^Basic ", "")
+          - set(attributes["guardian.authorization"], Decode(attributes["guardian.authorization"], "base64"))
+          - replace_pattern(attributes["guardian.authorization"], ":.*$", "")
+          - set(attributes["guardian_node"], attributes["guardian.authorization"]) where IsMatch(attributes["guardian.authorization"], "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    metric_statements: *identity
+  resource/identity-scrub:
+    attributes:
+      - key: guardian.authorization
+        action: delete
+
   # An overlay flow as this node saw it. anchor records a flow by its client and
   # server, and which of the two this node was (`role`); guardian's counters are
   # by what this node sent and received, so the two byte and packet counts are
@@ -279,11 +322,11 @@ service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub]
       exporters: [prometheus]
     logs/flows:
       receivers: [otlp]
-      processors: [memory_limiter, transform/overlay]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, transform/overlay]
       exporters: [signal_to_metrics/flows]
     metrics/flows:
       receivers: [signal_to_metrics/flows]
@@ -291,7 +334,7 @@ service:
       exporters: [prometheus]
     logs/inventory:
       receivers: [otlp]
-      processors: [memory_limiter, filter/inventory, attributes/inventory, transform/inventory, batch/inventory]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, filter/inventory, attributes/inventory, transform/inventory, batch/inventory]
       exporters: [otlp_http/inventory]
   telemetry:
     logs:

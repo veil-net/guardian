@@ -14,7 +14,7 @@ whatever happens to the one edge that reaches upward.
 ```
 keycloak 26.8.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
-api               NestJS 11 — OIDC resource server; overlay realms and nodes
+api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
   │               no anchor: no listener, no membership, no peers
   └── admin nodes one anchord per realm, made with it, Credentials off: asks
@@ -285,7 +285,9 @@ These are covered properly in the docs, but they surprise people:
   delegated this realm a switch that stops an operator's fleet a month after a
   billing lapse. anchor cuts rather than revokes: every anchor beneath keeps its
   credential, its address and its realm, and two anchors in one realm exchange
-  data however badly the tree above them is broken.
+  data however badly the tree above them is broken. Nor, after a downgrade to
+  `pathLen` 0, to a sub-realm's own delegation that nothing can renew any more:
+  that sub-realm runs cut at its date rather than stopping.
   → [overlay.md](docs/overlay.md#who-renews-what)
 
 - **Two sub-realms may use the same address range.** An address is only ever

@@ -46,7 +46,7 @@ import {
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAccountEvent } from "@/lib/guardian/api-types"
 import { fdate, ftime } from "@/lib/guardian/format"
-import type { Tone } from "@/lib/guardian/tone"
+import { toneText, type Tone } from "@/lib/guardian/tone"
 
 /**
  * The people who may sign in, as Keycloak holds them: their role, whether they
@@ -384,6 +384,18 @@ const ACTION: Record<ApiAccountEvent["action"], string> = {
   "signed-out": "signed out",
 }
 
+/**
+ * How Keycloak answered, said only when it was not done: the record is written
+ * before Keycloak is asked, so one it refused stays as `failed`, and one the API
+ * never settled -- it stopped while Keycloak was answering -- as `pending`.
+ */
+const OUTCOME: Record<Exclude<ApiAccountEvent["outcome"], "done">, { label: string; tone: Tone }> = {
+  failed: { label: "failed", tone: "bad" },
+  pending: { label: "not confirmed", tone: "muted" },
+}
+
+const outcomeOf = (e: ApiAccountEvent) => (e.outcome === "done" ? null : OUTCOME[e.outcome])
+
 /** What changed, beyond the action itself: the role before and after. */
 function detailOf(e: ApiAccountEvent) {
   const role = (r: string | null | undefined) => r ?? "no role"
@@ -399,7 +411,13 @@ function Activity() {
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()
   const all = events.data ?? []
-  const rows = all.filter((e) => !q || `${e.actor} ${ACTION[e.action]} ${e.target} ${detailOf(e)} ${e.sourceAddr ?? ""}`.toLowerCase().includes(q))
+  const rows = all.filter(
+    (e) =>
+      !q ||
+      `${e.actor} ${ACTION[e.action]} ${e.target} ${outcomeOf(e)?.label ?? ""} ${detailOf(e)} ${e.sourceAddr ?? ""}`
+        .toLowerCase()
+        .includes(q),
+  )
   const { pageRows, pager } = usePager(rows, 15, q)
 
   return (
@@ -427,6 +445,12 @@ function Activity() {
               <TableCell className={cn(cell, "whitespace-normal")}>
                 <span className="font-mono">{e.actor}</span> {ACTION[e.action]}{" "}
                 <span className="font-mono">{e.target}</span>
+                {outcomeOf(e) && (
+                  <>
+                    {" · "}
+                    <span className={cn("font-medium", toneText[outcomeOf(e)!.tone])}>{outcomeOf(e)!.label}</span>
+                  </>
+                )}
               </TableCell>
               <TableCell className={cn(cell, "font-mono whitespace-normal text-muted-foreground")}>
                 {detailOf(e) || "—"}

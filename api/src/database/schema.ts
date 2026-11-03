@@ -814,7 +814,8 @@ export type AccountAction =
  * Accounts are Keycloak's, so the people here are by subject and by the
  * username they had at the time, and nothing references a table of users --
  * there is none. Never a password: `details` holds the role before and after,
- * and nothing else is written to it.
+ * and how Keycloak answered (`outcome`: the row is written before Keycloak is
+ * asked, `AccountsService.change`), and nothing else is written to it.
  *
  * Grows forever, like `node_renewals`, and for the same reason: shipping and
  * expiring audit records are the deployer's (docs/compliance.md).

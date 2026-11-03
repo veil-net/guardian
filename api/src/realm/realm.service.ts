@@ -151,6 +151,16 @@ export class RealmService {
   }
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
+  /**
+   * Whether this guardian can still re-sign its sub-realms' delegations: its
+   * own carries a level to spend (`pathLen` ≥ 1). After a downgrade to 0 it
+   * cannot (`renewDelegations`), and their nodes then run cut at the
+   * sub-realm's edge rather than stop (`credentialWindow`).
+   */
+  async resignable(): Promise<boolean> {
+    return (await this.root()).pathLen >= 1;
+  }
+
   rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
     return this.sealer.open(realm.rootSeed);
   }
@@ -529,7 +539,11 @@ export class RealmService {
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
     options: { anchorId: string; taint: string; powers: Power[]; days: number },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
-    const window = credentialWindow({ realm, days: options.days });
+    const window = credentialWindow({
+      realm,
+      days: options.days,
+      resignable: realm.parentRealmId === null || (await this.resignable()),
+    });
 
     const { chain } = await this.anchor.issueAnchorCred({
       root: inline(this.rootSeed(realm)),
@@ -630,8 +644,10 @@ export class RealmService {
       this.logger.error(
         `This guardian's delegation now carries pathLen 0, so it may delegate ` +
           `no sub-realm, and the ${children.length} it has cannot be re-signed. ` +
-          'Each keeps the delegation it holds until that lapses. A credential ' +
-          'that buys a level of delegation again is what renews them.',
+          'Each keeps the delegation it holds until that lapses, and is then cut ' +
+          'from this realm: its nodes, no longer clamped to it, keep running ' +
+          'with each other. A credential that buys a level of delegation again ' +
+          'is what renews them.',
       );
 
       return 0;

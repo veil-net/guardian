@@ -238,6 +238,7 @@ export class ConfluxNodeService {
       anchorId: identity.id,
       taints: options.taints ?? [],
       days,
+      resignable: await this.realms.resignable(),
     });
 
     // 32 bytes of CSPRNG output, base64url, in two independent values. The
@@ -416,6 +417,7 @@ export class ConfluxNodeService {
         days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
           'guardian.nodeCredentialDays',
         ),
+        resignable: await this.realms.resignable(),
       });
       // Only while it is still active, as a renewal is: a revoke that
       // commits while this signed is not undone by a chain handed out after it.
@@ -552,6 +554,7 @@ export class ConfluxNodeService {
     // Signed, and the bootstrap list read, side by side. A window that has
     // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
     // any other, and recorded with its reason.
+    const resignable = await this.realms.resignable();
     const [credential, bootstrap] = await Promise.all([
       issueNodeCredential({
         client: this.anchor,
@@ -560,6 +563,7 @@ export class ConfluxNodeService {
         anchorId: row.anchorId,
         taints,
         days,
+        resignable,
       }).catch(async (error: unknown) => {
         if (error instanceof ConflictException) {
           throw await refuse(error.message);

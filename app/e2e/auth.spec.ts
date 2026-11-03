@@ -33,19 +33,25 @@ test.describe("sign in", () => {
 })
 
 test.describe("sign out when idle", () => {
+  const warning = (page: import("@playwright/test").Page) => page.getByRole("alertdialog", { name: "Still there?" })
+
   test("after the session's idle period with nobody at the console, and not before", async ({ page }) => {
     await page.clock.install()
     await page.goto("/dashboard")
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
 
-    // Fourteen minutes of nothing, then somebody: the clock starts again.
+    // Fourteen minutes of nothing -- the warning is up -- then somebody: the
+    // clock starts again.
     await page.clock.runFor("14:00")
+    await expect(warning(page)).toBeVisible()
     await page.mouse.wheel(0, 100)
     // The wheel reaches the page after the call returns (its listener is
     // passive, so the browser does not wait for it), and a clock run started
     // first would sign out before it lands: wait until the console has it.
     await expect.poll(() => page.evaluate(() => window.localStorage.getItem("guardian:activity"))).not.toBeNull()
-    await page.clock.runFor("14:00")
+    await page.clock.runFor(1_000)
+    await expect(warning(page)).toBeHidden()
+    await page.clock.runFor("13:58")
     await expect(page).toHaveURL(/\/dashboard$/)
 
     // Then fifteen with nobody at all, jumped as a laptop wakes from sleep: each
@@ -53,6 +59,70 @@ test.describe("sign out when idle", () => {
     // also drive the sign-in page it lands on through those minutes' frames.
     await page.clock.fastForward("15:30")
     await expect(page).toHaveURL(/\/login$/)
+  })
+
+  /**
+   * WCAG 2.2.1: a minute's warning, with a way to stay. It is an alert dialog
+   * with "Stay signed in" focused, so Enter keeps the session; the seconds are
+   * for the eye, and a screen reader hears "less than a minute".
+   */
+  test("warns a minute before, counting down, and Stay signed in keeps the session", async ({ page }) => {
+    await page.clock.install()
+    await page.goto("/dashboard")
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+
+    await page.clock.runFor("13:58")
+    await expect(warning(page)).toBeHidden()
+    await page.clock.runFor(3_000)
+    await expect(warning(page)).toBeVisible()
+    await expect(warning(page)).toContainText("You'll be signed out in 0:59")
+    await expect(warning(page)).toHaveAccessibleDescription("You'll be signed out in less than a minute.")
+    await expect(warning(page).getByRole("button", { name: "Stay signed in" })).toBeFocused()
+    await page.clock.runFor(10_000)
+    await expect(warning(page)).toContainText("0:49")
+
+    await page.keyboard.press("Enter")
+    await page.clock.runFor(1_000)
+    await expect(warning(page)).toBeHidden()
+    // Fourteen more minutes from now, not from the first warning.
+    await page.clock.runFor("13:58")
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(warning(page)).toBeHidden()
+  })
+
+  test("Sign out in the warning signs out at once", async ({ page }) => {
+    await page.clock.install()
+    await page.goto("/dashboard")
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+
+    await page.clock.runFor("14:01")
+    await warning(page).getByRole("button", { name: "Sign out" }).click()
+    await expect(page).toHaveURL(/\/login$/)
+  })
+
+  test("Escape stays, and so does the window coming back into focus", async ({ page }) => {
+    await page.clock.install()
+    await page.goto("/dashboard")
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+
+    await page.clock.runFor("14:01")
+    await expect(warning(page)).toBeVisible()
+    await page.keyboard.press("Escape")
+    await page.clock.runFor(1_000)
+    await expect(warning(page)).toBeHidden()
+
+    // Somebody coming back to the window -- focus, and nothing else -- is
+    // somebody at the console. An element taking focus is not: the warning
+    // focusing its own button must not close it.
+    await page.clock.runFor("14:01")
+    await expect(warning(page)).toBeVisible()
+    await page.clock.runFor(2_000)
+    await expect(warning(page)).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+    await page.clock.runFor(1_000)
+    await expect(warning(page)).toBeHidden()
+    await page.clock.runFor("13:58")
+    await expect(page).toHaveURL(/\/dashboard$/)
   })
 })
 

@@ -14,7 +14,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                its sign-in page carries the profile's AC-8 notice
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
-├── api          NestJS 11 — OIDC resource server; overlay realms and nodes;
+├── api          NestJS 12 — OIDC resource server; overlay realms and nodes;
 │   │            the post-quantum inventory, from the collector's observed flows
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
 │   │            hosts no anchor: no UDP listener, no membership, no peers

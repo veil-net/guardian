@@ -136,10 +136,13 @@ export class NodeTelemetryController {
   async hour(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
   ) {
-    const realm = await this.realms.findOne(realmId);
+    // The realm's nodes as the database has them: found first, so a realm
+    // that does not exist is a 404 rather than an empty hour.
+    await this.realms.findOne(realmId);
+    const nodes = await this.nodes.findAll(realmId, 'active');
 
     return fromStore(this.metrics.configured(), () =>
-      this.metrics.realmHour(realm.realmId),
+      this.metrics.realmHour(nodes.map((node) => node.id)),
     );
   }
 }

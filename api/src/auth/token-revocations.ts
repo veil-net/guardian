@@ -124,5 +124,10 @@ const REVOKING: AccountAction[] = [
   'signed-out',
 ];
 
+/** Whether a change leaves the holder's current token saying too much. */
+export function revokes(action: AccountAction): boolean {
+  return REVOKING.includes(action);
+}
+
 /** Comfortably longer than any token Keycloak issues here (900 s). */
 const SEED_WINDOW_MS = 24 * 60 * 60 * 1000;

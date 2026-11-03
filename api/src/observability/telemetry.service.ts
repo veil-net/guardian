@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { PrometheusClient, type Sample } from './prometheus.client';
-import { escapeLabel as escape } from './promql';
+import { escapeLabel as escape, nodesMatcher } from './promql';
 
 /**
  * What one machine is reporting, as an operator reads it.
@@ -87,12 +87,18 @@ export class TelemetryService {
   /**
    * Every node in one realm, in one round of queries rather than one per node.
    *
-   * A fleet page asks about every machine at once, so the query is scoped by
-   * realm and the results are grouped here. Querying per node would be N round
-   * trips to answer one screen, and the N is the size of the fleet.
+   * A fleet page asks about every machine at once, so the query names them all
+   * and the results are grouped here. Querying per node would be N round trips
+   * to answer one screen, and the N is the size of the fleet. The nodes are
+   * the realm's as the database has them, never its `guardian_realm` label,
+   * which the node wrote itself (`nodesMatcher`).
    */
-  async forRealm(realmId: string): Promise<Map<string, NodeTelemetry>> {
-    return this.collect(`guardian_realm="${escape(realmId)}"`);
+  async forNodes(
+    nodeIds: readonly string[],
+  ): Promise<Map<string, NodeTelemetry>> {
+    const matcher = nodesMatcher(nodeIds);
+
+    return matcher ? this.collect(matcher) : new Map();
   }
 
   /** One node, for its own page. */

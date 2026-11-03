@@ -223,8 +223,13 @@ function serve(name: string, entries: string[], lan: string | null, taints: stri
 }
 
 function createFixtureBackend(): FixtureBackend {
-  let realms = REALMS.map(toApiRealm)
-  let nodes = NODES.map((n) => toApiNode(n, realms))
+  // A tier whose chain buys no level (DEPLOYMENT.pathLen 0) never had a
+  // sub-realm, so the fixture fleet is its guardian realm alone, as a real one
+  // is. A downgrade -- sub-realms still there over pathLen 0 -- is the e2e
+  // suite's guardianAs({ pathLen: 0 }) over this fleet.
+  const tierRealms = REALMS.filter((r) => DEPLOYMENT.pathLen > 0 || r.depth === 0)
+  let realms = tierRealms.map(toApiRealm)
+  let nodes = NODES.filter((n) => realms.some((r) => r.id === n.realm)).map((n) => toApiNode(n, realms))
   const renewals = seedRenewals(NODES)
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
@@ -637,7 +642,7 @@ function createFixtureBackend(): FixtureBackend {
   function accountsRoute(method: string, id: string | undefined, b: string | undefined, query: URLSearchParams, body: unknown): unknown {
     const brokered = DEPLOYMENT.identityMode === "brokered"
     const record = (action: ApiAccountEvent["action"], target: string, details: ApiAccountEvent["details"] = {}) =>
-      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, details, sourceAddr: "10.4.0.12" })
+      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, outcome: "done", details, sourceAddr: "10.4.0.12" })
     const standaloneOnly = () => {
       if (brokered)
         throw new Refusal(409, "Accounts are not changed here: in brokered mode the agency identity provider holds them.")
