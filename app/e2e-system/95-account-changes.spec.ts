@@ -135,6 +135,15 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   }
   await expect(admin.getByText("guardian-manager → guardian-auditor")).toBeVisible()
   await evidence(admin, "42-account-activity")
-  const events = (await call(admin, "GET", "/accounts/events")).body as { action: string; target: string; actor: string; sourceAddr: string | null }[]
+  const events = (await call(admin, "GET", "/accounts/events")).body as {
+    action: string
+    target: string
+    actor: string
+    outcome: string
+    sourceAddr: string | null
+  }[]
   expect(events.every((e) => e.actor === "sysadmin" && e.sourceAddr)).toBe(true)
+  // Each was written before Keycloak was asked, and settled once it answered.
+  expect(events.filter((e) => e.outcome !== "done")).toEqual([])
+  await expect(admin.getByText(/· (failed|not confirmed)$/)).toHaveCount(0)
 })
