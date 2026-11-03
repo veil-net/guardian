@@ -1,4 +1,4 @@
-import { dialog, expect, expectNoOverlay, sidebar, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, expectNoOverlay, guardianAs, sidebar, tableRows, test, toast } from "./fixtures"
 
 test("the tree shows the guardian realm over its sub-realms", async ({ page }) => {
   await page.goto("/realms")
@@ -12,6 +12,26 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
   await expect(page.getByText("range shared with lab")).toBeVisible()
   await main.getByRole("link", { name: /^field/ }).click()
   await expect(page).toHaveURL(/\/realms\/field$/)
+})
+
+/**
+ * The run cut: after a downgrade to pathLen 0 the sub-realms are still there and
+ * nothing renews them. The page says so -- not that sub-realms are unavailable,
+ * which is what a tier that never had any reads -- and why, in the tip.
+ */
+test("after a downgrade, says the sub-realms can no longer be renewed, and what follows", async ({ page }) => {
+  await guardianAs(page, { pathLen: 0 })
+  await page.goto("/realms")
+  const main = page.locator("main")
+
+  await expect(main.getByText("These 3 sub-realms can no longer be renewed.")).toBeVisible()
+  await expect(main.getByText(/not available on/)).toHaveCount(0)
+  await expect(main.getByText("no new sub-realms")).toBeVisible()
+  await expect(main.getByRole("button", { name: "New sub-realm" })).toBeDisabled()
+
+  await main.getByRole("button", { name: "What happens when they lapse" }).click()
+  await expect(page.getByRole("tooltip")).toContainText("cut from the guardian realm")
+  await expect(page.getByRole("tooltip")).toContainText("its nodes go on working with each other")
 })
 
 test("an overlay realm lists its nodes and opens them", async ({ page }) => {
