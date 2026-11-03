@@ -214,10 +214,21 @@ puts its roles back to exactly these four on every run, signing in as the bootst
 admin; with that account disabled, setup names what to set by hand.
 
 **The record.** Every change is a row in `account_events` — when, which admin,
-what, whose account, from where, and the role before and after — and a log
-line. Keycloak's own admin events record the same changes, attributed to the
-service account; between the two, a change made here and one made in
-Keycloak's console can be told apart.
+what, whose account, from where, the role before and after, and how Keycloak
+answered — and a log line. Keycloak's own admin events record the same changes,
+attributed to the service account; between the two, a change made here and one
+made in Keycloak's console can be told apart.
+
+**Written before Keycloak is asked.** The record is also what the API reads back
+at start to go on refusing tokens issued before a change, so one lost after the
+change was made would let a restart forget the revocation. A change is therefore
+recorded `pending` first, and a record that cannot be written refuses the change
+(503) with Keycloak untouched. Once Keycloak answers it is settled: `done`, timed
+to the moment the change took effect, or `failed`, with the error still
+reaching the admin who asked. Tokens issued before it are refused either way: a
+change that failed half way has still changed something. A creation is recorded
+once Keycloak has made the account, since only then has it a subject; it revokes
+nothing.
 
 **Limits.** Token revocation lives in the API's memory, seeded from
 `account_events` at start, which assumes one API instance (as the throttle

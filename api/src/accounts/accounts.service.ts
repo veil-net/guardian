@@ -4,12 +4,13 @@ import {
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 
 import { GuardianRole } from '../auth/roles';
-import { TokenRevocations } from '../auth/token-revocations';
+import { revokes, TokenRevocations } from '../auth/token-revocations';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { accountEvents, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
@@ -177,12 +178,14 @@ export class AccountsService {
         if (inspected.role === GuardianRole.Admin && user.enabled) {
           await this.assertAnotherAdmin(id);
         }
-        await this.grant(id, body.role, inspected.direct);
-        this.revocations.revoke(id);
-        await this.record(actor, 'role-changed', id, user.username, {
-          from: inspected.role,
-          to: body.role,
-        });
+        const to = body.role;
+        await this.change(
+          actor,
+          'role-changed',
+          user,
+          { from: inspected.role, to },
+          () => this.grant(id, to, inspected.direct),
+        );
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
@@ -199,22 +202,20 @@ export class AccountsService {
         ) {
           await this.assertAnotherAdmin(id);
         }
-        await this.keycloak.setEnabled(id, body.enabled);
-        // Disabled whatever logging out does: the token is refused and the
-        // change recorded even if Keycloak fails to end the sessions, and
-        // the failure still reaches the admin who asked.
-        try {
-          if (!body.enabled) await this.keycloak.logout(id);
-        } finally {
-          if (!body.enabled) this.revocations.revoke(id);
-          await this.record(
-            actor,
-            body.enabled ? 'enabled' : 'disabled',
-            id,
-            user.username,
-            {},
-          );
-        }
+        const enabled = body.enabled;
+        // Disabled whatever logging out does: the token is refused even if
+        // Keycloak fails to end the sessions, and the failure is recorded and
+        // still reaches the admin who asked.
+        await this.change(
+          actor,
+          enabled ? 'enabled' : 'disabled',
+          user,
+          {},
+          async () => {
+            await this.keycloak.setEnabled(id, enabled);
+            if (!enabled) await this.keycloak.logout(id);
+          },
+        );
       }
 
       // What it is now, from what was just written rather than asked again:
@@ -240,16 +241,12 @@ export class AccountsService {
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
-      await this.keycloak.setTemporaryPassword(id, password);
       // Whoever held the old one is out, wherever they were signed in -- and
-      // their token refused and the reset recorded even if Keycloak fails to
-      // end the sessions.
-      try {
+      // their token refused even if Keycloak fails to end the sessions.
+      await this.change(actor, 'password-reset', user, {}, async () => {
+        await this.keycloak.setTemporaryPassword(id, password);
         await this.keycloak.logout(id);
-      } finally {
-        this.revocations.revoke(id);
-        await this.record(actor, 'password-reset', id, user.username, {});
-      }
+      });
 
       return { temporaryPassword: password };
     });
@@ -264,11 +261,9 @@ export class AccountsService {
         await this.assertAnotherAdmin(id);
       }
 
-      await this.keycloak.deleteUser(id);
-      this.revocations.revoke(id);
-      await this.record(actor, 'deleted', id, user.username, {
-        role: inspected.role,
-      });
+      await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
+        this.keycloak.deleteUser(id),
+      );
     });
   }
 
@@ -277,9 +272,9 @@ export class AccountsService {
     await this.serial(async () => {
       const { user } = await this.target(id, actor);
 
-      await this.keycloak.logout(id);
-      this.revocations.revoke(id);
-      await this.record(actor, 'signed-out', id, user.username, {});
+      await this.change(actor, 'signed-out', user, {}, () =>
+        this.keycloak.logout(id),
+      );
     });
   }
 
@@ -408,9 +403,99 @@ export class AccountsService {
   }
 
   /**
-   * The AU-2 record of a change, in the table and the log. Keycloak has already
-   * changed by now, so a record that fails to write is logged loudly and does
-   * not fail the request: the change happened either way.
+   * Makes a change to an account in Keycloak under its AU-2 record, **written
+   * first**.
+   *
+   * The record is also what `TokenRevocations` reads back at boot, so one lost
+   * after the change was made would let a restart forget a revocation: the
+   * demoted or disabled holder's token would work again for the rest of its
+   * fifteen minutes. So it is written before Keycloak is asked, and a write
+   * that fails changes nothing (503). It is written `pending`, and settled
+   * once Keycloak has answered: `done`, at the moment Keycloak finished, which
+   * is the moment the change took effect; or `failed`, at the moment it was
+   * asked, with the error still reaching the admin. One the API never settled
+   * -- it stopped while Keycloak was answering -- stays `pending`, which is
+   * what it is: asked, outcome unknown.
+   *
+   * Tokens issued before it are refused (`revokes`) whatever Keycloak
+   * answered: a change that failed half way -- a role removed and the new one
+   * not added, an account disabled whose sessions did not end -- has still
+   * changed something, and a refused token costs its holder one refresh.
+   */
+  private async change<T>(
+    actor: Actor,
+    action: AccountAction,
+    target: Pick<KeycloakUser, 'id' | 'username'>,
+    details: Record<string, unknown>,
+    act: () => Promise<T>,
+  ): Promise<T> {
+    const by = actor.username ?? actor.subject;
+    const what = `${by} ${action} ${target.username}`;
+    let id: string;
+    try {
+      [{ id }] = await this.db
+        .insert(accountEvents)
+        .values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username ?? null,
+          action,
+          targetSubject: target.id,
+          targetUsername: target.username,
+          details: { ...details, outcome: 'pending' },
+          sourceAddr: actor.sourceAddr,
+        })
+        .returning({ id: accountEvents.id });
+    } catch (error) {
+      this.logger.error(
+        `Could not record that ${what}, so it was not done: ${String(error)}`,
+      );
+      throw new ServiceUnavailableException(
+        'The change could not be recorded, so it was not made. Try again once ' +
+          "guardian's database answers.",
+      );
+    }
+
+    const settle = async (outcome: 'done' | 'failed') => {
+      try {
+        await this.db
+          .update(accountEvents)
+          .set({
+            details: { ...details, outcome },
+            ...(outcome === 'done' ? { at: new Date() } : {}),
+          })
+          .where(eq(accountEvents.id, id));
+      } catch (error) {
+        this.logger.error(
+          `Could not record that ${what} was ${outcome}; it reads pending: ${String(error)}`,
+        );
+      }
+    };
+
+    try {
+      const result = await act();
+      await settle('done');
+      this.logger.log(
+        `Account ${action}: ${target.username} by ${by} from ${actor.sourceAddr ?? 'unknown'}` +
+          (Object.keys(details).length ? ` ${JSON.stringify(details)}` : ''),
+      );
+
+      return result;
+    } catch (error) {
+      await settle('failed');
+      this.logger.error(
+        `Account ${action} failed: ${target.username} by ${by}: ${String(error)}`,
+      );
+      throw error;
+    } finally {
+      if (revokes(action)) this.revocations.revoke(target.id);
+    }
+  }
+
+  /**
+   * The record of an account made here, written once Keycloak has made it,
+   * since only then has it a subject to name. Nothing is revoked by a creation,
+   * so a record that fails to write is logged loudly and does not fail the
+   * request: what it costs is the history, not a token.
    */
   private async record(
     actor: Actor,

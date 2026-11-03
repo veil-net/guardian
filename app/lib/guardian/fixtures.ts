@@ -226,10 +226,10 @@ export const ACCOUNTS: ApiAccount[] = [
 
 /** What admins changed through the console, newest first. */
 export const ACCOUNT_EVENTS: ApiAccountEvent[] = [
-  { id: "e1", at: "2026-09-22T15:40:00Z", actor: "r.okafor", action: "created", target: "t.nguyen", details: { role: "guardian-user" }, sourceAddr: "10.4.0.12" },
-  { id: "e2", at: "2026-09-18T07:02:00Z", actor: "r.okafor", action: "disabled", target: "j.wren", details: {}, sourceAddr: "10.4.0.12" },
-  { id: "e3", at: "2026-07-14T08:30:00Z", actor: "r.okafor", action: "created", target: "s.ibarra", details: { role: "guardian-auditor" }, sourceAddr: "10.4.0.12" },
-  { id: "e4", at: "2026-07-02T16:05:00Z", actor: "r.okafor", action: "role-changed", target: "m.hale", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.17" },
+  { id: "e1", at: "2026-09-22T15:40:00Z", actor: "r.okafor", action: "created", target: "t.nguyen", outcome: "done", details: { role: "guardian-user" }, sourceAddr: "10.4.0.12" },
+  { id: "e2", at: "2026-09-18T07:02:00Z", actor: "r.okafor", action: "disabled", target: "j.wren", outcome: "done", details: {}, sourceAddr: "10.4.0.12" },
+  { id: "e3", at: "2026-07-14T08:30:00Z", actor: "r.okafor", action: "created", target: "s.ibarra", outcome: "done", details: { role: "guardian-auditor" }, sourceAddr: "10.4.0.12" },
+  { id: "e4", at: "2026-07-02T16:05:00Z", actor: "r.okafor", action: "role-changed", target: "m.hale", outcome: "done", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.17" },
 ]
 
 /** The AnchorID of a realm's admin node, as the fixtures name it. */

@@ -637,7 +637,7 @@ function createFixtureBackend(): FixtureBackend {
   function accountsRoute(method: string, id: string | undefined, b: string | undefined, query: URLSearchParams, body: unknown): unknown {
     const brokered = DEPLOYMENT.identityMode === "brokered"
     const record = (action: ApiAccountEvent["action"], target: string, details: ApiAccountEvent["details"] = {}) =>
-      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, details, sourceAddr: "10.4.0.12" })
+      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, outcome: "done", details, sourceAddr: "10.4.0.12" })
     const standaloneOnly = () => {
       if (brokered)
         throw new Refusal(409, "Accounts are not changed here: in brokered mode the agency identity provider holds them.")

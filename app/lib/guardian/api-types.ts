@@ -77,6 +77,8 @@ export interface ApiAccountEvent {
   actor: string
   action: ApiAccountAction
   target: string
+  /** How Keycloak answered: the record is written before it is asked. `pending`: never settled. */
+  outcome: "done" | "failed" | "pending"
   details: { role?: string | null; from?: string | null; to?: string | null }
   sourceAddr: string | null
 }
