@@ -145,8 +145,10 @@ tracked-file change.
    Postgres/pgaudit, Prometheus, the collector, Caddy, the Node base, ShellCheck,
    pnpm), and the GitHub Actions versions, to their latest stable releases. Then
    install, build, and typecheck.
-2. Keep `node-fips/` and `build-node-fips.sh` on the stock base's Node version,
-   but don't build the FIPS base unless told.
+2. Keep `node-fips/` and `build-node-fips.sh` on a Node LTS line, taking its
+   newest release on that line (a security release above all); move it to a
+   new line deliberately, as its own change, not because the stock base moved.
+   Don't build the FIPS base unless told.
 3. Respect these limits:
    - **Licence:** refuse a version that changes to a non-permissive licence, and
      flag it.

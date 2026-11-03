@@ -98,7 +98,7 @@ forks, and no paid tier anywhere.
     asked, and changed at the first sign-in.
   - **Postgres:** stock upstream with pgaudit and pgcrypto, TLS enforced,
     least-privilege roles.
-  - **API:** NestJS 11, an OIDC resource server with `JwtAuthGuard` and
+  - **API:** NestJS 12, an OIDC resource server with `JwtAuthGuard` and
     `RolesGuard`. It supervises `anchord` as a child over gRPC on a `0600`
     socket. That `anchord` signs only: no listener, no membership, no peers.
     One more `anchord` per realm, Credentials off, hosts the realm's admin node:
