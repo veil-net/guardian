@@ -791,3 +791,37 @@ export interface ApiCatalogue {
   tests: { id: string; title: string; area: "discover" | "protect" | "manage" }[]
   gaps: { number: number; title: string; status: "open" | "accepted" | "by design" | "closed"; against: string[] }[]
 }
+
+/** `GET /audit/evidence`: one item guardian can hand an auditor. */
+export interface ApiEvidenceItem {
+  id: string
+  name: string
+  kind: "snapshot" | "log" | "document"
+  description: string
+  /** False for an item this version of guardian does not make. */
+  available: boolean
+}
+
+/** `GET /audit/packs`: one evidence pack built, from the record. */
+export interface ApiPack {
+  id: string
+  status: "building" | "complete" | "aborted"
+  builtBy: string
+  sourceAddr: string | null
+  startedAt: string
+  finishedAt: string | null
+  period: { from: string | null; to: string | null }
+  frameworks: string[]
+  realms: string[]
+  signatures: { algorithm: string; keyId: string }[]
+  error: string | null
+}
+
+/** `GET /audit/signing-keys`: a key packs are signed with, its id the SPKI SHA-256. */
+export interface ApiSigningKey {
+  id: string
+  algorithm: "ES384" | "ML-DSA-87"
+  publicPem: string
+  createdAt: string
+  retiredAt: string | null
+}

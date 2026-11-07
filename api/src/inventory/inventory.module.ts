@@ -16,5 +16,6 @@ import { OtlpTokenGuard } from './otlp.guard';
   imports: [ConfluxNodeModule, RealmModule],
   controllers: [OtlpController, InventoryController],
   providers: [InventoryService, OtlpTokenGuard],
+  exports: [InventoryService],
 })
 export class InventoryModule {}

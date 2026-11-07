@@ -20,5 +20,6 @@ import { ConfluxUpdater } from './conflux.updater';
   imports: [RealmModule, GuardianModule],
   controllers: [ConfluxController],
   providers: [ConfluxPin, ConfluxService, ConfluxUpdater],
+  exports: [ConfluxService],
 })
 export class ConfluxModule {}

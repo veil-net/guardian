@@ -131,6 +131,36 @@ CREATE TABLE "control_events" (
 	CONSTRAINT "control_events_outcome_valid" CHECK ("control_events"."outcome" IN ('done', 'refused', 'failed'))
 );
 --> statement-breakpoint
+CREATE TABLE "evidence_downloads" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"actor_subject" text NOT NULL,
+	"actor_username" text,
+	"source_addr" text,
+	"item" text NOT NULL,
+	"period_from" timestamp (3) with time zone,
+	"period_to" timestamp (3) with time zone,
+	"realm_id" uuid
+);
+--> statement-breakpoint
+CREATE TABLE "evidence_packs" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"status" text DEFAULT 'building' NOT NULL,
+	"built_by_subject" text NOT NULL,
+	"built_by_username" text,
+	"source_addr" text,
+	"started_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"finished_at" timestamp (3) with time zone,
+	"period_from" timestamp (3) with time zone,
+	"period_to" timestamp (3) with time zone,
+	"frameworks" jsonb NOT NULL,
+	"realms" jsonb NOT NULL,
+	"manifest" text,
+	"signatures" jsonb,
+	"error" text,
+	CONSTRAINT "evidence_packs_status_valid" CHECK ("evidence_packs"."status" IN ('building', 'complete', 'aborted'))
+);
+--> statement-breakpoint
 CREATE TABLE "guardian" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"guardian_id" text,
@@ -287,6 +317,17 @@ CREATE TABLE "realms" (
 	CONSTRAINT "realms_root_is_the_only_orphan" CHECK (("realms"."parent_realm_id" IS NULL) = ("realms"."depth" = 0))
 );
 --> statement-breakpoint
+CREATE TABLE "signing_keys" (
+	"id" text PRIMARY KEY NOT NULL,
+	"algorithm" text NOT NULL,
+	"public_pem" text NOT NULL,
+	"private_key" jsonb NOT NULL,
+	"created_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"retired_at" timestamp (3) with time zone,
+	"retired_by" text,
+	CONSTRAINT "signing_keys_algorithm_valid" CHECK ("signing_keys"."algorithm" IN ('ES384', 'ML-DSA-87'))
+);
+--> statement-breakpoint
 ALTER TABLE "admin_nodes" ADD CONSTRAINT "admin_nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "cert_endpoints" ADD CONSTRAINT "cert_endpoints_served_serial_certificates_serial_fk" FOREIGN KEY ("served_serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "certificates" ADD CONSTRAINT "certificates_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -305,6 +346,8 @@ CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
 CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint
 CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "evidence_downloads_at" ON "evidence_downloads" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "evidence_packs_started" ON "evidence_packs" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint
 CREATE INDEX "inventory_flows_node_last_seen" ON "inventory_flows" USING btree ("node_id","last_seen" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "inventory_flows_last_seen" ON "inventory_flows" USING btree ("last_seen");--> statement-breakpoint
@@ -323,4 +366,5 @@ CREATE INDEX "pki_events_serial_at" ON "pki_events" USING btree ("serial","at" D
 CREATE UNIQUE INDEX "realms_realm_id" ON "realms" USING btree ("realm_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_single_root" ON "realms" USING btree ((true)) WHERE "realms"."parent_realm_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_active_name" ON "realms" USING btree (lower("name")) WHERE "realms"."status" = 'active';--> statement-breakpoint
-CREATE INDEX "realms_parent" ON "realms" USING btree ("parent_realm_id");
+CREATE INDEX "realms_parent" ON "realms" USING btree ("parent_realm_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "signing_keys_active" ON "signing_keys" USING btree ("algorithm") WHERE "signing_keys"."retired_at" IS NULL;

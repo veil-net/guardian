@@ -100,7 +100,7 @@ export const NIST_800_53: Framework = {
       coverage: 'partial',
       evidence: ['platform-configuration'],
       tests: [],
-      gaps: [5, 13],
+      gaps: [5, 13, 20],
     },
     {
       id: 'AU-11',
@@ -241,7 +241,7 @@ export const NIST_800_53: Framework = {
       coverage: 'evidence',
       evidence: ['key-management-record', 'certificate-inventory'],
       tests: ['authorities-sign-with-ml-dsa'],
-      gaps: [17],
+      gaps: [17, 20],
     },
     {
       id: 'SC-13',

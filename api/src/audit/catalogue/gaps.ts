@@ -128,4 +128,10 @@ export const GAPS: Gap[] = [
     status: 'open',
     against: ['nist-800-53:AU-11', 'nist-800-53:AU-2', 'iso27001:8.15'],
   },
+  {
+    number: 20,
+    title: 'Evidence packs are signed by keys guardian itself holds',
+    status: 'open',
+    against: ['nist-800-53:AU-9', 'nist-800-53:SC-12'],
+  },
 ];

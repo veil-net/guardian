@@ -88,6 +88,9 @@ auditKeys.catalogue                  ["audit", "catalogue"]
 auditKeys.records                    ["audit", "keycloak"]
 auditKeys.signIns(filter)            ["audit", "sign-ins", { from, to, type }]
 auditKeys.changes(range)             ["audit", "keycloak-changes", { from, to }]
+auditKeys.evidence                   ["audit", "evidence"]
+auditKeys.packs                      ["audit", "packs"]
+auditKeys.signingKeys                ["audit", "signing-keys"]
 meKeys.me                            ["auth", "me"]
 ```
 
