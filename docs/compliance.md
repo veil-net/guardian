@@ -81,6 +81,7 @@ with no re-import and so no account lost.
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
+| AU-10 | Evidence packs carry a manifest naming every file by SHA-256, signed over its exact bytes with ECDSA P-384 and, where the runtime has it, ML-DSA-87; the pack and the manifest it signed are recorded, and each key's fingerprint is shown to the auditor's own account (gap 20) | `api/src/audit/evidence/` |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM. Keycloak's own records are kept in guardian's database past the profile's period (gap 19) | `profiles/*.env` |
 
 `pgaudit.log` deliberately omits `read`, in both databases. On a control plane,
@@ -530,3 +531,29 @@ pre-reset export ([deployment](deployment.md#upgrades)).
 master realm, and the deployer's privacy obligations for sign-in data.
 **To close:** a retention setting with a delete that writes its own record; the
 master realm read by a client of its own.
+
+### 20. Evidence packs are signed by keys guardian itself holds
+
+A pack's manifest is signed with guardian's own keys, made at its first boot
+and sealed in its database ([audit](audit.md#evidence-packs)). The signature
+shows a pack is the one guardian built and has not changed since; it does not
+show more than guardian's own word.
+
+- **Custody.** Whoever holds the seal key and the database can sign: the same
+  people who could rewrite the records the pack is made from. The signature
+  protects a pack in transit and at rest with the auditor, not against the
+  deployment's own administrators.
+- **ML-DSA-87 runs outside a validated module.** It is OpenSSL's default
+  provider on the stock base; the FIPS base has no ML-DSA and signs with ECDSA
+  P-384 alone.
+- **Packs hold personal information**: people, their roles, the addresses they
+  signed in from. They are made for an auditor and are the deployer's to keep as
+  such; the system suite attaches none to its run.
+
+**Contained by:** auditor-only building, every pack recorded with who built it,
+fingerprints shown to the auditor's own account rather than taken from the pack.
+**Against:** AU-9 (protection of audit information) and SC-12, where signing keys
+must sit in a hardware module or with a separate custodian.
+**To close:** signing through an HSM or a key the deployer holds apart from the
+stack.
+

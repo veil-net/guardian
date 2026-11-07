@@ -14,5 +14,6 @@ import { KeycloakAdmin } from './keycloak-admin.client';
   imports: [AuthModule, AuditModule],
   controllers: [AccountsController],
   providers: [AccountsService, KeycloakAdmin],
+  exports: [AccountsService],
 })
 export class AccountsModule {}

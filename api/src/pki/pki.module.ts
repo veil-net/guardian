@@ -35,5 +35,6 @@ import { CertTool } from './pki.tool';
     EndpointsService,
     PkiService,
   ],
+  exports: [EndpointsService, PkiService],
 })
 export class PkiModule {}

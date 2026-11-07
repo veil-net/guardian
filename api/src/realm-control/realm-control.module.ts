@@ -11,5 +11,6 @@ import { RealmControlService } from './realm-control.service';
   imports: [RealmModule, ConfluxNodeModule, ObservabilityModule],
   controllers: [RealmControlController],
   providers: [ControlEventsService, RealmControlService],
+  exports: [RealmControlService],
 })
 export class RealmControlModule {}

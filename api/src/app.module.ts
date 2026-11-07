@@ -6,6 +6,7 @@ import { AccountsModule } from './accounts/accounts.module';
 import accountsConfig from './accounts/accounts.config';
 import auditConfig from './audit/audit.config';
 import { AuditModule } from './audit/audit.module';
+import { EvidenceModule } from './audit/evidence/evidence.module';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -114,6 +115,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // Accounts page and nothing else.
     AccountsModule,
     AuditModule,
+    EvidenceModule,
   ],
   providers: [
     // Order is significant.

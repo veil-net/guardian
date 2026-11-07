@@ -1593,3 +1593,112 @@ export const auditState = pgTable('audit_state', {
 });
 
 export type KeycloakEventRow = typeof keycloakEvents.$inferSelect;
+
+/** The two signatures an evidence pack's manifest carries. */
+export type SigningAlgorithm = 'ES384' | 'ML-DSA-87';
+
+/**
+ * The keys evidence packs are signed with: ECDSA P-384 always, ML-DSA-87
+ * where the runtime has it. Made at first boot, the private half sealed
+ * (`SealService`), never answered. Retired, never deleted: a pack signed last
+ * year is checked against a key retired since, by its fingerprint.
+ */
+export const signingKeys = pgTable(
+  'signing_keys',
+  {
+    /** SHA-256 of the public key's SPKI DER, hex: what an auditor compares. */
+    id: text('id').primaryKey(),
+    algorithm: text('algorithm').$type<SigningAlgorithm>().notNull(),
+    publicPem: text('public_pem').notNull(),
+    privateKey: jsonb('private_key').$type<Sealed>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    retiredAt: timestamp('retired_at', { withTimezone: true, precision: 3 }),
+    /** Keycloak subject of the admin who rotated it away. */
+    retiredBy: text('retired_by'),
+  },
+  (table) => [
+    check(
+      'signing_keys_algorithm_valid',
+      sql`${table.algorithm} IN ('ES384', 'ML-DSA-87')`,
+    ),
+    // One key in use per algorithm.
+    uniqueIndex('signing_keys_active')
+      .on(table.algorithm)
+      .where(sql`${table.retiredAt} IS NULL`),
+  ],
+);
+
+/** A signature over a pack's manifest, as the pack records it. */
+export interface PackSignature {
+  algorithm: SigningAlgorithm;
+  keyId: string;
+  /** Base64 of the signature bytes: DER for ES384. */
+  signature: string;
+}
+
+/**
+ * Every evidence pack built: who, when, for what, and the exact manifest
+ * bytes that were signed with the signatures over them, so a pack an auditor
+ * holds can be matched to this record. Written `building` before the first
+ * byte goes out, and settled `complete` or `aborted`.
+ */
+export const evidencePacks = pgTable(
+  'evidence_packs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    status: text('status')
+      .$type<'building' | 'complete' | 'aborted'>()
+      .notNull()
+      .default('building'),
+    builtBySubject: text('built_by_subject').notNull(),
+    builtByUsername: text('built_by_username'),
+    sourceAddr: text('source_addr'),
+    startedAt: timestamp('started_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true, precision: 3 }),
+    /** The period asked for; open ends are null. */
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    frameworks: jsonb('frameworks').$type<string[]>().notNull(),
+    realms: jsonb('realms').$type<string[]>().notNull(),
+    /** The manifest exactly as signed, UTF-8. */
+    manifest: text('manifest'),
+    signatures: jsonb('signatures').$type<PackSignature[]>(),
+    /** Why it stopped, for one aborted. */
+    error: text('error'),
+  },
+  (table) => [
+    check(
+      'evidence_packs_status_valid',
+      sql`${table.status} IN ('building', 'complete', 'aborted')`,
+    ),
+    index('evidence_packs_started').on(table.startedAt.desc(), table.id.desc()),
+  ],
+);
+
+/** Every single evidence item downloaded: who, when, which, for what period. */
+export const evidenceDownloads = pgTable(
+  'evidence_downloads',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    actorSubject: text('actor_subject').notNull(),
+    actorUsername: text('actor_username'),
+    sourceAddr: text('source_addr'),
+    item: text('item').notNull(),
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    realmId: uuid('realm_id'),
+  },
+  (table) => [
+    index('evidence_downloads_at').on(table.at.desc(), table.id.desc()),
+  ],
+);
+
+export type SigningKeyRow = typeof signingKeys.$inferSelect;
+export type EvidencePackRow = typeof evidencePacks.$inferSelect;

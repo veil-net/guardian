@@ -13,6 +13,6 @@ import { KeycloakEventsService } from './keycloak-events.service';
 @Module({
   controllers: [AuditController],
   providers: [AuditService, KeycloakAudit, KeycloakEventsService],
-  exports: [KeycloakEventsService],
+  exports: [KeycloakEventsService, AuditService],
 })
 export class AuditModule {}

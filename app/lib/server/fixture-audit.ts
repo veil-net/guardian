@@ -1,5 +1,13 @@
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
-import type { ApiAccount, ApiCatalogue, ApiKeycloakChange, ApiKeycloakRecords, ApiSignIn } from "@/lib/guardian/api-types"
+import type {
+  ApiAccount,
+  ApiCatalogue,
+  ApiKeycloakChange,
+  ApiKeycloakRecords,
+  ApiPack,
+  ApiSignIn,
+  ApiSigningKey,
+} from "@/lib/guardian/api-types"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
 /** A file the audit routes hand back, as the API sends one. */
@@ -81,9 +89,32 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     return signIns().filter((s) => (type ? s.type === type : s.type !== "CLIENT_LOGIN"))
   }
 
+  const packs: ApiPack[] = [
+    { id: "5f1c0a2e-0000-4000-8000-00000000a001", status: "complete", builtBy: "r.okafor", sourceAddr: OFFICE, startedAt: "2026-10-01T09:00:00Z", finishedAt: "2026-10-01T09:00:41Z", period: { from: "2025-07-01T00:00:00Z", to: "2026-07-01T00:00:00Z" }, frameworks: ["soc2", "iso27001"], realms: [], signatures: [{ algorithm: "ES384", keyId: KEYS[0].id }, { algorithm: "ML-DSA-87", keyId: KEYS[1].id }], error: null },
+  ]
+  let keys = [...KEYS]
+
   return (method: string, parts: string[], query: URLSearchParams): unknown => {
-    const [, what] = parts
+    const [, what, id] = parts
+    if (method === "POST" && what === "signing-keys" && id === "rotate") {
+      const at = "2026-11-03T06:10:00Z"
+      keys = [
+        ...keys.filter((k) => !k.retiredAt).map((k) => ({ ...k, id: k.id.split("").reverse().join(""), createdAt: at })),
+        ...keys.map((k) => (k.retiredAt ? k : { ...k, retiredAt: at })),
+      ]
+      return keys.filter((k) => !k.retiredAt)
+    }
     if (method !== "GET") return undefined
+    if (what === "signing-keys") return keys
+    if (what === "packs" && !id) return packs
+    if (what === "packs" && id === "new") {
+      return new AuditFile({ type: "application/zip", filename: fixtureCsvName("evidence-pack", query).replace(/\.csv$/, ".zip"), text: EMPTY_ZIP })
+    }
+    if (what === "packs" && id) return packs.find((p) => p.id === id) ?? undefined
+    if (what === "evidence" && !id) return CATALOGUE.evidence.map((e) => ({ ...e, available: e.id !== "access-review" }))
+    if (what === "evidence" && id) {
+      return new AuditFile({ type: "text/csv; charset=utf-8", filename: fixtureCsvName(id, query), text: `item\r\n${id}\r\n` })
+    }
     if (what === "catalogue") return CATALOGUE
     if (what === "keycloak") return records()
     if (what === "sign-ins") return fixturePage(filtered(query), query)
@@ -121,7 +152,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
  * console to lay out: the API's is the one that counts, and is reviewed there.
  */
 const CATALOGUE: ApiCatalogue = {
-  version: "2026.11.1",
+  version: "2026.11.2",
   frameworks: [
     {
       id: "soc2",
@@ -163,3 +194,12 @@ const CATALOGUE: ApiCatalogue = {
     { number: 6, title: "The renewal route, the CA distribution point and the collector are reachable from the network", status: "open", against: ["soc2:CC6.6"] },
   ],
 }
+
+/** An empty zip, as fixtures answer a pack: its end-of-directory record alone. */
+const EMPTY_ZIP = "PK\u0005\u0006" + "\u0000".repeat(18)
+
+/** The fixture's two signing keys, as the API lists them. */
+const KEYS: ApiSigningKey[] = [
+  { id: "9c41d2a7e0b3f6c58d1e2a4b7c9f0e3d6a8b1c4e7f2a5d8b0c3e6f9a1b4d7e0f", algorithm: "ES384", publicPem: "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE\n-----END PUBLIC KEY-----\n", createdAt: "2026-06-02T09:20:00Z", retiredAt: null },
+  { id: "3e7a0c5f9b2d8e1a4c6f0b3d7e9a2c5f8b1d4e7a0c3f6b9d2e5a8c1f4b7d0e3a", algorithm: "ML-DSA-87", publicPem: "-----BEGIN PUBLIC KEY-----\nMIIKMjALBglghkgBZQMEAxMDggohAA==\n-----END PUBLIC KEY-----\n", createdAt: "2026-06-02T09:20:00Z", retiredAt: null },
+]

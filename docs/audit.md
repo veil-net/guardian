@@ -11,6 +11,7 @@ an auditor the evidence -- framework by framework, for the period asked about
 | [Records](architecture.md#records-any-period-a-page-at-a-time) | every log over any period, a page at a time or whole as CSV |
 | [Keycloak's own records](identity.md#keycloaks-own-records) | sign-ins and identity-provider changes, kept past Keycloak's expiry |
 | [The control catalogue](#the-control-catalogue) | what guardian evidences, for which requirement of which framework |
+| [Evidence](#evidence) and [packs](#evidence-packs) | each item on its own, or every item a framework calls on in one signed zip |
 | [Known gaps](compliance.md) | what guardian does not do, each against the requirement it falls short of |
 
 ## The control catalogue
@@ -61,3 +62,64 @@ exists, each is used, each requirement is listed once, and ISO's 93 controls and
 SOC 2's 33 common criteria are all accounted for. What a framework requires is a
 judgement no spec makes, which is why each deployment reviews the mapping for its
 own audit.
+
+## Evidence
+
+`GET /audit/evidence` lists the items the catalogue names; `GET
+/audit/evidence/:item?from&to&realms` downloads one, a CSV or a document, or a
+zip where an item has a file per realm (the CBOM). Each download is recorded
+(`evidence_downloads`): who, when, which item, for what period.
+
+Each item says how far it reaches:
+
+| `asOf` | Meaning | Items |
+|---|---|---|
+| `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes |
+| `build` | as at the moment it is made | people and roles, privileged accounts, machine inventory, blocks in force, certificate inventory, monitoring coverage, platform configuration, known gaps |
+| `inventory-window` | what the observers reported over the last 90 days | the CBOM |
+| `latest-probe` | each endpoint's latest probe | encryption-in-transit tests |
+
+People and roles come from Keycloak, blocks from each realm's admin node (a realm
+whose admin node does not answer is named, and its blocks left out), and the
+platform configuration is what setup declared, not what was observed from
+outside. Each log file is one consistent read; a pack's files are made one after
+another, each stamped with how far it reaches.
+
+## Evidence packs
+
+`GET /audit/packs/new?from&to&frameworks&realms` builds a pack as it downloads:
+every item the chosen frameworks call on (all six when none are named), the
+known gaps always, and the catalogue for those frameworks.
+
+| In the zip | What |
+|---|---|
+| `evidence/…` | the items' files |
+| `catalogue.json` | the requirements, evidence, tests and gaps, for those frameworks |
+| `manifest.json` | every file's SHA-256 and size, how far each item reaches and where it came from, what could not be made and why, the keys that signed it |
+| `manifest.json.es384.sig` | ECDSA P-384 over SHA-384 of the manifest's exact bytes, DER |
+| `manifest.json.mldsa87.sig` | ML-DSA-87 over the same bytes, where the runtime has it |
+| `keys/<id>.pem` | each public key, its id the SHA-256 of its SPKI |
+| `SHA256SUMS`, `VERIFY.txt` | the manifest's hashes for `sha256sum -c`, and how to check all of it |
+
+To check a pack: compare each key's fingerprint with the one guardian lists to
+your own account (`GET /audit/signing-keys`), never only the copy in the pack;
+then `openssl dgst -sha384 -verify keys/<id>.pem -signature
+manifest.json.es384.sig manifest.json` (and, with OpenSSL 3.5 or later,
+`openssl pkeyutl -verify -pubin -inkey keys/<id>.pem -rawin -in manifest.json
+-sigfile manifest.json.mldsa87.sig`); then `sha256sum -c SHA256SUMS`.
+
+Every pack is recorded (`GET /audit/packs`): who built it, when, for what, and the
+manifest exactly as signed with its signatures (`GET /audit/packs/:id/manifest.json`),
+so a pack an auditor holds can be matched to the record. It is written `building`
+before the first byte and settled `complete`, or `aborted` when an item fails
+part way, which also ends the download without its last bytes.
+
+**The keys** are made at first boot, their private halves sealed. `POST
+/audit/signing-keys/rotate` (admin) retires the keys in use and makes new ones;
+a retired key stays listed, so last year's pack still checks. What the signature
+does and does not show, and who could sign, is [gap 20](compliance.md).
+
+**Packs hold personal information** -- people, roles, the addresses they signed in
+from. They are made for an auditor; keep them as you keep the rest of your audit
+evidence.
+
