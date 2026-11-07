@@ -99,11 +99,11 @@ export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: Dis
         label={`Risk mix: ${MIX.map((r) => `${n[r]} ${RISK_SHORT[r].toLowerCase()}`).join(", ")}`}
         parts={MIX.map((r) => ({ key: r, value: n[r], tone: riskTone[r] }))}
       />
-      <ul aria-label="Pairs by risk" className="grid grid-cols-5 gap-2">
+      <ul aria-label="Pairs by risk" className="flex flex-wrap gap-x-5 gap-y-2">
         {MIX.map((r) => (
           <li key={r} className="flex min-w-0">
             <Link href={toInventory(scope, { risk: [r] })} className="group flex flex-1 flex-col justify-between gap-0.5 outline-none">
-              <span className="flex items-start gap-1.5 text-xs font-medium text-muted-foreground">
+              <span className="flex items-start gap-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
                 <StatusDot tone={riskTone[r]} className="mt-1 size-2" />
                 {RISK_SHORT[r]}
               </span>{" "}
