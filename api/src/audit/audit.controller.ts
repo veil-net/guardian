@@ -4,6 +4,7 @@ import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
+import { CATALOGUE, type Catalogue } from './catalogue';
 import {
   SignInQueryDto,
   type KeycloakChangeView,
@@ -20,6 +21,16 @@ import { AuditService } from './audit.service';
 @Controller('audit')
 export class AuditController {
   constructor(private readonly audit: AuditService) {}
+
+  /**
+   * What guardian can evidence, framework by framework: each requirement,
+   * the evidence and tests that bear on it, and the known gaps against it.
+   */
+  @Get('catalogue')
+  @Roles(GuardianRole.Auditor)
+  catalogue(): Catalogue {
+    return CATALOGUE;
+  }
 
   /** How far each record reaches here, and how the last read of Keycloak went. */
   @Get('keycloak')

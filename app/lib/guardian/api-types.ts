@@ -761,3 +761,33 @@ export interface ApiKeycloakRecords {
   signIns: { oldest: string | null; newest: string | null }
   changes: { oldest: string | null; newest: string | null }
 }
+
+/** One requirement guardian holds evidence for, in a framework of the catalogue. */
+export interface ApiCatalogueControl {
+  /** The framework's own identifier: `CC6.1`, `5.15`, `AC-2(4)`. */
+  id: string
+  /** In guardian's own words; the framework's text is the framework's. */
+  title: string
+  coverage: "evidence" | "partial"
+  evidence: string[]
+  tests: string[]
+  /** Known gaps by number. */
+  gaps: number[]
+  note?: string
+}
+
+/** `GET /audit/catalogue`: what guardian can evidence, framework by framework. */
+export interface ApiCatalogue {
+  version: string
+  frameworks: {
+    id: "soc2" | "iso27001" | "cps234" | "cps230" | "ism" | "nist-800-53"
+    name: string
+    edition: string
+    controls: ApiCatalogueControl[]
+    /** The framework's other requirements, which are the deployer's own evidence. */
+    outside: string[]
+  }[]
+  evidence: { id: string; name: string; kind: "snapshot" | "log" | "document"; description: string }[]
+  tests: { id: string; title: string; area: "discover" | "protect" | "manage" }[]
+  gaps: { number: number; title: string; status: "open" | "accepted" | "by design" | "closed"; against: string[] }[]
+}
