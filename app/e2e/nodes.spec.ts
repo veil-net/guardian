@@ -1,32 +1,42 @@
-import { dialog, expect, expectNoOverlay, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { readFile } from "node:fs/promises"
+
+import { asRole, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
+
+/** Morgan Hale's Keycloak id, as the fixture accounts carry it. */
+const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/protect/machines")
 })
 
-test("search matches name, address and AnchorID, and says when nothing does", async ({ page }) => {
-  const search = page.getByRole("searchbox", { name: "Search nodes" })
+test("search matches name, address, AnchorID and owner, and says when nothing does", async ({ page }) => {
+  const search = page.getByRole("searchbox", { name: "Search machines" })
   await search.fill("rugged")
   await expect(tableRows(page)).toHaveCount(5)
   await search.fill("10.20.0.50")
   await expect(tableRows(page)).toHaveCount(1)
   await expect(tableRows(page)).toContainText("gateway-2")
+  await search.fill("Morgan Hale")
+  await expect(tableRows(page)).toHaveCount(4)
   await search.fill("zzz-no-such-node")
-  await expect(page.getByText("No node matches.")).toBeVisible()
+  await expect(page.getByText("No machine matches.")).toBeVisible()
   await page.getByRole("button", { name: "Clear filters" }).click()
   await expect(search).toHaveValue("")
   await expect(tableRows(page)).toHaveCount(10)
 })
 
-test("a realm narrows the list and its counts", async ({ page }) => {
+test("a realm narrows the list and its counts, and the address keeps it", async ({ page }) => {
   await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
+  await expect(page).toHaveURL(/\/protect\/machines\?realm=field$/)
   await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
   await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).first()).toContainText("field")
+  await page.reload()
+  await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("field")
 })
 
 test("refresh reads the fleet again, and says when", async ({ page }) => {
-  const toolbar = page.getByRole("button", { name: "Refresh nodes" })
+  const toolbar = page.getByRole("button", { name: "Refresh machines" })
   await expect(page.getByText("Updated just now")).toBeVisible()
   const [asked] = await Promise.all([
     page.waitForRequest((r) => r.url().endsWith("/realms/office/nodes") && r.method() === "GET"),
@@ -36,17 +46,30 @@ test("refresh reads the fleet again, and says when", async ({ page }) => {
   await expect(toolbar).toBeEnabled()
 })
 
-test("filters carry counts and are reachable by keyboard", async ({ page }) => {
-  const filters = page.getByRole("tablist", { name: "Filter nodes" })
+test("filters carry counts, are reachable by keyboard, and sit in the address", async ({ page }) => {
+  const filters = page.getByRole("tablist", { name: "Filter machines" })
   await expect(filters.getByRole("tab", { name: "All 18" })).toHaveAttribute("aria-selected", "true")
-  await filters.getByRole("tab", { name: "Genesis 3" }).click()
-  await expect(tableRows(page)).toHaveCount(3)
+  await filters.getByRole("tab", { name: "Connected 15" }).click()
+  await expect(tableRows(page)).toHaveCount(10)
+  await expect(page).toHaveURL(/\?filter=connected$/)
   await page.keyboard.press("ArrowRight")
   await page.keyboard.press("Enter")
-  await expect(filters.getByRole("tab", { name: "Member 15" })).toHaveAttribute("aria-selected", "true")
+  await expect(filters.getByRole("tab", { name: "Not heard from 2" })).toHaveAttribute("aria-selected", "true")
+  await expect(tableRows(page)).toHaveCount(2)
+  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not heard from")
   await filters.getByRole("tab", { name: "Revoked 1" }).click()
   await expect(tableRows(page)).toHaveCount(1)
-  await expect(tableRows(page)).toContainText("revoked")
+  await expect(tableRows(page)).toContainText("Revoked")
+})
+
+test("each row says the machine's state, how it is reached, its credential and its owner @desktop", async ({ page }) => {
+  const genesis = tableRows(page).filter({ hasText: "genesis-1" })
+  await expect(genesis).toContainText("Connected")
+  await expect(genesis).toContainText(/Public · relays \d+/)
+  await expect(genesis.getByRole("progressbar", { name: "genesis-1 credential remaining" })).toBeVisible()
+  await expect(genesis).toContainText("Observing")
+  await expect(tableRows(page).filter({ hasText: "gateway-2" })).toContainText("Morgan Hale")
+  await expect(tableRows(page).filter({ hasText: "ws-ops-04" })).toContainText("Off")
 })
 
 test("pages ten at a time, or more on request", async ({ page }) => {
@@ -60,17 +83,125 @@ test("pages ten at a time, or more on request", async ({ page }) => {
   // A new search starts from the first page again.
   await page.getByRole("combobox", { name: "Rows" }).selectOption("10")
   await page.getByRole("button", { name: "2", exact: true }).click()
-  await page.getByRole("searchbox", { name: "Search nodes" }).fill("o")
+  await page.getByRole("searchbox", { name: "Search machines" }).fill("o")
   await expect(page.getByText(/Showing 1–/)).toBeVisible()
 })
 
-test("a row opens its node by pointer or keyboard, and Escape closes it", async ({ page }) => {
+test("exports the rows on screen as CSV", async ({ page }) => {
+  await page.getByRole("combobox", { name: "Realm" }).selectOption("office")
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()])
+  expect(download.suggestedFilename()).toBe("machines-2026-09-23.csv")
+  const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
+  expect(lines).toHaveLength(7)
+  expect(lines[0]).toBe("Machine,Realm,Overlay address,Public address,State,Reached,Peers,Credential,Not after,Owner,Observer,AnchorID")
+  expect(lines.find((l) => l.startsWith("gateway-2,"))).toContain(",Morgan Hale,")
+  await expect(toast(page, "machines-2026-09-23.csv — 6 rows")).toBeVisible()
+})
+
+test.describe("the owner", () => {
+  test("filters by owner, in the address, so a link opens it", async ({ page }) => {
+    const owner = page.getByRole("combobox", { name: "Owner" })
+    await expect(owner.locator("option")).toHaveText(["Any owner", "Morgan Hale · 4", "Rhea Okafor · 14"])
+    await owner.selectOption(HALE)
+    await expect(page).toHaveURL(new RegExp(`\\?owner=${HALE}$`))
+    await expect(page.getByRole("tab", { name: "All 4" })).toHaveAttribute("aria-selected", "true")
+    await expect(tableRows(page)).toHaveCount(4)
+    for (const name of ["gateway-2", "bench-1", "bench-2", "bench-3"]) await expect(tableRows(page).filter({ hasText: name })).toHaveCount(1)
+
+    // Opened from a link, with a filter beside it.
+    await page.goto(`/protect/machines?owner=${HALE}&realm=lab`)
+    await expect(owner).toHaveValue(HALE)
+    await expect(tableRows(page)).toHaveCount(3)
+    await owner.selectOption("")
+    await expect(page).toHaveURL(/\/protect\/machines\?realm=lab$/)
+  })
+
+  // The table's pencil is a wide screen's; a phone hands on in the sheet.
+  test("a manager hands a machine on in place, choosing an enabled person, and it is on record @desktop", async ({ page }) => {
+    const row = tableRows(page).filter({ hasText: "ws-ops-02" })
+    await row.getByRole("button", { name: "Edit owner of ws-ops-02" }).click()
+    const form = row.getByRole("form", { name: "Edit owner of ws-ops-02" })
+    const select = form.getByRole("combobox", { name: "Owner" })
+    await expect(select).toBeFocused()
+    await expect(select).toHaveValue("0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001")
+    // Only an enabled person can answer for a machine: Jo Wren's account is disabled.
+    await expect(select.locator("option", { hasText: "j.wren" })).toHaveCount(0)
+    await select.selectOption({ label: "Morgan Hale · m.hale" })
+    await form.getByRole("button", { name: "Hand over" }).click()
+
+    await expect(toast(page, "ws-ops-02 handed to Morgan Hale.")).toBeVisible()
+    await expect(form).toBeHidden()
+    await expect(row).toContainText("Morgan Hale")
+    await expect(row.getByRole("button", { name: "Edit owner of ws-ops-02" })).toBeFocused()
+    await expect(page.getByRole("combobox", { name: "Owner" }).locator("option", { hasText: "Morgan Hale" })).toHaveText("Morgan Hale · 5")
+
+    // Recorded as a control action, from and to.
+    await page.goto("/protect/access?realm=office")
+    const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
+    await expect(activity.locator("tbody tr").first()).toContainText("r.okafor handed on ws-ops-02")
+    await expect(activity.locator("tbody tr").first()).toContainText("to m.hale")
+  })
+
+  test("in the sheet, Escape leaves the edit and the owner as it was", async ({ page }) => {
+    await page.getByRole("button", { name: "Open gateway-2" }).click()
+    const sheet = nodeSheet(page, "gateway-2")
+    await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
+    await sheet.getByRole("button", { name: "Edit owner of gateway-2" }).click()
+    const form = sheet.getByRole("form", { name: "Edit owner of gateway-2" })
+    await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Rhea Okafor · r.okafor" })
+    await page.keyboard.press("Escape")
+    await expect(form).toBeHidden()
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
+  })
+
+  test("a revoked machine keeps its owner: the pencil says why it cannot", async ({ page }) => {
+    await page.getByRole("tablist", { name: "Filter machines" }).getByRole("tab", { name: /^Revoked/ }).click()
+    await page.getByRole("button", { name: "Open rugged-05" }).click()
+    const pencil = nodeSheet(page, "rugged-05").getByRole("button", { name: "Edit owner of rugged-05" })
+    await expect(pencil).toBeDisabled()
+    await pencil.locator("xpath=..").hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("A revoked machine keeps the owner it had")
+  })
+
+  test("the API's refusal is shown in the edit, in its words", async ({ page }) => {
+    expectRefusal(page, 409)
+    await page.route("**/api/guardian/realms/office/nodes/n-ws-ops-01", (route) =>
+      route.request().method() === "PATCH"
+        ? route.fulfill({ status: 409, json: { message: "m.hale is disabled. Enable the account first, or name another." } })
+        : route.fallback()
+    )
+    await page.getByRole("button", { name: "Open ws-ops-01" }).click()
+    const sheet = nodeSheet(page, "ws-ops-01")
+    await sheet.getByRole("button", { name: "Edit owner of ws-ops-01" }).click()
+    const form = sheet.getByRole("form", { name: "Edit owner of ws-ops-01" })
+    await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Morgan Hale · m.hale" })
+    await form.getByRole("button", { name: "Hand over" }).click()
+    await expect(form.getByRole("alert")).toContainText("m.hale is disabled.")
+  })
+
+  test("an auditor reads the owner, and has no pencil", async ({ page }) => {
+    await asRole(page, "auditor")
+    await page.reload()
+    await expect(page.getByRole("combobox", { name: "Owner" })).toBeVisible()
+    await page.getByRole("button", { name: "Open gateway-2" }).click()
+    const sheet = nodeSheet(page, "gateway-2")
+    await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
+    await expect(page.getByRole("button", { name: /^Edit owner of/ })).toHaveCount(0)
+  })
+})
+
+test("a row opens its machine by pointer or keyboard, and Escape closes it", async ({ page }) => {
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = nodeSheet(page, "gateway-1")
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText("conflux up --subnet 192.168.20.0/24")
-  await expect(sheet.getByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true")
+  await expect(sheet).toContainText("Connected")
+  await expect(sheet.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+  await expect(sheet.getByRole("region", { name: "gateway-1 details" })).toContainText("Connections")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await expect(sheet.getByRole("region", { name: "Connectivity" }).getByText("Connections")).toBeVisible()
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
   await expect(sheet.getByText("Last renewal")).toBeVisible()
   await page.keyboard.press("Escape")
   await expectNoOverlay(page)
@@ -81,12 +212,23 @@ test("a row opens its node by pointer or keyboard, and Escape closes it", async 
   await expect(nodeSheet(page, "genesis-2")).toContainText("gen2.example.gov:4700")
 })
 
-test("a node that exports nothing is still read in-band", async ({ page }) => {
-  await page.getByRole("searchbox", { name: "Search nodes" }).fill("bench-3")
+test("a machine that exports nothing is still read in-band", async ({ page }) => {
+  await page.getByRole("searchbox", { name: "Search machines" }).fill("bench-3")
   await page.getByRole("button", { name: "Open bench-3" }).click()
   const sheet = nodeSheet(page, "bench-3")
+  await expect(sheet).toContainText("nothing over OTLP")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await expect(sheet).toContainText("In-band · answered")
   await expect(sheet.getByText("Uptime")).toBeVisible()
+})
+
+test("a machine's client certificate is named in its sheet, and opens", async ({ page }) => {
+  await page.getByRole("button", { name: "Open gateway-1" }).click()
+  const sheet = nodeSheet(page, "gateway-1")
+  const cert = sheet.getByRole("region", { name: "Client certificate" })
+  await expect(cert).toContainText("ML-DSA-44")
+  await cert.getByRole("button", { name: "Open certificate" }).click()
+  await expect(page.locator("[data-slot=sheet-content]").filter({ hasText: "Public key pin" })).toBeVisible()
 })
 
 test.describe("revoking", () => {
@@ -106,7 +248,7 @@ test.describe("revoking", () => {
 
     await expect(toast(page, "ws-ops-03 revoked")).toBeVisible()
     await expect(confirm).toBeHidden()
-    await expect(sheet.getByText("revoked", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Revoked", { exact: true })).toBeVisible()
     await expect(sheet.getByRole("button", { name: "Revoke" })).toHaveCount(0)
     await page.keyboard.press("Escape")
     await expect(page.getByRole("tab", { name: "Revoked 2" })).toBeVisible()

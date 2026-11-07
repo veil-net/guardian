@@ -1,4 +1,20 @@
+import type { Locator } from "@playwright/test"
+
 import { accountMenu, cliMode, dialog, expect, isMobile, nodeSheet, settle, test } from "./fixtures"
+
+/**
+ * An edit form in the sheet, with its tab scrolled the one way every run: as
+ * little as shows the form's foot, so on a tall screen not at all. Opening it
+ * scrolls the tab to it, and how far depends on when layout settles.
+ */
+async function atRestOver(form: Locator) {
+  await form.evaluate((el) => {
+    let box = el.parentElement
+    while (box && getComputedStyle(box).overflowY !== "auto") box = box.parentElement
+    if (!box) return
+    box.scrollTop = Math.max(0, el.getBoundingClientRect().bottom - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight)
+  })
+}
 
 /**
  * What the console looks like, page by page and overlay by overlay, in every
@@ -18,7 +34,8 @@ test.describe("screens @visual", () => {
     ["machines", "/protect/machines"],
     ["renewals", "/protect/renewals"],
     ["telemetry", "/protect/telemetry"],
-    ["telemetry-nodes", "/protect/telemetry?view=nodes"],
+    ["telemetry-office", "/protect/telemetry?realm=office"],
+    ["access", "/protect/access"],
     ["inventory", "/discover/inventory"],
     ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
     ["inventory-machines", "/discover/inventory?tab=observers"],
@@ -36,7 +53,6 @@ test.describe("screens @visual", () => {
   for (const [name, path] of PAGES) {
     test(name, async ({ page }) => {
       await page.goto(path)
-      if (name === "telemetry-nodes") await page.getByRole("tab", { name: "Nodes" }).click()
       // The Overview and Discover read their records after the fleet: every summary in, before the picture.
       await expect(page.getByRole("status").filter({ hasText: /^(Reading|Working out) / })).toHaveCount(0)
       await settle(page)
@@ -55,15 +71,19 @@ test.describe("screens @visual", () => {
     await expect(sheet).toHaveScreenshot("node-sheet.png")
   })
 
-  for (const tab of ["Metrics", "Flows"] as const) {
-    test(`node telemetry · ${tab}`, async ({ page }) => {
+  for (const [tab, file] of [
+    ["Telemetry", "metrics"],
+    ["Flows", "flows"],
+    ["Access", "access"],
+    ["Renewals", "renewals"],
+  ] as const) {
+    test(`node sheet · ${tab}`, async ({ page }) => {
       await page.goto("/protect/telemetry")
-      await page.getByRole("tab", { name: "Nodes" }).click()
       await page.getByRole("button", { name: "Open genesis-1" }).click()
       const sheet = nodeSheet(page, "genesis-1")
       await sheet.getByRole("tab", { name: tab }).click()
       await settle(page)
-      await expect(sheet).toHaveScreenshot(`node-telemetry-${tab.toLowerCase()}.png`)
+      await expect(sheet).toHaveScreenshot(`node-telemetry-${file}.png`)
     })
   }
 
@@ -131,6 +151,7 @@ test.describe("screens @visual", () => {
   test("block", async ({ page }) => {
     await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
     const block = dialog(page, "Block ws-ops-02?")
     await block.getByLabel("Reason").fill("Laptop left in a taxi")
@@ -143,8 +164,10 @@ test.describe("screens @visual", () => {
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
-    await sheet.getByRole("form", { name: "Edit compartments" }).getByLabel("Compartments", { exact: true }).fill("office, finance")
+    const move = sheet.getByRole("form", { name: "Edit compartments" })
+    await move.getByLabel("Compartments", { exact: true }).fill("office, finance")
     await settle(page)
+    await atRestOver(move)
     await expect(sheet).toHaveScreenshot("compartments.png")
   })
 
@@ -157,6 +180,7 @@ test.describe("screens @visual", () => {
     await expect(serve.getByLabel("Serve")).toHaveValue("192.168.20.0/24")
     await serve.getByLabel("Serve").fill("eth1, lan0@finance")
     await settle(page)
+    await atRestOver(serve)
     await expect(sheet).toHaveScreenshot("networks.png")
   })
 

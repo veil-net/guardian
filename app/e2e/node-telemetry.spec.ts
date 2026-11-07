@@ -1,23 +1,25 @@
 import { expect, nodeSheet, test } from "./fixtures"
 
 /**
- * A node's panel: its facts always in view, then two tabs that scroll on their
- * own — its metrics, now as gauges and over time as line charts, and its flows
- * with their filters. Opened from the Telemetry page.
+ * A machine's sheet: its name and state always in view, then its tabs, each
+ * scrolling on its own — its facts, its telemetry now as gauges and over time
+ * as line charts, and its flows with their filters. Opened from the Telemetry page.
  */
 test.beforeEach(async ({ page }) => {
   await page.goto("/protect/telemetry")
-  await page.getByRole("tab", { name: "Nodes" }).click()
   await page.getByRole("button", { name: "Open genesis-1" }).click()
 })
 
-test("shows the node's facts, then its metrics as gauges", async ({ page }) => {
+test("shows the machine's facts, then its telemetry as gauges", async ({ page }) => {
   const sheet = nodeSheet(page, "genesis-1")
+  await expect(sheet.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
   const facts = sheet.getByRole("region", { name: "genesis-1 details" })
   await expect(facts).toContainText("AnchorID")
   await expect(facts).toContainText("days left on its credential")
+  await expect(facts).toContainText("From the realm's admin node")
 
-  await expect(sheet.getByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
+  await expect(sheet.getByRole("tab", { name: "Telemetry" })).toHaveAttribute("aria-selected", "true")
   await expect(sheet.getByText(/^In-band · answered/)).toBeVisible()
   // Grouped, and counters said to run from the anchor's start.
   const traffic = sheet.getByRole("region", { name: "Traffic" })
@@ -33,13 +35,14 @@ test("shows the node's facts, then its metrics as gauges", async ({ page }) => {
 
 test("follows the gauges with the OTLP history, one measure per chart, over a chosen range", async ({ page }) => {
   const sheet = nodeSheet(page, "genesis-1")
-  const facts = sheet.getByRole("region", { name: "genesis-1 details" })
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await sheet.getByRole("button", { name: "History" }).click()
   const history = sheet.getByRole("region", { name: "History" })
   await expect(history.getByRole("heading", { name: "History" })).toBeInViewport()
   await expect(history.locator(".recharts-line").first()).toBeVisible()
-  // The tab scrolled; the facts above it did not.
-  await expect(facts).toBeInViewport()
+  // The tab scrolled; the machine's name and its tabs above it did not.
+  await expect(sheet.getByRole("heading", { name: "genesis-1", exact: true })).toBeInViewport()
+  await expect(sheet.getByRole("tab", { name: "Telemetry" })).toBeInViewport()
   // A metric with nothing in the range is named, not drawn.
   await expect(history.getByText(/Nothing in this range: Peers isolated/)).toBeVisible()
 
@@ -83,4 +86,16 @@ test("filters and sorts its flows", async ({ page }) => {
   await expect(received).toHaveAttribute("aria-sort", "ascending")
 
   await expect(sheet.getByText("Relayed for others")).toBeVisible()
+})
+
+test("its access and the record of it, and its renewals, each on a tab", async ({ page }) => {
+  await page.goto("/protect/telemetry?realm=field")
+  await page.getByRole("button", { name: "Open rugged-04" }).click()
+  const sheet = nodeSheet(page, "rugged-04")
+  await sheet.getByRole("tab", { name: "Access" }).click()
+  await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
+  await expect(sheet).toContainText("Nothing has been done to rugged-04 from this guardian.")
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
+  await expect(sheet).toContainText("Last renewal")
+  await expect(sheet.locator("tbody tr").first()).toContainText("renewed · 90 days")
 })

@@ -92,17 +92,20 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 
   // It is listed with a fresh credential and an address from the range: the
   // node window, or the sub-realm's delegation if that is shorter. Days left
-  // floor, so a 30-day credential signed seconds ago reads 29.
+  // floor, so a 30-day credential signed seconds ago reads 29. Its meter's
+  // figure is in days, "29 d".
   const days = Math.min(
     Number(envFile("GUARDIAN_NODE_CREDENTIAL_DAYS", "90")),
     Number(envFile("GUARDIAN_DELEGATION_DAYS", "180"))
   )
   const row = page.locator("table tbody tr").filter({ hasText: nodeName })
-  await expect(row.getByRole("cell").filter({ hasText: new RegExp(`^(${days - 1}|${days}) days`) })).toHaveCount(1)
+  await expect(row.getByRole("cell").filter({ hasText: new RegExp(`^(${days - 1}|${days}) d$`) })).toHaveCount(1)
   await expect(row.getByRole("cell", { name: address, exact: true })).toHaveCount(1)
   await row.click()
   const sheet = page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name: nodeName }) })
   await expect(sheet).toContainText("sealed · set at commissioning")
+  await expect(sheet).toContainText(/Never reported|Not heard from/)
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
   await expect(sheet).toContainText("Not renewed yet.")
   await shot(page, "05-node-sheet")
 
@@ -112,15 +115,15 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await revoke.getByLabel(/to confirm/).fill(nodeName)
   await shot(page, "06-revoke")
   await revoke.getByRole("button", { name: "Stop renewing" }).click()
-  await expect(sheet.getByText("revoked", { exact: true })).toBeVisible()
+  await expect(sheet.getByText("Revoked", { exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
-  await expect(row).toContainText("revoked")
+  await expect(row).toContainText("Revoked")
   await shot(page, "07-revoked")
 
   // The same node on the fleet-wide list, and in the renewal record's empty state.
   await openPage(page, "Protect", "Machines")
-  await page.getByRole("searchbox", { name: "Search nodes" }).fill(nodeName)
-  await expect(page.locator("table tbody tr")).toContainText("revoked")
+  await page.getByRole("searchbox", { name: "Search machines" }).fill(nodeName)
+  await expect(page.locator("table tbody tr")).toContainText("Revoked")
   await shot(page, "08-nodes")
 
   await openPage(page, "Protect", "Renewals")

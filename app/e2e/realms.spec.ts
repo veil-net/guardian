@@ -40,14 +40,23 @@ test("after a downgrade, says the sub-realms can no longer be renewed, and what 
   }
 })
 
-test("an overlay realm lists its nodes and opens them", async ({ page }) => {
+test("an overlay realm lists its machines, its figures lead on, and a machine opens", async ({ page }) => {
   await page.goto("/protect/realms/office")
   await expect(page.getByText("6 commissioned · all members")).toBeVisible()
+  const figures = page.getByRole("region", { name: "office at a glance" })
+  await expect(figures).toContainText("5of 6")
+  await expect(figures.getByRole("progressbar", { name: "office delegation remaining" })).toBeVisible()
   await expect(tableRows(page)).toHaveCount(6)
-  await page.getByRole("searchbox", { name: "Search nodes in office" }).fill("gateway")
+  await expect(tableRows(page).filter({ hasText: "gateway-2" })).toContainText("Morgan Hale")
+  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not heard from")
+  await page.getByRole("searchbox", { name: "Search machines in office" }).fill("gateway")
   await expect(tableRows(page)).toHaveCount(2)
   await page.getByRole("button", { name: "Open gateway-2" }).click()
   await expect(page.getByRole("heading", { name: "gateway-2", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await figures.getByRole("link", { name: "Credentials needing care" }).click()
+  await expect(page).toHaveURL(/\/protect\/machines\?filter=expiring&realm=office$/)
+  await expect(page.getByRole("tab", { name: "Expiring 1" })).toHaveAttribute("aria-selected", "true")
 })
 
 test("commissioning from an overlay realm starts in that realm", async ({ page }) => {

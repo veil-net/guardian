@@ -119,10 +119,10 @@ test("commissions a member, hands over its manifest once, and lists it", async (
 
   await manifest.getByRole("button", { name: "I have stored it" }).click()
   await expectNoOverlay(page)
-  await page.getByRole("searchbox", { name: "Search nodes" }).fill("gateway-3")
+  await page.getByRole("searchbox", { name: "Search machines" }).fill("gateway-3")
   await expect(tableRows(page)).toHaveCount(1)
-  await expect(tableRows(page)).toContainText("90 days")
-  await expect(tableRows(page)).toContainText("never")
+  await expect(tableRows(page)).toContainText("90 d")
+  await expect(tableRows(page)).toContainText("Never reported")
   await expect(page.getByRole("tab", { name: "All 19" })).toBeVisible()
 })
 
@@ -142,7 +142,7 @@ test("a manifest that lands after its dialog was closed is never shown", async (
   await expectNoOverlay(page)
 
   // And it is there to fetch again, on the record.
-  await page.getByRole("searchbox", { name: "Search nodes" }).fill("gateway-3")
+  await page.getByRole("searchbox", { name: "Search machines" }).fill("gateway-3")
   await expect(tableRows(page)).toHaveCount(1)
   await page.getByRole("button", { name: "Open gateway-3" }).click()
   await nodeSheet(page, "gateway-3").getByRole("button", { name: "Download manifest again" }).click()

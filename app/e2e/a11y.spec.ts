@@ -6,10 +6,25 @@ import { accountMenu, cliMode, commissionToReview, dialog, expect, expectNoOverl
  * is inert and already covered.
  */
 test.describe("overlays @a11y", () => {
-  test("the node sheet", async ({ page, expectAccessible }) => {
+  test("the node sheet, tab by tab", async ({ page, expectAccessible }) => {
     await page.goto("/protect/machines?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
-    await expect(nodeSheet(page, "rugged-04")).toBeVisible()
+    const sheet = nodeSheet(page, "rugged-04")
+    await expect(sheet).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+    for (const tab of ["Telemetry", "Flows", "Access", "Renewals"]) {
+      await sheet.getByRole("tab", { name: tab }).click()
+      await expect(sheet.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true")
+      await expectAccessible("[data-slot=sheet-content]")
+    }
+  })
+
+  test("handing a machine on, in the sheet", async ({ page, expectAccessible }) => {
+    await page.goto("/protect/machines")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    const sheet = nodeSheet(page, "gateway-1")
+    await sheet.getByRole("button", { name: "Edit owner of gateway-1" }).click()
+    await expect(sheet.getByRole("form", { name: "Edit owner of gateway-1" }).getByRole("combobox", { name: "Owner" })).toBeVisible()
     await expectAccessible("[data-slot=sheet-content]")
   })
 
@@ -42,6 +57,7 @@ test.describe("overlays @a11y", () => {
   test("blocking and unblocking", async ({ page, expectAccessible }) => {
     await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await nodeSheet(page, "gateway-1").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
     const form = dialog(page, "Block gateway-1?")
     await form.getByRole("button", { name: "Block gateway-1" }).click()
@@ -173,12 +189,12 @@ test("rows that open a node keep their role, and open from their name @a11y", as
     ["/protect/machines", "gateway-1"],
     ["/protect/realms/office", "gateway-1"],
     ["/protect/telemetry", "genesis-1"],
+    ["/protect/access?realm=office", "gateway-1"],
     ["/discover/inventory?tab=observers", "gateway-1"],
     ["/discover/inventory?q=10.20.0.12", "10.20.0.12:5432"],
     ["/discover?realm=office", "10.20.0.9:6514"],
   ] as const) {
     await page.goto(path)
-    if (path === "/protect/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()
     await expect(page.getByRole("button", { name: `Open ${node}` })).toBeVisible()
     await expect(page.locator("tr[role]"), path).toHaveCount(0)
   }
