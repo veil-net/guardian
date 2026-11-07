@@ -580,13 +580,13 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.8.1 \
+  guardian/keycloak:26.8.2 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.164.0 \
-  guardian/prometheus:3.15.1 \
+  guardian/collector:0.165.0 \
+  guardian/prometheus:3.16.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 

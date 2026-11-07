@@ -209,7 +209,7 @@ printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guar
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
   GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-C=caddy:2.11.7-alpine   # the tag caddy/Dockerfile pins
+C=caddy:2.11.9-alpine   # the tag caddy/Dockerfile pins
 docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" $C caddy fmt --diff /etc/caddy/Caddyfile \
   | grep -E '^[-+] ' && echo FAIL           # exits 0 either way; a -/+ line is drift
 for tls in internal own acme; do for ip in "" 192.0.2.10; do   # GUARDIAN_HOST alone, and with GUARDIAN_HOST_IP

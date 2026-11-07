@@ -7,7 +7,7 @@
 #
 # Built from the conflux checkout, so what runs is the binary that repository
 # produces rather than a release that may predate the change under test.
-FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv ca-certificates iproute2 iputils-ping dbus \
