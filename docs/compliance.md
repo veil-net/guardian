@@ -77,7 +77,7 @@ with no re-import and so no account lost.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a machine's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
@@ -118,6 +118,7 @@ server log either (`log_parameter_max_length = 0`).
 |---|---|
 | CM-6 | Crunchy Data PostgreSQL STIG applies (stock Postgres, not a fork); host STIG is the deployer's |
 | CM-7 | `cap_drop: ALL`, `no-new-privileges`, `read_only` on API and BFF, non-root users; runtime layers carry what their slim base does and nothing added |
+| CM-8 / CM-8(4) | Every machine guardian commissioned, by realm, with its AnchorID, address, credential and **owner**: the account that answers for it, its commissioner until a manager hands it to another enabled person, the change recorded as a control event; listed by owner (`?owner=`) and in the machine-inventory evidence. Owning a machine grants nothing. The cryptography each realm's machines use, per realm and across every realm as one CycloneDX 1.6 CBOM (`GET /inventory/cbom`) |
 | CM-14 | Base images pinned by **digest** — Keycloak, Postgres, the collector, Prometheus, Caddy, Debian — except the stock Node base, a tag (`node:26-trixie-slim`) so a stock build takes Node's patch releases; the FIPS base is built from source by SHA-256. BC-FIPS jars verified against SHA-256 values recorded in `keycloak/Dockerfile`, never a checksum fetched beside them; OpenSSL and Node tarballs verified by SHA-256. conflux, which carries the `anchord` and `anchorctl` the API runs: every file held to the digest GitHub's release API gives and to the release's own `SHA256SUMS`, at build and by the updater, `anchorctl` required to be the lockdown build, and `anchord` proven at boot to be pinned to this guardian's genesis |
 | SI-2 | Upstream CVE feeds; offline patch bundle; SBOM per image |
 
@@ -307,7 +308,8 @@ each way, and the first and last sightings — deleted 90 days after the last
 address or port, the user, the process id, the flow id or the relays.
 
 **Contained by:** never a payload, and nothing of relayed traffic but two hops and a
-byte count; read only at the `guardian-auditor` tier — the flows through `GET …/flows`,
+byte count; read only at the `guardian-auditor` tier — the flows through `GET …/flows`
+and a realm's largest through `GET /realms/:id/flows`,
 the inventory through `GET /realms/:id/inventory…` — the class of record a renewal's
 source address already is; per-node opt-out, recorded on the node (`nodes.flows`), which
 turns both off; Prometheus is internal-only, and the inventory's ingestion route is

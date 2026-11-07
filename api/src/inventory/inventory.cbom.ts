@@ -295,3 +295,125 @@ export function cbom(
     ],
   };
 }
+
+/**
+ * Every realm's CBOM in one: `GET /inventory/cbom`. One platform component
+ * per realm, each realm's services qualified by it (`realm/<id>/service/…`) so
+ * the same pair in two realms stays two, and the cryptographic assets --
+ * algorithms and protocols, which are the same thing wherever they are seen --
+ * once each, their cipher suites and algorithms the union of every realm's.
+ */
+export function mergeBoms(
+  boms: { realm: { id: string; name: string }; bom: CycloneDx }[],
+  deployment: { name: string; at: Date },
+): CycloneDx {
+  const assets = new Map<string, Component>();
+  const services: Component[] = [];
+  const realms: Component[] = [];
+  const dependencies: CycloneDx['dependencies'] = [];
+  const assetDeps = new Set<string>();
+
+  for (const { realm, bom } of boms) {
+    const realmRef = `realm/${realm.id}`;
+    const qualify = (ref: string) =>
+      ref.startsWith('service/') ? `${realmRef}/${ref}` : ref;
+    realms.push({
+      type: 'platform',
+      'bom-ref': realmRef,
+      name: realm.name,
+      description: "What this realm's machines were seen agreeing keys with",
+    });
+    for (const c of bom.components) {
+      if (c['bom-ref'].startsWith('service/')) {
+        services.push({ ...c, 'bom-ref': qualify(c['bom-ref']) });
+        continue;
+      }
+      const held = assets.get(c['bom-ref']);
+      assets.set(c['bom-ref'], held ? mergeAsset(held, c) : c);
+    }
+    for (const d of bom.dependencies) {
+      if (d.ref === realmRef || d.ref.startsWith('service/')) {
+        dependencies.push({
+          ref: qualify(d.ref),
+          ...(d.dependsOn ? { dependsOn: d.dependsOn.map(qualify) } : {}),
+        });
+      } else {
+        assetDeps.add(d.ref);
+      }
+    }
+  }
+
+  const sortedAssets = [...assets.values()].sort((a, b) =>
+    a['bom-ref'] < b['bom-ref'] ? -1 : a['bom-ref'] > b['bom-ref'] ? 1 : 0,
+  );
+  return {
+    bomFormat: 'CycloneDX',
+    specVersion: '1.6',
+    serialNumber: `urn:uuid:${randomUUID()}`,
+    version: 1,
+    metadata: {
+      timestamp: deployment.at.toISOString(),
+      tools: {
+        components: [
+          {
+            type: 'application',
+            name: 'guardian',
+            description: "VEILNET guardian's post-quantum inventory",
+          },
+        ],
+      },
+      component: {
+        type: 'platform',
+        'bom-ref': 'guardian',
+        name: deployment.name,
+        description: 'Every realm this guardian holds',
+      },
+      properties: properties({ realms: boms.length }),
+    },
+    components: [...realms, ...sortedAssets, ...services],
+    dependencies: [
+      { ref: 'guardian', dependsOn: realms.map((r) => r['bom-ref']) },
+      ...dependencies,
+      ...[...assetDeps].sort().map((ref) => ({ ref })),
+    ],
+  };
+}
+
+/** A protocol asset's properties, as `cbom` writes them. */
+interface ProtocolProperties {
+  type?: string;
+  version?: string;
+  cipherSuites?: { name: string }[];
+  cryptoRefArray?: string[];
+}
+
+/** The same protocol seen in two realms: one asset, every cipher suite and algorithm. */
+function mergeAsset(a: Component, b: Component): Component {
+  const of = (c: Component): ProtocolProperties | null =>
+    (c.cryptoProperties?.protocolProperties as
+      ProtocolProperties | undefined) ?? null;
+  const pa = of(a);
+  const pb = of(b);
+  if (!pa || !pb) return a;
+  const ciphers = [
+    ...new Set(
+      [...(pa.cipherSuites ?? []), ...(pb.cipherSuites ?? [])].map(
+        (c) => c.name,
+      ),
+    ),
+  ].sort();
+  const refs = [
+    ...new Set([...(pa.cryptoRefArray ?? []), ...(pb.cryptoRefArray ?? [])]),
+  ].sort();
+  const merged: ProtocolProperties = {
+    ...pa,
+    ...(ciphers.length
+      ? { cipherSuites: ciphers.map((name) => ({ name })) }
+      : {}),
+    ...(refs.length ? { cryptoRefArray: refs } : {}),
+  };
+  return {
+    ...a,
+    cryptoProperties: { ...a.cryptoProperties, protocolProperties: merged },
+  };
+}

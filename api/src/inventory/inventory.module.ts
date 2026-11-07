@@ -2,7 +2,10 @@ import { Module } from '@nestjs/common';
 
 import { ConfluxNodeModule } from '../conflux-node/conflux-node.module';
 import { RealmModule } from '../realm/realm.module';
-import { InventoryController } from './inventory.controller';
+import {
+  AllRealmsInventoryController,
+  InventoryController,
+} from './inventory.controller';
 import { InventoryService } from './inventory.service';
 import { OtlpController } from './otlp.controller';
 import { OtlpTokenGuard } from './otlp.guard';
@@ -14,7 +17,11 @@ import { OtlpTokenGuard } from './otlp.guard';
  */
 @Module({
   imports: [ConfluxNodeModule, RealmModule],
-  controllers: [OtlpController, InventoryController],
+  controllers: [
+    OtlpController,
+    InventoryController,
+    AllRealmsInventoryController,
+  ],
   providers: [InventoryService, OtlpTokenGuard],
   exports: [InventoryService],
 })

@@ -355,3 +355,54 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
     text: JSON.stringify(bom, null, 2),
   }
 }
+
+/**
+ * `GET /inventory/cbom`: every realm's CBOM in one, as the API merges them —
+ * each realm a platform component, its services' refs qualified by the realm
+ * so two realms' never collide, and a crypto asset seen in both listed once.
+ */
+export function fixtureAllRealmsCbom(nodes: ApiNode[], realms: { id: string; name: string }[], q: InventoryQuery): Attachment {
+  type Component = { "bom-ref": string; [key: string]: unknown }
+  type Dependency = { ref: string; dependsOn: string[] }
+  const assets = new Map<string, Component>()
+  const components: Component[] = []
+  const dependencies: Dependency[] = []
+  for (const realm of realms) {
+    const bom = JSON.parse(fixtureInventoryCbom(nodes, realm, q).text) as {
+      components: Component[]
+      dependencies: Dependency[]
+    }
+    const platform = `realm/${realm.id}`
+    const qualify = (ref: string) => (ref.startsWith("service/") ? `${platform}/${ref}` : ref)
+    components.push({ type: "platform", "bom-ref": platform, name: realm.name })
+    for (const c of bom.components) {
+      if (c.type === "cryptographic-asset") assets.set(c["bom-ref"], c)
+      else components.push({ ...c, "bom-ref": qualify(c["bom-ref"]) })
+    }
+    const services = bom.dependencies.map((d) => ({ ref: qualify(d.ref), dependsOn: d.dependsOn }))
+    dependencies.push({ ref: platform, dependsOn: services.map((d) => d.ref) }, ...services)
+  }
+  const bom = {
+    bomFormat: "CycloneDX",
+    specVersion: "1.6",
+    serialNumber: `urn:uuid:${[8, 4, 4, 4, 12].map((n, i) => h32(`all${q.window}${i}`, n).replace(/[^0-9a-f]/g, "0")).join("-")}`,
+    version: 1,
+    metadata: {
+      timestamp: iso(getNow()),
+      tools: { components: [{ type: "application", name: "guardian", version: "fixtures" }] },
+      component: { type: "application", "bom-ref": "guardian", name: "every realm" },
+      properties: [
+        { name: "guardian:window", value: q.window },
+        { name: "guardian:source", value: q.source },
+        { name: "guardian:policy", value: q.policy },
+      ],
+    },
+    components: [...assets.values(), ...components],
+    dependencies,
+  }
+  return {
+    type: "application/vnd.cyclonedx+json",
+    filename: `${exportName("all realms")}-cbom.json`,
+    text: JSON.stringify(bom, null, 2),
+  }
+}

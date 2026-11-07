@@ -35,7 +35,7 @@ test("one item downloads on its own, as the record of the fleet", async ({ as })
   expect(file.headers()["content-disposition"]).toMatch(/^attachment; filename="machine-inventory-start-to-\d{4}-\d{2}-\d{2}\.csv"$/)
   const lines = (await file.text()).trim().split("\r\n")
   expect(lines[0]).toBe(
-    "realm,machine,role,status,address,anchor_id,commissioned_by,commissioned_at,credential_not_after,last_renewed_at,revoked_by,revoked_at"
+    "realm,machine,role,status,address,anchor_id,owner,commissioned_by,commissioned_at,credential_not_after,last_renewed_at,revoked_by,revoked_at"
   )
   expect(lines.length).toBeGreaterThan(1)
 })

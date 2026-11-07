@@ -1,16 +1,19 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
-import { IsIn, IsOptional } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
 
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { RealmService } from '../realm/realm.service';
 import {
+  MAX_REALM_FLOWS,
   WINDOWS,
   FlowsService,
   type CircuitRow,
   type FlowRow,
   type FlowWindow,
+  type RealmFlowRow,
 } from './flows.service';
 import { InBandTelemetry, type InBandAnswer } from './in-band.telemetry';
 import { RANGES, type Range } from './node-metrics.catalogue';
@@ -31,6 +34,18 @@ export class FlowsQueryDto {
   @IsOptional()
   @IsIn(Object.keys(WINDOWS))
   window?: FlowWindow;
+}
+
+/** A realm's flows: the window, and how many of the largest. */
+export class RealmFlowsQueryDto extends FlowsQueryDto {
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? Number(value) : value,
+  )
+  @IsInt()
+  @Min(1)
+  @Max(MAX_REALM_FLOWS)
+  top?: number;
 }
 
 /**
@@ -128,6 +143,34 @@ export class NodeTelemetryController {
     // either way — a machine's conflux.json can turn flows on after it was
     // commissioned, and what arrived is what arrived.
     return { ...answered, exportsFlows: node.flows, window };
+  }
+
+  /**
+   * The realm's largest flows across every member, a flow between two members
+   * counted once. Auditor and above, as a node's flows are.
+   */
+  @Get('flows')
+  @Roles(GuardianRole.Auditor)
+  async realmFlows(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: RealmFlowsQueryDto,
+  ): Promise<
+    { prometheus: Store; window: FlowWindow } & Partial<{
+      flows: RealmFlowRow[];
+      total: number;
+    }>
+  > {
+    const window = query.window ?? '1h';
+    await this.realms.findOne(realmId);
+    const members = await this.nodes.findAll(realmId, 'active');
+    const answered = await fromStore(this.flowRecords.configured(), () =>
+      this.flowRecords.realm(
+        members.map((n) => ({ id: n.id, anchorId: n.anchorId, name: n.name })),
+        window,
+        query.top ?? 100,
+      ),
+    );
+    return { ...answered, window };
   }
 
   /** A realm's last hour, summed across its nodes, for the live card. */

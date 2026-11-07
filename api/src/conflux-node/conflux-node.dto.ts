@@ -148,6 +148,28 @@ export class ListNodesDto {
   @IsOptional()
   @IsIn(['active', 'revoked'])
   status?: 'active' | 'revoked';
+
+  /** Only the machines this account owns: a Keycloak `sub`. */
+  @IsOptional()
+  @IsString()
+  @Length(1, 255)
+  owner?: string;
+}
+
+/**
+ * Changing a node. Only its owner, for now: everything else a node is was
+ * decided at commissioning and is signed into its credential, or is an order
+ * to the machine through realm control.
+ */
+export class UpdateNodeDto {
+  /**
+   * The account that answers for this machine from now on: a Keycloak `sub`,
+   * as `GET /accounts` lists it. An enabled person, never a service account.
+   */
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  owner!: string;
 }
 
 /**
@@ -201,6 +223,8 @@ export interface NodeView {
   revokedBy: string | null;
   revokedAt: string | null;
   lastRenewedAt: string | null;
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null };
 }
 
 export function toNodeView(row: NodeRow): NodeView {
@@ -222,6 +246,7 @@ export function toNodeView(row: NodeRow): NodeView {
     revokedBy: row.revokedBy,
     revokedAt: row.revokedAt?.toISOString() ?? null,
     lastRenewedAt: row.lastRenewedAt?.toISOString() ?? null,
+    owner: { subject: row.ownerSubject, username: row.ownerUsername },
   };
 }
 

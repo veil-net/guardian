@@ -119,6 +119,30 @@ export class AccountsService {
     };
   }
 
+  /**
+   * An account a machine can be handed to: one that exists, is enabled, and is
+   * a person rather than a service account. Its username as it is now, for
+   * the record. Read-only: naming an owner changes nothing in Keycloak.
+   */
+  async ownerFor(id: string): Promise<{ subject: string; username: string }> {
+    const user = await this.keycloak.getUser(id);
+    if (
+      user.serviceAccountClientId ||
+      user.username.startsWith('service-account-')
+    ) {
+      throw new BadRequestException(
+        `${user.username} is a service account, which answers for no machine. Name a person.`,
+      );
+    }
+    if (!user.enabled) {
+      throw new ConflictException(
+        `${user.username} is disabled. Enable the account first, or name another.`,
+      );
+    }
+
+    return { subject: user.id, username: user.username };
+  }
+
   async create(
     body: CreateAccountDto,
     actor: Actor,

@@ -31,7 +31,7 @@ export const EVIDENCE: EvidenceItem[] = [
     name: 'Machine inventory',
     kind: 'snapshot',
     description:
-      'Every commissioned machine: realm, address, who commissioned it, its credential and when it lapses.',
+      'Every commissioned machine: realm, address, who owns it, who commissioned it, its credential and when it lapses.',
   },
   {
     id: 'credential-renewals',

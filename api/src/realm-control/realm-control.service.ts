@@ -31,6 +31,7 @@ import type {
   BlockView,
   BlockedView,
   CompartmentsView,
+  RealmCompartmentsView,
   ControlCredentialView,
   SubnetsView,
 } from './realm-control.dto';
@@ -185,6 +186,24 @@ export class RealmControlService {
     const node = await this.node(realmId, nodeId);
 
     return toCompartmentsView(node.id, this.nodes.compartmentsOf(node));
+  }
+
+  /**
+   * Where every active node in the realm sits, in one read: what
+   * `compartments` answers for one node, for each of them, with its name. From
+   * this guardian's record, so it needs no power and no machine to answer. A
+   * row that will not unseal fails the read, as it fails that node's own.
+   */
+  async realmCompartments(realmId: string): Promise<RealmCompartmentsView[]> {
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.findAll(realmId, 'active'),
+    ]);
+
+    return rows.map((row) => ({
+      ...toCompartmentsView(row.id, this.nodes.compartmentsOf(row)),
+      name: row.name,
+    }));
   }
 
   /**

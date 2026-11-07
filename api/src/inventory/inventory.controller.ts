@@ -116,3 +116,23 @@ function filename(realm: string): string {
       .slice(0, 48) || 'realm';
   return `pqc-${slug}-${new Date().toISOString().slice(0, 10)}`;
 }
+
+/**
+ * The inventory across every realm this guardian holds: `GET /inventory/cbom`,
+ * one CycloneDX 1.6 BOM, each realm a platform and its services its own.
+ */
+@Controller('inventory')
+export class AllRealmsInventoryController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Get('cbom')
+  @Roles(GuardianRole.Auditor)
+  async cbom(@Query() query: InventoryQueryDto): Promise<StreamableFile> {
+    const bom = await this.inventory.allRealmsCbom(withDefaults(query));
+    return attachment({
+      body: JSON.stringify(bom, null, 2),
+      type: 'application/vnd.cyclonedx+json',
+      name: `${filename('all realms')}-cbom.json`,
+    });
+  }
+}

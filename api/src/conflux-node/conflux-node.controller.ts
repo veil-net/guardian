@@ -5,16 +5,21 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 
+import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
   CommissionNodeDto,
   ListNodesDto,
+  UpdateNodeDto,
   toNodeView,
   toRenewalView,
   type CommissionedNodeView,
@@ -36,8 +41,9 @@ import { ConfluxNodeService } from './conflux-node.service';
  * **The whole write surface here is `manager`, and reading is `user`.** That is
  * the tier's definition rather than a split between additive and destructive:
  * a manager runs the fleet, and every credential this controller hands out or
- * withdraws belongs to a machine rather than to the tree above it. Nothing here
- * touches an overlay realm, which is why nothing here is `admin`.
+ * withdraws belongs to a machine rather than to the tree above it, as does
+ * whose machine it is. Nothing here touches an overlay realm, which is why
+ * nothing here is `admin`.
  */
 @Controller('realms/:realmId/nodes')
 export class ConfluxNodeController {
@@ -45,6 +51,7 @@ export class ConfluxNodeController {
     private readonly nodes: ConfluxNodeService,
     private readonly realms: RealmService,
     private readonly collector: CollectorCredentials,
+    private readonly accounts: AccountsService,
   ) {}
 
   @Post()
@@ -52,7 +59,7 @@ export class ConfluxNodeController {
   async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Body() body: CommissionNodeDto,
-    @CurrentUser('subject') subject: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<CommissionedNodeView> {
     const realm = await this.realms.findActive(realmId);
 
@@ -64,7 +71,7 @@ export class ConfluxNodeController {
       address: body.address,
       taints: body.taints,
       flows: body.flows,
-      issuedBy: subject,
+      issuedBy: { subject: user.subject, username: user.username ?? null },
     });
 
     // After the row exists, so the file is a projection of the table. Failure
@@ -90,7 +97,7 @@ export class ConfluxNodeController {
     // one round trip rather than two.
     const [, rows] = await Promise.all([
       this.realms.findOne(realmId),
-      this.nodes.findAll(realmId, query.status),
+      this.nodes.findAll(realmId, query.status, query.owner),
     ]);
 
     return rows.map(toNodeView);
@@ -103,6 +110,37 @@ export class ConfluxNodeController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<NodeView> {
     return toNodeView(await this.nodes.findOne(realmId, id));
+  }
+
+  /**
+   * Hands the machine to another account: an enabled person, checked in
+   * Keycloak before anything is written, and recorded as an `owner-changed`
+   * control event.
+   *
+   * `manager`, beside commissioning and revoking: whose machine it is belongs
+   * to whoever runs the fleet. Owning one grants nothing, so the owner gains
+   * no power over it that their role does not already give them.
+   */
+  @Patch(':id')
+  @Roles(GuardianRole.Manager)
+  async update(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: UpdateNodeDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<NodeView> {
+    // The node's 404 before Keycloak is asked anything about the account.
+    await this.nodes.findOne(realmId, id);
+    const owner = await this.accounts.ownerFor(body.owner);
+
+    return toNodeView(
+      await this.nodes.setOwner(realmId, id, owner, {
+        subject: user.subject,
+        username: user.username ?? null,
+        sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
+      }),
+    );
   }
 
   /**

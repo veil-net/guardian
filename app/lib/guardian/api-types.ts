@@ -130,6 +130,11 @@ export interface ApiCompartments {
   moved: { taints: string[]; gen: string; at: string; by: string } | null
 }
 
+/** `GET /realms/:id/compartments`: every active node's, in one read, with its name. Admin. */
+export interface ApiRealmCompartments extends ApiCompartments {
+  name: string
+}
+
 /** `GET`/`PUT /realms/:id/nodes/:id/subnets`: what a node serves to its realm, as it says. */
 export interface ApiSubnets {
   nodeId: string
@@ -159,7 +164,7 @@ export interface ApiControlCredential {
   manifest: string
 }
 
-export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued"
+export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued" | "owner-changed"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -223,6 +228,13 @@ export interface ApiNode {
   revokedBy: string | null
   revokedAt: string | null
   lastRenewedAt: string | null
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null }
+}
+
+/** `PATCH /realms/:id/nodes/:id`: the account that answers for the machine from now on. Manager. */
+export interface UpdateNodeBody {
+  owner: string
 }
 
 /**
@@ -361,6 +373,30 @@ export interface ApiNodeFlows {
   window: string
   flows?: ApiFlow[]
   circuits?: { from: string; fromName: string | null; next: string; nextName: string | null; bytes: number }[]
+  total?: number
+}
+
+/** One of a realm's largest flows, from the member that reported it; bytes both ways. */
+export interface ApiRealmFlow {
+  node: string
+  nodeName: string | null
+  peer: string
+  peerName: string | null
+  transport: string
+  source: string
+  destination: string
+  port: string | null
+  bytes: number
+}
+
+/**
+ * `GET /realms/:id/flows?window&top`, auditor and above: the realm's largest
+ * flows across its members, a flow between two members counted once.
+ */
+export interface ApiRealmFlows {
+  prometheus: "ok" | "down" | "none"
+  window: string
+  flows?: ApiRealmFlow[]
   total?: number
 }
 

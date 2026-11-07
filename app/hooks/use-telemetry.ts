@@ -2,7 +2,7 @@
 
 import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiRealmHour, ApiRealmTelemetry } from "@/lib/guardian/api-types"
+import type { ApiRealmFlows, ApiRealmHour, ApiRealmTelemetry } from "@/lib/guardian/api-types"
 import { telemetryFromApi } from "@/lib/guardian/map"
 import type { InBandState, MetricsStore, NodeTelemetry } from "@/lib/guardian/types"
 import { ApiError, read, retryUnlessAnswered, type ById } from "@/lib/query"
@@ -12,11 +12,15 @@ import { realmKeys } from "@/hooks/use-realms"
  * What each node in an overlay realm reports: in-band from the realm's admin node
  * when it has a fresh answer, from Prometheus otherwise, joined by the API.
  *
- *     ["realms", realmId, "telemetry"]    that realm's nodes, by node id
+ *     ["realms", realmId, "telemetry"]                          that realm's nodes, by node id
+ *     ["realms", realmId, "telemetry", "hour"]                  its last hour
+ *     ["realms", realmId, "telemetry", "flows", { window, top }]  its largest flows
  */
 const telemetryKeys = {
   telemetry: (realmId: string) => [...realmKeys.realm(realmId), "telemetry"] as const,
   hour: (realmId: string) => [...telemetryKeys.telemetry(realmId), "hour"] as const,
+  flows: (realmId: string, window: string, top: number) =>
+    [...telemetryKeys.telemetry(realmId), "flows", { window, top }] as const,
 }
 
 interface RealmTelemetry {
@@ -87,4 +91,21 @@ function useRealmTelemetry(realmIds: string[], { enabled, poll }: { enabled: boo
   })
 }
 
-export { telemetryKeys, telemetryQuery, useRealmHour, useRealmTelemetry }
+/**
+ * `GET /realms/:id/flows?window&top`: the realm's largest flows across its
+ * members, a member-to-member flow once. Auditor and above, so asked only for
+ * them; read on the operator's ask, never polled.
+ */
+function useRealmFlows(realmId: string, { window, top, enabled }: { window: string; top: number; enabled: boolean }) {
+  return useQuery({
+    queryKey: telemetryKeys.flows(realmId, window, top),
+    queryFn: async () =>
+      read<ApiRealmFlows>(
+        await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/flows?window=${encodeURIComponent(window)}&top=${top}`)
+      ),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+export { telemetryKeys, telemetryQuery, useRealmFlows, useRealmHour, useRealmTelemetry }

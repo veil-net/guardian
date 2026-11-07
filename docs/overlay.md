@@ -223,6 +223,13 @@ anyone may POST and receive an identity nobody records. Both are coherent produc
 and neither is a configuration of the other: anonymous self-service enrolment has
 nobody to hold accountable and nothing to revoke.
 
+**Every machine has an owner**, the account that answers for it: whoever commissioned
+it, until a manager hands it to another enabled person
+(`PATCH /realms/:realmId/nodes/:id {owner}`, an account's Keycloak id). The hand-off is
+a control event, from and to; the list takes `?owner=`, and the machine-inventory
+evidence names the owner. Owning a machine grants nothing: what anyone may do to it is
+their role's. A revoked machine keeps the owner it had when it was withdrawn.
+
 ### What a node does follows from where it sits
 
 | | guardian realm | sub-realm |
@@ -313,6 +320,7 @@ reaches it and recorded whatever it came to:
 | **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
 | **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
 | **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |
+| **Where every machine sits** | the realm's access grid | guardian-admin | Every active machine's compartments in one read (`GET /realms/:realmId/compartments`): commissioned, and where an admin last moved it. From guardian's record, so no machine is asked |
 
 **`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
 none is ever given a power that acts on members, and an operator does the same things
