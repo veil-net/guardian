@@ -91,6 +91,8 @@ auditKeys.changes(range)             ["audit", "keycloak-changes", { from, to }]
 auditKeys.evidence                   ["audit", "evidence"]
 auditKeys.packs                      ["audit", "packs"]
 auditKeys.signingKeys                ["audit", "signing-keys"]
+auditKeys.reviews                    ["audit", "reviews"]
+auditKeys.review(id)                 ["audit", "reviews", reviewId]
 meKeys.me                            ["auth", "me"]
 ```
 

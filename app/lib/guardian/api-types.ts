@@ -825,3 +825,44 @@ export interface ApiSigningKey {
   createdAt: string
   retiredAt: string | null
 }
+
+/** `GET /audit/reviews`: one access review, and how far it has got. */
+export interface ApiReview {
+  id: string
+  title: string
+  status: "open" | "closed"
+  period: { from: string | null; to: string | null }
+  startedBy: string
+  startedAt: string
+  closedBy: string | null
+  closedAt: string | null
+  /** Closed by the admin who started it, there being no other. */
+  noIndependentReviewer: boolean
+  note: string | null
+  items: number
+  decided: number
+}
+
+/** One account in a review, as it stood when the review began, and its decision. */
+export interface ApiReviewItem {
+  accountId: string
+  username: string
+  role: ApiAccount["role"]
+  enabled: boolean
+  pending: string[]
+  federated: boolean
+  protected: string | null
+  machines: number
+  certificates: number
+  accessChanges: number
+  lastSignInAt: string | null
+  decision: "keep" | "change" | "remove" | null
+  decidedBy: string | null
+  decidedAt: string | null
+  note: string | null
+}
+
+/** `GET /audit/reviews/:id`. */
+export interface ApiReviewDetail extends ApiReview {
+  rows: ApiReviewItem[]
+}

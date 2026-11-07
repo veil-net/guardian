@@ -12,6 +12,7 @@ an auditor the evidence -- framework by framework, for the period asked about
 | [Keycloak's own records](identity.md#keycloaks-own-records) | sign-ins and identity-provider changes, kept past Keycloak's expiry |
 | [The control catalogue](#the-control-catalogue) | what guardian evidences, for which requirement of which framework |
 | [Evidence](#evidence) and [packs](#evidence-packs) | each item on its own, or every item a framework calls on in one signed zip |
+| [Access reviews](#access-reviews) | a periodic review of everyone's access, recorded row by row |
 | [Known gaps](compliance.md) | what guardian does not do, each against the requirement it falls short of |
 
 ## The control catalogue
@@ -122,4 +123,27 @@ does and does not show, and who could sign, is [gap 20](compliance.md).
 **Packs hold personal information** -- people, roles, the addresses they signed in
 from. They are made for an auditor; keep them as you keep the rest of your audit
 evidence.
+
+## Access reviews
+
+An admin starts a review (`POST /audit/reviews`): every account as it stands
+now, with what bears on keeping it -- its role and state, the setup Keycloak
+still asks of it, the machines it commissioned, the certificates it issued and
+the changes made to it in the review's period, and its last sign-in. Each row
+is then decided -- keep, change or remove -- with a note, and the review closed.
+Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up.
+
+- **Nobody decides their own row.**
+- **An admin's row, and closing, are for a different admin** from the one who
+  started the review. Where there is no other enabled admin, the starter may
+  decide and close, and the review records `noIndependentReviewer`: the
+  evidence says what happened rather than the review never ending.
+- **Every row is decided before it closes,** but one: with no other admin, the
+  starter's own row cannot be decided, so it stays undecided and the review
+  closes with `noIndependentReviewer` set -- the gap is in the evidence, named.
+- **A decision changes nothing.** Removing someone, or changing their role, is
+  done in People and recorded there; the review records the decision.
+
+The latest review closed in a period is the `access-review` evidence item, and
+goes into every pack whose frameworks call on it.
 

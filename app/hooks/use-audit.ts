@@ -9,10 +9,13 @@ import type {
   ApiKeycloakRecords,
   ApiPack,
   ApiPage,
+  ApiReview,
+  ApiReviewDetail,
+  ApiReviewItem,
   ApiSignIn,
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
-import { pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
+import { jsonBody, pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 
 /**
  * The audit area: Keycloak's own records, as guardian keeps them. Auditor and up.
@@ -24,6 +27,8 @@ import { pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/qu
  *     ["audit", "evidence"]                        every evidence item
  *     ["audit", "packs"]                           every pack built, newest first
  *     ["audit", "signing-keys"]                    the keys packs are signed with
+ *     ["audit", "reviews"]                         every access review
+ *     ["audit", "reviews", id]                     one, with its rows
  */
 const auditKeys = {
   audit: ["audit"] as const,
@@ -34,6 +39,8 @@ const auditKeys = {
   evidence: ["audit", "evidence"] as const,
   packs: ["audit", "packs"] as const,
   signingKeys: ["audit", "signing-keys"] as const,
+  reviews: ["audit", "reviews"] as const,
+  review: (id: string) => [...auditKeys.reviews, id] as const,
 }
 
 /** A period, and optionally one of Keycloak's event types: `LOGIN`, `LOGIN_ERROR`, … */
@@ -166,8 +173,83 @@ function useRotateSigningKeys() {
   })
 }
 
+/** `GET /audit/reviews`: every access review, newest first. */
+function useReviews(enabled: boolean) {
+  return useQuery({
+    queryKey: auditKeys.reviews,
+    queryFn: async () => read<ApiReview[]>(await fetch("/api/guardian/audit/reviews")),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /audit/reviews/:id`: one review, with every row. */
+function useReview(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: auditKeys.review(id),
+    queryFn: async () => read<ApiReviewDetail>(await fetch(`/api/guardian/audit/reviews/${encodeURIComponent(id)}`)),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /audit/reviews/:id/review.csv`: the review as a file. */
+const reviewCsvHref = (id: string) => `/api/guardian/audit/reviews/${encodeURIComponent(id)}/review.csv`
+
+/** `POST /audit/reviews`: starts one, every account as it stands. Admin. */
+function useStartReview() {
+  return useMutation({
+    mutationFn: async (body: { title?: string; from?: string; to?: string }) =>
+      read<ApiReviewDetail>(await fetch("/api/guardian/audit/reviews", { method: "POST", ...jsonBody(body) })),
+    onSuccess: (review, _vars, _result, { client }) => {
+      client.setQueryData(auditKeys.review(review.id), review)
+      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
+    },
+  })
+}
+
+/** `PATCH /audit/reviews/:id/items/:accountId`: keep, change or remove. Admin. */
+function useDecideReviewItem() {
+  return useMutation({
+    mutationFn: async ({ id, accountId, ...body }: { id: string; accountId: string; decision: "keep" | "change" | "remove"; note?: string }) =>
+      read<ApiReviewItem>(
+        await fetch(`/api/guardian/audit/reviews/${encodeURIComponent(id)}/items/${encodeURIComponent(accountId)}`, { method: "PATCH", ...jsonBody(body) })
+      ),
+    onSuccess: (item, { id }, _result, { client }) => {
+      client.setQueryData<ApiReviewDetail>(auditKeys.review(id), (review) =>
+        review
+          ? {
+              ...review,
+              rows: review.rows.map((r) => (r.accountId === item.accountId ? item : r)),
+              decided: review.rows.filter((r) => (r.accountId === item.accountId ? item : r).decision).length,
+            }
+          : review
+      )
+      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
+    },
+  })
+}
+
+/** `POST /audit/reviews/:id/close`. Admin. */
+function useCloseReview() {
+  return useMutation({
+    mutationFn: async ({ id, note }: { id: string; note?: string }) =>
+      read<ApiReviewDetail>(await fetch(`/api/guardian/audit/reviews/${encodeURIComponent(id)}/close`, { method: "POST", ...jsonBody({ note }) })),
+    onSuccess: (review, _vars, _result, { client }) => {
+      client.setQueryData(auditKeys.review(review.id), review)
+      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
+    },
+  })
+}
+
 export {
   auditKeys,
+  reviewCsvHref,
+  useCloseReview,
+  useDecideReviewItem,
+  useReview,
+  useReviews,
+  useStartReview,
   evidenceHref,
   packHref,
   packManifestHref,

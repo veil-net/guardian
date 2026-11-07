@@ -5,10 +5,21 @@ import type {
   ApiKeycloakChange,
   ApiKeycloakRecords,
   ApiPack,
+  ApiReviewDetail,
   ApiSignIn,
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
 import type { Attachment } from "@/lib/server/fixture-inventory"
+
+/** A refusal the audit routes answer, as the API words it. */
+export class AuditRefusal extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message)
+  }
+}
 
 /** A file the audit routes hand back, as the API sends one. */
 export class AuditFile {
@@ -93,9 +104,50 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     { id: "5f1c0a2e-0000-4000-8000-00000000a001", status: "complete", builtBy: "r.okafor", sourceAddr: OFFICE, startedAt: "2026-10-01T09:00:00Z", finishedAt: "2026-10-01T09:00:41Z", period: { from: "2025-07-01T00:00:00Z", to: "2026-07-01T00:00:00Z" }, frameworks: ["soc2", "iso27001"], realms: [], signatures: [{ algorithm: "ES384", keyId: KEYS[0].id }, { algorithm: "ML-DSA-87", keyId: KEYS[1].id }], error: null },
   ]
   let keys = [...KEYS]
+  const reviews: ApiReviewDetail[] = []
+  const summary = ({ rows, ...review }: ApiReviewDetail) => ({ ...review, items: rows.length, decided: rows.filter((r) => r.decision).length })
 
   return (method: string, parts: string[], query: URLSearchParams): unknown => {
     const [, what, id] = parts
+    if (what === "reviews") {
+      const me = accounts().find((a) => a.self)!
+      const [, , rid, sub, accountId] = parts
+      const review = reviews.find((r) => r.id === rid)
+      if (method === "POST" && !rid) {
+        const r: ApiReviewDetail = {
+          id: `5f1c0a2e-0000-4000-8000-${String(reviews.length + 1).padStart(12, "0")}`,
+          title: "Access review",
+          status: "open",
+          period: { from: query.get("from"), to: query.get("to") },
+          startedBy: me.username,
+          startedAt: "2026-11-03T06:20:00Z",
+          closedBy: null,
+          closedAt: null,
+          noIndependentReviewer: false,
+          note: null,
+          items: 0,
+          decided: 0,
+          rows: accounts().map((a) => ({ accountId: a.id, username: a.username, role: a.role, enabled: a.enabled, pending: [...a.pending], federated: a.federated, protected: a.protected, machines: 0, certificates: 0, accessChanges: 0, lastSignInAt: a.lastSignInAt, decision: null, decidedBy: null, decidedAt: null, note: null })),
+        }
+        reviews.unshift(r)
+        return { ...r, ...summary(r) }
+      }
+      if (method === "GET" && !rid) return reviews.map(summary)
+      if (!review) return undefined
+      if (method === "GET" && !sub) return { ...review, ...summary(review) }
+      if (method === "PATCH" && sub === "items") {
+        const row = review.rows.find((r) => r.accountId === accountId)
+        if (!row) return undefined
+        if (row.accountId === me.id) throw new AuditRefusal(409, "That is your own account: another admin reviews it.")
+        Object.assign(row, { decision: "keep", decidedBy: me.username, decidedAt: "2026-11-03T06:21:00Z" })
+        return row
+      }
+      if (method === "POST" && sub === "close") {
+        Object.assign(review, { status: "closed", closedBy: me.username, closedAt: "2026-11-03T06:30:00Z", noIndependentReviewer: true })
+        return { ...review, ...summary(review) }
+      }
+      return undefined
+    }
     if (method === "POST" && what === "signing-keys" && id === "rotate") {
       const at = "2026-11-03T06:10:00Z"
       keys = [
