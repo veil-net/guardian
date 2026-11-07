@@ -163,6 +163,77 @@ export function StatTile({
   )
 }
 
+export interface StripFigure {
+  key: string
+  label: string
+  value: React.ReactNode
+  /** Muted, after the value: "of 17". */
+  of?: React.ReactNode
+  /** One short line under it. */
+  note?: React.ReactNode
+  tone?: Tone
+  /** The list behind the figure: its name becomes the link, stretched over the cell. */
+  href?: string
+  /** What the figure counts, behind the mark beside its name. */
+  info?: { label: string; text: React.ReactNode }
+  /** A small picture under the figure: a sparkline. */
+  children?: React.ReactNode
+}
+
+/**
+ * A page's headline figures in one card, ruled apart, arriving one after
+ * another: what Protect's pages open with. A figure that leads somewhere is a
+ * link, its name stretched over its cell. `className` sets the columns past a
+ * phone's two (`xl:grid-cols-6`); cells left over in the last row stay empty.
+ */
+export function FigureStrip({ figures, label, className }: { figures: StripFigure[]; label: string; className?: string }) {
+  return (
+    <section aria-label={label} className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+      {/* Each cell rules its right and bottom; the card clips the last of each. */}
+      <motion.dl {...stagger} className={cn("-mr-px -mb-px grid grid-cols-2 sm:grid-cols-3", className)}>
+        {figures.map((f) => (
+          <motion.div
+            key={f.key}
+            {...staggerItem}
+            className={cn(
+              "group/strip relative flex min-w-0 flex-col gap-1 border-r border-b p-4",
+              f.href && "transition-colors hover:bg-muted/50 has-[a:focus-visible]:bg-muted/50"
+            )}
+          >
+            <dt className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              {f.href ? (
+                <Link
+                  href={f.href}
+                  className="outline-none after:absolute after:inset-0 group-hover/strip:underline focus-visible:underline underline-offset-4"
+                >
+                  {f.label}
+                </Link>
+              ) : (
+                f.label
+              )}
+              {f.info && (
+                <InfoTip label={f.info.label} className="z-10">
+                  {f.info.text}
+                </InfoTip>
+              )}
+            </dt>
+            <dd className="flex min-w-0 flex-col gap-1">
+              <span className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className={cn("min-w-0 font-mono text-2xl font-semibold tracking-tight wrap-anywhere", toneText[f.tone ?? "default"])}>
+                  {f.value}
+                </span>
+                {f.of && <span className="text-sm text-muted-foreground">{f.of}</span>}
+              </span>
+              {f.note && <span className="text-xs text-muted-foreground">{f.note}</span>}
+              {f.children}
+            </dd>
+          </motion.div>
+        ))}
+      </motion.dl>
+    </section>
+  )
+}
+
 export interface Fact {
   k: React.ReactNode
   v: React.ReactNode

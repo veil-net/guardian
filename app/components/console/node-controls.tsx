@@ -90,7 +90,10 @@ function Facts({ facts }: { facts: [string, React.ReactNode][] }) {
   )
 }
 
-/** The node's controls, as rows of its facts. Nothing for a role that may neither see nor change them. */
+/**
+ * Where the node sits and what it serves, as rows of its facts, each edited in
+ * place. Whether its realm lets it in is `NodeAccess`, on the sheet's Access tab.
+ */
 export function NodeControls({ n }: { n: NodeView }) {
   const g = useConsole()
   return (
@@ -98,15 +101,23 @@ export function NodeControls({ n }: { n: NodeView }) {
       <dl aria-label={`${n.name} controls`} className="flex flex-col">
         <CompartmentsRow n={n} />
         {g.can.commission && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
-        <AccessRow n={n} />
       </dl>
       {g.cliControl && g.can.commission && (
         <p className="border-t pt-2.5 text-xs/relaxed text-foreground/60">
           Console control is off on this guardian: block, move and serve {n.name} from conflux, with a control
-          credential from its realm&apos;s page.
+          credential from Access or its realm&apos;s page.
         </p>
       )}
     </div>
+  )
+}
+
+/** Whether the node's realm lets it in, and for an admin the button that changes that. */
+export function NodeAccess({ n }: { n: NodeView }) {
+  return (
+    <dl aria-label={`${n.name} access`} className="flex flex-col">
+      <AccessRow n={n} />
+    </dl>
   )
 }
 
@@ -114,7 +125,23 @@ function CompartmentsRow({ n }: { n: NodeView }) {
   const g = useConsole()
   // Sealed, and an admin's to read: where it sits says which machines can reach which.
   const compartments = useNodeCompartments(n, g.can.realm)
-  const c = compartments.data
+  return (
+    <ControlRow
+      label="Compartments"
+      info="Members exchange data only when one carries every compartment the other does. A move needs no restart."
+    >
+      <CompartmentsEdit n={n} c={compartments.data} />
+    </ControlRow>
+  )
+}
+
+/**
+ * Where a node sits, and for an admin with console control the pencil that
+ * moves it, in place: the sheet's row, and each machine on Access. `label`
+ * names the edit where more than one is on screen.
+ */
+export function CompartmentsEdit({ n, c, label = "compartments" }: { n: NodeView; c: ApiCompartments | undefined; label?: string }) {
+  const g = useConsole()
   const canMove = g.can.realm && !n.revoked && !g.cliControl && !!c
   const { editing, pencil, open, close } = useEditing()
 
@@ -125,20 +152,15 @@ function CompartmentsRow({ n }: { n: NodeView }) {
       : n.taints.join(", ") || "—"
 
   return (
-    <ControlRow
-      label="Compartments"
-      info="Members exchange data only when one carries every compartment the other does. A move needs no restart."
-    >
-      <AnimatePresence mode="wait" initial={false}>
-        {editing && c ? (
-          <MoveForm key={`edit:${c.moved?.gen ?? "0"}`} n={n} c={c} onDone={close} />
-        ) : (
-          <AtRest key="view" editLabel={canMove ? "compartments" : undefined} onEdit={open} pencil={pencil}>
-            {atRest}
-          </AtRest>
-        )}
-      </AnimatePresence>
-    </ControlRow>
+    <AnimatePresence mode="wait" initial={false}>
+      {editing && c ? (
+        <MoveForm key={`edit:${c.moved?.gen ?? "0"}`} n={n} c={c} onDone={close} label={label} />
+      ) : (
+        <AtRest key="view" editLabel={canMove ? label : undefined} onEdit={open} pencil={pencil}>
+          {atRest}
+        </AtRest>
+      )}
+    </AnimatePresence>
   )
 }
 
@@ -147,7 +169,7 @@ function CompartmentsRow({ n }: { n: NodeView }) {
  * order, which the machine writes down, moves to and publishes. Its credential,
  * and every renewal, keep the set it was commissioned with.
  */
-function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: () => void }) {
+function MoveForm({ n, c, onDone, label }: { n: NodeView; c: ApiCompartments; onDone: () => void; label: string }) {
   const g = useConsole()
   const [typed, setTyped] = React.useState(currentTaints(c).join(", "))
   const [error, setError] = React.useState("")
@@ -168,7 +190,7 @@ function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: (
 
   return (
     <EditForm
-      label="compartments"
+      label={label}
       onSubmit={save}
       onCancel={onDone}
       pending={move.isPending}
@@ -346,7 +368,6 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
 function AccessRow({ n }: { n: NodeView }) {
   const g = useConsole()
   const canBlock = g.can.realm && !g.cliControl
-  if (!n.block && !canBlock) return null
   return (
     <ControlRow label="Access">
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1.5">

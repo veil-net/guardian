@@ -19,13 +19,14 @@ serve are done from conflux, and those edits disappear from the console.
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
 | Realm page header | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
 | Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `Steps` dialog |
-| Node sheet, Compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
-| Node sheet, Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the machine |
-| Node sheet, Access | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
+| Node sheet (Overview), Machines and realm tables, Owner | who answers for the machine | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked machine keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
+| Node sheet (Overview), Compartments; Access, each machine's compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
+| Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the machine |
+| Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
 | Machines, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `Steps` dialog |
-| Realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `Steps` dialog |
+| Access and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `Steps` dialog |
 | Accounts table, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select, Save |
 | Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
 | Accounts table, row menu | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu; reset and delete confirm |
@@ -50,6 +51,11 @@ remain.
 - A realm's range (`cidr`): nodes already hold addresses from it.
 - Everything on Settings and Stack & compliance: the API has no settings
   routes; each value names where on the host it is set.
-- Renewals, telemetry, flows, control and account events: records.
+- Renewals, telemetry, flows, control and account events: records. Their
+  exports are the API's `.csv` links (control activity) or the rows on screen
+  (Machines, Renewals).
+- What a machine serves, at rest: asking is an order to it, so Access shows
+  what was last set from here (the control record), and the sheet asks only
+  on edit.
 - A certificate's subject, names, key, validity and authority: certified. A change
   is a new certificate (Renew, or Issue).

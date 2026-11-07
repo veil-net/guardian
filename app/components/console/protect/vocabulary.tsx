@@ -1,0 +1,135 @@
+"use client"
+
+/**
+ * How every Protect page says a machine: its state as the dot and the word,
+ * how it is reached, its credential as the meter, whether it observes, and
+ * who answers for it. One place, so the overview, Machines, Telemetry, Access
+ * and a realm's page agree.
+ */
+import { cn } from "cn"
+
+import { Meter, StatusDot } from "@/components/console/primitives"
+import type { NodeView } from "@/hooks/use-console"
+import type { ApiAccount } from "@/lib/guardian/api-types"
+import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
+import type { ById } from "@/lib/query"
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+export interface MachineState {
+  tone: Tone
+  word: string
+}
+
+/** Why a machine is silent, in the words its state shows. */
+const SILENT: Record<Extract<NodeTelemetry, { silent: true }>["why"], string> = {
+  revoked: "Revoked",
+  "export off": "Not reporting",
+  "never reported": "Never reported",
+  "not heard from": "Not heard from",
+}
+
+/**
+ * A machine's state now: revoked, blocked, silent (and why), or connected.
+ * Its credential is the meter's to say, beside it.
+ */
+export function machineState(n: Pick<NodeView, "revoked" | "block">, t: NodeTelemetry): MachineState {
+  if (n.revoked) return { tone: "muted", word: "Revoked" }
+  if (n.block) return { tone: "bad", word: "Blocked" }
+  if (t.silent) return { tone: "muted", word: SILENT[t.why] }
+  return { tone: "ok", word: "Connected" }
+}
+
+/** The dot and the word, as a machine's state always reads. */
+export function StateMark({ state, className }: { state: MachineState; className?: string }) {
+  return (
+    <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
+      <StatusDot tone={state.tone} className="size-2" />
+      <span className="truncate">{state.word}</span>
+    </span>
+  )
+}
+
+/** anchor's reachability classes, as a person reads them. */
+export const REACH_WORD: Record<Reachability, string> = {
+  public: "Public address",
+  "cone NAT": "Cone NAT",
+  "symmetric NAT": "Symmetric NAT",
+  unknown: "Not known yet",
+}
+
+/** The same in running text: "· cone NAT · heard from 20s ago". */
+export const REACH_SAID: Record<Reachability, string> = {
+  public: "public address",
+  "cone NAT": "cone NAT",
+  "symmetric NAT": "symmetric NAT",
+  unknown: "reach not known yet",
+}
+
+/** The order a breakdown lists them: reached directly first, relayed after, not known last. */
+export const REACH_ORDER: Reachability[] = ["public", "cone NAT", "symmetric NAT", "unknown"]
+
+/** How it is reached now, and the circuits it relays: "Public · relays 9", "Symmetric NAT". */
+export function reachedText(t: NodeTelemetry) {
+  if (t.silent) return "—"
+  const reach = t.reach === "public" ? "Public" : REACH_WORD[t.reach]
+  return t.relay > 0 ? `${reach} · relays ${t.relay}` : reach
+}
+
+/** Its credential, short: "27 d", "expired", "revoked". */
+export function credShort(n: Pick<NodeView, "revoked" | "days">) {
+  if (n.revoked) return "revoked"
+  return n.days < 0 ? "expired" : `${n.days} d`
+}
+
+/** A credential, as it always reads: the meter, and its days beside it. */
+export function CredentialMeter({ n, className }: { n: NodeView; className?: string }) {
+  return (
+    <span className={cn("flex min-w-0 items-center gap-2", className)}>
+      <span className="min-w-10 flex-1">
+        <Meter value={n.pct} tone={n.credTone} label={`${n.name} credential remaining`} />
+      </span>
+      <span className={cn("w-13 shrink-0 text-right font-mono text-xs", toneText[n.credTone])}>{credShort(n)}</span>
+    </span>
+  )
+}
+
+/** Whether its observer reports: on and heard from, on and silent, or off. */
+export function observerOf(n: Pick<ConfluxNode, "flows"> & { revoked: boolean }, t: NodeTelemetry) {
+  if (n.revoked) return null
+  if (!n.flows) return "Off" as const
+  return t.silent ? ("Silent" as const) : ("Observing" as const)
+}
+
+/** A person's name as the console shows it: their name, else their username. */
+export const personName = (a: Pick<ApiAccount, "firstName" | "lastName" | "username">) =>
+  `${a.firstName} ${a.lastName}`.trim() || a.username
+
+/**
+ * Who answers for a machine, by name where the people can be read (an
+ * auditor and up), by username otherwise.
+ */
+export function ownerName(owner: ConfluxNode["owner"], people?: ById<ApiAccount>) {
+  const person = people?.[owner.subject]
+  return person ? personName(person) : (owner.username ?? `${owner.subject.slice(0, 8)}…`)
+}
+
+export type MachineFilter = "all" | "connected" | "silent" | "expiring" | "blocked" | "revoked"
+
+/** What the Machines page's address holds: the filter, the realm and the owner, so a link opens any of them. */
+export interface MachinesParams {
+  filter: MachineFilter
+  realm: string
+  owner: string
+}
+
+/** The Machines page with these choices: what a link to it says. */
+export function machinesHref(p: Partial<MachinesParams>) {
+  const q = new URLSearchParams()
+  if (p.filter && p.filter !== "all") q.set("filter", p.filter)
+  if (p.realm) q.set("realm", p.realm)
+  if (p.owner) q.set("owner", p.owner)
+  const s = q.toString()
+  return `/protect/machines${s ? `?${s}` : ""}`
+}

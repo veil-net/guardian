@@ -20,17 +20,19 @@ import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
   FactList,
+  FigureStrip,
   Meter,
   Page,
   PanelHeader,
   RowOpenButton,
-  StatusDot,
   TableRows,
   rowOpenProps,
   tableCell,
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
+import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
+import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
 import { fdate } from "@/lib/guardian/format"
 import { useConsole, useRefreshFleet, type RealmView as OverlayRealmView } from "@/hooks/use-console"
 import { useRenameRealm } from "@/hooks/use-realms"
@@ -87,8 +89,15 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
   const rename = useRenameRealm()
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()
+  const people = usePeople()
   const all = g.nodes.filter((n) => n.realm === r.id).map(g.nodeView)
-  const rows = all.filter((n) => !q || `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor}`.toLowerCase().includes(q))
+  const rows = all.filter(
+    (n) => !q || `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor} ${ownerName(n.owner, people)}`.toLowerCase().includes(q)
+  )
+  const active = all.filter((n) => !n.revoked)
+  const heard = active.filter((n) => !g.telemetryOf(n).silent).length
+  const care = active.filter((n) => n.days <= 7).length
+  const blocks = g.blocksOf(r.id).blocks.length
   const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
   const cell = tableCell
   // Name and description only: the range is fixed, as nodes already hold addresses from it.
@@ -159,13 +168,45 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
         </div>
       </div>
 
+      <FigureStrip
+        label={`${r.label} at a glance`}
+        className="lg:grid-cols-4"
+        figures={[
+          {
+            key: "connected",
+            label: "Connected",
+            value: heard,
+            of: `of ${active.length}`,
+            note: active.length - heard ? `${active.length - heard} not heard from` : active.length ? "every one heard from" : "nothing commissioned",
+            href: machinesHref({ realm: r.id, filter: active.length - heard ? "silent" : "all" }),
+          },
+          {
+            key: "care",
+            label: "Credentials needing care",
+            value: care,
+            tone: care ? "warn" : "default",
+            note: "expired, or within 7 days",
+            href: machinesHref({ realm: r.id, filter: "expiring" }),
+          },
+          {
+            key: "delegation",
+            label: "Delegation",
+            value: r.days,
+            of: r.days === 1 ? "day" : "days",
+            tone: r.tone,
+            children: <Meter value={r.pct} tone={r.tone} label={`${r.label} delegation remaining`} />,
+          },
+          { key: "blocks", label: "Blocks in force", value: blocks, href: `/protect/access?realm=${encodeURIComponent(r.id)}` },
+        ]}
+      />
+
       <div className="flex flex-wrap items-stretch gap-4">
         <Card className="min-h-80 min-w-0 grow-2 basis-140 gap-0 py-0">
           <PanelHeader
             title={
               <span className="flex items-center gap-1.5">
-                Nodes
-                <InfoTip label="About nodes in this realm">
+                Machines
+                <InfoTip label="About machines in this realm">
                   {r.isRoot
                     ? "Nodes here relay for and collect from everything beneath, and every manifest lists them as bootstraps. They carry no user data."
                     : "Every sub-realm is flat: a gateway and every device that reaches its network must be here together. A lapse above this guardian does not stop this realm."}
@@ -173,6 +214,11 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
               </span>
             }
             meta={`${r.nodeCount} commissioned · all ${r.isRoot ? "genesis" : "members"}`}
+            action={
+              <Link href={machinesHref({ realm: r.id })} className="text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
+                In Machines
+              </Link>
+            }
           />
           {all.length === 0 ? (
             <Empty className="py-10">
@@ -187,24 +233,25 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
           ) : (
             <>
               <DataToolbar>
-                <TableSearch value={query} onChange={setQuery} placeholder="Name or address" label={`Search nodes in ${r.label}`} />
-                <TableRefresh refresh={refresh} label="Refresh nodes" />
+                <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search machines in ${r.label}`} />
+                <TableRefresh refresh={refresh} label="Refresh machines" />
               </DataToolbar>
               <div className="flex-1">
-                <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
+                <ul aria-label={`Machines in ${r.label}`} className="divide-y md:hidden">
                   {pageRows.map((n) => (
                     <li key={n.id}>
                       <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
                     </li>
                   ))}
                 </ul>
-                <Table className="min-w-155 max-md:hidden">
+                <Table className="min-w-175 max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
-                      <TableHead className={tableHead}>Node</TableHead>
+                      <TableHead className={tableHead}>Machine</TableHead>
                       <TableHead className={tableHead}>{r.isRoot ? "Public address" : "Overlay address"}</TableHead>
-                      <TableHead className={cn(tableHead, "w-28")}>Credential</TableHead>
-                      <TableHead className={cn(tableHead, "w-28")}>Last renewed</TableHead>
+                      <TableHead className={cn(tableHead, "w-30")}>Status</TableHead>
+                      <TableHead className={cn(tableHead, "w-32")}>Credential</TableHead>
+                      <TableHead className={cn(tableHead, "w-36")}>Owner</TableHead>
                       <TableHead className={cn(tableHead, "w-6")}>
                         <span className="sr-only">Open</span>
                       </TableHead>
@@ -220,25 +267,24 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                           {...open}
                           className={cn(open.className, "hover:bg-muted", n.revoked && "text-muted-foreground")}
                         >
-                          <TableCell className={cn(cell, "py-2.5")}>
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <StatusDot tone={n.dotTone} />
-                              <div className="min-w-0">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <RowOpenButton name={n.name} onOpen={openIt} className="font-medium">
-                                    {n.name}
-                                  </RowOpenButton>
-                                  {n.block && <Badge variant="destructive">blocked</Badge>}
-                                </div>
-                                <div className="truncate font-mono text-xs text-muted-foreground">{n.anchorShort}</div>
-                              </div>
+                          <TableCell className={cell}>
+                            <div className="min-w-0">
+                              <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                                {n.name}
+                              </RowOpenButton>
+                              <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `last renewed ${n.renewedAgo}`}</div>
                             </div>
                           </TableCell>
                           <TableCell className={cn(cell, "font-mono text-xs")}>{n.addrShown ?? "—"}</TableCell>
-                          <TableCell className={cn(cell, "text-xs font-medium", toneText[n.credTone])}>
-                            {n.credLabel}
+                          <TableCell className={cn(cell, "text-xs")}>
+                            <StateMark state={machineState(n, g.telemetryOf(n))} />
                           </TableCell>
-                          <TableCell className={cn(cell, "text-xs text-muted-foreground")}>{n.renewedAgo}</TableCell>
+                          <TableCell className={cell}>
+                            <CredentialMeter n={n} />
+                          </TableCell>
+                          <TableCell className={cn(cell, "text-xs")}>
+                            <OwnerEdit n={n} />
+                          </TableCell>
                           <TableCell className={cell}>
                             <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
                           </TableCell>
@@ -247,7 +293,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                     })}
                   </TableRows>
                 </Table>
-                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
+                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No machine matches.</NoMatch>}
               </div>
               <DataPager pager={pager} />
             </>

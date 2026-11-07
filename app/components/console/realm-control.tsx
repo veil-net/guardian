@@ -1,17 +1,19 @@
 "use client"
 
 import * as React from "react"
+import { DownloadIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { PanelHeader, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
-import { useControlEvents, useRefreshControl } from "@/hooks/use-control"
+import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import type { ApiControlEvent } from "@/lib/guardian/api-types"
+import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
 import { ftime, short } from "@/lib/guardian/format"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 
@@ -59,7 +61,7 @@ export function BlocksCard({ r }: { r: RealmView }) {
   )
 }
 
-const ACTION: Record<ApiControlEvent["action"], string> = {
+export const ACTION: Record<ApiControlEvent["action"], string> = {
   blocked: "blocked",
   unblocked: "unblocked",
   "taints-moved": "moved the compartments of",
@@ -68,14 +70,14 @@ const ACTION: Record<ApiControlEvent["action"], string> = {
   "owner-changed": "handed on",
 }
 
-const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
+export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
   done: "ok",
   refused: "warn",
   failed: "bad",
 }
 
 /** What it came to: anchor's answer when it went through, anchor's words when it did not. */
-function detailOf(e: ApiControlEvent) {
+export function detailOf(e: ApiControlEvent) {
   if (e.outcome !== "done") return e.message ?? ""
   const d = e.details
   if (e.action === "blocked") return `“${String(d.reason ?? "")}” · reached ${String(d.reached ?? 0)}`
@@ -101,33 +103,61 @@ function detailOf(e: ApiControlEvent) {
   return ""
 }
 
+/** The kinds of action the record can be narrowed to. */
+const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[] }[] = [
+  { value: "all", label: "Every action", actions: [] },
+  { value: "blocks", label: "Blocks", actions: ["blocked", "unblocked"] },
+  { value: "moves", label: "Compartment moves", actions: ["taints-moved"] },
+  { value: "networks", label: "Networks", actions: ["subnets-set"] },
+  { value: "owners", label: "Owners", actions: ["owner-changed"] },
+  { value: "credentials", label: "Control credentials", actions: ["credential-issued"] },
+]
+
 /**
  * Every action an operator took in a realm, newest first, refusals included:
- * who, to which machine, from where, and how it went. Auditors and above.
+ * who, to which machine, from where, and how it went. Narrowed by kind or
+ * searched; the whole record is the API's CSV. Auditors and above.
  */
 export function ControlActivity({ r }: { r: RealmView }) {
   const g = useConsole()
   const events = useControlEvents(r.id, g.can.audit)
   const refresh = useRefreshControl(r.id)
   const [query, setQuery] = React.useState("")
+  const [kind, setKind] = React.useState("all")
   const q = query.trim().toLowerCase()
   const all = events.data ?? []
-  const rows = all.filter((e) => {
+  const actions = ACTION_FILTERS.find((f) => f.value === kind)?.actions ?? []
+  const ofKind = all.filter((e) => !actions.length || actions.includes(e.action))
+  const rows = ofKind.filter((e) => {
     if (!q) return true
     const node = e.nodeId ? g.nodeById(e.nodeId)?.name : ""
     return `${e.actor} ${ACTION[e.action]} ${node} ${e.outcome} ${detailOf(e)} ${e.sourceAddr ?? ""}`.toLowerCase().includes(q)
   })
-  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
+  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${kind}|${q}`)
   const head = tableHead
   const cell = tableCell
 
   return (
     <Card className="gap-0 py-0">
-      <PanelHeader title="Control activity" meta="what operators did to machines here · newest first" />
+      <PanelHeader title="Control activity" meta="what operators did to machines here · newest first, refusals included" />
       {all.length > 0 && (
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Who, which machine or what" label="Search control activity" />
-          <TableRefresh refresh={refresh} label="Refresh control activity" />
+          <NativeSelect size="sm" aria-label="Action" value={kind} onChange={(e) => setKind(e.target.value)}>
+            {ACTION_FILTERS.map((f) => (
+              <NativeSelectOption key={f.value} value={f.value}>
+                {f.label} · {f.actions.length ? all.filter((e) => f.actions.includes(e.action)).length : all.length}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <div className="ml-auto flex items-center gap-2">
+            {/* The whole record, as the API writes it: a link the browser saves. */}
+            <a href={controlEventsCsvHref(r.id)} download className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <DownloadIcon data-icon="inline-start" />
+              Export CSV
+            </a>
+            <TableRefresh refresh={refresh} label="Refresh control activity" className="ml-0" />
+          </div>
         </DataToolbar>
       )}
       {all.length === 0 ? (
@@ -139,7 +169,14 @@ export function ControlActivity({ r }: { r: RealmView }) {
               : "Nothing has been done to a machine here yet."}
         </p>
       ) : rows.length === 0 ? (
-        <NoMatch onClear={() => setQuery("")}>No action matches.</NoMatch>
+        <NoMatch
+          onClear={() => {
+            setQuery("")
+            setKind("all")
+          }}
+        >
+          No action matches.
+        </NoMatch>
       ) : (
         <>
           {/* As the accounts activity: no minimum width, since nothing in it is
@@ -154,7 +191,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
                 <TableHead className={cn(head, "w-28")}>Source</TableHead>
               </TableRow>
             </TableHeader>
-            <TableRows animateKey={`${r.id}|${pager.page}|${pager.size}`}>
+            <TableRows animateKey={`${r.id}|${kind}|${pager.page}|${pager.size}`}>
               {pageRows.map((e) => {
                 const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
                 return (

@@ -1,6 +1,6 @@
 "use client"
 
-import { BoxIcon, PlusIcon } from "lucide-react"
+import { PlusIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
@@ -11,7 +11,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { stagger, staggerItem } from "@/components/console/motion"
-import { Eyebrow, LiftLink, Meter, Note, Page, PageHeader, softBadge, StatGrid, StatTile } from "@/components/console/primitives"
+import { Eyebrow, FigureStrip, LiftLink, Meter, Note, Page, PageHeader, softBadge, StatusDot } from "@/components/console/primitives"
+import { plural } from "@/components/console/protect/vocabulary"
 import { fdate, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
@@ -61,23 +62,39 @@ function Realms() {
           ))}
       </PageHeader>
 
-      <StatGrid className="sm:grid-cols-3 lg:grid-cols-3">
-        <StatTile label="Tier" value={tierLabel(g.deployment.tier)} note="display only — not enforced" />
-        <StatTile label="pathLen" value={g.pathLen} note="read from the verified chain" />
-        <StatTile
-          label="Levels left"
-          value={Math.max(0, g.pathLen - levelsUsed)}
-          note={
-            noDelegation
+      <FigureStrip
+        label="Delegation"
+        className="lg:grid-cols-5"
+        figures={[
+          {
+            key: "realms",
+            label: "Realms",
+            value: g.realms.length,
+            note: g.pathLen || subs.length ? `1 guardian · ${plural(subs.length, "sub-realm")}` : "guardian realm only",
+          },
+          {
+            key: "machines",
+            label: "Machines",
+            value: g.active.length,
+            note: `active in ${plural(g.realms.length, "realm")}`,
+            href: "/protect/machines",
+          },
+          { key: "tier", label: "Tier", value: tierLabel(g.deployment.tier), note: "display only — not enforced" },
+          { key: "pathlen", label: "pathLen", value: g.pathLen, note: "read from the verified chain" },
+          {
+            key: "levels",
+            label: "Levels left",
+            value: Math.max(0, g.pathLen - levelsUsed),
+            note: noDelegation
               ? subs.length > 0
                 ? "no new sub-realms"
                 : "no sub-realms at all"
               : levelsUsed >= g.pathLen
                 ? "more sub-realms, but none beneath them"
-                : "sub-realms may have sub-realms"
-          }
-        />
-      </StatGrid>
+                : "sub-realms may have sub-realms",
+          },
+        ]}
+      />
 
       {/* After a downgrade the sub-realms are still here, and nothing renews them:
           they run cut at their dates (conflux-node.credential.ts, the run cut). */}
@@ -151,24 +168,38 @@ const cardLink = "group/card-link block outline-none"
 const cardHover =
   "cursor-pointer transition-shadow group-hover/card-link:shadow-md group-hover/card-link:ring-primary/40 group-focus-visible/card-link:ring-2 group-focus-visible/card-link:ring-ring dark:group-hover/card-link:ring-sidebar-primary/40"
 
+/** How many of a realm's active machines are heard from now, as a dot and words. */
+function Connected({ r }: { r: RealmView }) {
+  const g = useConsole()
+  const active = g.active.filter((n) => n.realm === r.id)
+  const heard = active.filter((n) => !g.telemetryOf(n).silent).length
+  const tone = !active.length ? "muted" : heard === active.length ? "ok" : heard ? "warn" : "muted"
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <StatusDot tone={tone} className="size-2" />
+      {active.length ? `${heard} of ${active.length} connected` : "nothing commissioned"}
+    </span>
+  )
+}
+
 function GuardianRealmCard({ r }: { r: RealmView }) {
   return (
     <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
       <Card className={cn("grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t-3 border-t-sidebar-primary p-4", cardHover)}>
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{r.title}</h2>
             <Badge variant="secondary" className={softBadge}>
               root key held here
             </Badge>
+            <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Genesis tier: publicly reachable, relays for everything beneath, carries no user data.
           </p>
-          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
-            <span>{r.realmIdShort}</span>
-            <span>{r.cidr}</span>
-            <span>depth 0</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <Connected r={r} />
+            <span className="font-mono text-xs text-muted-foreground">{r.realmIdShort} · depth 0</span>
           </div>
         </div>
         <div className="flex flex-col items-end gap-1">
@@ -185,21 +216,15 @@ function SubRealmCard({ r }: { r: RealmView }) {
     <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
       <Card className={cn("h-full gap-2.5 p-4", cardHover)}>
         <div className="flex items-center gap-2">
-          <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
           <h2 className="min-w-0 truncate text-base font-semibold">{r.name}</h2>
-          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.nodeCount} {r.nodeCount === 1 ? "node" : "nodes"}</span>
+          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
         </div>
         <p className="min-h-9 text-sm text-muted-foreground">{r.desc}</p>
-        <div className="flex flex-wrap gap-1.5">
-          <Badge variant="outline" className="font-mono font-normal">
-            {r.cidr}
-          </Badge>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Connected r={r} />
+          <span className="font-mono text-xs text-muted-foreground">{plural(r.nodeCount, "node")}</span>
           {r.sharesRangeWith.length > 0 && (
-            <Badge
-              variant="secondary"
-              className="font-normal"
-              title="Addresses only resolve inside one realm, so the same range in two sub-realms never meets."
-            >
+            <Badge variant="secondary" className="font-normal">
               range shared with {r.sharesRangeWith.join(", ")}
             </Badge>
           )}
@@ -207,7 +232,7 @@ function SubRealmCard({ r }: { r: RealmView }) {
         <div className="mt-auto flex flex-col gap-1.5 border-t pt-2.5">
           <div className="flex items-baseline gap-1.5 text-xs">
             <span className="text-muted-foreground">Delegation</span>
-            <span className={cn("ml-auto font-medium", toneText[r.tone])}>{r.days} days</span>
+            <span className={cn("ml-auto font-medium", toneText[r.tone])}>{plural(r.days, "day")}</span>
             <span className="font-mono text-muted-foreground">{r.notAfterLabel}</span>
           </div>
           <Meter value={r.pct} tone={r.tone} label={`${r.name} delegation remaining`} />

@@ -3,13 +3,15 @@
 import { ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
-import { StatusDot } from "@/components/console/primitives"
-import type { NodeView } from "@/hooks/use-console"
+import { Meter, StatusDot } from "@/components/console/primitives"
+import { credShort, machineState } from "@/components/console/protect/vocabulary"
+import { useConsole, type NodeView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
 
-/** One node on a phone: the whole row opens it, and it carries what needs attention. */
+/** One machine on a phone: the whole row opens it, and it carries its state and what needs attention. */
 export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void }) {
+  const g = useConsole()
+  const state = machineState(n, g.telemetryOf(n))
   return (
     <button
       type="button"
@@ -19,19 +21,21 @@ export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void })
         n.revoked && "text-muted-foreground"
       )}
     >
-      <StatusDot tone={n.dotTone} />
+      <StatusDot tone={state.tone} className="size-2" />
       <span className="min-w-0 flex-1">
+        {/* Its name is what it shows, "Open" first: a label that left the rest out would not match what a voice user reads. */}
         <span className="flex min-w-0 items-center gap-1.5">
-          {/* Its name is what it shows, "Open" first: a label that left the rest out would not match what a voice user reads. */}
           <span className="sr-only">Open </span>
-          <span className="truncate font-medium">{n.name}</span>
-          {n.block && <Badge variant="destructive">blocked</Badge>}
+          <span className="truncate font-mono font-medium">{n.name}</span>
         </span>
-        <span className="block truncate font-mono text-xs text-muted-foreground">
-          {n.realmName} · {n.addrShown ?? "—"}
+        <span className="block truncate text-xs text-muted-foreground">
+          {state.word} · {n.realmName} · <span className="font-mono">{n.addrShown ?? "—"}</span>
         </span>
       </span>
-      <span className={cn("shrink-0 text-xs font-medium", toneText[n.credTone])}>{n.credLabel}</span>
+      <span className="flex w-14 shrink-0 flex-col gap-1">
+        <span className={cn("text-right font-mono text-xs font-medium", toneText[n.credTone])}>{credShort(n)}</span>
+        <Meter value={n.pct} tone={n.credTone} label={`${n.name} credential remaining`} />
+      </span>
       <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
     </button>
   )

@@ -22,18 +22,35 @@ import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { swap } from "@/components/console/motion"
 
-/** The pencil beside a value, named for what it edits. */
+/**
+ * The pencil beside a value, named for what it edits. `disabled` is why the
+ * value's state forbids the edit just now: the pencil stays, greyed, with the
+ * reason in its tooltip on a wrapper that takes focus.
+ */
 export function EditButton({
   label,
   onClick,
   ref,
   className,
+  disabled,
 }: {
   label: string
   onClick: () => void
   ref?: React.Ref<HTMLButtonElement>
   className?: string
+  disabled?: string
 }) {
+  if (disabled)
+    return (
+      <Tooltip>
+        <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label={`Edit ${label}`} disabled className={cn("text-muted-foreground", className)}>
+            <PencilIcon />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{disabled}</TooltipContent>
+      </Tooltip>
+    )
   return (
     <Tooltip>
       <TooltipTrigger
