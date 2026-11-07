@@ -573,6 +573,19 @@ export const nodes = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
 
     /**
+     * Who answers for this machine: a Keycloak `sub`, and the username it had
+     * when it was named, for reading without a lookup.
+     *
+     * The commissioner at first, and a manager can hand it to another enabled
+     * account (`PATCH /realms/:realmId/nodes/:id`), which is recorded as an
+     * `owner-changed` control event. It grants nothing: who may act on a node
+     * is the role ladder's, never the owner's. It is the answer to "whose is
+     * this machine?" that an access review and an incident both ask.
+     */
+    ownerSubject: text('owner_subject').notNull(),
+    ownerUsername: text('owner_username'),
+
+    /**
      * When this node last came back for a fresh chain.
      *
      * The closest thing to liveness this table holds, and it is not liveness: a
@@ -886,22 +899,27 @@ export const accountEvents = pgTable(
   ],
 );
 
-/** What an operator did to a node through its realm's admin node. */
+/**
+ * What an operator did to a node: through its realm's admin node, or, for
+ * `owner-changed`, to guardian's own record of whose machine it is.
+ */
 export type ControlAction =
   | 'blocked'
   | 'unblocked'
   | 'taints-moved'
   | 'subnets-set'
-  | 'credential-issued';
+  | 'credential-issued'
+  | 'owner-changed';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
 
 /**
  * Every action an operator took on a node through the realm's admin node —
- * a block, a move to other compartments, a change to what it serves — and
- * every control credential issued for the CLI: who, to what, what, when, from
- * where, and how it went. The AU-2 record of realm control.
+ * a block, a move to other compartments, a change to what it serves — every
+ * control credential issued for the CLI, and every change of a node's owner:
+ * who, to what, what, when, from where, and how it went. The AU-2 record of
+ * realm control.
  *
  * **Refusals are kept, as renewals are.** A block anchor refused is something
  * an assessor asks about as often as one it took, and `outcome` with anchor's
@@ -957,7 +975,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')`,
     ),
     check(
       'control_events_outcome_valid',

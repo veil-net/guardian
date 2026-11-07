@@ -9,6 +9,7 @@ import type {
   ApiControlCredential,
   ApiControlEvent,
   ApiPage,
+  ApiRealmCompartments,
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
@@ -26,12 +27,14 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  *
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
+ *     ["realms", realmId, "compartments"]              where every active node sits, by node id
  *     ["realms", realmId, "nodes", nodeId, "taints"]   where a node sits, for an admin
  *     ["realms", realmId, "nodes", nodeId, "subnets"]  what a node serves, as it says
  */
 const controlKeys = {
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
+  compartments: (realmId: string) => [...realmKeys.realm(realmId), "compartments"] as const,
   taints: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "taints"] as const,
   subnets: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "subnets"] as const,
 }
@@ -169,6 +172,23 @@ function useNodeCompartments(node: NodeRef | undefined, enabled: boolean) {
 }
 
 /**
+ * `GET /realms/:id/compartments`: where every active node in the realm sits,
+ * in one read, by node id, for the access grid. From guardian's record.
+ * Requires admin.
+ */
+function useRealmCompartments(realmId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: controlKeys.compartments(realmId),
+    queryFn: async (): Promise<ById<ApiRealmCompartments>> =>
+      Object.fromEntries(
+        (await read<ApiRealmCompartments[]>(await fetch(`${realmPath(realmId)}/compartments`))).map((c) => [c.nodeId, c])
+      ),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
  * Moves a node to other compartments: a Taints order from its realm's admin
  * node. `PUT /realms/:id/nodes/:id/taints`. Requires admin.
  */
@@ -176,7 +196,13 @@ function useMoveTaints() {
   return useMutation({
     mutationFn: async ({ node, taints }: { node: NodeRef; taints: string[] }) =>
       read<ApiCompartments>(await fetch(`${nodePath(node)}/taints`, { method: "PUT", ...jsonBody({ taints }) })),
-    onSuccess: (moved, { node }, _result, { client }) => client.setQueryData(controlKeys.taints(node.realm, node.id), moved),
+    onSuccess: (moved, { node }, _result, { client }) => {
+      client.setQueryData(controlKeys.taints(node.realm, node.id), moved)
+      // The realm's map, if loaded, holds the same node: written, not refetched.
+      client.setQueryData<ById<ApiRealmCompartments>>(controlKeys.compartments(node.realm), (map) =>
+        map?.[node.id] ? { ...map, [node.id]: { ...map[node.id], ...moved } } : map
+      )
+    },
     onSettled: (_res, _error, { node }, _result, { client }) =>
       client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
   })
@@ -256,6 +282,7 @@ export {
   useNodeCompartments,
   useNodeSubnets,
   useRealmBlocks,
+  useRealmCompartments,
   useRefreshControl,
   useSetSubnets,
   useUnblockNode,

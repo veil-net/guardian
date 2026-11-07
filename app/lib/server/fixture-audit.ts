@@ -218,7 +218,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
  * console to lay out: the API's is the one that counts, and is reviewed there.
  */
 const CATALOGUE: ApiCatalogue = {
-  version: "2026.11.2",
+  version: "2026.11.3",
   frameworks: [
     {
       id: "soc2",

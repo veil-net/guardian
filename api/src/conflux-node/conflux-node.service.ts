@@ -27,6 +27,7 @@ import type { GuardianConfig } from '../config/guardian.config';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  controlEvents,
   guardian,
   nodeRenewals,
   nodes,
@@ -55,6 +56,17 @@ export interface NodeCompartments {
 }
 
 /** A node, plus the one-time material, as commissioning returns it. */
+/** An account a node is handed to, or the person handing it, as recorded. */
+export interface NodeOwner {
+  subject: string;
+  username: string | null;
+}
+
+/** Who changed a node's owner, and from where. */
+export interface OwnerActor extends NodeOwner {
+  sourceAddr: string | null;
+}
+
 export interface CommissionedNode {
   node: NodeRow;
   /** The base64 manifest. The only time any of this leaves the database. */
@@ -92,14 +104,17 @@ export class ConfluxNodeService {
   async findAll(
     realmId: string,
     status?: 'active' | 'revoked',
+    owner?: string,
   ): Promise<NodeRow[]> {
     return this.db
       .select()
       .from(nodes)
       .where(
-        status
-          ? and(eq(nodes.realmId, realmId), eq(nodes.status, status))
-          : eq(nodes.realmId, realmId),
+        and(
+          eq(nodes.realmId, realmId),
+          status ? eq(nodes.status, status) : undefined,
+          owner ? eq(nodes.ownerSubject, owner) : undefined,
+        ),
       )
       .orderBy(desc(nodes.issuedAt));
   }
@@ -202,7 +217,8 @@ export class ConfluxNodeService {
     taints?: string[];
     /** Flow records in the export block; on unless turned off. */
     flows?: boolean;
-    issuedBy: string;
+    /** The commissioner, who owns the machine until a manager hands it on. */
+    issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
 
@@ -304,7 +320,9 @@ export class ConfluxNodeService {
             taints: options.taints?.length
               ? this.sealer.seal(Buffer.from(JSON.stringify(options.taints)))
               : null,
-            issuedBy: options.issuedBy,
+            issuedBy: options.issuedBy.subject,
+            ownerSubject: options.issuedBy.subject,
+            ownerUsername: options.issuedBy.username,
           })
           .returning();
 
@@ -846,6 +864,73 @@ export class ConfluxNodeService {
     );
 
     return row;
+  }
+
+  // --- ownership -----------------------------------------------------------
+
+  /**
+   * Hands a node to another account, and records who did it.
+   *
+   * One transaction, with the row locked: the change and its control event
+   * are written together or not at all, so two managers at once cannot both
+   * win while only one is on the record. The account is the caller's to
+   * check (an enabled person, `AccountsService.ownerFor`). Naming the owner it
+   * already has changes nothing and records nothing.
+   *
+   * A revoked node keeps the owner it had: the record says whose it was when
+   * it was withdrawn, which is the question an assessor asks of it.
+   */
+  async setOwner(
+    realmId: string,
+    id: string,
+    owner: NodeOwner,
+    actor: OwnerActor,
+  ): Promise<NodeRow> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found');
+      if (row.status !== 'active') {
+        throw new ConflictException(
+          'Node is revoked, and keeps the owner it had when it was withdrawn',
+        );
+      }
+      if (row.ownerSubject === owner.subject) return row;
+
+      const [updated] = await tx
+        .update(nodes)
+        .set({ ownerSubject: owner.subject, ownerUsername: owner.username })
+        .where(eq(nodes.id, row.id))
+        .returning();
+
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId: row.id,
+        action: 'owner-changed',
+        outcome: 'done',
+        details: {
+          from: { subject: row.ownerSubject, username: row.ownerUsername },
+          to: { subject: owner.subject, username: owner.username },
+        },
+        sourceAddr: actor.sourceAddr,
+      });
+
+      this.logger.log(
+        `Node ${row.name} (${row.anchorId}) handed from ` +
+          `${row.ownerUsername ?? row.ownerSubject} to ` +
+          `${owner.username ?? owner.subject} by ` +
+          `${actor.username ?? actor.subject}`,
+      );
+
+      return updated;
+    });
   }
 
   // --- compartments --------------------------------------------------------

@@ -144,7 +144,15 @@ function useRefreshInventoryMachines(realmId: string, window: InventoryWindow) {
 const inventoryExportHref = (realmId: string, kind: "cbom" | "csv", filters: InventoryFilters) =>
   `${inventoryPath(realmId)}/${kind}?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`
 
+/**
+ * Every realm's CBOM in one CycloneDX 1.6 file: `GET /inventory/cbom`, over
+ * the window and filters on screen. A link, like the realm's own.
+ */
+const allRealmsCbomHref = (filters: InventoryFilters) =>
+  `/api/guardian/inventory/cbom?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`
+
 export {
+  allRealmsCbomHref,
   inventoryExportHref,
   inventoryKeys,
   rankedServices,

@@ -119,6 +119,11 @@ export interface CompartmentsView {
   moved: { taints: string[]; gen: string; at: string; by: string } | null;
 }
 
+/** One active node's compartments, in the realm's read of them all. */
+export interface RealmCompartmentsView extends CompartmentsView {
+  name: string;
+}
+
 /** What a node serves to its realm, as the node itself says. */
 export interface SubnetsView {
   nodeId: string;

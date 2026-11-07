@@ -31,6 +31,7 @@ import {
   type BlockView,
   type BlockedView,
   type CompartmentsView,
+  type RealmCompartmentsView,
   type ControlCredentialView,
   type ControlEventView,
   type SubnetsView,
@@ -117,6 +118,19 @@ export class RealmControlController {
     @Param('id', uuid) id: string,
   ): Promise<CompartmentsView> {
     return this.control.compartments(realmId, id);
+  }
+
+  /**
+   * Where every active node in the realm sits, in one read, for the console's
+   * access grid. Admin, as the one-node read is: it is the realm's whole
+   * compartment map.
+   */
+  @Get('compartments')
+  @Roles(GuardianRole.Admin)
+  realmCompartments(
+    @Param('realmId', uuid) realmId: string,
+  ): Promise<RealmCompartmentsView[]> {
+    return this.control.realmCompartments(realmId);
   }
 
   @Put('nodes/:id/taints')

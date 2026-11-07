@@ -319,6 +319,11 @@ the counters leave out (below).
   which the panel filters by peer, protocol and text and sorts by bytes either way.
 - **Both ends count a flow**, each from its own side; "sent" is what this node sent the
   peer.
+- **A realm's largest flows, in one read** (`GET /realms/:realmId/flows?window&top`,
+  auditors and above): `topk` in PromQL over every active member's series, by bytes both
+  ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
+  default. Each row names the member that reported it. A flow between two members is
+  reported by both and counted once, from the first member to report it.
 
 Prometheus cardinality grows with each node's distinct peers, address pairs and
 destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
@@ -416,6 +421,7 @@ GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
 GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
 GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
+GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — auditor
 ```
 
 The node panel draws the last three under the node's facts, which stay in view. Its
@@ -434,7 +440,14 @@ GET /realms/:realmId/inventory/services/:id   one service pair: why, evidence, w
 GET /realms/:realmId/inventory/machines       which machines observe, and how ready each is
 GET /realms/:realmId/inventory/cbom           a CycloneDX 1.6 CBOM, to save
 GET /realms/:realmId/inventory/csv            one line per service pair, to save
+GET /inventory/cbom                           every realm's CBOM in one file, to save
 ```
+
+The all-realm CBOM is the realms' own merged: one `platform` component per realm, each
+service's `bom-ref` qualified by its realm (`realm/<id>/service/<pair>`) so two realms'
+never collide, and a cryptographic asset two realms both use listed once, with every
+cipher suite and algorithm either saw. It is checked against the bundled CycloneDX 1.6
+schema like the realm's.
 
 Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
 and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's

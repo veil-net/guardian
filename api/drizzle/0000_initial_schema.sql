@@ -244,7 +244,7 @@ CREATE TABLE "control_events" (
 	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"message" text,
 	"source_addr" text,
-	CONSTRAINT "control_events_action_valid" CHECK ("control_events"."action" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued')),
+	CONSTRAINT "control_events_action_valid" CHECK ("control_events"."action" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')),
 	CONSTRAINT "control_events_outcome_valid" CHECK ("control_events"."outcome" IN ('done', 'refused', 'failed'))
 );
 --> statement-breakpoint
@@ -384,6 +384,8 @@ CREATE TABLE "nodes" (
 	"issued_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"revoked_by" text,
 	"revoked_at" timestamp with time zone,
+	"owner_subject" text NOT NULL,
+	"owner_username" text,
 	"last_renewed_at" timestamp with time zone,
 	"taint_grant" jsonb,
 	"taints_moved_at" timestamp with time zone,

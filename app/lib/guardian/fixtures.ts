@@ -100,6 +100,15 @@ interface NodeOpts {
   fl?: boolean
   ra?: string
   rb?: string
+  /** Its owner's username, when not its commissioner's. */
+  ow?: string
+}
+
+/** The fixture accounts' Keycloak ids, for a node's owner (`ACCOUNTS` lists them in full). */
+const SUBJECT: Record<string, string> = {
+  "r.okafor": "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001",
+  "m.hale": "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002",
+  "s.ibarra": "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003",
 }
 
 export function makeNode(realm: string, name: string, address: string | null, o: NodeOpts = {}): ConfluxNode {
@@ -122,6 +131,7 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     flows: o.ex !== false && o.fl !== false,
     revokedAt: o.ra ?? null,
     revokedBy: o.rb ?? null,
+    owner: { subject: SUBJECT[o.ow ?? o.by ?? "r.okafor"] ?? (o.ow ?? o.by ?? "r.okafor"), username: o.ow ?? o.by ?? "r.okafor" },
   }
 }
 
@@ -132,7 +142,7 @@ export const NODES: ConfluxNode[] = [
   N("g", "genesis-2", "10.0.0.2", { pub: "gen2.example.gov:4700", na: "2026-10-21T00:00:00Z", lr: "2026-09-21T02:12:00Z", ia: "2026-06-02T09:44:00Z", desc: "Second site, separate uplink." }),
   N("g", "genesis-3", "10.0.0.3", { pub: "203.0.113.40:4700", na: "2026-10-20T00:00:00Z", lr: "2026-09-20T03:02:00Z", ia: "2026-06-03T11:00:00Z", desc: "Cloud relay for field units." }),
   N("office", "gateway-1", "10.20.0.1", { na: "2026-10-20T00:00:00Z", desc: "conflux up --subnet 192.168.20.0/24" }),
-  N("office", "gateway-2", "10.20.0.50", { na: "2026-10-19T00:00:00Z", desc: "Pinned address — written into the site firewall." }),
+  N("office", "gateway-2", "10.20.0.50", { na: "2026-10-19T00:00:00Z", desc: "Pinned address — written into the site firewall.", ow: "m.hale" }),
   N("office", "ws-ops-01", "10.20.0.5", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:00:00Z" }),
   N("office", "ws-ops-02", "10.20.0.6", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:03:00Z" }),
   N("office", "ws-ops-03", "10.20.0.7", { na: "2026-09-27T00:00:00Z", lr: "2026-08-28T07:50:00Z", desc: "Has not renewed on its timer for 26 days." }),

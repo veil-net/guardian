@@ -144,6 +144,8 @@ export interface ConfluxNode {
   flows: boolean
   revokedAt: string | null
   revokedBy: string | null
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null }
 }
 
 export interface RenewalRecord {

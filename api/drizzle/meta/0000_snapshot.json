@@ -1,5 +1,5 @@
 {
-  "id": "46eeebcf-04c2-40e2-9bc9-5eee32c7ab41",
+  "id": "d632ee4e-fa3e-4845-8258-6ba5d761ede1",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -1806,7 +1806,7 @@
       "checkConstraints": {
         "control_events_action_valid": {
           "name": "control_events_action_valid",
-          "value": "\"control_events\".\"action\" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued')"
+          "value": "\"control_events\".\"action\" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')"
         },
         "control_events_outcome_valid": {
           "name": "control_events_outcome_valid",
@@ -2894,6 +2894,18 @@
         "revoked_at": {
           "name": "revoked_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_subject": {
+          "name": "owner_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_username": {
+          "name": "owner_username",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

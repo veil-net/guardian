@@ -21,7 +21,7 @@ import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { inventoryFlows, nodes, type RealmRow } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
-import { cbom, type CycloneDx } from './inventory.cbom';
+import { cbom, mergeBoms, type CycloneDx } from './inventory.cbom';
 import { csv } from './inventory.csv';
 import {
   WINDOWS,
@@ -286,6 +286,24 @@ export class InventoryService
   ): Promise<{ realm: RealmRow; bom: CycloneDx }> {
     const { realm, scope } = await this.scope(realmId, q);
     return { realm, bom: cbom(scope, q, { id: realm.id, name: realm.name }) };
+  }
+
+  /**
+   * Every active realm's CBOM in one (`mergeBoms`): the "all realms" view an
+   * inventory tool hands over, the root realm's name naming the deployment.
+   */
+  async allRealmsCbom(q: InventoryQuery): Promise<CycloneDx> {
+    const realms = await this.realms.findAll('active');
+    const boms: { realm: RealmRow; bom: CycloneDx }[] = [];
+    for (const realm of realms) boms.push(await this.cbom(realm.id, q));
+    const root = realms.find((r) => r.parentRealmId === null) ?? realms[0];
+    return mergeBoms(
+      boms.map(({ realm, bom }) => ({
+        realm: { id: realm.id, name: realm.name },
+        bom,
+      })),
+      { name: root?.name ?? 'guardian', at: new Date() },
+    );
   }
 
   async csv(

@@ -65,6 +65,7 @@ const ACTION: Record<ApiControlEvent["action"], string> = {
   "taints-moved": "moved the compartments of",
   "subnets-set": "set the networks served by",
   "credential-issued": "issued a control credential",
+  "owner-changed": "handed on",
 }
 
 const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
@@ -87,6 +88,10 @@ function detailOf(e: ApiControlEvent) {
   if (e.action === "credential-issued") {
     const powers = (d.powers as string[] | undefined) ?? []
     return `${powers.join(", ")} for ${short(String(d.anchorId ?? ""))} · ${String(d.hours ?? 1)} h`
+  }
+  if (e.action === "owner-changed") {
+    const to = d.to as { subject?: string; username?: string | null } | undefined
+    return `to ${to?.username ?? to?.subject ?? "another account"}`
   }
   if (e.action === "subnets-set") {
     const offered = (d.offered as string[] | undefined) ?? []

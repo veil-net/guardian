@@ -166,6 +166,16 @@ describe('RealmControlService', () => {
     };
   };
 
+  it('reads every active node’s compartments in one go, from the record alone', async () => {
+    const { service, withPower } = setup({});
+
+    await expect(service.realmCompartments('realm-1')).resolves.toEqual([
+      { nodeId: 'node-1', name: 'db', commissioned: [], moved: null },
+    ]);
+    // Guardian's record answers it: no power is held and no machine asked.
+    expect(withPower).not.toHaveBeenCalled();
+  });
+
   it('blocks through the admin node holding block, and records how far it reached', async () => {
     const blockPeer = jest.fn(() => Promise.resolve({ reached: 14 }));
     const { service, withPower, recorded, client } = setup({ blockPeer });
@@ -791,6 +801,7 @@ describe('RealmControlController roles', () => {
 
   it('keeps compartments an admin’s and networks served a manager’s', () => {
     expect(roles('compartments')).toEqual([GuardianRole.Admin]);
+    expect(roles('realmCompartments')).toEqual([GuardianRole.Admin]);
     expect(roles('moveTaints')).toEqual([GuardianRole.Admin]);
     expect(roles('subnets')).toEqual([GuardianRole.Manager]);
     expect(roles('setSubnets')).toEqual([GuardianRole.Manager]);

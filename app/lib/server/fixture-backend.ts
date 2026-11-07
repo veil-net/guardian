@@ -13,6 +13,8 @@ import type {
   ApiControlEvent,
   ApiNode,
   ApiRealm,
+  ApiRealmCompartments,
+  ApiRealmFlow,
   ApiRealmTelemetry,
   ApiRenewal,
   ApiSubnets,
@@ -44,6 +46,7 @@ import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
 import {
   fixtureInventory,
+  fixtureAllRealmsCbom,
   fixtureInventoryCbom,
   fixtureInventoryCsv,
   fixtureInventoryMachines,
@@ -94,6 +97,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     revokedBy: n.revokedBy,
     revokedAt: n.revokedAt,
     lastRenewedAt: n.lastRenewed,
+    owner: n.owner,
   }
 }
 
@@ -389,6 +393,11 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
+    // /inventory/cbom: every realm's CBOM in one, auditor and up.
+    if (a === "inventory" && id === "cbom" && !b && method === "GET") {
+      return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
+    }
+
     if (a !== "realms") throw new Refusal(404, "Not an operator route.")
 
     // /realms
@@ -539,6 +548,50 @@ function createFixtureBackend(): FixtureBackend {
       })
     }
 
+    // /realms/:id/compartments: every active node's, for an admin.
+    if (id && b === "compartments" && !nodeId && method === "GET") {
+      realmOf(id)
+      return nodes
+        .filter((n) => n.realmId === id && n.status === "active")
+        .map((n): ApiRealmCompartments => ({ ...compartmentsOf(n.id), name: n.name }))
+    }
+
+    // /realms/:id/flows: the realm's largest flows, a member-to-member flow once.
+    if (id && b === "flows" && !nodeId && method === "GET") {
+      realmOf(id)
+      const window = query.get("window") ?? "1h"
+      const top = Math.min(500, Math.max(1, Number(query.get("top") ?? 100) || 100))
+      const members = nodes.filter((n) => n.realmId === id && n.status === "active")
+      const memberIds = new Set(members.map((n) => n.anchorId))
+      if (DEPLOYMENT.metricsStore !== "ok") return { prometheus: DEPLOYMENT.metricsStore, window }
+      const seen = new Set<string>()
+      const flows: ApiRealmFlow[] = members.flatMap((n) =>
+        (fixtureFlows(asConflux(n), window, nodes, DEPLOYMENT.metricsStore).flows ?? []).flatMap((f) => {
+          // Both ends report a flow between two members; it is counted once.
+          if (memberIds.has(f.peer)) {
+            const pair = [n.anchorId, f.peer].sort().join("|") + `|${f.transport}|${f.port ?? ""}`
+            if (seen.has(pair)) return []
+            seen.add(pair)
+          }
+          return [
+            {
+              node: n.id,
+              nodeName: n.name,
+              peer: f.peer,
+              peerName: f.peerName,
+              transport: f.transport,
+              source: f.source,
+              destination: f.destination,
+              port: f.port,
+              bytes: f.outBytes + f.inBytes,
+            },
+          ]
+        })
+      )
+      flows.sort((x, y) => y.bytes - x.bytes)
+      return { prometheus: "ok", window, flows: flows.slice(0, top), total: flows.length }
+    }
+
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
     }
@@ -577,7 +630,10 @@ function createFixtureBackend(): FixtureBackend {
     // /realms/:id/nodes
     if (id && b === "nodes" && !nodeId) {
       const realm = realmOf(id)
-      if (method === "GET") return nodes.filter((n) => n.realmId === id)
+      if (method === "GET") {
+        const owner = query.get("owner")
+        return nodes.filter((n) => n.realmId === id && (!owner || n.owner.subject === owner))
+      }
       if (method === "POST") {
         const input = body as CommissionBody
         const at = getNow()
@@ -602,7 +658,7 @@ function createFixtureBackend(): FixtureBackend {
           flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
-        const node = toApiNode(made, realms)
+        const node = toApiNode({ ...made, owner: { subject: me.id, username: me.username } }, realms)
         nodes = [...nodes, node]
         commissioned[node.id] = input.taints ?? []
         return { node, manifest: fixtureManifest(made, DEPLOYMENT, realm.cidr), renewalUrl: `${DEPLOYMENT.apiUrl}/nodes/${node.id}/credential` }
@@ -632,6 +688,22 @@ function createFixtureBackend(): FixtureBackend {
           message: null,
           sourceAddr: "10.4.0.12",
         })
+      // Held to the API's rules: an enabled person, an active node, and the
+      // owner it already has changes nothing.
+      if (!c && method === "PATCH") {
+        if (node.realmId !== id) throw new Refusal(404, "Node not found")
+        const owner = (body as { owner?: unknown }).owner
+        if (typeof owner !== "string" || !owner.trim()) throw new Refusal(400, "owner must be a string")
+        const account = accounts.find((x) => x.id === owner.trim())
+        if (!account) throw new Refusal(404, "There is no such account")
+        if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or name another.`)
+        if (node.status === "revoked") throw new Refusal(409, "Node is revoked, and keeps the owner it had when it was withdrawn")
+        if (node.owner.subject === account.id) return node
+        const handed = { ...node, owner: { subject: account.id, username: account.username } }
+        nodes = nodes.map((n) => (n.id === nodeId ? handed : n))
+        record("owner-changed", { from: node.owner, to: handed.owner })
+        return handed
+      }
       if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {

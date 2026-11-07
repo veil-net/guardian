@@ -75,6 +75,7 @@ export function nodeFromApi(n: ApiNode): ConfluxNode {
     flows: n.flows,
     revokedAt: n.revokedAt,
     revokedBy: n.revokedBy,
+    owner: n.owner,
   }
 }
 

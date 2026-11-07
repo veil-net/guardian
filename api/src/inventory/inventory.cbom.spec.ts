@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { InventoryFlowRow } from '../database/schema';
-import { cbom, type CycloneDx } from './inventory.cbom';
+import { cbom, mergeBoms, type CycloneDx } from './inventory.cbom';
 import type { InventoryQuery } from './inventory.dto';
 import { pairId, type Scope } from './inventory.view';
 
@@ -324,6 +324,52 @@ describe('cbom', () => {
       name: 'guardian:inventory:policy',
       value: 'nist',
     });
+    expect(validate(bom)).toBe(true);
+  });
+});
+
+describe('every realm in one BOM', () => {
+  const OTHER = { id: '0b6c1a5e-0000-4000-8000-0000000000bb', name: 'Field' };
+
+  it('is a valid CycloneDX 1.6 document, each realm a platform and its services its own', () => {
+    const office = cbom(scope(ROWS), Q, REALM);
+    const field = cbom(scope(ROWS), Q, OTHER);
+    const bom = mergeBoms(
+      [
+        { realm: REALM, bom: office },
+        { realm: OTHER, bom: field },
+      ],
+      { name: 'Agency guardian', at: new Date(NOW) },
+    );
+
+    expect(validate(bom)).toBe(true);
+    expect(validate.errors ?? []).toEqual([]);
+    const refs = bom.components.map((c) => c['bom-ref']);
+    expect(new Set(refs).size).toBe(refs.length);
+    expect(refs).toEqual(
+      expect.arrayContaining([`realm/${REALM.id}`, `realm/${OTHER.id}`]),
+    );
+    // The same pair in two realms stays two; an algorithm seen in both is one.
+    const services = refs.filter((r) => r.includes('/service/'));
+    expect(services.length).toBe(
+      office.components.filter((c) => c['bom-ref'].startsWith('service/'))
+        .length * 2,
+    );
+    const assets = refs.filter((r) => r.startsWith('crypto/'));
+    expect(assets.length).toBe(
+      office.components.filter((c) => c['bom-ref'].startsWith('crypto/'))
+        .length,
+    );
+
+    const known = new Set([...refs, 'guardian']);
+    for (const dep of bom.dependencies) {
+      expect(known.has(dep.ref)).toBe(true);
+      for (const on of dep.dependsOn ?? []) expect(known.has(on)).toBe(true);
+    }
+  });
+
+  it('is valid with no realm at all', () => {
+    const bom = mergeBoms([], { name: 'Agency guardian', at: new Date(NOW) });
     expect(validate(bom)).toBe(true);
   });
 });
