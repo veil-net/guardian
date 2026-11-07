@@ -93,7 +93,7 @@ function Inventory() {
 
   const header = (
     <PageHeader
-      title="PQC inventory"
+      title="Inventory"
       description="Quantum risk in what your machines negotiate, and what blocks the fix."
       info={{
         label: "About the PQC inventory",

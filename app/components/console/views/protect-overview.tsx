@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { RequireCredential } from "@/components/console/first-run"
+import { ProductPages } from "@/components/product-pages"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   FactGrid,
@@ -26,17 +27,21 @@ import { ftime, ms, tierLabel } from "@/lib/guardian/format"
 import { useConsole } from "@/hooks/use-console"
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
-export function DashboardView() {
+/**
+ * Protect's overview: the fleet's figures, its renewals, the realm credential,
+ * the soonest node credentials and the stack's health. The panels the
+ * console's first page carried, here until Protect's redesign brings its own.
+ */
+export function ProtectOverviewView() {
   return (
     <RequireCredential>
-      <Dashboard />
+      <ProtectOverview />
     </RequireCredential>
   )
 }
 
-function Dashboard() {
+function ProtectOverview() {
   const g = useConsole()
-  const { deployment } = g
   const genesisActive = g.active.filter(g.isGenesis).length
 
   const openCommission = () =>
@@ -44,10 +49,7 @@ function Dashboard() {
 
   return (
     <Page>
-      <PageHeader
-        title="Dashboard"
-        description={`${deployment.name} · ${deployment.host} · ${deployment.profile} · ${deployment.identityMode}`}
-      >
+      <PageHeader title="Protect" description="The overlay: its machines, its realms, and what they carry.">
         {g.can.commission && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
@@ -56,31 +58,33 @@ function Dashboard() {
         )}
       </PageHeader>
 
+      <ProductPages product="protect" />
+
       <StatGrid>
         <StatTile
           label="Realms"
           value={g.realms.length}
           note={g.pathLen ? `1 guardian · ${g.realms.length - 1} sub-realms` : `guardian realm only · ${tierLabel(g.deployment.tier)}`}
-          href="/realms"
+          href="/protect/realms"
         />
         <StatTile
           label="Active nodes"
           value={g.active.length}
           note={`${genesisActive} genesis · ${g.active.length - genesisActive} member`}
-          href="/nodes"
+          href="/protect/machines"
         />
         <StatTile
           label="Renewals · 24h"
           value={g.renewed24}
           note={`${g.refused24} refused`}
-          href="/renewals"
+          href="/protect/renewals"
         />
         <StatTile
           label="Expiring ≤ 7 days"
           value={g.expiring.length}
           note="incl. expired, still renewable"
           tone={g.expiring.length ? "warn" : "default"}
-          href="/nodes?filter=expiring"
+          href="/protect/machines?filter=expiring"
         />
       </StatGrid>
 
@@ -234,8 +238,8 @@ function RunwayCard() {
         }
         meta={`soonest first · ${g.credDays}-day window`}
         action={
-          <Link href="/nodes" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
-            All nodes
+          <Link href="/protect/machines" className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
+            All machines
           </Link>
         }
       />

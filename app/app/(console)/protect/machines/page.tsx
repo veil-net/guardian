@@ -2,11 +2,11 @@ import type { Metadata } from "next"
 
 import { NodesView, type NodeFilter } from "@/components/console/views/nodes"
 
-export const metadata: Metadata = { title: "Nodes" }
+export const metadata: Metadata = { title: "Machines" }
 
 const FILTERS: readonly NodeFilter[] = ["all", "genesis", "member", "expiring", "revoked"]
 
-export default async function NodesPage({
+export default async function MachinesPage({
   searchParams,
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>

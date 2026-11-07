@@ -18,6 +18,22 @@ const nextConfig: NextConfig = {
   // but under `no-referrer` a form posted to the console itself carries
   // `Origin: null`, and the sign-out, a form POST that refuses any Origin but
   // the console's, refused every one.
+  // The pages as they were before the console became four products: each old
+  // address, and any bookmark of it, lands where that page lives now. Query
+  // strings (a filter, a tab, a realm) pass through.
+  redirects() {
+    return [
+      { source: "/dashboard", destination: "/overview", permanent: true },
+      { source: "/nodes", destination: "/protect/machines", permanent: true },
+      { source: "/realms", destination: "/protect/realms", permanent: true },
+      { source: "/realms/:realmId", destination: "/protect/realms/:realmId", permanent: true },
+      { source: "/telemetry", destination: "/protect/telemetry", permanent: true },
+      { source: "/renewals", destination: "/protect/renewals", permanent: true },
+      { source: "/inventory", destination: "/discover/inventory", permanent: true },
+      { source: "/accounts", destination: "/manage/people", permanent: true },
+      { source: "/certificates", destination: "/manage/certificates", permanent: true },
+    ];
+  },
   headers() {
     return [
       {

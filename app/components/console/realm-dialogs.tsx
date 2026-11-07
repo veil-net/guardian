@@ -91,7 +91,7 @@ function NewRealmForm() {
       const realm = await mint.mutateAsync({ name, cidr, description: f.desc.trim() || undefined })
       // Taken to it only from the dialog that minted it: an answer that lands
       // after that was closed leaves the operator where they went since.
-      if (g.closeModalIf(asked)) router.push(`/realms/${encodeURIComponent(realm.id)}`)
+      if (g.closeModalIf(asked)) router.push(`/protect/realms/${encodeURIComponent(realm.id)}`)
       g.flash(`Minted ${name} · one signature against the pinned genesis.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -192,7 +192,7 @@ export function ArchiveRealmDialog() {
     try {
       await archiveRealm.mutateAsync(realm.id)
       g.closeModalIf(asked)
-      router.push("/realms")
+      router.push("/protect/realms")
       g.flash(`${realm.name} archived.`)
     } catch (err) {
       g.flash(err instanceof Error ? err.message : String(err))

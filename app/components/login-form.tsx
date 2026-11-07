@@ -57,7 +57,7 @@ export function LoginForm({
   const [breakGlass, setBreakGlass] = React.useState(false)
   const { live, host } = settings
   const standalone = settings.identityMode === "standalone"
-  const signIn = () => router.push("/dashboard")
+  const signIn = () => router.push("/overview")
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()

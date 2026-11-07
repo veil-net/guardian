@@ -59,7 +59,7 @@ export function AccountsView() {
   return (
     <Page className="flex-1">
       <PageHeader
-        title="Accounts"
+        title="People"
         description="Kept in Keycloak. Admins change them here."
         info={{
           label: "About accounts",
@@ -268,7 +268,7 @@ function People() {
 }
 
 /** What Keycloak still asks of someone at their first sign-in. */
-function pendingWord(action: string) {
+export function pendingWord(action: string) {
   return action === "CONFIGURE_TOTP" ? "set up TOTP" : action === "UPDATE_PASSWORD" ? "choose a password" : action.toLowerCase()
 }
 

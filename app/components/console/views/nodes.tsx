@@ -87,7 +87,7 @@ function Nodes({ initialFilter }: { initialFilter: NodeFilter }) {
   return (
     <Page className="flex-1">
       <PageHeader
-        title="Nodes"
+        title="Machines"
         description={`${all.length} ${all.length === 1 ? "node" : "nodes"} in ${g.realms.length} ${g.realms.length === 1 ? "realm" : "realms"}`}
         info={{
           label: "About nodes",

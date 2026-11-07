@@ -2,68 +2,51 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { MenuIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
 import { useNavPages } from "@/components/nav-pages"
-import { useSidebar } from "@/components/ui/sidebar"
 import { slide } from "@/components/console/motion"
 
 const tab =
   "relative flex h-16 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground outline-none transition-colors focus-visible:bg-muted active:bg-muted"
 const current = "text-foreground [&_svg]:text-primary dark:[&_svg]:text-sidebar-primary"
 
-/** The four pages a phone opens most; Telemetry, the PQC inventory and the rest are under More. */
-const TABS = ["/dashboard", "/realms", "/nodes", "/renewals"]
+/** As many columns as the role has products: two for a user, five from auditor up. */
+const COLUMNS: Record<number, string> = { 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4", 5: "grid-cols-5" }
 
 /**
- * A phone's way between pages, under the thumb: the four opened most, and More,
- * which opens the sidebar with the rest and the account. The current page's
- * mark slides to the one opened.
+ * A phone's way between products, under the thumb: the rail's products, each
+ * leading to its overview, where the product's own pages are listed. The
+ * current product's mark slides to the one opened.
  */
 export function TabBar() {
   const pathname = usePathname()
-  const { openMobile, setOpenMobile } = useSidebar()
-  const { platform } = useNavPages()
-  const tabs = platform.filter((p) => TABS.includes(p.href))
-  const on = tabs.find((t) => pathname === t.href || pathname.startsWith(`${t.href}/`))
-  const more = openMobile || !on
+  const { products, locate } = useNavPages()
+  const on = locate(pathname).product
 
   return (
     <nav
-      aria-label="Main pages"
-      className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t bg-background/90 backdrop-blur-md md:hidden"
+      aria-label="Products"
+      data-slot="tab-bar"
+      className={cn("fixed inset-x-0 bottom-0 z-40 grid border-t bg-background/90 backdrop-blur-md md:hidden", COLUMNS[products.length])}
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
-      {tabs.map((t) => {
-        const active = t === on && !openMobile
+      {products.map((p) => {
+        const active = p.id === on?.id
         return (
-          <Link key={t.href} href={t.href} aria-current={t === on ? "page" : undefined} className={cn(tab, active && current)}>
+          <Link
+            key={p.id}
+            href={p.href}
+            aria-current={active ? (pathname === p.href ? "page" : "true") : undefined}
+            className={cn(tab, active && current)}
+          >
             {active && <Mark />}
-            <span className="relative [&_svg]:size-5">
-              {t.icon}
-              {t.badge && (
-                <span
-                  aria-hidden
-                  className="absolute -top-1.5 left-3.5 bg-background px-1 font-mono text-xs/4 text-destructive ring-1 ring-destructive/40"
-                >
-                  {t.badge.text}
-                </span>
-              )}
-            </span>
-            <span>
-              {t.title}
-              {t.badge && <span className="sr-only"> {t.badge.text} {t.badge.label}</span>}
-            </span>
+            <span className="relative [&_svg]:size-5">{p.icon}</span>
+            <span>{p.title}</span>
           </Link>
         )
       })}
-      <button type="button" aria-haspopup="dialog" onClick={() => setOpenMobile(true)} className={cn(tab, more && current)}>
-        {more && <Mark />}
-        <MenuIcon className="size-5" />
-        More
-      </button>
     </nav>
   )
 }

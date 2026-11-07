@@ -68,7 +68,7 @@ function RealmMissing() {
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Link href="/realms" className={buttonVariants({ variant: "outline" })}>
+          <Link href="/protect/realms" className={buttonVariants({ variant: "outline" })}>
             <ChevronLeftIcon data-icon="inline-start" />
             Realms
           </Link>
@@ -97,7 +97,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
   return (
     <Page>
       <div className="flex flex-wrap items-start gap-3.5">
-        <Link href="/realms" aria-label="Back to Realms" className={cn(buttonVariants({ variant: "outline", size: "icon" }), "mt-0.5")}>
+        <Link href="/protect/realms" aria-label="Back to Realms" className={cn(buttonVariants({ variant: "outline", size: "icon" }), "mt-0.5")}>
           <ChevronLeftIcon />
         </Link>
         <div className="flex min-w-0 max-w-160 grow basis-80 flex-col gap-1">

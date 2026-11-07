@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
     // Keycloak holds this sign-in to; the console signs out after as long idle.
     const idleSeconds = Math.max(60, Math.floor((tokens.refreshExpiresAt - Date.now()) / 1000))
     const id = createSession({ tokens, user, idleSeconds })
-    const res = NextResponse.redirect(`${appUrl}/dashboard`)
+    const res = NextResponse.redirect(`${appUrl}/overview`)
     // No Max-Age: the cookie lasts as long as the browser does, and the
     // session behind it as long as this server holds it -- until its refresh
     // token lapses, Keycloak refuses one, or the console signs out idle. A

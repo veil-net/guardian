@@ -24,7 +24,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   }
   if (dataMode() === "live") {
     // Keycloak out of reach: the sign-in page, which says so when it fails.
-    if (await currentSession().catch(() => undefined)) redirect("/dashboard")
+    if (await currentSession().catch(() => undefined)) redirect("/overview")
     const c = liveConfig()
     settings = { live: true, host: new URL(c.appUrl).host, identityMode: c.identityMode, error: signInError(error) }
   }

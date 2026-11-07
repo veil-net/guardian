@@ -18,7 +18,7 @@ type Tab = "certificates" | "authorities" | "endpoints"
 const TABS: Tab[] = ["certificates", "authorities", "endpoints"]
 
 const href = (tab: Tab, filter?: string) =>
-  `/certificates${tab === "certificates" ? "" : `?tab=${tab}`}${filter ? `${tab === "certificates" ? "?" : "&"}filter=${filter}` : ""}`
+  `/manage/certificates${tab === "certificates" ? "" : `?tab=${tab}`}${filter ? `${tab === "certificates" ? "?" : "&"}filter=${filter}` : ""}`
 
 /**
  * Certificate management: the post-quantum certificates this guardian's

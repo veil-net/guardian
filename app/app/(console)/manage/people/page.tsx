@@ -2,8 +2,8 @@ import type { Metadata } from "next"
 
 import { AccountsView } from "@/components/console/views/accounts"
 
-export const metadata: Metadata = { title: "Accounts" }
+export const metadata: Metadata = { title: "People" }
 
-export default function AccountsPage() {
+export default function PeoplePage() {
   return <AccountsView />
 }

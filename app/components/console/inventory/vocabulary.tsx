@@ -133,7 +133,7 @@ export function inventoryHref(p: Partial<InventoryParams>) {
   if (p.blocker && p.blocker !== "any") q.set("blocker", p.blocker)
   if (p.coverage && p.coverage !== "all") q.set("coverage", p.coverage)
   const s = q.toString()
-  return s ? `/inventory?${s}` : "/inventory"
+  return s ? `/discover/inventory?${s}` : "/discover/inventory"
 }
 
 /** A link's classes in running text or a panel header, as the console draws one. */
