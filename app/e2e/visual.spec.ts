@@ -1,4 +1,4 @@
-import { cliMode, dialog, expect, isMobile, nodeSheet, settle, sidebar, test } from "./fixtures"
+import { accountMenu, cliMode, dialog, expect, isMobile, nodeSheet, settle, test } from "./fixtures"
 
 /**
  * What the console looks like, page by page and overlay by overlay, in every
@@ -9,22 +9,24 @@ import { cliMode, dialog, expect, isMobile, nodeSheet, settle, sidebar, test } f
 test.describe("screens @visual", () => {
   const PAGES = [
     ["login", "/login"],
-    ["dashboard", "/dashboard"],
-    ["realms", "/realms"],
-    ["realm-office", "/realms/office"],
-    ["realm-field", "/realms/field"],
-    ["nodes", "/nodes"],
-    ["renewals", "/renewals"],
-    ["telemetry", "/telemetry"],
-    ["telemetry-nodes", "/telemetry?view=nodes"],
-    ["inventory", "/inventory"],
-    ["inventory-services", "/inventory?tab=services"],
-    ["inventory-machines", "/inventory?tab=machines"],
-    ["inventory-empty", "/inventory?realm=lab"],
-    ["certificates", "/certificates"],
-    ["certificates-authorities", "/certificates?tab=authorities"],
-    ["certificates-endpoints", "/certificates?tab=endpoints"],
-    ["accounts", "/accounts"],
+    ["overview", "/overview"],
+    ["discover", "/discover"],
+    ["protect", "/protect"],
+    ["realms", "/protect/realms"],
+    ["realm-office", "/protect/realms/office"],
+    ["realm-field", "/protect/realms/field"],
+    ["machines", "/protect/machines"],
+    ["renewals", "/protect/renewals"],
+    ["telemetry", "/protect/telemetry"],
+    ["telemetry-nodes", "/protect/telemetry?view=nodes"],
+    ["inventory", "/discover/inventory"],
+    ["inventory-services", "/discover/inventory?tab=services"],
+    ["inventory-machines", "/discover/inventory?tab=machines"],
+    ["inventory-empty", "/discover/inventory?realm=lab"],
+    ["certificates", "/manage/certificates"],
+    ["certificates-authorities", "/manage/certificates?tab=authorities"],
+    ["certificates-endpoints", "/manage/certificates?tab=endpoints"],
+    ["people", "/manage/people"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
   ] as const
@@ -33,13 +35,15 @@ test.describe("screens @visual", () => {
     test(name, async ({ page }) => {
       await page.goto(path)
       if (name === "telemetry-nodes") await page.getByRole("tab", { name: "Nodes" }).click()
+      // The Overview reads each product's records after the fleet: every summary in, before the picture.
+      if (name === "overview") await expect(page.getByRole("status").filter({ hasText: /^Reading / })).toHaveCount(0)
       await settle(page)
       await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
     })
   }
 
   test("node sheet", async ({ page }) => {
-    await page.goto("/nodes?filter=expiring")
+    await page.goto("/protect/machines?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -51,7 +55,7 @@ test.describe("screens @visual", () => {
 
   for (const tab of ["Metrics", "Flows"] as const) {
     test(`node telemetry · ${tab}`, async ({ page }) => {
-      await page.goto("/telemetry")
+      await page.goto("/protect/telemetry")
       await page.getByRole("tab", { name: "Nodes" }).click()
       await page.getByRole("button", { name: "Open genesis-1" }).click()
       const sheet = nodeSheet(page, "genesis-1")
@@ -62,7 +66,7 @@ test.describe("screens @visual", () => {
   }
 
   test("inventory sheet and exports", async ({ page }) => {
-    await page.goto("/inventory?tab=services")
+    await page.goto("/discover/inventory?tab=services")
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     const sheet = dialog(page, "10.20.0.12:5432")
     await expect(sheet).toContainText("Machines that observed it")
@@ -76,7 +80,7 @@ test.describe("screens @visual", () => {
   })
 
   test("certificate sheet and revoke", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("searchbox", { name: "Search certificates" }).fill("intranet.office.example.gov")
     await page.getByRole("button", { name: /^Open intranet\.office\.example\.gov/ }).click()
     const sheet = page.locator("[data-slot=sheet-content]")
@@ -91,7 +95,7 @@ test.describe("screens @visual", () => {
   })
 
   test("issue certificate", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
     const issue = dialog(page, "Issue a certificate")
     await expect(issue).toContainText("Upload a signing request")
@@ -100,7 +104,7 @@ test.describe("screens @visual", () => {
   })
 
   test("commission and manifest", async ({ page }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await settle(page)
@@ -123,7 +127,7 @@ test.describe("screens @visual", () => {
   })
 
   test("block", async ({ page }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
     const block = dialog(page, "Block ws-ops-02?")
@@ -133,7 +137,7 @@ test.describe("screens @visual", () => {
   })
 
   test("compartments", async ({ page }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -143,7 +147,7 @@ test.describe("screens @visual", () => {
   })
 
   test("networks", async ({ page }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -156,7 +160,7 @@ test.describe("screens @visual", () => {
 
   test("control credential", async ({ page }) => {
     await cliMode(page)
-    await page.goto("/realms/office")
+    await page.goto("/protect/realms/office")
     const cli = page.locator("[data-slot=card]").filter({ has: page.getByText("Control from the CLI", { exact: true }) })
     await settle(page)
     await expect(cli).toHaveScreenshot("control-from-cli.png")
@@ -177,7 +181,7 @@ test.describe("screens @visual", () => {
   })
 
   test("revoke", async ({ page }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()
     await nodeSheet(page, "ws-ops-03").getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke ws-ops-03?")
@@ -189,7 +193,7 @@ test.describe("screens @visual", () => {
   })
 
   test("new sub-realm", async ({ page }) => {
-    await page.goto("/realms")
+    await page.goto("/protect/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const form = dialog(page, "New sub-realm")
     await form.getByLabel("Name", { exact: true }).fill("depot")
@@ -202,17 +206,16 @@ test.describe("screens @visual", () => {
   })
 
   test("navigation", async ({ page }) => {
-    await page.goto("/dashboard")
-    const nav = await sidebar(page)
-    await nav.getByRole("button", { name: /Rhea Okafor/ }).click()
-    await expect(page.getByRole("menu")).toBeVisible()
+    await page.goto("/overview")
+    await expect(page.getByRole("status").filter({ hasText: /^Reading / })).toHaveCount(0)
+    await accountMenu(page)
     await settle(page)
     await expect(page).toHaveScreenshot("user-menu.png")
   })
 
   test("collapsed sidebar @desktop", async ({ page }) => {
     test.skip(isMobile(page), "a phone has no pinned sidebar")
-    await page.goto("/dashboard")
+    await page.goto("/protect")
     await page.locator("[data-slot=sidebar-trigger]").click()
     await expect(page.locator("[data-slot=sidebar][data-state]")).toHaveAttribute("data-state", "collapsed")
     await settle(page)

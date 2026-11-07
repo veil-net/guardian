@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 
 import { API_URL, envFile } from "./env"
-import { expect, RUN, shot, signIn, sweep, test } from "./live"
+import { expect, openPage, RUN, shot, signIn, sweep, test } from "./live"
 
 test.describe.configure({ mode: "serial" })
 
@@ -36,10 +36,12 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   }[]
   expect(held.pathLen, "a credential with pathLen 0 (tier0) can mint no sub-realm, which this journey does").toBeGreaterThan(0)
   await expect(page.getByText(held.guardianName).first()).toBeVisible()
+  // The realm credential is Protect's: the overlay and what it rests on.
+  await openPage(page, "Protect")
   await expect(page.getByText(`${held.pathLen} — read from the verified chain`)).toBeVisible()
   await shot(page, "01-dashboard")
 
-  await page.getByRole("link", { name: "Realms", exact: true }).first().click()
+  await openPage(page, "Protect", "Realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   const guardianCidr = realms.find((r) => r.parentRealmId === null)!.cidr
   await expect(page.locator("main").getByText(guardianCidr).first()).toBeVisible()
@@ -54,7 +56,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await mint.getByLabel("Address range", { exact: true }).fill(cidr)
   await mint.getByRole("button", { name: "Next" }).click()
   await mint.getByRole("button", { name: "Mint sub-realm" }).click()
-  await page.waitForURL(/\/realms\/[0-9a-f-]{36}$/)
+  await page.waitForURL(/\/protect\/realms\/[0-9a-f-]{36}$/)
   await expect(page.getByRole("heading", { level: 1, name: realmName })).toBeVisible()
   await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
   await shot(page, "03-sub-realm")
@@ -116,25 +118,25 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "07-revoked")
 
   // The same node on the fleet-wide list, and in the renewal record's empty state.
-  await page.getByRole("link", { name: "Nodes", exact: true }).first().click()
+  await openPage(page, "Protect", "Machines")
   await page.getByRole("searchbox", { name: "Search nodes" }).fill(nodeName)
   await expect(page.locator("table tbody tr")).toContainText("revoked")
   await shot(page, "08-nodes")
 
-  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await openPage(page, "Protect", "Renewals")
   await expect(page.getByRole("heading", { level: 1, name: "Renewals" })).toBeVisible()
   await shot(page, "09-renewals")
 
-  await page.getByRole("link", { name: "Telemetry", exact: true }).first().click()
+  await openPage(page, "Protect", "Telemetry")
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
   await shot(page, "10-telemetry")
 
   // Archive the sub-realm; its record stays, listed as archived.
-  await page.goto("/realms")
+  await page.goto("/protect/realms")
   await page.locator("main").getByRole("link", { name: new RegExp(`^${realmName}`) }).click()
   await page.getByRole("button", { name: "Archive" }).click()
   await page.getByRole("dialog", { name: `Archive ${realmName}?` }).getByRole("button", { name: "Archive realm" }).click()
-  await page.waitForURL(/\/realms$/)
+  await page.waitForURL(/\/protect\/realms$/)
   await expect(page.getByText(realmName).first()).toBeVisible()
   await shot(page, "11-archived")
 
@@ -146,7 +148,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await page.locator("[data-slot=sidebar-container]").getByRole("button", { name: /test-admin/ }).click()
   await page.getByRole("menuitem", { name: "Log out" }).click()
   await page.waitForURL(/\/login$/)
-  await page.goto("/dashboard")
+  await page.goto("/overview")
   await page.waitForURL(/\/login$/)
   await shot(page, "13-signed-out")
 })
@@ -154,12 +156,12 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await signIn(page, "auditor")
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
-  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await openPage(page, "Protect", "Renewals")
   await expect(page.getByText(/entries · newest first/)).toBeVisible()
-  await page.getByRole("link", { name: "Realms", exact: true }).first().click()
+  await openPage(page, "Protect", "Realms")
   await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
   // Certificates: read, never issued from here.
-  await page.getByRole("link", { name: "Certificates", exact: true }).first().click()
+  await openPage(page, "Manage", "Certificates")
   await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Issue certificate" })).toHaveCount(0)
   await shot(page, "14-auditor")
@@ -167,9 +169,9 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
 
 test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await signIn(page, "user")
-  await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await openPage(page, "Protect", "Renewals")
   await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
-  await page.goto("/certificates")
+  await page.goto("/manage/certificates")
   await expect(page.getByText("Certificates need guardian-auditor")).toBeVisible()
   await shot(page, "15-user")
 })

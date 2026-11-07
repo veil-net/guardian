@@ -1,29 +1,19 @@
 import { dialog, expect, expectRefusal, nodeSheet, test } from "./fixtures"
 
+/** Protect's overview: the fleet's figures, its renewals, the realm credential, the runway and the stack's health. */
 test.beforeEach(async ({ page }) => {
-  await page.goto("/dashboard")
+  await page.goto("/protect")
 })
 
 test("stat tiles lead to the list behind them", async ({ page }) => {
   await page.getByRole("link", { name: /Expiring ≤ 7 days/ }).click()
-  await expect(page).toHaveURL(/\/nodes\?filter=expiring$/)
+  await expect(page).toHaveURL(/\/protect\/machines\?filter=expiring$/)
   await expect(page.getByRole("tab", { name: /Expiring/ })).toHaveAttribute("aria-selected", "true")
   await expect(page.locator("table tbody tr")).toHaveCount(3)
 
   await page.goBack()
   await page.getByRole("link", { name: /Active nodes/ }).click()
-  await expect(page).toHaveURL(/\/nodes$/)
-})
-
-test("the bootstrap-admin question can be dismissed or followed", async ({ page }) => {
-  const banner = page.getByRole("alert").filter({ hasText: "Has bootstrap-admin been disabled?" })
-  await expect(banner).toBeVisible()
-  await banner.getByRole("button", { name: "Dismiss" }).click()
-  await expect(banner).toBeHidden()
-
-  await page.reload()
-  await page.getByRole("link", { name: "Post-install steps" }).click()
-  await expect(page).toHaveURL(/\/deployment$/)
+  await expect(page).toHaveURL(/\/protect\/machines$/)
 })
 
 test("the runway lists the soonest credentials first and opens a node", async ({ page }) => {
@@ -64,7 +54,7 @@ test("a signer that keeps failing is said, and the console stays up to read the 
   )
   await page.reload()
 
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
   await expect(page.getByRole("alert").filter({ hasText: "The signer keeps failing." })).toBeVisible()
   const health = page.locator("[data-slot=card]").filter({ hasText: "System health" })
   await expect(health.getByText("GET /health/ready · 503")).toBeVisible()

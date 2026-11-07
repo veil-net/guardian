@@ -26,7 +26,7 @@ async function open(page: Page, cn: string) {
 
 test.describe("certificates", () => {
   test("the figures, then every certificate, soonest to end first", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
     await expect(page.getByText("under 2 authorities")).toBeVisible()
     await expect(page.getByText("soonest git.office, in 9 days")).toBeVisible()
@@ -45,7 +45,7 @@ test.describe("certificates", () => {
   })
 
   test("a serial, with or without its colons, finds its certificate", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("searchbox", { name: "Search certificates" }).fill("41247 19c0e")
     await expect(page.getByText("No certificate matches.")).toBeVisible()
     await page.getByRole("searchbox", { name: "Search certificates" }).fill("41:24:71:9C")
@@ -55,7 +55,7 @@ test.describe("certificates", () => {
   })
 
   test("its sheet: what it certifies, its chain checked now, where it is served, its record", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await open(page, "intranet.office.example.gov")
     const s = sheet(page)
     await expect(s.getByText("Server certificate · Northern Command Issuing CA")).toBeVisible()
@@ -85,7 +85,7 @@ test.describe("certificates", () => {
   })
 
   test("issuing a key made here hands the key over once, and forgets it", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
     const d = dialog(page, "Issue a certificate")
     await d.getByText("Make the key here").click()
@@ -125,7 +125,7 @@ test.describe("certificates", () => {
   })
 
   test("issuing for a signing request reads it first, and opens what it issued", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
     const d = dialog(page, "Issue a certificate")
     await d.getByLabel("Or paste it").fill("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n")
@@ -145,7 +145,7 @@ test.describe("certificates", () => {
   })
 
   test("an admin revokes by typing its name, and the list it publishes says so", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await open(page, "nexus.office.example.gov")
     await sheet(page).getByRole("button", { name: "Revoke" }).click()
     const d = dialog(page, "Revoke nexus.office.example.gov?")
@@ -163,7 +163,7 @@ test.describe("certificates", () => {
   })
 
   test("renewing for the same key links the two", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await open(page, "git.office.example.gov")
     await sheet(page).getByRole("button", { name: "Renew" }).click()
     const d = dialog(page, "Renew git.office.example.gov?")
@@ -176,7 +176,7 @@ test.describe("certificates", () => {
 
 test.describe("authorities", () => {
   test("each authority's tiers, counts and lists, and an admin publishes again", async ({ page }) => {
-    await page.goto("/certificates?tab=authorities")
+    await page.goto("/manage/certificates?tab=authorities")
     const nc = page.getByRole("region", { name: "Northern Command" })
     await expect(nc.getByText("A root and an issuing CA under it · made", { exact: false })).toBeVisible()
     await expect(nc.getByText("pqc throughout")).toBeVisible()
@@ -187,7 +187,7 @@ test.describe("authorities", () => {
   })
 
   test("an admin edits the lifetimes in place", async ({ page }) => {
-    await page.goto("/certificates?tab=authorities")
+    await page.goto("/manage/certificates?tab=authorities")
     const lab = page.getByRole("region", { name: "Lab", exact: true })
     await expect(lab.getByText("Issues for 30 days by default · lists valid 7 days")).toBeVisible()
     await lab.getByRole("button", { name: "Edit lifetimes" }).click()
@@ -198,7 +198,7 @@ test.describe("authorities", () => {
   })
 
   test("a new authority in steps", async ({ page }) => {
-    await page.goto("/certificates?tab=authorities")
+    await page.goto("/manage/certificates?tab=authorities")
     await page.getByRole("button", { name: "New authority" }).click()
     const d = dialog(page, "New authority")
     await d.getByRole("button", { name: "Next" }).click()
@@ -216,7 +216,7 @@ test.describe("authorities", () => {
 
 test.describe("endpoints", () => {
   test("every endpoint against the requirement, and a managed one opens its certificate", async ({ page }) => {
-    await page.goto("/certificates?tab=endpoints")
+    await page.goto("/manage/certificates?tab=endpoints")
     const filter = page.getByRole("tablist", { name: "Filter endpoints" })
     for (const name of ["All 6", "Failing 3", "Holding 3"]) await expect(filter.getByRole("tab", { name, exact: true })).toBeVisible()
     if (isMobile(page)) return
@@ -226,7 +226,7 @@ test.describe("endpoints", () => {
   })
 
   test("the dashboard's failing figure leads to the failing endpoints", async ({ page }) => {
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await page.getByRole("link", { name: /Endpoints that fail post-quantum/ }).click()
     await expect(page).toHaveURL(/tab=endpoints&filter=failing/)
     await expect(page.getByRole("tablist", { name: "Filter endpoints" }).getByRole("tab", { name: "Failing 3" })).toHaveAttribute(
@@ -237,7 +237,7 @@ test.describe("endpoints", () => {
 
   test("a manager watches an endpoint, and it is probed at once", async ({ page }) => {
     await asRole(page, "manager")
-    await page.goto("/certificates?tab=endpoints")
+    await page.goto("/manage/certificates?tab=endpoints")
     await page.getByRole("button", { name: "Watch an endpoint" }).click()
     const d = dialog(page, "Watch an endpoint")
     await d.getByLabel("Host").fill("https://wiki.office.example.gov")
@@ -253,7 +253,7 @@ test.describe("endpoints", () => {
 test.describe("who sees what", () => {
   test("an auditor reads it all and acts on nothing", async ({ page }) => {
     await asRole(page, "auditor")
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await expect(showing(page, 24)).toBeVisible()
     await expect(page.getByRole("button", { name: "Issue certificate" })).toHaveCount(0)
     await open(page, "intranet.office.example.gov")
@@ -264,20 +264,20 @@ test.describe("who sees what", () => {
 
   test("a manager issues and renews, and leaves revoking and authorities to an admin", async ({ page }) => {
     await asRole(page, "manager")
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await expect(page.getByRole("button", { name: "Issue certificate" })).toBeVisible()
     await open(page, "intranet.office.example.gov")
     await expect(sheet(page).getByRole("button", { name: "Renew" })).toBeVisible()
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
     await page.keyboard.press("Escape")
-    await page.goto("/certificates?tab=authorities")
+    await page.goto("/manage/certificates?tab=authorities")
     await expect(page.getByRole("button", { name: "New authority" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Publish revocation list" })).toHaveCount(0)
   })
 
   test("a user is told it is not theirs", async ({ page }) => {
     await asRole(page, "user")
-    await page.goto("/certificates")
+    await page.goto("/manage/certificates")
     await expect(page.getByText("Certificates need guardian-auditor")).toBeVisible()
   })
 })

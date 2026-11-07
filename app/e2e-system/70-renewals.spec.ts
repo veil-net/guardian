@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { call } from "./support/bff"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, openPage, test } from "./support/fixtures"
 import { Machine } from "./support/machine"
 import { node } from "./support/state"
 
@@ -55,7 +55,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   expect(lines.length - 1).toBe(seen.length)
 
   // Loaded afresh: the page this auditor opened before the renewal still holds the record as it was.
-  await aud.goto("/renewals")
+  await aud.goto("/protect/renewals")
   const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })
   await expect(record.first()).toContainText("renewed")
   await evidence(aud, "26-renewals")
@@ -70,7 +70,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
 test("a user sees the fleet but not the renewal record", async ({ as }) => {
   const client = node("client")
   const usr = await as("usr")
-  await usr.getByRole("link", { name: "Renewals", exact: true }).first().click()
+  await openPage(usr, "Protect", "Renewals")
   await expect(usr.getByText("The renewal record needs guardian-auditor")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)).status).toBe(403)

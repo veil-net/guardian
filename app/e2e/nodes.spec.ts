@@ -1,7 +1,7 @@
 import { dialog, expect, expectNoOverlay, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/nodes")
+  await page.goto("/protect/machines")
 })
 
 test("search matches name, address and AnchorID, and says when nothing does", async ({ page }) => {

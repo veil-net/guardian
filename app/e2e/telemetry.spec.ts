@@ -1,7 +1,7 @@
 import { expect, nodeSheet, tableRows, test } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/telemetry")
+  await page.goto("/protect/telemetry")
 })
 
 test("the overview reports the guardian realm and draws its charts", async ({ page }) => {

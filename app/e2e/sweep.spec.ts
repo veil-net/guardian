@@ -6,24 +6,37 @@ import { expect, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
  */
 const ROUTES = [
   { path: "/login", heading: "Welcome back", title: "Sign in · Guardian" },
-  { path: "/dashboard", heading: "Dashboard", title: "Dashboard · Guardian" },
-  { path: "/realms", heading: "Realms", title: "Realms · Guardian" },
-  { path: "/realms/g", heading: "Guardian realm", title: "Overlay realm · Guardian" },
-  { path: "/realms/office", heading: "office", title: "Overlay realm · Guardian" },
-  { path: "/realms/field", heading: "field", title: "Overlay realm · Guardian" },
-  { path: "/realms/nope", heading: "Overlay realm not found", title: "Overlay realm · Guardian" },
-  { path: "/nodes", heading: "Nodes", title: "Nodes · Guardian" },
-  { path: "/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },
-  { path: "/renewals", heading: "Renewals", title: "Renewals · Guardian" },
-  { path: "/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
-  { path: "/inventory", heading: "PQC inventory", title: "PQC inventory · Guardian" },
-  { path: "/inventory?tab=services", heading: "PQC inventory", title: "PQC inventory · Guardian" },
-  { path: "/inventory?tab=machines", heading: "PQC inventory", title: "PQC inventory · Guardian" },
-  { path: "/inventory?realm=lab", heading: "PQC inventory", title: "PQC inventory · Guardian" },
-  { path: "/certificates", heading: "Certificates", title: "Certificates · Guardian" },
-  { path: "/certificates?tab=authorities", heading: "Certificates", title: "Certificates · Guardian" },
-  { path: "/certificates?tab=endpoints", heading: "Certificates", title: "Certificates · Guardian" },
-  { path: "/accounts", heading: "Accounts", title: "Accounts · Guardian" },
+  { path: "/overview", heading: "Overview", title: "Overview · Guardian" },
+  { path: "/discover", heading: "Discover", title: "Discover · Guardian" },
+  { path: "/discover/inventory", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?tab=services", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?tab=machines", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?realm=lab", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/plan", heading: "Migration plan", title: "Migration plan · Guardian" },
+  { path: "/discover/endpoints", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
+  { path: "/discover/reports", heading: "Reports", title: "Reports · Guardian" },
+  { path: "/protect", heading: "Protect", title: "Protect · Guardian" },
+  { path: "/protect/machines", heading: "Machines", title: "Machines · Guardian" },
+  { path: "/protect/machines?filter=expiring", heading: "Machines", title: "Machines · Guardian" },
+  { path: "/protect/realms", heading: "Realms", title: "Realms · Guardian" },
+  { path: "/protect/realms/g", heading: "Guardian realm", title: "Overlay realm · Guardian" },
+  { path: "/protect/realms/office", heading: "office", title: "Overlay realm · Guardian" },
+  { path: "/protect/realms/field", heading: "field", title: "Overlay realm · Guardian" },
+  { path: "/protect/realms/nope", heading: "Overlay realm not found", title: "Overlay realm · Guardian" },
+  { path: "/protect/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
+  { path: "/protect/access", heading: "Access", title: "Access · Guardian" },
+  { path: "/protect/renewals", heading: "Renewals", title: "Renewals · Guardian" },
+  { path: "/manage", heading: "Manage", title: "Manage · Guardian" },
+  { path: "/manage/people", heading: "People", title: "People · Guardian" },
+  { path: "/manage/certificates", heading: "Certificates", title: "Certificates · Guardian" },
+  { path: "/manage/certificates?tab=authorities", heading: "Certificates", title: "Certificates · Guardian" },
+  { path: "/manage/certificates?tab=endpoints", heading: "Certificates", title: "Certificates · Guardian" },
+  { path: "/manage/authorities", heading: "Authorities", title: "Authorities · Guardian" },
+  { path: "/manage/activity", heading: "Activity", title: "Activity · Guardian" },
+  { path: "/audit", heading: "Audit", title: "Audit · Guardian" },
+  { path: "/audit/tests", heading: "Tests", title: "Tests · Guardian" },
+  { path: "/audit/controls", heading: "Controls", title: "Controls · Guardian" },
+  { path: "/audit/evidence", heading: "Evidence", title: "Evidence · Guardian" },
   { path: "/deployment", heading: "Stack & compliance", title: "Stack & compliance · Guardian" },
   { path: "/settings", heading: "Settings", title: "Settings · Guardian" },
 ]
@@ -42,7 +55,7 @@ test.describe("every route @sweep", () => {
 })
 
 test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {
-  for (const path of ["/login", "/dashboard", "/api/guardian/guardian"]) {
+  for (const path of ["/login", "/overview", "/api/guardian/guardian"]) {
     const headers = (await page.request.get(path, { maxRedirects: 0 })).headers()
     expect(headers["x-frame-options"], path).toBe("DENY")
     expect(headers["content-security-policy"], path).toBe("frame-ancestors 'none'")
@@ -68,7 +81,7 @@ test("a form the console posts names the console's origin, which signing out req
   // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`
   // makes such a form send `Origin: null`, so each one was refused and the
   // session lived on.
-  await page.goto("/dashboard")
+  await page.goto("/overview")
   let origin: string | undefined
   await page.route("**/api/auth/logout", async (route) => {
     origin = (await route.request().allHeaders())["origin"]
@@ -84,7 +97,10 @@ test("a form the console posts names the console's origin, which signing out req
   await expect.poll(() => origin).toBe(new URL(baseURL!).origin)
 })
 
-test("the root sends people to sign in", async ({ page }) => {
+test("the root leads to the overview, which sends anyone signed out to sign in", async ({ page }) => {
+  const res = await page.request.get("/", { maxRedirects: 0 })
+  expect(res.headers()["location"]).toBe("/overview")
+  // The fixture console is always signed in; a live one with no session goes on to /login (lib/server/console.ts).
   await page.goto("/")
-  await expect(page).toHaveURL(/\/login$/)
+  await expect(page).toHaveURL(/\/overview$/)
 })

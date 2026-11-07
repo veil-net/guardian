@@ -1,7 +1,7 @@
 import { call } from "./support/bff"
 import { eventually } from "./support/docker"
 import { HOST } from "./support/env"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, rail, test } from "./support/fixtures"
 import { load } from "./support/state"
 
 /**
@@ -45,12 +45,12 @@ test("the machines' own TLS to the stack is listed, and assessed", async ({ as }
   const pair = toStack[0]
 
   // The coverage it was built from: office's machines observe.
-  await aud.goto(`/inventory?realm=${office}&window=24h`)
+  await aud.goto(`/discover/inventory?realm=${office}&window=24h`)
   await expect(aud.getByText(/^Observing on [1-9]\d* of \d+ machines$/)).toBeVisible()
   await evidence(aud, "65-inventory-overview")
 
   // In the console: the pair, its risk, never "Not assessed".
-  await aud.goto(`/inventory?tab=services&realm=${office}&window=24h`)
+  await aud.goto(`/discover/inventory?tab=services&realm=${office}&window=24h`)
   await aud.getByRole("searchbox", { name: "Search services" }).fill(HOST)
   const open = aud.getByRole("button", { name: `Open ${HOST}:443 from ${pair.application ?? "an unnamed application"}`, exact: true })
   await expect(open).toBeVisible()
@@ -76,11 +76,11 @@ test("a user is refused the inventory, and offered no way to it", async ({ as })
   const office = load().realms.office
   const usr = await as("usr")
   expect((await call(usr, "GET", `/realms/${office}/inventory`)).status).toBe(403)
-  await usr.goto("/dashboard")
-  const nav = usr.locator("[data-slot=sidebar-container]")
-  await expect(nav.getByRole("link", { name: "Telemetry", exact: true })).toBeVisible()
-  await expect(nav.getByRole("link", { name: "PQC inventory" })).toHaveCount(0)
-  await usr.goto("/inventory")
+  await usr.goto("/overview")
+  // Discover is an auditor's product: a user's rail leaves it out.
+  await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
+  await expect(rail(usr).getByRole("link", { name: "Discover", exact: true })).toHaveCount(0)
+  await usr.goto("/discover/inventory")
   await expect(usr.getByText("The PQC inventory needs guardian-auditor")).toBeVisible()
   await evidence(usr, "65-inventory-as-user")
 })

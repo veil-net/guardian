@@ -19,7 +19,7 @@ const sheet = (page: Page, name: string) =>
   page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name, exact: true }) })
 
 async function openNode(page: Page, realm: "root" | "office" | "lab", name: string) {
-  await page.goto("/telemetry")
+  await page.goto("/protect/telemetry")
   await page.getByLabel("Realm").selectOption(load().realms[realm])
   await page.getByRole("tab", { name: "Nodes" }).click()
   await page.getByRole("button", { name: `Open ${name}` }).click()
@@ -39,7 +39,7 @@ test("every node answers in-band through its realm's admin node, then over OTLP"
     await eventually(`${name} exports over OTLP`, async () => (await call(aud, "GET", path)).body.telemetry.otlpLastSeen, 90_000)
   }
 
-  await aud.goto("/telemetry")
+  await aud.goto("/protect/telemetry")
   await aud.getByLabel("Realm").selectOption(load().realms.office)
   await expect(aud.getByRole("tab", { name: "Overview" })).toBeVisible()
   await evidence(aud, "17-telemetry-overview")

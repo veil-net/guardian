@@ -36,7 +36,7 @@ const echoes = () => echoesFrom(client, `${node("db").address!}:5432`)
 const described = (taints: string[]) => (taints.length ? taints.join(", ") : "the realm’s default compartment")
 
 const openNode = async (page: Page, name: string) => {
-  await page.goto("/nodes")
+  await page.goto("/protect/machines")
   await page.getByRole("button", { name: `Open ${name}` }).click()
   return sheet(page, name)
 }

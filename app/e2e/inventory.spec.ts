@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, nodeSheet, sidebar, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, nodeSheet, openPage, rail, tabBar, test } from "./fixtures"
 
 /**
  * The PQC inventory over the fixture fleet. office's machines see 31 service
@@ -23,8 +23,8 @@ const openPair = (page: Page, service: string) =>
 
 test.describe("overview", () => {
   test("coverage first, then readiness, the mix, what to fix, and what changed", async ({ page }) => {
-    await page.goto("/inventory")
-    await expect(page.getByRole("heading", { level: 1, name: "PQC inventory" })).toBeVisible()
+    await page.goto("/discover/inventory")
+    await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible()
     await expect(page.getByLabel("Realm")).toHaveValue("office")
     await expect(page.getByText("Observing on 4 of 6 machines")).toBeVisible()
     await expect(page.getByRole("link", { name: "1 not observing, 1 silent" })).toBeVisible()
@@ -46,9 +46,9 @@ test.describe("overview", () => {
   })
 
   test("a figure leads to its pairs, and back returns to the overview", async ({ page }) => {
-    await page.goto("/inventory")
+    await page.goto("/discover/inventory")
     await page.getByRole("link", { name: "Critical risk 5 16%", exact: true }).click()
-    await expect(page).toHaveURL(/\/inventory\?tab=services&realm=office&risk=critical$/)
+    await expect(page).toHaveURL(/\/discover\/inventory\?tab=services&realm=office&risk=critical$/)
     await expect(showing(page, 5)).toBeVisible()
     await page.goBack()
     await expect(page.getByText("Observing on 4 of 6 machines")).toBeVisible()
@@ -60,7 +60,7 @@ test.describe("overview", () => {
   })
 
   test("a top risk opens its pair", async ({ page }) => {
-    await page.goto("/inventory")
+    await page.goto("/discover/inventory")
     await openPair(page, "10.20.0.9:6514")
     const sheet = dialog(page, "10.20.0.9:6514")
     await expect(sheet).toContainText("Critical risk")
@@ -70,7 +70,7 @@ test.describe("overview", () => {
 
 test.describe("services", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/inventory?tab=services")
+    await page.goto("/discover/inventory?tab=services")
   })
 
   test("every pair, filtered by risk, blocker, protocol, search and source", async ({ page }) => {
@@ -171,7 +171,7 @@ test.describe("services", () => {
 
 test.describe("machines", () => {
   test("who observes, who was never asked, and who has been silent", async ({ page }) => {
-    await page.goto("/inventory?tab=machines")
+    await page.goto("/discover/inventory?tab=machines")
     const coverage = page.getByRole("tablist", { name: "Filter by coverage" })
     await expect(coverage.getByRole("tab", { name: "Observing 4" })).toBeVisible()
     await coverage.getByRole("tab", { name: "Not observing 1" }).click()
@@ -188,7 +188,7 @@ test.describe("machines", () => {
   })
 
   test("the coverage strip's link opens them", async ({ page }) => {
-    await page.goto("/inventory")
+    await page.goto("/discover/inventory")
     await page.getByRole("link", { name: "1 not observing, 1 silent" }).click()
     await expect(page).toHaveURL(/tab=machines/)
     await expect(page.getByRole("tablist", { name: "Filter by coverage" })).toBeVisible()
@@ -196,7 +196,7 @@ test.describe("machines", () => {
 })
 
 test("a realm nothing has been seen in says how to start, and never 0 at risk", async ({ page }) => {
-  await page.goto("/inventory?realm=lab")
+  await page.goto("/discover/inventory?realm=lab")
   await expect(page.getByText("Nothing assessed yet")).toBeVisible()
   await expect(page.getByText("Observing on 0 of 3 machines")).toBeVisible()
   await expect(page.getByText(/0 at risk/)).toHaveCount(0)
@@ -207,7 +207,7 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
 })
 
 test("a window and a realm are asked of the API", async ({ page }) => {
-  await page.goto("/inventory?tab=services")
+  await page.goto("/discover/inventory?tab=services")
   await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24h" }).click()
   // 10.20.0.32:443 was last seen five days ago.
   await expect(showing(page, 30)).toBeVisible()
@@ -217,32 +217,32 @@ test("a window and a realm are asked of the API", async ({ page }) => {
 })
 
 test.describe("roles", () => {
-  test("auditors and up find it in the sidebar and the jump list", async ({ page }) => {
+  test("auditors and up find it under Discover and in the jump list", async ({ page }) => {
     await asRole(page, "auditor")
-    await page.goto("/dashboard")
-    await (await sidebar(page)).getByRole("link", { name: "PQC inventory" }).click()
-    await expect(page).toHaveURL(/\/inventory$/)
+    await page.goto("/overview")
+    await openPage(page, "Discover", "Inventory")
+    await expect(page).toHaveURL(/\/discover\/inventory$/)
     await expect(page.getByText("Observing on 4 of 6 machines")).toBeVisible()
     if (isMobile(page)) return
     await page.keyboard.press("Control+k")
     const palette = dialog(page, "Search or jump to")
-    await palette.getByRole("combobox").fill("pqc")
-    await expect(palette.getByRole("option", { name: "PQC inventory" })).toBeVisible()
+    await palette.getByRole("combobox").fill("inventory")
+    await expect(palette.getByRole("option", { name: "Inventory", exact: true })).toBeVisible()
   })
 
-  test("a user sees no nav item, and the page asks nothing", async ({ page }) => {
+  test("a user sees no Discover, and the page asks nothing", async ({ page }) => {
     await asRole(page, "user")
     const asked: string[] = []
     page.on("request", (r) => {
       if (r.url().includes("/inventory") && r.url().includes("/api/guardian/")) asked.push(r.url())
     })
-    await page.goto("/dashboard")
-    const nav = await sidebar(page)
-    await expect(nav.getByRole("link", { name: "Telemetry" })).toBeVisible()
-    await expect(nav.getByRole("link", { name: "PQC inventory" })).toHaveCount(0)
-    if (isMobile(page)) await page.keyboard.press("Escape")
+    await page.goto("/overview")
+    // Discover is an auditor's product: a user's rail and tab bar leave it out.
+    const products = isMobile(page) ? tabBar(page) : rail(page)
+    await expect(products.getByRole("link", { name: "Protect", exact: true })).toBeVisible()
+    await expect(products.getByRole("link", { name: "Discover", exact: true })).toHaveCount(0)
 
-    await page.goto("/inventory")
+    await page.goto("/discover/inventory")
     await expect(page.getByText("The PQC inventory needs guardian-auditor")).toBeVisible()
     await expect(page.getByRole("tablist", { name: "View" })).toHaveCount(0)
     expect(asked).toEqual([])

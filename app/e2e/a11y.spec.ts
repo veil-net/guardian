@@ -1,4 +1,4 @@
-import { cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, sidebar, test } from "./fixtures"
+import { accountMenu, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -7,14 +7,14 @@ import { cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRef
  */
 test.describe("overlays @a11y", () => {
   test("the node sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/nodes?filter=expiring")
+    await page.goto("/protect/machines?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     await expect(nodeSheet(page, "rugged-04")).toBeVisible()
     await expectAccessible("[data-slot=sheet-content]")
   })
 
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await expectAccessible("[data-slot=dialog-content]")
@@ -32,7 +32,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("revoking", async ({ page, expectAccessible }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke gateway-1?")).toBeVisible()
@@ -40,7 +40,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("blocking and unblocking", async ({ page, expectAccessible }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
     const form = dialog(page, "Block gateway-1?")
@@ -49,14 +49,14 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
     await page.keyboard.press("Escape")
 
-    await page.goto("/realms/field")
+    await page.goto("/protect/realms/field")
     await page.getByRole("button", { name: "Unblock" }).click()
     await expect(dialog(page, "Unblock rugged-05?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("moving compartments and setting networks, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/nodes")
+    await page.goto("/protect/machines")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -78,7 +78,7 @@ test.describe("overlays @a11y", () => {
 
   test("issuing a control credential, with console control off", async ({ page, expectAccessible }) => {
     await cliMode(page)
-    await page.goto("/realms/office")
+    await page.goto("/protect/realms/office")
     await page.getByRole("button", { name: "Issue a control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("button", { name: "Next" }).click()
@@ -95,7 +95,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("creating an account and its temporary password", async ({ page, expectAccessible }) => {
-    await page.goto("/accounts")
+    await page.goto("/manage/people")
     await page.getByRole("button", { name: "Create account" }).click()
     const form = dialog(page, "Create account")
     await form.getByRole("button", { name: "Next" }).click()
@@ -115,7 +115,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("minting, renaming and archiving", async ({ page, expectAccessible }) => {
-    await page.goto("/realms")
+    await page.goto("/protect/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const mint = dialog(page, "New sub-realm")
     await expect(mint).toBeVisible()
@@ -127,7 +127,7 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
     await page.keyboard.press("Escape")
 
-    await page.goto("/realms/lab")
+    await page.goto("/protect/realms/lab")
     await page.getByRole("button", { name: "Edit name" }).click()
     await expect(page.getByRole("form", { name: "Edit name" })).toBeVisible()
     await expectAccessible("main")
@@ -139,7 +139,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("a service pair's sheet, and the exports", async ({ page, expectAccessible }) => {
-    await page.goto("/inventory?tab=services")
+    await page.goto("/discover/inventory?tab=services")
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     await expect(dialog(page, "10.20.0.12:5432")).toContainText("Why this risk")
     await expectAccessible("[data-slot=sheet-content]")
@@ -152,9 +152,8 @@ test.describe("overlays @a11y", () => {
   })
 
   test("the user menu", async ({ page, expectAccessible }) => {
-    await page.goto("/dashboard")
-    await (await sidebar(page)).getByRole("button", { name: /Rhea Okafor/ }).click()
-    await expect(page.getByRole("menu")).toBeVisible()
+    await page.goto("/overview")
+    await accountMenu(page)
     await expectAccessible("[role=menu]")
   })
 })
@@ -165,14 +164,14 @@ test.describe("overlays @a11y", () => {
  */
 test("rows that open a node keep their role, and open from their name @a11y", async ({ page }) => {
   for (const [path, node] of [
-    ["/nodes", "gateway-1"],
-    ["/realms/office", "gateway-1"],
-    ["/telemetry", "genesis-1"],
-    ["/inventory?tab=machines", "gateway-1"],
-    ["/inventory?tab=services", "10.20.0.12:5432"],
+    ["/protect/machines", "gateway-1"],
+    ["/protect/realms/office", "gateway-1"],
+    ["/protect/telemetry", "genesis-1"],
+    ["/discover/inventory?tab=machines", "gateway-1"],
+    ["/discover/inventory?tab=services", "10.20.0.12:5432"],
   ] as const) {
     await page.goto(path)
-    if (path === "/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()
+    if (path === "/protect/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()
     await expect(page.getByRole("button", { name: `Open ${node}` })).toBeVisible()
     await expect(page.locator("tr[role]"), path).toHaveCount(0)
   }

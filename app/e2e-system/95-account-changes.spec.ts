@@ -18,19 +18,19 @@ test.describe.configure({ mode: "serial" })
 const row = (page: Page, username: string) => page.getByRole("row", { name: username, exact: true })
 
 async function act(admin: Page, username: string, item: string) {
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   await row(admin, username).getByRole("button", { name: `More for ${username}` }).click()
   await admin.getByRole("menuitem", { name: item }).click()
 }
 
 test("a demoted manager's open console loses what the new role cannot do, without signing out", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/nodes")
+  await mgr.goto("/protect/machines")
   await expect(mgr.getByRole("button", { name: "Commission node" })).toBeVisible()
 
   // The role is changed in its cell.
   const admin = await as("sysadmin")
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   await row(admin, "mgr").getByRole("button", { name: "Edit mgr’s role" }).click()
   const edit = row(admin, "mgr").getByRole("form", { name: "Edit mgr’s role" })
   await edit.getByLabel("Role for mgr").selectOption("guardian-auditor")
@@ -54,11 +54,11 @@ test("a demoted manager's open console loses what the new role cannot do, withou
 
 test("disabling ends the session at once and refuses sign-in until re-enabled", async ({ as, browser }) => {
   const aud = await as("aud")
-  await aud.goto("/dashboard")
+  await aud.goto("/overview")
 
   // Disabling and enabling wait beside the state, and still ask.
   const admin = await as("sysadmin")
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   await row(admin, "aud").getByRole("button", { name: "Disable", exact: true }).click()
   await evidence(admin, "35-disable")
   await admin.getByRole("dialog", { name: "Disable aud?" }).getByRole("button", { name: "Disable account" }).click()
@@ -72,18 +72,18 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   expect(await refusedSignIn(fresh, "aud", person("aud").password)).toMatch(/disabled/i)
   await evidence(fresh, "37-disabled-sign-in-refused")
 
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   await row(admin, "aud").getByRole("button", { name: "Enable", exact: true }).click()
   await admin.getByRole("dialog", { name: "Enable aud?" }).getByRole("button", { name: "Enable account" }).click()
   await expect(row(admin, "aud")).toContainText("Active")
   await signIn(fresh, person("aud"))
-  await expect(fresh.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await expect(fresh.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
   await fresh.context().close()
 })
 
 test("a reset signs the person out, and their next sign-in asks for a new password", async ({ as, browser }) => {
   const usr = await as("usr")
-  await usr.goto("/dashboard")
+  await usr.goto("/overview")
 
   const admin = await as("sysadmin")
   await act(admin, "usr", "Reset password…")
@@ -102,7 +102,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
   })
   const fresh = await (await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })).newPage()
   await signIn(fresh, person("usr"), { shots: "39-after-reset" })
-  await expect(fresh.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await expect(fresh.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
   // The temporary one was spent on choosing another, as Keycloak required.
   expect(person("usr").password === temporary).toBe(false)
   expect(person("usr").password === before).toBe(false)
@@ -123,7 +123,7 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   await evidence(fresh, "41-deleted-sign-in-refused")
   await fresh.context().close()
 
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   for (const change of [
     "sysadmin changed the role of mgr",
     "sysadmin disabled aud",
