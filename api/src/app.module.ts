@@ -4,6 +4,8 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import accountsConfig from './accounts/accounts.config';
+import auditConfig from './audit/audit.config';
+import { AuditModule } from './audit/audit.module';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -34,6 +36,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
         loadConfiguration,
         guardianConfig,
         accountsConfig,
+        auditConfig,
         inventoryConfig,
       ],
       cache: true,
@@ -110,6 +113,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // Apart from the overlay entirely -- a Keycloak that is down costs the
     // Accounts page and nothing else.
     AccountsModule,
+    AuditModule,
   ],
   providers: [
     // Order is significant.

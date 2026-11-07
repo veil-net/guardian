@@ -32,7 +32,7 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 `hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
 `use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-inventory.ts`,
 `use-conflux.ts`, `use-control.ts`, `use-certificates.ts`,
-`use-accounts.ts`, `use-me.ts`. Each file owns its resource end to end:
+`use-accounts.ts`, `use-audit.ts`, `use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
@@ -84,6 +84,9 @@ controlKeys.events(realmId)          ["realms", realmId, "control-events"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
 pkiKeys.events                       ["pki", "events"]
+auditKeys.records                    ["audit", "keycloak"]
+auditKeys.signIns(filter)            ["audit", "sign-ins", { from, to, type }]
+auditKeys.changes(range)             ["audit", "keycloak-changes", { from, to }]
 meKeys.me                            ["auth", "me"]
 ```
 

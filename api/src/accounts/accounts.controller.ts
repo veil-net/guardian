@@ -70,6 +70,18 @@ export class AccountsController {
     );
   }
 
+  /** Lets in an account Keycloak's brute-force detection locked out. */
+  @Post(':id/unlock')
+  @HttpCode(200)
+  @Roles(GuardianRole.Admin)
+  unlock(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<AccountView> {
+    return this.accounts.unlock(id, actorOf(user, request));
+  }
+
   @Post()
   @Roles(GuardianRole.Admin)
   create(

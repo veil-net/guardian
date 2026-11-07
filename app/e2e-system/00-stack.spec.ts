@@ -105,3 +105,38 @@ test("Keycloak's account-management client holds its four roles, the admin API s
   // It holds no guardian role of its own: it acts on people, and is not one.
   expect(guardianRoles).toBe(0)
 })
+
+test("Keycloak's audit client holds view-events, the admin API scope, and nothing more", async () => {
+  // setup.sh made it, or the template did: the stack is set up from scratch.
+  const r = docker(
+    [
+      "exec", "-i", service("keycloak"), "bash", "-c",
+      [
+        "read -r KC_PW; read -r KC_TS",
+        "kc() { /opt/keycloak/bin/kcadm.sh \"$@\" --config /tmp/system-kcadm-audit.config; }",
+        "kc config truststore --trustpass \"$KC_TS\" /opt/keycloak/tls/truststore.p12 >/dev/null",
+        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password \"$KC_PW\" >/dev/null 2>&1",
+        "echo \"management=$(kc get-roles -r guardian --uusername service-account-guardian-audit --cclientid realm-management --fields name --format csv --noquotes | sort | paste -sd, -)\"",
+        "echo \"realm=$(kc get-roles -r guardian --uusername service-account-guardian-audit --fields name --format csv --noquotes | grep -c '^guardian-' || true)\"",
+        "id=$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)",
+        "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
+        "echo \"flows=$(kc get clients/$id -r guardian --fields standardFlowEnabled,directAccessGrantsEnabled,implicitFlowEnabled,serviceAccountsEnabled --format csv --noquotes)\"",
+        "rm -f /tmp/system-kcadm-audit.config",
+      ].join("\n"),
+    ],
+    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
+  )
+  expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
+  const out = Object.fromEntries(
+    r.out
+      .trim()
+      .split("\n")
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])
+  )
+  expect(out).toEqual({
+    management: "view-events",
+    realm: "0",
+    scopes: "kc-admin-api",
+    flows: "false,false,false,true",
+  })
+})

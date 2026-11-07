@@ -102,6 +102,17 @@ export interface AccountView {
   protected: string | null;
   /** The caller's own account, which no admin may change for themselves. */
   self: boolean;
+  /**
+   * Their last sign-in, from Keycloak's records as guardian keeps them
+   * (`keycloak_events`); null when there is none there, or the records have
+   * not been read (`lockedOut` is then null too).
+   */
+  lastSignInAt: string | null;
+  /**
+   * Locked out by Keycloak's brute-force detection; null when that cannot be
+   * told, because Keycloak's records have not been read.
+   */
+  lockedOut: boolean | null;
 }
 
 export interface AccountsView {

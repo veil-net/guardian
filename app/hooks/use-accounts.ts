@@ -102,6 +102,21 @@ function useUpdateAccount() {
   })
 }
 
+/**
+ * `POST /accounts/:id/unlock`: lets in an account Keycloak's brute-force
+ * detection locked out. Admin. Answers the account as it now is.
+ */
+function useUnlockAccount() {
+  return useMutation({
+    mutationFn: async (id: string) =>
+      read<ApiAccount>(await fetch(`/api/guardian/accounts/${enc(id)}/unlock`, { method: "POST" })),
+    onSuccess: (account, _id, _result, { client }) => {
+      putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+  })
+}
+
 /** `POST /accounts/:id/password`: a new temporary password, answered once. Admin. */
 function useResetAccountPassword() {
   return useMutation({
@@ -155,5 +170,6 @@ export {
   useRefreshAccounts,
   useResetAccountPassword,
   useSignOutAccount,
+  useUnlockAccount,
   useUpdateAccount,
 }

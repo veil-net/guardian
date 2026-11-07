@@ -128,6 +128,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 | `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
 | `GET /pki/events`, `GET /pki/events.csv` | auditor |
 | `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` | auditor |
+| `GET /audit/sign-ins`, `GET /audit/keycloak-changes`, and their `.csv` -- Keycloak's records as guardian keeps them ([identity](identity.md#keycloaks-own-records)) | auditor |
 
 - **Any period.** `?from` (inclusive) and `?to` (exclusive) are ISO 8601 instants;
   either may be left open, and one that runs backwards is refused, not emptied.

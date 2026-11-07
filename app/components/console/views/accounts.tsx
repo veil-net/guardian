@@ -382,6 +382,7 @@ const ACTION: Record<ApiAccountEvent["action"], string> = {
   "password-reset": "reset the password of",
   deleted: "deleted",
   "signed-out": "signed out",
+  unlocked: "unlocked",
 }
 
 /**

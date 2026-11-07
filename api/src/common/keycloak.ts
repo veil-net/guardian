@@ -59,6 +59,11 @@ export abstract class KeycloakServiceClient {
     return Boolean(this.spec.keycloakUrl && this.spec.clientSecret);
   }
 
+  /** Throws, in the client's own words, what it lacks to run here; nothing when it can. */
+  requireConfigured(): void {
+    this.base();
+  }
+
   /**
    * One admin API call, under `/admin/realms/<realm>`. `POST /users` answers
    * its new id in `Location`, which is returned in place of a body; everything

@@ -10,6 +10,8 @@ import { ConfigService } from '@nestjs/config';
 import { and, eq } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import { KeycloakEventsService } from '../audit/keycloak-events.service';
+import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
 import { GuardianRole } from '../auth/roles';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
@@ -94,6 +96,7 @@ export class AccountsService {
     private readonly keycloak: KeycloakAdmin,
     private readonly revocations: TokenRevocations,
     @Inject(DRIZZLE) private readonly db: Database,
+    private readonly records: KeycloakEventsService,
     config: ConfigService,
   ) {
     this.mode = config.getOrThrow<AccountsConfig>('accounts').mode;
@@ -101,12 +104,15 @@ export class AccountsService {
 
   async list(caller: string): Promise<AccountsView> {
     const users = await this.keycloak.listUsers();
-    const inspected = await inBatches(users, (user) => this.inspect(user));
+    const [inspected, signIns] = await Promise.all([
+      inBatches(users, (user) => this.inspect(user)),
+      this.signIns(users.map((user) => user.id)),
+    ]);
 
     return {
       mode: this.mode,
       accounts: users
-        .map((user, i) => toView(user, inspected[i], caller))
+        .map((user, i) => toView(user, inspected[i], caller, signIns))
         .sort((a, b) => a.username.localeCompare(b.username)),
     };
   }
@@ -162,7 +168,12 @@ export class AccountsService {
       const user = await this.keycloak.getUser(id);
 
       return {
-        account: toView(user, await this.inspect(user), actor.subject),
+        account: toView(
+          user,
+          await this.inspect(user),
+          actor.subject,
+          await this.signIns([id]),
+        ),
         temporaryPassword: password,
       };
     });
@@ -236,6 +247,7 @@ export class AccountsService {
           role: body.role !== undefined ? body.role : inspected.role,
         },
         actor.subject,
+        await this.signIns([id]),
       );
     });
   }
@@ -273,6 +285,22 @@ export class AccountsService {
       await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
         this.keycloak.deleteUser(id),
       );
+    });
+  }
+
+  /**
+   * Lets in an account Keycloak's brute-force detection has locked out, by
+   * clearing its failures. Recorded like any change; it revokes nothing, since
+   * it takes nothing away. Allowed in brokered mode too: a lockout is
+   * Keycloak's, whoever holds the account.
+   */
+  async unlock(id: string, actor: Actor): Promise<AccountView> {
+    return this.serial(async () => {
+      const { user, inspected } = await this.target(id, actor);
+      await this.change(actor, 'unlocked', user, {}, () =>
+        this.keycloak.unlock(id),
+      );
+      return toView(user, inspected, actor.subject, await this.signIns([id]));
     });
   }
 
@@ -339,6 +367,36 @@ export class AccountsService {
    * The account an admin is about to change, refused if it is their own or is
    * protected. Everything a write does starts here.
    */
+  /**
+   * Last sign-in and lockout for these accounts, or null when Keycloak's
+   * records have never been read here. Keycloak is asked about a lockout only
+   * for an account whose last failed sign-in came after its last good one --
+   * any other cannot be locked out -- rather than once for every account.
+   */
+  private async signIns(ids: string[]): Promise<SignInsOf | null> {
+    if (!this.records.configured) return null;
+    if (!(await this.records.state()).syncedAt) return null;
+
+    const facts = await signInFacts(this.db, ids);
+    const suspects = ids.filter((id) => {
+      const f = facts.get(id);
+      return (
+        !!f?.lastFailureAt &&
+        (!f.lastSignInAt || f.lastFailureAt > f.lastSignInAt)
+      );
+    });
+    const locked = new Map<string, boolean | null>();
+    await inBatches(suspects, async (id) => {
+      try {
+        locked.set(id, (await this.keycloak.bruteForceStatus(id)).disabled);
+      } catch {
+        // Unknown, not unlocked: Keycloak did not say.
+        locked.set(id, null);
+      }
+    });
+    return { facts, locked };
+  }
+
   private async target(
     id: string,
     actor: Actor,
@@ -607,11 +665,19 @@ function highest(names: string[]): GuardianRole | null {
   return null;
 }
 
+/** Sign-in facts for a set of accounts, and which of them are locked out. */
+interface SignInsOf {
+  facts: Map<string, SignInFacts>;
+  locked: Map<string, boolean | null>;
+}
+
 function toView(
   user: KeycloakUser,
   inspected: Inspected,
   caller: string,
+  signIns: SignInsOf | null,
 ): AccountView {
+  const last = signIns?.facts.get(user.id)?.lastSignInAt ?? null;
   return {
     id: user.id,
     username: user.username,
@@ -627,6 +693,8 @@ function toView(
     federated: inspected.federated,
     protected: inspected.protected,
     self: user.id === caller,
+    lastSignInAt: last?.toISOString() ?? null,
+    lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,
   };
 }
 

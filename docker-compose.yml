@@ -254,6 +254,12 @@ services:
       KEYCLOAK_INTERNAL_URL: "https://keycloak:8443/auth"
       KEYCLOAK_ACCOUNTS_CLIENT_ID: guardian-accounts
       KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE: /run/secrets/keycloak_accounts_client_secret
+      # Keycloak's own records -- every sign-in and every change made through
+      # its admin API -- read into guardian's database every five minutes, as
+      # the guardian-audit client: a service account holding view-events and
+      # nothing else. See docs/identity.md#keycloaks-own-records.
+      KEYCLOAK_AUDIT_CLIENT_ID: guardian-audit
+      KEYCLOAK_AUDIT_CLIENT_SECRET_FILE: /run/secrets/keycloak_audit_client_secret
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
 
@@ -325,6 +331,7 @@ services:
       - guardian_credential
       - guardian_seal_key
       - keycloak_accounts_client_secret
+      - keycloak_audit_client_secret
       - inventory_token
     volumes:
       - guardian_catls:/srv/app/tls:ro
@@ -675,6 +682,9 @@ secrets:
   # The guardian-accounts client's secret: the API's, and nothing else's.
   keycloak_accounts_client_secret:
     file: ./secrets/keycloak_accounts_client_secret
+  # The guardian-audit client's secret: the API's, and nothing else's.
+  keycloak_audit_client_secret:
+    file: ./secrets/keycloak_audit_client_secret
   # The bearer the collector hands observed flows to the API with, for the
   # post-quantum inventory: those two's, and nothing else's.
   inventory_token:

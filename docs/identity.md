@@ -183,6 +183,13 @@ after it is made on the page.
 | **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again |
 | **Reset password** | A new temporary password, shown once; every session ends, and the next sign-in asks for a new password |
 | **Delete** | Typed to confirm. Its record stays in the activity log under the username it had |
+| **Unlock** | Lets in an account Keycloak's brute-force detection has locked out, by clearing its failed sign-ins. Recorded like any change; it takes nothing away, so it revokes no token. Allowed in brokered mode too: a lockout is Keycloak's, whoever holds the account |
+
+Each account also shows its **last sign-in** and whether Keycloak has **locked
+it out**, from Keycloak's own records as guardian keeps them ([below](#keycloaks-own-records)).
+Keycloak is asked about a lockout only for an account whose last failed sign-in
+came after its last good one, rather than once per account per listing. Until
+those records have been read both read as unknown.
 
 **What guardian will not do:**
 
@@ -236,6 +243,57 @@ reaching the admin who asked. Tokens issued before it are refused either way: a
 change that failed half way has still changed something. A creation is recorded
 once Keycloak has made the account, since only then has it a subject; it revokes
 nothing.
+
+## Keycloak's own records
+
+Keycloak records every sign-in and every failed one (its *events*), and every
+change made through its admin API (its *admin events*) -- in its own console as
+well as by `guardian-accounts`, which is how a change made around guardian shows.
+It keeps them for the profile's `eventsExpiration`, 90 days. Guardian reads both
+into its own database, `keycloak_events`, and keeps them for as long as its
+database lasts, so a year's sign-ins can be shown to an auditor from guardian.
+
+| Route | Role |
+|---|---|
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind | auditor |
+| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor |
+| `GET /audit/keycloak` -- how far each record reaches, and how the last read went | auditor |
+
+Both read like every other record ([architecture](architecture.md#records-any-period-a-page-at-a-time)).
+A sign-in read leaves out `CLIENT_LOGIN`, a service account taking a token,
+which guardian's own two clients do every few minutes; it is kept, and
+`?type=CLIENT_LOGIN` returns it. A change names who made it by the username
+Keycloak last recorded for them; an admin event carries only an id.
+
+**How.** The API acts as `guardian-audit`, a confidential client with a service
+account and no other flow, whose user holds realm-management `view-events` and
+nothing else: it reads both records and cannot read a user, a client or a role,
+let alone change one. Its one client scope is `kc-admin-api`, as
+`guardian-accounts`' is. Every five minutes, and when a route is read and the
+last read is more than half a minute old, the API reads both records oldest
+first from the newest instant it holds (Keycloak's `dateFrom`, in
+milliseconds); a record read twice is kept once, by Keycloak's own id. On an
+empty table that is everything Keycloak still holds, so a guardian database
+started over fills again with as much as Keycloak kept. What is kept is what
+Keycloak wrote, less an admin event's `representation`, which can carry what was
+set. A route answers 503 until a read has once succeeded -- no client, or one
+Keycloak refuses -- and after that answers from what is held even while
+Keycloak is down; `GET /audit/keycloak` says when the last read failed and why.
+
+**Where it comes from.** Both realm templates carry the client. Keycloak imports
+a realm once, so a deployment set up before it existed has no such client:
+`./setup.sh` creates it, signing in as the bootstrap admin, and on every run puts
+its secret (`./secrets/keycloak_audit_client_secret`, mounted into the API
+alone), its role and its scope back to exactly these. With the bootstrap admin
+disabled, setup says what to do by hand: in Keycloak's admin console, realm
+guardian, create the client `guardian-audit` with client authentication and
+service accounts on and every other flow off, set its secret to the file's
+contents, give its service account realm-management `view-events` alone, and make
+`kc-admin-api` its only default client scope.
+
+**What it does not cover.** The `master` Keycloak realm, where the bootstrap
+admin and Keycloak's own administrators sign in, is not read
+([compliance](compliance.md), known gaps).
 
 **Limits.** Token revocation lives in the API's memory, seeded from
 `account_events` at start, which assumes one API instance (as the throttle

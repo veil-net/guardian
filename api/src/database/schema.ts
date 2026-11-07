@@ -824,7 +824,8 @@ export type AccountAction =
   | 'enabled'
   | 'password-reset'
   | 'deleted'
-  | 'signed-out';
+  | 'signed-out'
+  | 'unlocked';
 
 /**
  * Every change an admin made to somebody's account through this API: who, to
@@ -876,7 +877,7 @@ export const accountEvents = pgTable(
   (table) => [
     check(
       'account_events_action_valid',
-      sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out')`,
+      sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked')`,
     ),
     // The history, newest first, and the window TokenRevocations reads back at
     // boot. Nothing asks for one account's alone, so nothing is indexed for it:
@@ -1510,3 +1511,85 @@ export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;
 export type PkiEventRow = typeof pkiEvents.$inferSelect;
+
+/** Which of Keycloak's two records a row came from. */
+export type KeycloakEventKind = 'user' | 'admin';
+
+/**
+ * Keycloak's own records of the guardian realm, kept here: every sign-in and
+ * its failures (`user`: Keycloak's events), and every change made through its
+ * admin API (`admin`: its admin events) -- in its own console as well as by
+ * guardian-accounts, which is how a change made around guardian shows.
+ *
+ * Read by the `guardian-audit` client, which holds realm-management
+ * `view-events` and nothing else (`KeycloakEventsService`). Keycloak expires
+ * its own after the profile's `eventsExpiration`; these are kept until guardian's
+ * database is, so a period longer than Keycloak's is answered here. After a
+ * reset the table fills again with whatever Keycloak still holds.
+ *
+ * As Keycloak wrote it, less an admin event's `representation`, which can
+ * carry what was set -- a secret among it. `kcId` is Keycloak's own id, so a
+ * row read twice is kept once.
+ */
+export const keycloakEvents = pgTable(
+  'keycloak_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    kcId: text('kc_id').notNull(),
+    kind: text('kind').$type<KeycloakEventKind>().notNull(),
+    /** When Keycloak recorded it, to the millisecond, as Keycloak keeps it. */
+    at: timestamp('at', { withTimezone: true, precision: 3 }).notNull(),
+
+    /** `LOGIN`, `LOGIN_ERROR`, …; for an admin event its operation: `CREATE`, `UPDATE`, … */
+    type: text('type').notNull(),
+    /** An admin event's resource: `USER`, `REALM_ROLE_MAPPING`, … and its path. */
+    resourceType: text('resource_type'),
+    resourcePath: text('resource_path'),
+
+    /** Whose sign-in, or who made the change: a Keycloak user id. */
+    userSubject: text('user_subject'),
+    /** The username Keycloak recorded with it, when it did. */
+    username: text('username'),
+    /** The client signed in to (`guardian-app`), or the one a change came through. */
+    clientId: text('client_id'),
+    ipAddress: text('ip_address'),
+    /** Keycloak's word for a failure: `invalid_user_credentials`, `user_temporarily_disabled`, … */
+    error: text('error'),
+    details: jsonb('details')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+  },
+  (table) => [
+    check(
+      'keycloak_events_kind_valid',
+      sql`${table.kind} IN ('user', 'admin')`,
+    ),
+    uniqueIndex('keycloak_events_kc_id').on(table.kind, table.kcId),
+    index('keycloak_events_kind_at').on(
+      table.kind,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // Each person's last sign-in and last failure, for the accounts list.
+    index('keycloak_events_user_at').on(
+      table.userSubject,
+      table.type,
+      table.at.desc(),
+    ),
+  ],
+);
+
+/**
+ * What the audit area remembers between runs: how far each Keycloak record
+ * has been read, and how the last read went. One row a key.
+ */
+export const auditState = pgTable('audit_state', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+    .notNull()
+    .defaultNow(),
+});
+
+export type KeycloakEventRow = typeof keycloakEvents.$inferSelect;

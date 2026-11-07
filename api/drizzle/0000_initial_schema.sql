@@ -8,7 +8,7 @@ CREATE TABLE "account_events" (
 	"target_username" text NOT NULL,
 	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"source_addr" text,
-	CONSTRAINT "account_events_action_valid" CHECK ("account_events"."action" IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out'))
+	CONSTRAINT "account_events_action_valid" CHECK ("account_events"."action" IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked'))
 );
 --> statement-breakpoint
 CREATE TABLE "admin_nodes" (
@@ -21,6 +21,12 @@ CREATE TABLE "admin_nodes" (
 	"not_after" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "audit_state" (
+	"key" text PRIMARY KEY NOT NULL,
+	"value" jsonb NOT NULL,
+	"updated_at" timestamp (3) with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "cert_authorities" (
@@ -180,6 +186,23 @@ CREATE TABLE "inventory_flows" (
 	CONSTRAINT "inventory_flows_key_exchange_valid" CHECK ("inventory_flows"."key_exchange" IN ('pqc', 'hybrid', 'classical', 'none', 'resumed', 'unknown'))
 );
 --> statement-breakpoint
+CREATE TABLE "keycloak_events" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"kc_id" text NOT NULL,
+	"kind" text NOT NULL,
+	"at" timestamp (3) with time zone NOT NULL,
+	"type" text NOT NULL,
+	"resource_type" text,
+	"resource_path" text,
+	"user_subject" text,
+	"username" text,
+	"client_id" text,
+	"ip_address" text,
+	"error" text,
+	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	CONSTRAINT "keycloak_events_kind_valid" CHECK ("keycloak_events"."kind" IN ('user', 'admin'))
+);
+--> statement-breakpoint
 CREATE TABLE "node_renewals" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"node_id" uuid NOT NULL,
@@ -285,6 +308,9 @@ CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_i
 CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint
 CREATE INDEX "inventory_flows_node_last_seen" ON "inventory_flows" USING btree ("node_id","last_seen" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "inventory_flows_last_seen" ON "inventory_flows" USING btree ("last_seen");--> statement-breakpoint
+CREATE UNIQUE INDEX "keycloak_events_kc_id" ON "keycloak_events" USING btree ("kind","kc_id");--> statement-breakpoint
+CREATE INDEX "keycloak_events_kind_at" ON "keycloak_events" USING btree ("kind","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "keycloak_events_user_at" ON "keycloak_events" USING btree ("user_subject","type","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "node_renewals_realm_at" ON "node_renewals" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_name" ON "nodes" USING btree ("realm_id",lower("name")) WHERE "nodes"."status" = 'active';--> statement-breakpoint
