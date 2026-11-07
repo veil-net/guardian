@@ -6,7 +6,7 @@ import { expect, nodeSheet, test } from "./fixtures"
  * with their filters. Opened from the Telemetry page.
  */
 test.beforeEach(async ({ page }) => {
-  await page.goto("/telemetry")
+  await page.goto("/protect/telemetry")
   await page.getByRole("tab", { name: "Nodes" }).click()
   await page.getByRole("button", { name: "Open genesis-1" }).click()
 })

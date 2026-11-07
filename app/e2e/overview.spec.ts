@@ -1,0 +1,99 @@
+import type { Page } from "@playwright/test"
+
+import { asRole, dialog, expect, isMobile, nodeSheet, test } from "./fixtures"
+
+/**
+ * The suite's home: each product's summary from the reads the console already
+ * makes, what needs attention worst first, and the main action.
+ */
+const attention = (page: Page) =>
+  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Needs attention" }) }).getByRole("listitem")
+
+/** A product's summary: its card on a wide screen, its row on a phone. */
+const area = (page: Page, product: string) =>
+  isMobile(page)
+    ? page.getByRole("region", { name: "Areas" }).getByRole("link", { name: new RegExp(`^${product} ·`) })
+    : page.locator("[data-slot=card]").filter({ has: page.getByRole("link", { name: `Open ${product}` }) })
+
+test("each product the role may use is summed up, and leads to its product", async ({ page }) => {
+  await page.goto("/overview")
+  for (const product of ["Discover", "Protect", "Manage", "Audit"]) await expect(area(page, product)).toBeVisible()
+
+  const protect = area(page, "Protect")
+  if (isMobile(page)) {
+    await expect(protect).toContainText("credentials need care")
+    await protect.click()
+  } else {
+    for (const figure of ["Expiring in 7 days", "Expired", "Blocks in force"]) await expect(protect).toContainText(figure)
+    await protect.getByRole("link", { name: "Open Protect" }).click()
+  }
+  await expect(page).toHaveURL(/\/protect$/)
+})
+
+test("Discover sums every realm's inventory, and its mix has words", async ({ page }) => {
+  await page.goto("/overview")
+  const discover = area(page, "Discover")
+  await expect(discover.getByRole("img", { name: /^Risk mix: \d+ quantum-safe, \d+ medium, \d+ high, \d+ critical, \d+ not assessed$/ })).toBeVisible()
+  await expect(discover).toContainText(/\d+%/)
+})
+
+test("needs attention lists the worst first, and each row leads to where it is dealt with", async ({ page }) => {
+  await page.goto("/overview")
+  const rows = attention(page)
+  await expect(rows.first()).toContainText("rugged-04")
+  await expect(rows.first()).toContainText("expired")
+
+  await rows.first().getByRole("button").click()
+  await expect(nodeSheet(page, "rugged-04")).toBeVisible()
+  await expect(page).toHaveURL(/\/overview$/)
+  await page.keyboard.press("Escape")
+
+  // Critical pairs lead to that realm's, filtered.
+  await rows.filter({ hasText: "at critical risk in office" }).getByRole("link").click()
+  await expect(page).toHaveURL(/\/discover\/inventory\?tab=services&realm=office&risk=critical$/)
+  await page.goBack()
+
+  await rows.filter({ hasText: "refused in the last day" }).getByRole("link").click()
+  await expect(page).toHaveURL(/\/protect\/renewals$/)
+})
+
+test("the main action is commissioning, for a manager and up", async ({ page }) => {
+  await page.goto("/overview")
+  await page.getByRole("button", { name: "Commission node" }).click()
+  await expect(dialog(page, "Commission a node")).toBeVisible()
+})
+
+test("the whole fleet's CBOM downloads from the header @desktop", async ({ page }) => {
+  test.skip(isMobile(page), "a phone keeps the one main action")
+  await page.goto("/overview")
+  const cbom = page.getByRole("link", { name: "Export CBOM" })
+  await expect(cbom).toHaveAttribute("href", /^\/api\/guardian\/inventory\/cbom\?window=7d&source=all&policy=nist$/)
+  await expect(cbom).toHaveAttribute("download", "")
+})
+
+test("a user sees Protect alone, and nothing is asked that a user may not read", async ({ page }) => {
+  await asRole(page, "user")
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (/\/api\/guardian\/(accounts|pki|audit|inventory|realms\/[^/]+\/inventory)/.test(r.url())) asked.push(r.url())
+  })
+  await page.goto("/overview")
+  await expect(area(page, "Protect")).toBeVisible()
+  for (const product of ["Discover", "Manage", "Audit"]) await expect(area(page, product)).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveCount(0)
+  await expect(attention(page).filter({ hasText: "refused" })).toHaveCount(0)
+  expect(asked).toEqual([])
+})
+
+test("the bootstrap-admin question can be dismissed or followed", async ({ page }) => {
+  await page.goto("/overview")
+  const banner = page.getByRole("alert").filter({ hasText: "Has bootstrap-admin been disabled?" })
+  await expect(banner).toBeVisible()
+  await banner.getByRole("button", { name: "Dismiss" }).click()
+  await expect(banner).toBeHidden()
+
+  await page.reload()
+  await page.getByRole("link", { name: "Post-install steps" }).click()
+  await expect(page).toHaveURL(/\/deployment$/)
+})

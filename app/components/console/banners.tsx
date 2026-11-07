@@ -15,13 +15,13 @@ import { useConsole } from "@/hooks/use-console"
  * The deployment-wide conditions an operator must see before the page they
  * came for: a failing signer everywhere; a failing upstream renewal, or a tree
  * cut from the one above, where the overlay realm tree is shown; and the
- * bootstrap-admin question on the dashboard.
+ * bootstrap-admin question on the Overview.
  */
 export function ConsoleBanners() {
   const g = useConsole()
   const pathname = usePathname()
-  const onDashboard = pathname === "/dashboard"
-  const onTree = onDashboard || pathname === "/realms"
+  const onHome = pathname === "/overview"
+  const onTree = onHome || pathname === "/protect" || pathname === "/protect/realms"
 
   return (
     <>
@@ -90,7 +90,7 @@ export function ConsoleBanners() {
 
       {/* A question, not a fault: one line, the why behind its mark, and it folds away when dismissed. */}
       <AnimatePresence initial={false}>
-        {onDashboard && g.can.realm && !g.state.bannerDismissed && (
+        {onHome && g.can.realm && !g.state.bannerDismissed && (
           <motion.div key="bootstrap-admin" {...collapse}>
             <Alert className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2.5 *:[svg]:translate-y-0">
               <TriangleAlertIcon className="text-destructive" />
@@ -98,7 +98,7 @@ export function ConsoleBanners() {
               <AlertDescription>Create the real break-glass admin in Keycloak, then disable this one.</AlertDescription>
               <InfoTip label="About bootstrap-admin">
                 It lives in Keycloak&apos;s master realm, which this stack does not read, so it asks. It is a setup
-                artefact with a generated password. The people who use this console are made on the Accounts page.
+                artefact with a generated password. The people who use this console are made on the People page.
               </InfoTip>
               <div className="ml-auto flex gap-1.5">
                 <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>

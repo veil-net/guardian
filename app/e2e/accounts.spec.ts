@@ -9,8 +9,8 @@ const row = (page: import("@playwright/test").Page, username: string) =>
   page.getByRole("row", { name: username, exact: true })
 
 test("lists every account with its role and state", async ({ page }) => {
-  await page.goto("/accounts")
-  await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible()
+  await page.goto("/manage/people")
+  await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible()
   await expect(tableRows(page).first()).toBeVisible()
 
   await expect(row(page, "r.okafor")).toContainText("you")
@@ -30,7 +30,7 @@ test("lists every account with its role and state", async ({ page }) => {
 })
 
 test("creates an account and shows its temporary password once", async ({ page }) => {
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
   await page.getByRole("button", { name: "Create account" }).click()
   const form = dialog(page, "Create account")
   const next = form.getByRole("button", { name: "Next" })
@@ -64,7 +64,7 @@ test("creates an account and shows its temporary password once", async ({ page }
 })
 
 test("a temporary password that lands after its dialog was closed is never shown", async ({ page }) => {
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
   const release = await holdAnswers(page, "**/api/guardian/accounts", "POST")
   await page.getByRole("button", { name: "Create account" }).click()
   const form = dialog(page, "Create account")
@@ -86,7 +86,7 @@ test("a temporary password that lands after its dialog was closed is never shown
 })
 
 test("a reset password that lands after its dialog was closed is never shown", async ({ page }) => {
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
   const release = await holdAnswers(page, "**/api/guardian/accounts/*/password", "POST")
   await row(page, "j.wren").getByRole("button", { name: "More for j.wren" }).click()
   await page.getByRole("menuitem", { name: "Reset password…" }).click()
@@ -102,7 +102,7 @@ test("a reset password that lands after its dialog was closed is never shown", a
 })
 
 test("changes a role, disables, resets and deletes", async ({ page }) => {
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
   const act = async (username: string, item: string) => {
     await row(page, username).getByRole("button", { name: `More for ${username}` }).click()
     await page.getByRole("menuitem", { name: item }).click()
@@ -157,7 +157,7 @@ test("the activity says which changes failed or were not confirmed", async ({ pa
       },
     })
   })
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
 
   const activity = page.locator("main").getByRole("table").filter({ hasText: "When (UTC)" })
   await expect(activity.getByRole("row").filter({ hasText: "signed out t.nguyen" })).toContainText("signed out t.nguyen · failed")
@@ -171,7 +171,7 @@ test("the activity says which changes failed or were not confirmed", async ({ pa
 })
 
 test("searches and filters the people, and says when nothing matches", async ({ page }) => {
-  await page.goto("/accounts")
+  await page.goto("/manage/people")
   const people = page.locator("[data-slot=card]").filter({ hasText: "People" })
   await page.getByRole("searchbox", { name: "Search accounts" }).fill("hale")
   await expect(people.locator("tbody tr")).toHaveCount(1)

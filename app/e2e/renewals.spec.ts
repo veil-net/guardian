@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { expect, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/renewals")
+  await page.goto("/protect/renewals")
 })
 
 test("lists the record newest first, twenty to a page", async ({ page }) => {

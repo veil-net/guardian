@@ -1,7 +1,7 @@
-import { dialog, expect, expectNoOverlay, guardianAs, sidebar, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, expectNoOverlay, guardianAs, tableRows, test, toast } from "./fixtures"
 
 test("the tree shows the guardian realm over its sub-realms", async ({ page }) => {
-  await page.goto("/realms")
+  await page.goto("/protect/realms")
   const main = page.locator("main")
   const root = main.getByRole("link", { name: /Guardian realm/ })
   await expect(root).toContainText("root key held here")
@@ -11,7 +11,7 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
   }
   await expect(page.getByText("range shared with lab")).toBeVisible()
   await main.getByRole("link", { name: /^field/ }).click()
-  await expect(page).toHaveURL(/\/realms\/field$/)
+  await expect(page).toHaveURL(/\/protect\/realms\/field$/)
 })
 
 /**
@@ -21,7 +21,7 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
  */
 test("after a downgrade, says the sub-realms can no longer be renewed, and what follows", async ({ page }) => {
   await guardianAs(page, { pathLen: 0 })
-  await page.goto("/realms")
+  await page.goto("/protect/realms")
   const main = page.locator("main")
 
   await expect(main.getByText("These 3 sub-realms can no longer be renewed.")).toBeVisible()
@@ -41,7 +41,7 @@ test("after a downgrade, says the sub-realms can no longer be renewed, and what 
 })
 
 test("an overlay realm lists its nodes and opens them", async ({ page }) => {
-  await page.goto("/realms/office")
+  await page.goto("/protect/realms/office")
   await expect(page.getByText("6 commissioned · all members")).toBeVisible()
   await expect(tableRows(page)).toHaveCount(6)
   await page.getByRole("searchbox", { name: "Search nodes in office" }).fill("gateway")
@@ -51,13 +51,13 @@ test("an overlay realm lists its nodes and opens them", async ({ page }) => {
 })
 
 test("commissioning from an overlay realm starts in that realm", async ({ page }) => {
-  await page.goto("/realms/field")
+  await page.goto("/protect/realms/field")
   await page.getByRole("button", { name: "Commission into field" }).click()
   await expect(dialog(page, "Commission a node").getByRole("radio", { name: /^field/ })).toBeChecked()
 })
 
 test("mints, renames and archives a sub-realm", async ({ page }) => {
-  await page.goto("/realms")
+  await page.goto("/protect/realms")
   await page.getByRole("button", { name: "New sub-realm" }).click()
   const form = dialog(page, "New sub-realm")
   const next = form.getByRole("button", { name: "Next" })
@@ -83,11 +83,13 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await expect(form.getByRole("definition").filter({ hasText: "10.40.0.0/24" })).toBeVisible()
   await form.getByRole("button", { name: "Mint sub-realm" }).click()
 
-  await expect(page).toHaveURL(/\/realms\/depot$/)
+  await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
   await expect(toast(page, "Minted depot")).toBeVisible()
   await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
-  await expect((await sidebar(page)).getByRole("link", { name: "depot" })).toBeVisible()
-  await page.keyboard.press("Escape")
+  // The header names where it is, beneath Protect's Realms.
+  const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
+  await expect(crumbs.getByText("depot", { exact: true })).toHaveAttribute("aria-current", "page")
+  await expect(crumbs.getByRole("link", { name: "Realms" })).toHaveAttribute("href", "/protect/realms")
 
   // Renamed where the name shows, and described beneath it.
   await page.getByRole("button", { name: "Edit name" }).click()
@@ -109,7 +111,7 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
 
   await page.getByRole("button", { name: "Archive" }).click()
   await dialog(page, "Archive depot east?").getByRole("button", { name: "Archive realm" }).click()
-  await expect(page).toHaveURL(/\/realms$/)
+  await expect(page).toHaveURL(/\/protect\/realms$/)
   await expect(page.getByText("archived 23 Sep 2026")).toBeVisible()
 
   // The name is free again; the id is not.
@@ -120,18 +122,18 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await again.getByLabel("Address range", { exact: true }).fill("10.41.0.0/24")
   await again.getByRole("button", { name: "Next" }).click()
   await again.getByRole("button", { name: "Mint sub-realm" }).click()
-  await expect(page).toHaveURL(/\/realms\/depot-2$/)
+  await expect(page).toHaveURL(/\/protect\/realms\/depot-2$/)
 })
 
 test("the guardian realm cannot be renamed or archived", async ({ page }) => {
-  await page.goto("/realms/g")
+  await page.goto("/protect/realms/g")
   await expect(page.getByRole("button", { name: "Commission genesis node" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Edit name" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Archive" })).toHaveCount(0)
 })
 
 test("an unknown overlay realm says so and leads back", async ({ page }) => {
-  await page.goto("/realms/nope")
+  await page.goto("/protect/realms/nope")
   await page.locator("[data-slot=empty]").getByRole("link", { name: "Realms" }).click()
-  await expect(page).toHaveURL(/\/realms$/)
+  await expect(page).toHaveURL(/\/protect\/realms$/)
 })

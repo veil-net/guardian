@@ -26,7 +26,7 @@ export async function signedIn(
   if (storage) {
     const me = await page.request.get("/api/guardian/auth/me")
     if (me.ok()) {
-      await page.goto("/dashboard")
+      await page.goto("/overview")
       return { context, page }
     }
     await context.close()

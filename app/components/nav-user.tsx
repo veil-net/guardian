@@ -1,11 +1,14 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronsUpDownIcon, LogOutIcon, MoonIcon, SunIcon, UserIcon } from "lucide-react"
+import { LogOutIcon, MoonIcon, SunIcon, UserIcon } from "lucide-react"
+import { cn } from "cn"
 
+import { useNavPages } from "@/components/nav-pages"
 import { useTheme } from "@/components/theme"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,22 +18,30 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useConsole } from "@/hooks/use-console"
 
-function Initials({ text }: { text: string }) {
+/** Someone's initials on a square, as the rail and the phone's header show them. */
+function Initials({ text, className }: { text: string; className?: string }) {
   return (
-    <Avatar className="rounded-lg after:rounded-lg">
-      <AvatarFallback className="rounded-lg text-xs font-medium text-foreground">{text}</AvatarFallback>
-    </Avatar>
+    <span
+      aria-hidden
+      className={cn("flex size-8 shrink-0 items-center justify-center bg-sidebar-accent text-xs font-semibold text-sidebar-accent-foreground", className)}
+    >
+      {text}
+    </span>
   )
 }
 
-/** Who is signed in, their Keycloak realm role, when the session ends, and the way out. */
-export function NavUser() {
+/**
+ * Who is signed in, their Keycloak realm role, when the session ends, the
+ * theme, and the way out. On the rail's foot on a wide screen; in a phone's
+ * header, where it also holds Stack & compliance and Settings, which the rail
+ * holds on a wide screen.
+ */
+export function AccountMenu({ place }: { place: "rail" | "header" }) {
   const g = useConsole()
-  const { isMobile } = useSidebar()
   const { theme, toggle } = useTheme()
+  const { deployment: pages } = useNavPages()
   const router = useRouter()
   const { session, deployment } = g
   // Signing out is a POST, so a link on another site cannot do it; it ends the
@@ -42,57 +53,78 @@ export function NavUser() {
   }
 
   return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" className="aria-expanded:bg-sidebar-accent" />}>
+    <>
+      <DropdownMenu>
+        {place === "rail" ? (
+          <DropdownMenuTrigger className="mt-1 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-expanded:ring-1 aria-expanded:ring-sidebar-border">
             <Initials text={session.initials} />
-            <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">{session.name}</span>
-              <span className="truncate text-xs">{g.roleId}</span>
-            </div>
-            <ChevronsUpDownIcon className="ml-auto size-4" />
+            <span className="sr-only">
+              {session.name}, {g.roleId}
+            </span>
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-60" side={isMobile ? "bottom" : "right"} align="end" sideOffset={4}>
-            <DropdownMenuGroup>
-              <DropdownMenuLabel className="p-0 font-normal">
-                <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-                  <Initials text={session.initials} />
-                  <div className="grid min-w-0 flex-1 leading-tight">
-                    <span className="truncate font-medium text-foreground">{session.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">
-                      {session.username} · {g.roleId}
-                    </span>
-                  </div>
+        ) : (
+          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-lg" />}>
+            <Initials text={session.initials} className="size-7" />
+            <span className="sr-only">{session.name}: account, settings, stack and compliance</span>
+          </DropdownMenuTrigger>
+        )}
+        <DropdownMenuContent
+          className="w-60"
+          side={place === "rail" ? "right" : "bottom"}
+          align="end"
+          sideOffset={4}
+        >
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="p-0 font-normal">
+              <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+                <Initials text={session.initials} />
+                <div className="grid min-w-0 flex-1 leading-tight">
+                  <span className="truncate font-medium text-foreground">{session.name}</span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {session.username} · {g.roleId}
+                  </span>
                 </div>
-                <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">
-                  Signs out after {Math.round(session.idleSeconds / 60)} min idle ·{" "}
-                  {deployment.identityMode === "brokered" ? "agency IdP" : "Keycloak"}
-                </p>
-              </DropdownMenuLabel>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuItem
-                render={<a href={`${deployment.keycloakUrl}/realms/guardian/account`} target="_blank" rel="noreferrer" />}
-              >
-                <UserIcon />
-                Account in Keycloak
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={toggle}>
-                {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-                {theme === "dark" ? "Light mode" : "Dark mode"}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={signOut}>
-              <LogOutIcon />
-              Log out
+              </div>
+              <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">
+                Signs out after {Math.round(session.idleSeconds / 60)} min idle ·{" "}
+                {deployment.identityMode === "brokered" ? "agency IdP" : "Keycloak"}
+              </p>
+            </DropdownMenuLabel>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          {place === "header" && (
+            <>
+              <DropdownMenuGroup>
+                {pages.pages.map((p) => (
+                  <DropdownMenuItem key={p.href} render={<Link href={p.href} />}>
+                    {p.icon}
+                    {p.title}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <DropdownMenuGroup>
+            <DropdownMenuItem
+              render={<a href={`${deployment.keycloakUrl}/realms/guardian/account`} target="_blank" rel="noreferrer" />}
+            >
+              <UserIcon />
+              Account in Keycloak
             </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </SidebarMenuItem>
+            <DropdownMenuItem onClick={toggle}>
+              {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+              {theme === "dark" ? "Light mode" : "Dark mode"}
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={signOut}>
+            <LogOutIcon />
+            Log out
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <form ref={logout} action="/api/auth/logout" method="post" hidden />
-    </SidebarMenu>
+    </>
   )
 }

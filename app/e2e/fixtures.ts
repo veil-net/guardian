@@ -113,18 +113,44 @@ export async function settle(page: Page) {
 
 export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768
 
-/** The phone's tab bar: four pages and More. */
-export const tabBar = (page: Page) => page.getByRole("navigation", { name: "Main pages" })
+/** The phone's tab bar: the products the role may use. */
+export const tabBar = (page: Page) => page.locator("nav[data-slot=tab-bar]")
 
-/** The sidebar's navigation, opening the phone's slide-over (the tab bar's More) first where there is one. */
-export async function sidebar(page: Page): Promise<Locator> {
-  if (isMobile(page)) {
-    await tabBar(page).getByRole("button", { name: "More" }).click()
-    const sheet = page.locator("[data-slot=sidebar][data-mobile=true]")
-    await expect(sheet).toBeVisible()
-    return sheet
-  }
-  return page.locator("[data-slot=sidebar-container]")
+/** A wide screen's sidebar: the rail of products, and beside it the current product's pages. */
+export const sidebar = (page: Page) => page.locator("[data-slot=sidebar-container]")
+
+/** A wide screen's rail: the products, and Stack & compliance and Settings at its foot. */
+export const rail = (page: Page) => sidebar(page).getByRole("navigation", { name: "Products", exact: true })
+
+/** A product's own pages: the sidebar beside the rail on a wide screen, the list on its overview on a phone. */
+export const productPages = (page: Page, product: string) =>
+  isMobile(page)
+    ? page.getByRole("navigation", { name: `${product} pages`, exact: true })
+    : sidebar(page).getByRole("navigation", { name: product, exact: true })
+
+/**
+ * Goes to a product, and to one of its pages, as a person would: the rail and
+ * the sidebar on a wide screen; the tab bar and the product's page list on a
+ * phone. A page's link may carry a count after its name.
+ */
+export async function openPage(page: Page, product: string, title?: string) {
+  const products = isMobile(page) ? tabBar(page) : rail(page)
+  await products.getByRole("link", { name: product, exact: true }).click()
+  if (!title) return
+  if (isMobile(page)) await expect(page).toHaveURL(new RegExp(`/${product.toLowerCase()}$`))
+  await productPages(page, product).getByRole("link", { name: new RegExp(`^${title}( |$)`) }).click()
+}
+
+/**
+ * Opens the account menu: at the rail's foot on a wide screen, in the header
+ * on a phone, where it also holds Stack & compliance and Settings.
+ */
+export async function accountMenu(page: Page): Promise<Locator> {
+  const where = isMobile(page) ? page.locator("header") : sidebar(page)
+  await where.getByRole("button", { name: /Rhea Okafor/ }).click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeVisible()
+  return menu
 }
 
 /** A dialog or sheet by its accessible name. Toasts are dialogs too, so the name matters. */

@@ -51,7 +51,7 @@ export function CommandPalette() {
         variant="outline"
         onClick={() => setOpen(true)}
         aria-keyshortcuts="Control+K Meta+K"
-        className="max-md:size-8 max-md:border-transparent max-md:bg-transparent max-md:dark:border-transparent max-md:dark:bg-transparent md:w-64 md:justify-start md:bg-muted/50 md:text-muted-foreground"
+        className="max-md:size-9 max-md:border-transparent max-md:bg-transparent max-md:dark:border-transparent max-md:dark:bg-transparent md:w-64 md:justify-start md:bg-muted/50 md:text-muted-foreground"
       >
         <SearchIcon />
         {/* Its name is what it says; a phone shows the mark alone and reads the words. */}
@@ -76,7 +76,7 @@ export function CommandPalette() {
 function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: () => void }) {
   const g = useConsole()
   const router = useRouter()
-  const { platform, deployment } = useNavPages()
+  const { products, deployment } = useNavPages()
   const [query, setQuery] = React.useState("")
   const [active, setActive] = React.useState(0)
   const id = React.useId()
@@ -92,14 +92,22 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   const commissionRealm = (g.realms.find((r) => r.depth > 0) ?? g.realms[0])?.id
 
   const all: Entry[] = [
-    ...[...platform, ...deployment].map((p) => ({ id: p.href, title: p.title, group: "Pages" as const, run: go(p.href) })),
+    // Each product's pages, its overview by the product's name; then the deployment's.
+    ...[...products, deployment].flatMap((product) =>
+      product.pages.map((p) => ({
+        id: p.href,
+        title: p.href === product.href ? product.title : p.title,
+        group: "Pages" as const,
+        run: go(p.href),
+      }))
+    ),
     ...(g.adopted
       ? g.realms.map((r) => ({
           id: `realm:${r.id}`,
           title: g.realmLabel(r),
           sub: r.cidr,
           group: "Realms" as const,
-          run: go(`/realms/${encodeURIComponent(r.id)}`),
+          run: go(`/protect/realms/${encodeURIComponent(r.id)}`),
         }))
       : []),
     ...g.nodes.map(g.nodeView).map((n) => ({

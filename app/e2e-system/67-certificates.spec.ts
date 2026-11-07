@@ -1,7 +1,7 @@
 import { call } from "./support/bff"
 import { eventually } from "./support/docker"
 import { HOST } from "./support/env"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, rail, test } from "./support/fixtures"
 
 /**
  * Certificates on the sealed stack, made and checked by the conflux the API
@@ -27,7 +27,7 @@ test("the conflux this stack runs makes certificates", async ({ as }) => {
 
 test("an admin makes a two-tier ML-DSA authority in the console", async ({ as }) => {
   const adm = await as("sysadmin")
-  await adm.goto("/certificates?tab=authorities")
+  await adm.goto("/manage/certificates?tab=authorities")
   await adm.getByRole("button", { name: "New authority" }).click()
   const d = adm.getByRole("dialog", { name: "New authority" })
   await d.getByLabel("Name", { exact: true }).fill(AUTHORITY)
@@ -57,7 +57,7 @@ test("its list and chain are public through caddy, signing nothing", async ({ as
 
 test("a manager issues with a key made here, and takes the key away once", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/certificates")
+  await mgr.goto("/manage/certificates")
   await mgr.getByRole("button", { name: "Issue certificate" }).click()
   const d = mgr.getByRole("dialog", { name: "Issue a certificate" })
   await d.getByText("Make the key here").click()
@@ -104,7 +104,7 @@ test("the endpoint it is served on is probed from the stack", async ({ as }) => 
 
 test("an admin revokes it, and the list published says so", async ({ as }) => {
   const adm = await as("sysadmin")
-  await adm.goto("/certificates")
+  await adm.goto("/manage/certificates")
   await adm.getByRole("searchbox", { name: "Search certificates" }).fill(CN)
   await adm.getByRole("button", { name: new RegExp(`^Open ${CN.replaceAll(".", "\\.")}`) }).first().click()
   await adm.locator("[data-slot=sheet-content]").getByRole("button", { name: "Revoke" }).click()
@@ -128,6 +128,7 @@ test("an auditor reads the record; a user is refused it, and offered no way to i
 
   const usr = await as("usr")
   expect((await call(usr, "GET", "/pki/certificates")).status).toBe(403)
-  await usr.goto("/dashboard")
-  await expect(usr.locator("[data-slot=sidebar-container]").getByRole("link", { name: "Certificates" })).toHaveCount(0)
+  await usr.goto("/overview")
+  // Certificates are Manage's, an auditor's product: a user's rail leaves it out.
+  await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
 })

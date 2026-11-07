@@ -153,7 +153,7 @@ const cardHover =
 
 function GuardianRealmCard({ r }: { r: RealmView }) {
   return (
-    <LiftLink href={`/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
+    <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
       <Card className={cn("grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t-3 border-t-sidebar-primary p-4", cardHover)}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -182,7 +182,7 @@ function GuardianRealmCard({ r }: { r: RealmView }) {
 
 function SubRealmCard({ r }: { r: RealmView }) {
   return (
-    <LiftLink href={`/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
+    <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
       <Card className={cn("h-full gap-2.5 p-4", cardHover)}>
         <div className="flex items-center gap-2">
           <BoxIcon className="size-4 shrink-0 text-muted-foreground" />

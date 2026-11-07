@@ -32,7 +32,7 @@ test("a machine comes back from a reboot as the same anchor, serving again", asy
 
 test("a machine rebuilt from its re-downloaded manifest is the same anchor at the same address", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/nodes")
+  await mgr.goto("/protect/machines")
   await mgr.getByRole("button", { name: "Open web" }).click()
   await sheet(mgr, "web").getByRole("button", { name: "Download manifest again" }).click()
   const dialog = mgr.getByRole("dialog", { name: "Manifest for web" })
@@ -56,7 +56,7 @@ test("a machine rebuilt from its re-downloaded manifest is the same anchor at th
 
 test("a revoked machine is refused its next renewal, and the record says why", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/nodes")
+  await mgr.goto("/protect/machines")
   await mgr.getByRole("button", { name: "Open client" }).click()
   await sheet(mgr, "client").getByRole("button", { name: "Revoke" }).click()
   const dialog = mgr.getByRole("dialog", { name: "Revoke client?" })
@@ -76,7 +76,7 @@ test("a revoked machine is refused its next renewal, and the record says why", a
     const { body } = await call(aud, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)
     return (body as { outcome: string; reason: string | null }[]).some((r) => r.outcome === "refused" && /revoked/.test(r.reason ?? ""))
   }, 60_000)
-  await aud.goto("/renewals")
+  await aud.goto("/protect/renewals")
   await aud.getByRole("tab", { name: "Refused" }).click()
   await expect(aud.locator("table tbody tr").filter({ hasText: "client" }).first()).toContainText("revoked")
   await evidence(aud, "30-renewal-refused")
@@ -89,7 +89,7 @@ test("a revoked machine is refused its next renewal, and the record says why", a
 test("a sub-realm is archived only once nothing in it is active", async ({ as }) => {
   const admin = await as("sysadmin")
   const lab = load().realms.lab
-  await admin.goto(`/realms/${lab}`)
+  await admin.goto(`/protect/realms/${lab}`)
   await admin.getByRole("button", { name: "Archive" }).click()
   await admin.getByRole("dialog", { name: "Archive lab?" }).getByRole("button", { name: "Archive realm" }).click()
   await expect(admin.locator("[data-slot=toast]").filter({ hasText: /Realm has 2 active node\(s\)/ })).toBeVisible()
@@ -99,10 +99,10 @@ test("a sub-realm is archived only once nothing in it is active", async ({ as })
   for (const name of ["lab-1", "lab-2"]) {
     expect((await call(admin, "DELETE", `/realms/${lab}/nodes/${node(name).id}`)).status, `revoke ${name}`).toBe(200)
   }
-  await admin.goto(`/realms/${lab}`)
+  await admin.goto(`/protect/realms/${lab}`)
   await admin.getByRole("button", { name: "Archive" }).click()
   await admin.getByRole("dialog", { name: "Archive lab?" }).getByRole("button", { name: "Archive realm" }).click()
-  await expect(admin).toHaveURL(/\/realms$/)
+  await expect(admin).toHaveURL(/\/protect\/realms$/)
   await expect(admin.getByRole("main").getByRole("link", { name: /^lab/ })).toHaveCount(0)
   await evidence(admin, "32-realms-after-archive")
   const archived = (await call(admin, "GET", "/realms?status=archived")).body as { name: string }[]

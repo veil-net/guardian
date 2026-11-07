@@ -225,6 +225,88 @@ export function FactGrid({
   )
 }
 
+/**
+ * A summary's main figure: its name over it, and a note after it. `lg` is a
+ * card's headline; the default, a phone row's.
+ */
+export function KeyFigure({
+  label,
+  value,
+  note,
+  tone = "default",
+  size = "default",
+  className,
+}: {
+  label: React.ReactNode
+  value: React.ReactNode
+  note?: React.ReactNode
+  tone?: Tone
+  size?: "default" | "lg"
+  className?: string
+}) {
+  return (
+    <div className={cn("min-w-0", className)}>
+      <Eyebrow>{label}</Eyebrow>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className={cn("font-mono font-semibold tracking-tight", size === "lg" ? "text-3xl" : "text-2xl", toneText[tone])}>
+          {value}
+        </span>
+        {note && <span className={cn("text-muted-foreground", size === "lg" ? "text-sm" : "text-xs")}>{note}</span>}
+      </div>
+    </div>
+  )
+}
+
+export interface Figure {
+  label: string
+  value: React.ReactNode
+  /** Muted, after the value: "of 17". */
+  note?: React.ReactNode
+  tone?: Tone
+}
+
+/** A summary's small figures side by side, each its name over its value. */
+export function FigureList({ figures, className }: { figures: Figure[]; className?: string }) {
+  return (
+    <dl className={cn("grid grid-cols-3 gap-3", className)}>
+      {figures.map((f) => (
+        <div key={f.label} className="min-w-0">
+          <dt className="text-xs font-medium text-muted-foreground">{f.label}</dt>
+          <dd className={cn("font-mono text-lg font-semibold", toneText[f.tone ?? "default"])}>
+            {f.value}
+            {f.note && <span className="font-sans text-xs font-normal text-muted-foreground"> {f.note}</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/**
+ * One bar split by share, each part in its tone: a mix, such as the risk
+ * tiers. `label` is its words for a screen reader; a legend beside it says
+ * them for everyone.
+ */
+export function MixBar({
+  parts,
+  label,
+  className,
+}: {
+  parts: { key: string; value: number; tone: Tone }[]
+  label: string
+  className?: string
+}) {
+  return (
+    <div role="img" aria-label={label} className={cn("flex h-2 gap-0.5", className)}>
+      {parts
+        .filter((p) => p.value > 0)
+        .map((p) => (
+          <span key={p.key} className={cn("h-full", toneFill[p.tone])} style={{ flex: `${p.value} 1 0%` }} />
+        ))}
+    </div>
+  )
+}
+
 /** A thin bar for credential or delegation remaining, filling as its page arrives. `value` is 0–100. */
 export function Meter({
   value,
@@ -276,18 +358,34 @@ export function Loading({ label, lines = 3, className }: { label: string; lines?
   )
 }
 
-/** The compact header over a list panel: title, a muted note, an action at the end. */
+/**
+ * The compact header over a list panel: title, a muted note, an action at the
+ * end. `stacked` puts the note under the title, for a narrow card whose
+ * headers must line up with its neighbours'.
+ */
 export function PanelHeader({
   title,
   meta,
   action,
+  stacked = false,
   className,
 }: {
   title: React.ReactNode
   meta?: React.ReactNode
   action?: React.ReactNode
+  stacked?: boolean
   className?: string
 }) {
+  if (stacked)
+    return (
+      <div className={cn("flex items-start gap-2.5 border-b px-4 py-3", className)}>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          {meta && <span className="truncate text-xs text-muted-foreground">{meta}</span>}
+        </div>
+        {action && <div className="ml-auto flex shrink-0 items-center gap-2">{action}</div>}
+      </div>
+    )
   return (
     <div className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-3", className)}>
       <h2 className="text-sm font-semibold">{title}</h2>

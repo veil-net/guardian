@@ -16,6 +16,7 @@ the code is the reference, and this page says when to reach for which.
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshInventory`, `useRefreshInventoryMachines` | `hooks/` |
 | A node row on a phone | `NodeListItem` | `node-list.tsx` |
 | Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`; `info` for a tip beside the label, which then becomes the stretched link) | `primitives.tsx` |
+| A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline), `FigureList`, `MixBar` (parts in tones, words in `label`) | `primitives.tsx` |
 | A card that opens a page | `LiftLink` | `primitives.tsx` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
@@ -26,9 +27,12 @@ the code is the reference, and this page says when to reach for which.
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` | `primitives.tsx` |
 | A part whose read is in flight | `Loading`; the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) | `command-palette.tsx` |
-| The pages, for sidebar, tab bar and palette | `useNavPages` | `components/nav-pages.tsx` |
-| A phone's way between pages | `TabBar` | `components/tab-bar.tsx` |
-| The sidebar's current page | `NavMark` + `navButton` | `components/nav-main.tsx` |
+| The products and their pages, for the rail, the sidebar, the tab bar, the palette and the breadcrumb | `useNavPages`: `products` (by role), `deployment`, `locate(path)`, `name(path)` | `components/nav-pages.tsx` |
+| A phone's way between products | `TabBar` | `components/tab-bar.tsx` |
+| A phone's way to a product's own pages | `ProductPages`, at the top of the product's overview | `components/product-pages.tsx` |
+| The current product on the rail, the current page in the sidebar | `NavMark` (its `layoutId`: one per rail) + `navButton`; `ProductNav`, `HomeNav` | `components/nav-main.tsx`, `components/app-sidebar.tsx` |
+| The account: who, role, idle, theme, sign out | `AccountMenu place="rail"` (wide) or `place="header"` (phone, with Stack & compliance and Settings) | `components/nav-user.tsx` |
+| A page whose view a later redesign brings | `LaterView href`; a product's overview, `ProductHomeView` | `views/later.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
 ## Button roles
@@ -162,7 +166,7 @@ Nodes, the realm page, Renewals and Telemetry all have one.
   does, the realm cards do.
 - What is chosen slides to the next choice with a shared layout: a
   `motion.span` with `layoutId` and `transition={slide}`, rendered in the
-  chosen item only. `NavMark` (sidebar), the tab bar's mark, `ActiveThumb`
+  chosen item only. `NavMark` (rail and sidebar), the tab bar's mark, `ActiveThumb`
   (filters, the sheet's tabs) and the palette's highlight are built so. The
   mark sits outside anything that clips (`overflow-hidden`), or it cannot
   travel; one `layoutId` per instance (`React.useId()`).
@@ -184,15 +188,39 @@ Nodes, the realm page, Renewals and Telemetry all have one.
 
 ## Shell
 
-- The sidebar is `variant="inset"`: the page is a raised panel beside it.
+- The console is four products on one guardian (Discover, Protect, Manage,
+  Audit) with Overview, at `/overview`, as the suite's home. Every page lives
+  under its product: `/protect/machines`, `/manage/people`. The pages before the
+  products (`/dashboard`, `/nodes`, `/realms/:id`, `/accounts`, …) redirect
+  permanently in `next.config.ts`; `/` and sign-in land on `/overview`.
+- `useNavPages` is the one list of products and their pages. The rail, the
+  sidebar, the tab bar, the jump palette and the breadcrumb all read it, so they
+  agree on names, icons, counts and who sees what. A product the role may not
+  use is absent: Discover, Manage and Audit need `g.can.audit`; Overview and
+  Protect are every role's. A page a later redesign brings is in `later`: its
+  route shows `LaterView` and nothing links to it.
+- The sidebar is `variant="inset"`: the page is a raised panel beside it. Its
+  left edge is the rail: the logo (home), the products, then Stack &
+  compliance, Settings and the account (`AccountMenu`) at its foot, each an
+  icon with its name in a tooltip and for a screen reader. Beside the rail, the
+  current product's name, what it is for, and its pages, its Overview first; on
+  the suite's home, each product with its tagline. Collapsed, the rail alone.
+  The current product and page wear `NavMark`, which slides; a page beneath
+  another (a realm under Realms) marks its parent. Badges keep their meaning:
+  expiring nodes on Machines, refused renewals on Renewals (auditor and up).
 - The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
   with a rule under it once the page scrolls (`useScroll`). It holds the
-  breadcrumb, the jump palette's button, the role and the theme.
-- `CommandPalette` lists the pages, the realms, the nodes (once something is
-  typed) and the actions the role may take, from `useNavPages` and the
-  console's data. A node opens its sheet where the operator is; an action
+  breadcrumb (`Product / Page`, a realm beneath Realms) and the jump palette's
+  button; the theme and the role are in the account menu.
+- `CommandPalette` lists the products, their pages, the realms, the nodes (once
+  something is typed) and the actions the role may take, from `useNavPages` and
+  the console's data. A node opens its sheet where the operator is; an action
   opens the flow its page opens. It calls no route of its own.
-- On a phone the `TabBar` holds Dashboard, Realms, Nodes, Renewals and More
-  (the sidebar's slide-over), with the same counts as the sidebar. The page
-  ends `pb-24` clear of it; the header drops the sidebar's trigger. The node
-  sheet comes from the bottom (`side="bottom"`, `top-10`, a grab mark).
+- On a phone the `TabBar` holds the products the role may use (Overview,
+  Discover, Protect, Manage, Audit for an auditor and up; Overview and Protect
+  for a user), each leading to its overview, where `ProductPages` lists the
+  product's own pages with the sidebar's counts. Tapping the current product's
+  tab goes back to that list. The header holds the logo, the breadcrumb, the
+  palette and the account menu, which also holds Stack & compliance and
+  Settings. The page ends `pb-24` clear of the tab bar. The node sheet comes from
+  the bottom (`side="bottom"`, `top-10`, a grab mark).

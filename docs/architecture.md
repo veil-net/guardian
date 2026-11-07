@@ -160,7 +160,7 @@ all three are AGPLv3.
 
 The API is an OIDC resource server. It validates JWTs against Keycloak's JWKS and
 reads claims. It hashes no passwords and stores no user credentials — Keycloak
-owns all of that. Its Accounts page changes people through Keycloak's admin API,
+owns all of that. Its People page changes people through Keycloak's admin API,
 as the `guardian-accounts` service account, and the one password the API ever
 handles is a temporary one it generates, answers once and keeps nowhere
 ([identity.md](identity.md#accounts-in-the-console)).

@@ -21,7 +21,7 @@ test("the console reports the credential's verified chain, and whether the tree 
   const lapsed = Date.parse(body.notAfter) <= Date.now()
   expect(body.cut).toBe(lapsed)
 
-  await page.goto("/dashboard")
+  await page.goto("/protect")
   await expect(page.getByText(`${REALM_PATH_LEN} — read from the verified chain`)).toBeVisible()
   const banner = page.getByText("This tree is cut from the genesis tree. Nothing inside it has stopped.")
   if (lapsed) await expect(banner).toBeVisible()

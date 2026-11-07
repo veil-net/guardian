@@ -1,6 +1,6 @@
 import { call } from "./support/bff"
 import { REALM_PATH_LEN } from "./support/env"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, openPage, test } from "./support/fixtures"
 import { save } from "./support/state"
 
 /**
@@ -18,7 +18,7 @@ const REALMS = [
 
 test("an admin mints two sub-realms, and the form refuses what the API would", async ({ as }) => {
   const page = await as("sysadmin")
-  await page.getByRole("link", { name: "Realms", exact: true }).first().click()
+  await openPage(page, "Protect", "Realms")
 
   await page.getByRole("button", { name: "New sub-realm" }).click()
   const form = page.getByRole("dialog", { name: "New sub-realm" })
@@ -30,7 +30,7 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
   await page.keyboard.press("Escape")
 
   for (const r of REALMS) {
-    await page.goto("/realms")
+    await page.goto("/protect/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const dialog = page.getByRole("dialog", { name: "New sub-realm" })
     // Name, then range, then the review that mints it.
@@ -41,11 +41,11 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
     await dialog.getByRole("button", { name: "Next" }).click()
     if (r.name === "office") await evidence(page, "11-new-sub-realm")
     await dialog.getByRole("button", { name: "Mint sub-realm" }).click()
-    await expect(page).toHaveURL(/\/realms\/[0-9a-f-]{36}$/)
+    await expect(page).toHaveURL(/\/protect\/realms\/[0-9a-f-]{36}$/)
     await expect(page.getByRole("heading", { level: 1, name: r.name })).toBeVisible()
   }
 
-  await page.goto("/realms")
+  await page.goto("/protect/realms")
   await expect(page.getByRole("main").getByRole("link", { name: /^lab/ })).toBeVisible()
   await evidence(page, "12-realms")
   const realms = await call(page, "GET", "/realms?status=active")
@@ -71,7 +71,7 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
 
 test("a manager runs the fleet and does not reshape the tree", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/realms")
+  await mgr.goto("/protect/realms")
   await expect(mgr.getByRole("main").getByRole("link", { name: /^office/ })).toBeVisible()
   await expect(mgr.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
   expect((await call(mgr, "POST", "/realms", { name: "nope", cidr: "10.50.0.0/24" })).status).toBe(403)

@@ -58,7 +58,7 @@ $EDITOR .env.example
 #    the settings included, as secrets/.env -- then builds and starts it. caddy
 #    on 443 is the only port it publishes. --first-admin makes the first guardian
 #    admin, with a temporary password in secrets/first-admin.env; everyone after
-#    it is made in the console's Accounts page.
+#    it is made in the console's People page.
 ./setup.sh --first-admin <name>
 ```
 
@@ -249,7 +249,7 @@ These are covered properly in the docs, but they surprise people:
   → [architecture.md](docs/architecture.md#database-stock-postgresql)
 
 - **No locally-managed passwords in the API.** Keycloak owns every credential.
-  The console's Accounts page creates people through Keycloak's admin API, and
+  The console's People page creates people through Keycloak's admin API, and
   the one password the API ever handles is a temporary one, shown once and kept
   nowhere. In brokered mode the agency IdP owns them and Guardian never sees one.
   → [identity.md](docs/identity.md)

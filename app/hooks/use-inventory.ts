@@ -1,6 +1,6 @@
 "use client"
 
-import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
   ApiInventory,
@@ -113,6 +113,27 @@ function useInventory(realmId: string, filters: InventoryFilters, { enabled, pol
   return useQuery({ ...inventoryQuery(realmId, filters, poll), enabled })
 }
 
+/**
+ * Every realm's inventory over the same filters: one read per realm, each the
+ * same entry the inventory page reads, so the Overview's sums and the page's
+ * figures come from one cache. `reports` is in `realmIds`' order, undefined
+ * until a realm's answer is in.
+ */
+function useRealmInventories(realmIds: string[], filters: InventoryFilters, { enabled }: { enabled: boolean }) {
+  return useQueries({
+    queries: enabled ? realmIds.map((id) => inventoryQuery(id, filters, false)) : [],
+    combine: combineInventories,
+  })
+}
+
+function combineInventories(results: UseQueryResult<InventoryReport>[]) {
+  return {
+    reports: results.map((r) => r.data),
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
+}
+
 /** One pair with its evidence, while its sheet is open. */
 function useInventoryService(
   realmId: string,
@@ -159,6 +180,7 @@ export {
   useInventory,
   useInventoryMachines,
   useInventoryService,
+  useRealmInventories,
   useRefreshInventory,
   useRefreshInventoryMachines,
   type InventoryFilters,

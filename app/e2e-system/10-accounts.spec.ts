@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test"
 
 import { call } from "./support/bff"
 import { BASE, firstAdmin, profileSetting } from "./support/env"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, openPage, rail, test } from "./support/fixtures"
 import { CONSENT, signIn } from "./support/keycloak"
 import { load, person, save } from "./support/state"
 
@@ -63,7 +63,7 @@ test("the first admin signs in for the first time, setting up a code and a passw
   })
 
   const page = await as("sysadmin", { shots: "01-first-sign-in" })
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
   await evidence(page, "01-first-sign-in-d-dashboard")
   // The temporary password is spent: the account now has its own, and a code.
   const me = person("sysadmin")
@@ -77,7 +77,7 @@ test("a wrong one-time code is refused, and the right one let through", async ({
   const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
   const page = await context.newPage()
   await signIn(page, person("sysadmin"), { wrongCodeFirst: true, shots: "02-sign-in" })
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
   // A cookie for as long as the browser runs: the session behind it ends with
   // its refresh token or the console's idle sign-out, never at a Max-Age that
   // was the first refresh token's life.
@@ -89,8 +89,8 @@ test("a wrong one-time code is refused, and the right one let through", async ({
 
 test("an admin makes everybody else in the console, each shown a password once", async ({ as }) => {
   const page = await as("sysadmin")
-  await page.getByRole("link", { name: "Accounts", exact: true }).click()
-  await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible()
+  await openPage(page, "Manage", "People")
+  await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible()
   // Only the admin so far, marked as the caller; the service account is not a person.
   await expect(row(page, "sysadmin")).toContainText("you")
   await expect(page.getByRole("row", { name: /service-account/ })).toHaveCount(0)
@@ -174,19 +174,19 @@ test("everybody signs in for the first time, into what their role shows", async 
       await evidence(page, "06-no-role")
       continue
     }
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
     await expect(page.getByText(p.role).first()).toBeVisible()
   }
 
   // And the page says so: nobody is "not signed in yet" any more.
   const admin = await as("sysadmin")
-  await admin.goto("/accounts")
+  await admin.goto("/manage/people")
   for (const p of PEOPLE) await expect(row(admin, p.username)).not.toContainText("Not signed in yet")
 })
 
 test("an auditor reads the accounts and changes none; a user does not see them", async ({ as }) => {
   const aud = await as("aud")
-  await aud.getByRole("link", { name: "Accounts", exact: true }).click()
+  await openPage(aud, "Manage", "People")
   await expect(row(aud, "mgr")).toBeVisible()
   await expect(aud.getByRole("button", { name: "Create account" })).toHaveCount(0)
   await expect(aud.getByRole("button", { name: /^Change / })).toHaveCount(0)
@@ -195,13 +195,15 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   expect((await call(aud, "GET", "/accounts/events")).status).toBe(200)
 
   const mgr = await as("mgr")
-  await mgr.goto("/accounts")
+  await mgr.goto("/manage/people")
   await expect(row(mgr, "aud")).toBeVisible()
   await expect(mgr.getByRole("button", { name: "Create account" })).toHaveCount(0)
 
   const usr = await as("usr")
-  await expect(usr.getByRole("link", { name: "Accounts", exact: true })).toHaveCount(0)
-  await usr.goto("/accounts")
+  // Manage is an auditor's product: a user's rail leaves it out.
+  await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
+  await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
+  await usr.goto("/manage/people")
   await expect(usr.getByText("Accounts need guardian-auditor")).toBeVisible()
   await evidence(usr, "08-accounts-user-locked")
   expect((await call(usr, "GET", "/accounts")).status).toBe(403)

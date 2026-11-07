@@ -50,7 +50,7 @@ export function DeploymentView() {
       note: "Publicly reachable nodes in the guardian realm — the bootstrap list in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      link: { label: "Go to the guardian realm", href: `/realms/${g.rootRealm?.id ?? ""}`, external: false },
+      link: { label: "Go to the guardian realm", href: `/protect/realms/${g.rootRealm?.id ?? ""}`, external: false },
     },
     {
       title: "Collect telemetry",
@@ -63,10 +63,10 @@ export function DeploymentView() {
       : [
           {
             title: "Make the people who sign in",
-            note: "setup.sh --first-admin makes the first guardian admin; everyone after it is made on the Accounts page.",
+            note: "setup.sh --first-admin makes the first guardian admin; everyone after it is made on the People page.",
             done: false,
             by: "you" as const,
-            link: { label: "Go to Accounts", href: "/accounts", external: false },
+            link: { label: "Go to People", href: "/manage/people", external: false },
           },
         ]),
     {

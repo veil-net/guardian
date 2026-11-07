@@ -117,7 +117,10 @@ A collection's query returns `Record<id, T>` (`byId()` in the `queryFn`), and
 each document also has its own key. Hooks that compose several collections
 (`useQueries` with a stable
 [`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
-flatten the maps for the page.
+flatten the maps for the page. A read across every realm is one query per
+realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
+and `useRealmInventories`, whose entries are the inventory page's own, so the
+Overview's sums and the page share one cache.
 
 A document query seeds itself from its collection's map, with
 `initialDataUpdatedAt` so staleness counts from when the map was fetched

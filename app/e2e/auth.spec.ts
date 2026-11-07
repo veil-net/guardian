@@ -1,7 +1,7 @@
 import { expect, test } from "./fixtures"
 
 test.describe("sign in", () => {
-  test("every field is required, and a complete form reaches the dashboard", async ({ page }) => {
+  test("every field is required, and a complete form reaches the overview", async ({ page }) => {
     await page.goto("/login")
     const login = page.getByRole("button", { name: "Login" })
 
@@ -13,7 +13,7 @@ test.describe("sign in", () => {
     await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple")
     await page.getByLabel("One-time code").fill("123456")
     await page.getByLabel("One-time code").press("Enter")
-    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page).toHaveURL(/\/overview$/)
   })
 
   test("fields carry the autocomplete hints password managers need", async ({ page }) => {
@@ -37,8 +37,8 @@ test.describe("sign out when idle", () => {
 
   test("after the session's idle period with nobody at the console, and not before", async ({ page }) => {
     await page.clock.install()
-    await page.goto("/dashboard")
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 
     // Fourteen minutes of nothing -- the warning is up -- then somebody: the
     // clock starts again.
@@ -52,7 +52,7 @@ test.describe("sign out when idle", () => {
     await page.clock.runFor(1_000)
     await expect(warning(page)).toBeHidden()
     await page.clock.runFor("13:58")
-    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page).toHaveURL(/\/overview$/)
 
     // Then fifteen with nobody at all, jumped as a laptop wakes from sleep: each
     // timer fires at most once. Run minute by minute instead, the clock would
@@ -68,8 +68,8 @@ test.describe("sign out when idle", () => {
    */
   test("warns a minute before, counting down, and Stay signed in keeps the session", async ({ page }) => {
     await page.clock.install()
-    await page.goto("/dashboard")
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 
     await page.clock.runFor("13:58")
     await expect(warning(page)).toBeHidden()
@@ -86,14 +86,14 @@ test.describe("sign out when idle", () => {
     await expect(warning(page)).toBeHidden()
     // Fourteen more minutes from now, not from the first warning.
     await page.clock.runFor("13:58")
-    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page).toHaveURL(/\/overview$/)
     await expect(warning(page)).toBeHidden()
   })
 
   test("Sign out in the warning signs out at once", async ({ page }) => {
     await page.clock.install()
-    await page.goto("/dashboard")
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 
     await page.clock.runFor("14:01")
     await warning(page).getByRole("button", { name: "Sign out" }).click()
@@ -102,8 +102,8 @@ test.describe("sign out when idle", () => {
 
   test("Escape stays, and so does the window coming back into focus", async ({ page }) => {
     await page.clock.install()
-    await page.goto("/dashboard")
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 
     await page.clock.runFor("14:01")
     await expect(warning(page)).toBeVisible()
@@ -122,7 +122,7 @@ test.describe("sign out when idle", () => {
     await page.clock.runFor(1_000)
     await expect(warning(page)).toBeHidden()
     await page.clock.runFor("13:58")
-    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page).toHaveURL(/\/overview$/)
   })
 })
 
