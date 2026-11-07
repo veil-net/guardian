@@ -115,6 +115,9 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.realm && g.adopted && g.pathLen > 0
       ? [{ id: "new-realm", title: "New sub-realm", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-realm" })) }]
       : []),
+    ...(g.can.commission
+      ? [{ id: "issue-certificate", title: "Issue certificate", group: "Actions" as const, run: then(() => g.openModal({ kind: "issue-certificate" })) }]
+      : []),
     ...(g.can.realm && g.deployment.identityMode !== "brokered"
       ? [{ id: "new-account", title: "Create account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-account" })) }]
       : []),

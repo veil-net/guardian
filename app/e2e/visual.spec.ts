@@ -21,6 +21,9 @@ test.describe("screens @visual", () => {
     ["inventory-services", "/inventory?tab=services"],
     ["inventory-machines", "/inventory?tab=machines"],
     ["inventory-empty", "/inventory?realm=lab"],
+    ["certificates", "/certificates"],
+    ["certificates-authorities", "/certificates?tab=authorities"],
+    ["certificates-endpoints", "/certificates?tab=endpoints"],
     ["accounts", "/accounts"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
@@ -70,6 +73,30 @@ test.describe("screens @visual", () => {
     await expect(page.getByRole("menu")).toBeVisible()
     await settle(page)
     await expect(page.getByRole("menu")).toHaveScreenshot("inventory-export.png")
+  })
+
+  test("certificate sheet and revoke", async ({ page }) => {
+    await page.goto("/certificates")
+    await page.getByRole("searchbox", { name: "Search certificates" }).fill("intranet.office.example.gov")
+    await page.getByRole("button", { name: /^Open intranet\.office\.example\.gov/ }).click()
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet).toContainText("Public key pin")
+    await settle(page)
+    await expect(sheet).toHaveScreenshot("certificate-sheet.png")
+    await sheet.getByRole("button", { name: "Revoke" }).click()
+    const revoke = dialog(page, "Revoke intranet.office.example.gov?")
+    await expect(revoke).toContainText("Revocation is final.")
+    await settle(page)
+    await expect(revoke).toHaveScreenshot("certificate-revoke.png")
+  })
+
+  test("issue certificate", async ({ page }) => {
+    await page.goto("/certificates")
+    await page.getByRole("button", { name: "Issue certificate" }).click()
+    const issue = dialog(page, "Issue a certificate")
+    await expect(issue).toContainText("Upload a signing request")
+    await settle(page)
+    await expect(issue).toHaveScreenshot("certificate-issue.png")
   })
 
   test("commission and manifest", async ({ page }) => {

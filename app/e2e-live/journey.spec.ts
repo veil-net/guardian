@@ -158,6 +158,10 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await expect(page.getByText(/entries · newest first/)).toBeVisible()
   await page.getByRole("link", { name: "Realms", exact: true }).first().click()
   await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
+  // Certificates: read, never issued from here.
+  await page.getByRole("link", { name: "Certificates", exact: true }).first().click()
+  await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Issue certificate" })).toHaveCount(0)
   await shot(page, "14-auditor")
 })
 
@@ -165,6 +169,8 @@ test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await signIn(page, "user")
   await page.getByRole("link", { name: "Renewals", exact: true }).first().click()
   await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await page.goto("/certificates")
+  await expect(page.getByText("Certificates need guardian-auditor")).toBeVisible()
   await shot(page, "15-user")
 })
 
@@ -184,6 +190,13 @@ test("caddy routes only what it should", async ({ request, baseURL }) => {
     expect(res.status(), path).toBe(404)
     expect(res.headers()["content-type"], path).toContain("text/html")
   }
+  // The authorities' distribution point: four reads, and nothing else under /ca.
+  // An authority this stack never made is the API's 404, in JSON; a write there
+  // never reaches the API.
+  const crl = await request.get("/ca/no-such-authority/ca.crl")
+  expect(crl.status()).toBe(404)
+  expect(crl.headers()["content-type"]).toContain("application/json")
+  expect((await request.post("/ca/no-such-authority/ca.crl")).status()).not.toBe(200)
   // Keycloak is at /auth on the same address, and says so in its issuer.
   const discovery = await (await request.get("/auth/realms/guardian/.well-known/openid-configuration")).json()
   expect(discovery.issuer).toBe(`${baseURL}/auth/realms/guardian`)
