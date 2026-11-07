@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import request from 'supertest';
 
 import { PINNED_ANCHORD } from '../src/testing/credential';
@@ -10,6 +15,7 @@ import {
   withSigner,
   type Deployment,
 } from './support/deployment';
+import { confluxSource } from './support/conflux';
 import {
   claims,
   GUARDIAN_AUDIENCE,
@@ -1091,6 +1097,372 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // certificates, on conflux cert
+  // ==========================================================================
+
+  /**
+   * The certificate service against the conflux this deployment runs: an
+   * authority made, certificates issued both ways, renewed and revoked, the
+   * lists published without a session, and endpoints probed from inside the
+   * stack. Every key and signature is that conflux's, in FIPS 140-3 mode.
+   */
+  describe('certificates', () => {
+    interface AuthorityView {
+      id: string;
+      slug: string;
+      issuer: string;
+      pqcThroughout: boolean;
+      tiers: { role: string; algorithm: string; pathLen: number | null }[];
+      crl: {
+        number: number;
+        revoked: number;
+        url: string;
+        rootUrl: string | null;
+      };
+      counts: { issued: number; valid: number; revoked: number };
+    }
+    interface CertificateView {
+      serial: string;
+      commonName: string;
+      names: string[];
+      keyAlgorithm: string;
+      keyOrigin: string;
+      authentication: string;
+      status: string;
+      replaces: string | null;
+      replacedBy: string | null;
+    }
+    interface IssuedView {
+      certificate: CertificateView;
+      pkcs12: string | null;
+      watching: { host: string; port: number } | null;
+    }
+    interface EndpointView {
+      id: string;
+      outcome: string | null;
+      served: { serial: string } | null;
+      report: {
+        groupClass?: string;
+        chainValid?: boolean;
+        problem?: string;
+      } | null;
+    }
+
+    let authority: AuthorityView;
+    let made: IssuedView;
+    let requested: CertificateView;
+    let renewed: CertificateView;
+    let csr: string;
+
+    beforeAll(() => {
+      // A request made away from guardian, as an operator's machine makes one:
+      // the key stays in this directory and never reaches the API.
+      const dir = mkdtempSync(join(tmpdir(), 'guardian-e2e-csr-'));
+      try {
+        const conflux = join(confluxSource(), 'bin', 'conflux');
+        execFileSync(
+          conflux,
+          ['cert', 'genkey', '--alg', 'ml-dsa-44', '--out', join(dir, 'k')],
+          { stdio: 'pipe' },
+        );
+        execFileSync(
+          conflux,
+          [
+            'cert',
+            'req',
+            '--key',
+            join(dir, 'k'),
+            '--subject',
+            'CN=gateway-1',
+            '--out',
+            join(dir, 'r'),
+          ],
+          { stdio: 'pipe' },
+        );
+        csr = readFileSync(join(dir, 'r'), 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('says the conflux it runs can make certificates', async () => {
+      expect(
+        body<{ available: boolean }>(
+          await as('auditor').get('/pki/toolkit').expect(200),
+        ),
+      ).toMatchObject({ available: true, reason: null });
+    });
+
+    it('makes a two-tier ML-DSA authority, for an admin alone', async () => {
+      const ask = {
+        name: 'Northern Command',
+        organization: 'Example',
+        intermediate: true,
+        leafDays: 90,
+        crlDays: 7,
+      };
+      await as('manager').post('/pki/authorities').send(ask).expect(403);
+      authority = body<AuthorityView>(
+        await as('admin').post('/pki/authorities').send(ask).expect(201),
+      );
+      expect(authority).toMatchObject({
+        slug: 'northern-command',
+        issuer: 'Northern Command Issuing CA',
+        pqcThroughout: true,
+        crl: { number: 1, revoked: 0 },
+      });
+      expect(
+        authority.tiers.map((t) => [t.role, t.algorithm, t.pathLen]),
+      ).toEqual([
+        ['root', 'ML-DSA-87', 1],
+        ['issuing', 'ML-DSA-65', 0],
+      ]);
+      expect(authority.crl.url).toMatch(/\/ca\/northern-command\/ca\.crl$/);
+
+      await as('admin').post('/pki/authorities').send(ask).expect(409);
+    });
+
+    it('publishes its lists and CA certificates without a session', async () => {
+      const crl = await anonymous()
+        .get('/ca/northern-command/ca.crl')
+        .buffer(true)
+        .parse((res, done) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => done(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(crl.headers['content-type']).toBe('application/pkix-crl');
+      expect((crl.body as Buffer)[0]).toBe(0x30); // DER: a SEQUENCE
+      const chain = await anonymous()
+        .get('/ca/northern-command/chain.pem')
+        .expect(200);
+      expect(chain.text.match(/BEGIN CERTIFICATE/g)).toHaveLength(2);
+      expect(chain.text).not.toContain('PRIVATE KEY');
+      await anonymous().get('/ca/northern-command/root.crl').expect(200);
+      await anonymous().get('/ca/nobody/ca.crl').expect(404);
+    });
+
+    it('issues a key made here once, to a manager, and keeps no key', async () => {
+      const ask = {
+        authorityId: authority.id,
+        algorithm: 'ml-dsa-65',
+        passphrase: 'a passphrase for the file',
+        commonName: 'intranet.office.example.gov',
+        names: ['intranet.office.example.gov', '10.20.0.40'],
+        profile: 'server',
+      };
+      await as('auditor').post('/pki/certificates').send(ask).expect(403);
+      made = body<IssuedView>(
+        await as('manager').post('/pki/certificates').send(ask).expect(201),
+      );
+      expect(made.certificate).toMatchObject({
+        commonName: 'intranet.office.example.gov',
+        names: ['intranet.office.example.gov', '10.20.0.40'],
+        keyAlgorithm: 'ML-DSA-65',
+        keyOrigin: 'generated',
+        authentication: 'pqc',
+        status: 'valid',
+      });
+      expect(Buffer.from(made.pkcs12 ?? '', 'base64').length).toBeGreaterThan(
+        1000,
+      );
+      expect(made.watching).toMatchObject({
+        host: 'intranet.office.example.gov',
+        port: 443,
+      });
+
+      const detail = await as('auditor')
+        .get(`/pki/certificates/${made.certificate.serial.replace(/:/g, '')}`)
+        .expect(200);
+      expect(detail.text).not.toContain('PRIVATE KEY');
+      expect(detail.text).not.toContain('pkcs12');
+      expect(detail.body).toMatchObject({
+        keyUsage: ['digitalSignature'],
+        extKeyUsage: ['serverAuth'],
+        verification: {
+          valid: true,
+          authentication: 'pqc',
+          name: 'intranet.office.example.gov',
+        },
+      });
+      const events = (
+        detail.body as { events: { action: string; actor: string }[] }
+      ).events;
+      expect(events.map((e) => e.action)).toContain('issued');
+    });
+
+    it('reads a signing request before issuing for it, whose key never comes here', async () => {
+      expect(
+        body<object>(
+          await as('manager')
+            .post('/pki/requests')
+            .send({ request: csr })
+            .expect(200),
+        ),
+      ).toMatchObject({
+        commonName: 'gateway-1',
+        key: { algorithm: 'ML-DSA-44', class: 'pqc' },
+        verifies: true,
+      });
+      requested = body<IssuedView>(
+        await as('manager')
+          .post('/pki/certificates')
+          .send({
+            authorityId: authority.id,
+            request: csr,
+            profile: 'client',
+            days: 30,
+          })
+          .expect(201),
+      ).certificate;
+      expect(requested).toMatchObject({
+        commonName: 'gateway-1',
+        keyOrigin: 'request',
+        authentication: 'pqc',
+      });
+    });
+
+    it('refuses what conflux refuses, in its words, and records it', async () => {
+      const refused = await as('manager')
+        .post('/pki/certificates')
+        .send({
+          authorityId: authority.id,
+          request: tampered(csr),
+          profile: 'client',
+        })
+        .expect(400);
+      expect((refused.body as { message: string }).message).toMatch(
+        /^conflux refused: /,
+      );
+    });
+
+    it('renews for the same key, and links the two', async () => {
+      renewed = body<IssuedView>(
+        await as('manager')
+          .post(`/pki/certificates/${requested.serial}/renew`)
+          .send({})
+          .expect(201),
+      ).certificate;
+      expect(renewed).toMatchObject({
+        commonName: 'gateway-1',
+        keyOrigin: 'request',
+        replaces: requested.serial,
+      });
+      const list = body<CertificateView[]>(
+        await as('auditor').get('/pki/certificates').expect(200),
+      );
+      expect(list.find((c) => c.serial === requested.serial)?.replacedBy).toBe(
+        renewed.serial,
+      );
+    });
+
+    it('revokes for an admin alone, once, and the list it publishes says so', async () => {
+      const path = `/pki/certificates/${requested.serial}/revoke`;
+      await as('manager').post(path).send({ reason: 'superseded' }).expect(403);
+      expect(
+        body<CertificateView>(
+          await as('admin')
+            .post(path)
+            .send({ reason: 'superseded' })
+            .expect(200),
+        ),
+      ).toMatchObject({ status: 'revoked' });
+      await as('admin').post(path).send({ reason: 'superseded' }).expect(409);
+
+      const after = body<AuthorityView>(
+        await as('auditor').get(`/pki/authorities/${authority.id}`).expect(200),
+      );
+      expect(after.crl).toMatchObject({ number: 2, revoked: 1 });
+      expect(after.counts).toMatchObject({ issued: 3, revoked: 1 });
+
+      const detail = body<{
+        verification: { valid: boolean; problem: string };
+      }>(
+        await as('auditor')
+          .get(`/pki/certificates/${requested.serial}`)
+          .expect(200),
+      );
+      expect(detail.verification).toMatchObject({ valid: false });
+      expect(detail.verification.problem).toMatch(/revoked \(superseded/);
+    });
+
+    it('publishes the lists again, numbered on', async () => {
+      expect(
+        body<AuthorityView>(
+          await as('admin')
+            .post(`/pki/authorities/${authority.id}/crl`)
+            .expect(201),
+        ).crl.number,
+      ).toBe(3);
+    });
+
+    it('probes an endpoint from inside the stack, and says what it is not', async () => {
+      const keycloakTls = body<EndpointView>(
+        await as('manager')
+          .post('/pki/endpoints')
+          .send({ host: 'keycloak', port: 8443 })
+          .expect(201),
+      );
+      expect(['holds', 'fails']).toContain(keycloakTls.outcome);
+      expect(keycloakTls.served).toBeNull();
+      expect(keycloakTls.report?.chainValid).toBe(false);
+
+      const closed = body<EndpointView>(
+        await as('manager')
+          .post('/pki/endpoints')
+          .send({ host: 'postgres', port: 1 })
+          .expect(201),
+      );
+      expect(closed.outcome).toBe('unreachable');
+      expect(closed.report?.problem).toBeTruthy();
+
+      await as('manager')
+        .post('/pki/endpoints')
+        .send({ host: 'keycloak', port: 8443 })
+        .expect(409);
+      await as('manager')
+        .post('/pki/endpoints')
+        .send({ host: 'https://keycloak', port: 8443 })
+        .expect(400);
+      await as('manager').delete(`/pki/endpoints/${closed.id}`).expect(204);
+    });
+
+    it('hands every form of a certificate to an auditor', async () => {
+      const serial = made.certificate.serial;
+      const pem = await as('auditor')
+        .get(`/pki/certificates/${serial}/files/pem`)
+        .expect(200);
+      expect(pem.headers['content-disposition']).toContain(
+        'intranet.office.example.gov.pem',
+      );
+      const chain = await as('auditor')
+        .get(`/pki/certificates/${serial}/files/chain`)
+        .expect(200);
+      expect(chain.text.match(/BEGIN CERTIFICATE/g)).toHaveLength(2);
+      await as('auditor')
+        .get(`/pki/certificates/${serial}/files/der`)
+        .expect(200);
+      const csv = await as('auditor')
+        .get('/pki/certificates/export.csv')
+        .expect(200);
+      expect(csv.headers['content-type']).toContain('text/csv');
+      expect(csv.text.split('\r\n').filter(Boolean)).toHaveLength(4);
+    });
+
+    it('is no route for a user', async () => {
+      for (const path of [
+        '/pki/certificates',
+        '/pki/authorities',
+        '/pki/endpoints',
+        '/pki/events',
+      ]) {
+        await as('user').get(path).expect(403);
+      }
+    });
+  });
+
+  // ==========================================================================
   // where each tier stops
   // ==========================================================================
 
@@ -1641,3 +2013,17 @@ describe('Guardian (e2e)', () => {
     });
   });
 });
+
+/** A request whose signature no longer verifies: one byte of it flipped. */
+function tampered(pem: string): string {
+  const der = Buffer.from(
+    pem.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''),
+    'base64',
+  );
+  der[der.length - 20] ^= 0xff;
+  const body = der
+    .toString('base64')
+    .match(/.{1,64}/g)!
+    .join('\n');
+  return `-----BEGIN CERTIFICATE REQUEST-----\n${body}\n-----END CERTIFICATE REQUEST-----\n`;
+}

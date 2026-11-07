@@ -150,7 +150,7 @@ jobs:
   # over the same sources, so building here too would only build it twice.
   api:
     name: API · unit
-    needs: anchor
+    needs: [anchor, conflux]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 20
@@ -165,8 +165,14 @@ jobs:
         with:
           name: anchor-pair
           path: bin
+      # The certificate specs run conflux cert (src/pki/pki.tool.spec.ts), from the
+      # conflux built around the pair; without it they fail rather than skip.
+      - uses: actions/download-artifact@v8
+        with:
+          name: conflux-ci
+          path: conflux-ci
       # An artifact keeps no file modes.
-      - run: chmod 0755 bin/*
+      - run: chmod 0755 bin/* conflux-ci/conflux
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm test
 

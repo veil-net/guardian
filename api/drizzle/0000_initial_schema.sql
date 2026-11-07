@@ -23,6 +23,92 @@ CREATE TABLE "admin_nodes" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "cert_authorities" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"name" text NOT NULL,
+	"slug" text NOT NULL,
+	"organization" text,
+	"purpose" text,
+	"intermediate" boolean NOT NULL,
+	"leaf_days" integer NOT NULL,
+	"crl_days" integer NOT NULL,
+	"passphrase" jsonb NOT NULL,
+	"settings" text NOT NULL,
+	"root_pem" text NOT NULL,
+	"root_key" text NOT NULL,
+	"intermediate_pem" text,
+	"intermediate_key" text,
+	"chain_pem" text NOT NULL,
+	"index_json" text NOT NULL,
+	"crl_pem" text NOT NULL,
+	"root_crl_pem" text,
+	"tiers" jsonb NOT NULL,
+	"crl_number" integer NOT NULL,
+	"crl_published_at" timestamp with time zone NOT NULL,
+	"crl_next_update" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by_subject" text NOT NULL,
+	"created_by_username" text,
+	CONSTRAINT "cert_authorities_name_unique" UNIQUE("name"),
+	CONSTRAINT "cert_authorities_slug_unique" UNIQUE("slug"),
+	CONSTRAINT "cert_authorities_tiers_valid" CHECK (("cert_authorities"."intermediate" AND "cert_authorities"."intermediate_pem" IS NOT NULL AND "cert_authorities"."intermediate_key" IS NOT NULL AND "cert_authorities"."root_crl_pem" IS NOT NULL) OR (NOT "cert_authorities"."intermediate" AND "cert_authorities"."intermediate_pem" IS NULL AND "cert_authorities"."intermediate_key" IS NULL AND "cert_authorities"."root_crl_pem" IS NULL)),
+	CONSTRAINT "cert_authorities_days_valid" CHECK ("cert_authorities"."leaf_days" > 0 AND "cert_authorities"."crl_days" > 0)
+);
+--> statement-breakpoint
+CREATE TABLE "cert_endpoints" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"host" text NOT NULL,
+	"port" integer NOT NULL,
+	"server_name" text DEFAULT '' NOT NULL,
+	"origin" text NOT NULL,
+	"added_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"added_by_subject" text NOT NULL,
+	"added_by_username" text,
+	"probed_at" timestamp with time zone,
+	"outcome" text,
+	"report" jsonb,
+	"served_serial" text,
+	CONSTRAINT "cert_endpoints_address" UNIQUE("host","port","server_name"),
+	CONSTRAINT "cert_endpoints_port_valid" CHECK ("cert_endpoints"."port" BETWEEN 1 AND 65535),
+	CONSTRAINT "cert_endpoints_outcome_valid" CHECK ("cert_endpoints"."outcome" IS NULL OR "cert_endpoints"."outcome" IN ('holds', 'fails', 'unreachable')),
+	CONSTRAINT "cert_endpoints_origin_valid" CHECK ("cert_endpoints"."origin" IN ('operator', 'issued'))
+);
+--> statement-breakpoint
+CREATE TABLE "certificates" (
+	"serial" text PRIMARY KEY NOT NULL,
+	"authority_id" uuid NOT NULL,
+	"common_name" text NOT NULL,
+	"subject" text NOT NULL,
+	"names" jsonb NOT NULL,
+	"profile" text NOT NULL,
+	"key_algorithm" text NOT NULL,
+	"key_class" text NOT NULL,
+	"signature" text NOT NULL,
+	"key_usage" jsonb NOT NULL,
+	"ext_key_usage" jsonb NOT NULL,
+	"crl_urls" jsonb NOT NULL,
+	"authentication" text NOT NULL,
+	"not_before" timestamp with time zone NOT NULL,
+	"not_after" timestamp with time zone NOT NULL,
+	"sha256" text NOT NULL,
+	"spki_sha256" text NOT NULL,
+	"pem" text NOT NULL,
+	"request" text NOT NULL,
+	"key_origin" text NOT NULL,
+	"replaces" text,
+	"issued_at" timestamp with time zone NOT NULL,
+	"issued_by_subject" text NOT NULL,
+	"issued_by_username" text,
+	"source_addr" text,
+	"revoked_at" timestamp with time zone,
+	"revocation_reason" text,
+	"revoked_by_subject" text,
+	"revoked_by_username" text,
+	CONSTRAINT "certificates_profile_valid" CHECK ("certificates"."profile" IN ('server', 'client', 'server+client')),
+	CONSTRAINT "certificates_key_origin_valid" CHECK ("certificates"."key_origin" IN ('request', 'generated')),
+	CONSTRAINT "certificates_revoked_complete" CHECK (("certificates"."revoked_at" IS NULL) = ("certificates"."revocation_reason" IS NULL))
+);
+--> statement-breakpoint
 CREATE TABLE "control_events" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -138,6 +224,22 @@ CREATE TABLE "nodes" (
 	CONSTRAINT "nodes_public_addr_matches_role" CHECK (("nodes"."role" = 'genesis') = ("nodes"."public_addr" IS NOT NULL))
 );
 --> statement-breakpoint
+CREATE TABLE "pki_events" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"actor_subject" text,
+	"actor_username" text,
+	"action" text NOT NULL,
+	"outcome" text NOT NULL,
+	"authority_id" uuid,
+	"serial" text,
+	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"message" text,
+	"source_addr" text,
+	CONSTRAINT "pki_events_action_valid" CHECK ("pki_events"."action" IN ('authority-created', 'authority-changed', 'crl-published', 'issued', 'renewed', 'revoked', 'endpoint-added', 'endpoint-removed', 'served', 'probe-held', 'probe-failed', 'probe-unreachable')),
+	CONSTRAINT "pki_events_outcome_valid" CHECK ("pki_events"."outcome" IN ('done', 'failed'))
+);
+--> statement-breakpoint
 CREATE TABLE "realms" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"parent_realm_id" uuid,
@@ -162,14 +264,21 @@ CREATE TABLE "realms" (
 );
 --> statement-breakpoint
 ALTER TABLE "admin_nodes" ADD CONSTRAINT "admin_nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "cert_endpoints" ADD CONSTRAINT "cert_endpoints_served_serial_certificates_serial_fk" FOREIGN KEY ("served_serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "certificates" ADD CONSTRAINT "certificates_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "certificates" ADD CONSTRAINT "certificates_replaces_certificates_serial_fk" FOREIGN KEY ("replaces") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "control_events" ADD CONSTRAINT "control_events_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "control_events" ADD CONSTRAINT "control_events_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inventory_flows" ADD CONSTRAINT "inventory_flows_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "nodes" ADD CONSTRAINT "nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_serial_certificates_serial_fk" FOREIGN KEY ("serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIGN KEY ("parent_realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
+CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
+CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint
 CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint
 CREATE INDEX "inventory_flows_node_last_seen" ON "inventory_flows" USING btree ("node_id","last_seen" DESC NULLS LAST);--> statement-breakpoint
@@ -180,6 +289,8 @@ CREATE UNIQUE INDEX "nodes_active_anchor_id" ON "nodes" USING btree ("anchor_id"
 CREATE UNIQUE INDEX "nodes_active_address" ON "nodes" USING btree ("realm_id","address") WHERE "nodes"."status" = 'active' AND "nodes"."address" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "nodes_realm_issued_at" ON "nodes" USING btree ("realm_id","issued_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "nodes_active_genesis" ON "nodes" USING btree ("issued_at") WHERE "nodes"."role" = 'genesis' AND "nodes"."status" = 'active';--> statement-breakpoint
+CREATE INDEX "pki_events_at" ON "pki_events" USING btree ("at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "pki_events_serial_at" ON "pki_events" USING btree ("serial","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_realm_id" ON "realms" USING btree ("realm_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_single_root" ON "realms" USING btree ((true)) WHERE "realms"."parent_realm_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_active_name" ON "realms" USING btree (lower("name")) WHERE "realms"."status" = 'active';--> statement-breakpoint

@@ -2,12 +2,16 @@
 #
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
 #   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
+#   GET /ca/<authority>/<file>     each certificate authority's revocation lists and CA
+#                                  certificates, which relying parties fetch: public by design
 #   /opentelemetry.proto.collector.*   OTLP/gRPC from nodes that export telemetry
 #   everything else                the app (the BFF), which forwards operator routes
 #
 # The API's operator routes are not here on purpose. They are reached through the
 # BFF and nowhere else, so the only unauthenticated-looking API surface on the
-# network is the renewal route, which answers to a node's own bearer.
+# network is the renewal route, which answers to a node's own bearer, and the
+# certificate authorities' distribution point, which answers four reads from
+# the database and signs nothing (api/src/pki/pki.public.controller.ts).
 #
 # Postgres and Prometheus are on the internal network and have no route here at
 # all. Genesis-node UDP is not this stack's: those listeners are on the
@@ -94,6 +98,16 @@
 		path_regexp ^/nodes/[0-9a-fA-F-]{36}/credential$
 	}
 	handle @renewal {
+		reverse_proxy http://api:3001
+	}
+
+	# Where every certificate this guardian issues says its issuer's list is:
+	# its CRL distribution point. Reads of four files, nothing else.
+	@ca {
+		method GET HEAD
+		path_regexp ^/ca/[a-z0-9]+(-[a-z0-9]+)*/(ca\.crl|root\.crl|chain\.pem|root\.pem)$
+	}
+	handle @ca {
 		reverse_proxy http://api:3001
 	}
 
