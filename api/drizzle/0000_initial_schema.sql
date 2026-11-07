@@ -68,6 +68,25 @@ CREATE TABLE "audit_state" (
 	"updated_at" timestamp (3) with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "audit_test_settings" (
+	"test_id" text PRIMARY KEY NOT NULL,
+	"owner_subject" text,
+	"owner_username" text,
+	"deadline_days" integer,
+	"updated_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"updated_by" text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "audit_test_transitions" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"test_id" text NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"status" text NOT NULL,
+	"total" integer NOT NULL,
+	"found" integer NOT NULL,
+	CONSTRAINT "audit_test_transitions_status_valid" CHECK ("audit_test_transitions"."status" IN ('passing', 'attention', 'failing'))
+);
+--> statement-breakpoint
 CREATE TABLE "cert_authorities" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"name" text NOT NULL,
@@ -385,6 +404,7 @@ CREATE UNIQUE INDEX "access_review_items_account" ON "access_review_items" USING
 CREATE INDEX "access_reviews_started" ON "access_reviews" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
+CREATE INDEX "audit_test_transitions_test_at" ON "audit_test_transitions" USING btree ("test_id","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
 CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint
 CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint

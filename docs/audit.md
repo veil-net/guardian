@@ -13,6 +13,7 @@ an auditor the evidence -- framework by framework, for the period asked about
 | [The control catalogue](#the-control-catalogue) | what guardian evidences, for which requirement of which framework |
 | [Evidence](#evidence) and [packs](#evidence-packs) | each item on its own, or every item a framework calls on in one signed zip |
 | [Access reviews](#access-reviews) | a periodic review of everyone's access, recorded row by row |
+| [Tests](#tests) | guardian's checks on its own records, and each requirement's status from them |
 | [Known gaps](compliance.md) | what guardian does not do, each against the requirement it falls short of |
 
 ## The control catalogue
@@ -146,4 +147,26 @@ Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up
 
 The latest review closed in a period is the `access-review` evidence item, and
 goes into every pack whose frameworks call on it.
+
+## Tests
+
+Guardian tests its own records against statements that should hold -- no
+traffic in the clear, no machine on a lapsed credential, nobody changing their
+own access, every authority signing with ML-DSA -- each tied in the catalogue to
+the requirements it bears on. They run hourly, and when a manager asks
+(`POST /audit/tests/run`).
+
+- **A status, and what it found.** `failing` is a control not holding;
+  `attention` is something a person should look at, including a source that
+  could not be read this run (Keycloak, an admin node), which is never taken as
+  passing. `GET /audit/tests/:id` lists what it found.
+- **Since, exactly.** Only a change of status is stored
+  (`audit_test_transitions`), never compacted, so how long a test has been
+  failing is exact however often it runs, and its history is every change.
+- **Owner and deadline.** An admin names who answers for a test and how many
+  days it may stay wrong (`PATCH /audit/tests/:id`); past that it reads overdue.
+- **Each requirement's status** in `GET /audit/catalogue` is worked out here
+  from its tests' latest run: the worst of them, or `untested` when it has none.
+  A requirement passing its tests is not a requirement met -- that is the
+  auditor's finding.
 

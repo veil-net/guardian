@@ -93,6 +93,8 @@ auditKeys.packs                      ["audit", "packs"]
 auditKeys.signingKeys                ["audit", "signing-keys"]
 auditKeys.reviews                    ["audit", "reviews"]
 auditKeys.review(id)                 ["audit", "reviews", reviewId]
+auditKeys.tests                      ["audit", "tests"]
+auditKeys.test(id)                   ["audit", "tests", testId]
 meKeys.me                            ["auth", "me"]
 ```
 

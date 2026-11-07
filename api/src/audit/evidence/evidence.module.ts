@@ -7,6 +7,8 @@ import { PkiModule } from '../../pki/pki.module';
 import { RealmControlModule } from '../../realm-control/realm-control.module';
 import { AuditModule } from '../audit.module';
 import { ReviewsController } from '../reviews/reviews.controller';
+import { AuditTestsService } from '../tests/audit-tests.service';
+import { TestsController } from '../tests/tests.controller';
 import { ReviewsService } from '../reviews/reviews.service';
 import { EvidenceController } from './evidence.controller';
 import { EvidenceService } from './evidence.service';
@@ -26,7 +28,13 @@ import { SigningService } from './signing.service';
     RealmControlModule,
     ConfluxModule,
   ],
-  controllers: [EvidenceController, ReviewsController],
-  providers: [EvidenceService, PackService, SigningService, ReviewsService],
+  controllers: [EvidenceController, ReviewsController, TestsController],
+  providers: [
+    EvidenceService,
+    PackService,
+    SigningService,
+    ReviewsService,
+    AuditTestsService,
+  ],
 })
 export class EvidenceModule {}

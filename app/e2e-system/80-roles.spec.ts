@@ -92,6 +92,10 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
     ["POST", "/audit/reviews", { title: 7 }, 3, 400],
     ["PATCH", `/audit/reviews/${NOBODY}/items/${NOBODY}`, { decision: "keep" }, 3, 404],
     ["POST", `/audit/reviews/${NOBODY}/close`, {}, 3, 404],
+    ["GET", "/audit/tests", undefined, 1, 200],
+    ["GET", "/audit/tests/no-self-change", undefined, 1, 200],
+    ["POST", "/audit/tests/run", undefined, 2, 200],
+    ["PATCH", "/audit/tests/no-such-test", {}, 3, 404],
   ]
 
   const wrong: string[] = []

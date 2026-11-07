@@ -1783,6 +1783,46 @@ export const accessReviewItems = pgTable(
   ],
 );
 
+/**
+ * Each time an audit test's status changed, and nothing else: so "failing
+ * since" is exact however often the test runs, and the history is short.
+ * Never compacted, never deleted.
+ */
+export const auditTestTransitions = pgTable(
+  'audit_test_transitions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    testId: text('test_id').notNull(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    status: text('status')
+      .$type<'passing' | 'attention' | 'failing'>()
+      .notNull(),
+    total: integer('total').notNull(),
+    found: integer('found').notNull(),
+  },
+  (table) => [
+    check(
+      'audit_test_transitions_status_valid',
+      sql`${table.status} IN ('passing', 'attention', 'failing')`,
+    ),
+    index('audit_test_transitions_test_at').on(table.testId, table.at.desc()),
+  ],
+);
+
+/** Who answers for a test, and how long it may stay wrong. */
+export const auditTestSettings = pgTable('audit_test_settings', {
+  testId: text('test_id').primaryKey(),
+  ownerSubject: text('owner_subject'),
+  ownerUsername: text('owner_username'),
+  deadlineDays: integer('deadline_days'),
+  updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+    .notNull()
+    .defaultNow(),
+  updatedBy: text('updated_by').notNull(),
+});
+
 export type AccessReviewRow = typeof accessReviews.$inferSelect;
 export type AccessReviewItemRow = typeof accessReviewItems.$inferSelect;
 
