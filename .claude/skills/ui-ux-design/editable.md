@@ -30,6 +30,14 @@ serve are done from conflux, and those edits disappear from the console.
 | Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
 | Accounts table, row menu | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu; reset and delete confirm |
 | Accounts page | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
+| Certificates page | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `Steps` dialog; a key made here handed over once |
+| Certificate sheet, header | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
+| Certificate sheet, header | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, type the name to confirm |
+| Authorities tab | new authority | `POST /pki/authorities` | `useCreateAuthority` | admin | `Steps` dialog |
+| Authority card | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
+| Authority card, Revocation list | lifetimes (issues for, lists valid) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
+| Authority card | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
+| Endpoints tab | watch, probe, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
 
 Brokered identity (`identityMode === "brokered"`): the agency IdP owns
 accounts, so only "disable" and "sign out everywhere" on a federated account
@@ -43,3 +51,5 @@ remain.
 - Everything on Settings and Stack & compliance: the API has no settings
   routes; each value names where on the host it is set.
 - Renewals, telemetry, flows, control and account events: records.
+- A certificate's subject, names, key, validity and authority: certified. A change
+  is a new certificate (Renew, or Issue).

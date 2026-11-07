@@ -19,13 +19,14 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux,conflux-node,crypto,database,guardian,health,inventory,observability,realm,realm-control}`, `src/testing/` (spec support), `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling; `conflux.mjs`, which stages a conflux release in the image), `drizzle/` (the one migration), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) and `conflux-local/` (setup.sh `--conflux`). `src/conflux/`: `conflux.release.ts` (fetch, check, stage), `conflux.updater.ts` (hourly, on trial), `conflux.pin.ts` (the realm id the credential's genesis makes, proven against `anchord`), `conflux.service.ts`/`.controller.ts` (`GET /conflux`, `GET /conflux/:name`, `POST /conflux/check`) |
+| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux,conflux-node,crypto,database,guardian,health,inventory,observability,pki,realm,realm-control}`, `src/testing/` (spec support), `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling; `conflux.mjs`, which stages a conflux release in the image), `drizzle/` (the one migration), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) and `conflux-local/` (setup.sh `--conflux`). `src/conflux/`: `conflux.release.ts` (fetch, check, stage), `conflux.updater.ts` (hourly, on trial), `conflux.pin.ts` (the realm id the credential's genesis makes, proven against `anchord`), `conflux.service.ts`/`.controller.ts` (`GET /conflux`, `GET /conflux/:name`, `POST /conflux/check`) |
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh` | Run a package command in a container. |
 | `ci/tree/` | The CI tree: genesis, parent and guardian realm, keys committed; `guardian.credentials` is what the suites sign beneath (`README.md` there) |
 | `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Build the pair pinned to the CI tree, from anchor at the lock's commit; build conflux around it, from conflux at a release's commit. Both in Go's image, cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only; `--conflux FILE`, `--credential` defaulting to the CI tree's), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services) |
 | `.github/` | `workflows/ci.yml` (jobs `anchor`, `conflux`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `workflows/branch-flow.yml` and `workflows/back-merge.yml` with their `scripts/`, `actionlint.yaml` |
+| `conflux-ci/` | Gitignored. The conflux CI builds around the pair (`conflux-ci/conflux`, the `conflux` job's artifact), which the certificate specs run `conflux cert` from (`src/testing/credential.ts` `PINNED_CONFLUX`; `GUARDIAN_TEST_CONFLUX` overrides). Copy `$S/conflux` there after step 3. |
 | `bin/` | Gitignored. The CI pair, `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned to the CI tree, lockdown), which the specs run. No deployment reads it. |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
@@ -104,7 +105,8 @@ cannot read them), before a merge:
 - `System`: its Playwright summary, `N passed` with no `skipped`.
 - `API · unit`: `Test Suites: N passed`, the four real-`anchord` specs among them
   (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`: the
-  ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`).
+  ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`),
+  and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
 - `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
   lock's commit. `conflux`: the commit the channel's release names, and
   `conflux-build: …, conflux <version> (<that commit>)`.
@@ -312,6 +314,7 @@ release's `target_commitish`), around that pair:
 C=$(gh api repos/veil-net/conflux/releases/tags/dev-latest --jq .target_commitish)
 git -C ../conflux worktree add --detach "$S/conflux-src" "$C"
 ci/conflux-build.sh "$S/conflux-src" bin "$S/conflux"   # also $S/conflux-src/bin/conflux, for CONFLUX_SRC
+install -D -m 0755 "$S/conflux" conflux-ci/conflux       # for the certificate specs (gitignored)
 git -C ../conflux worktree remove --force "$S/conflux-src"  # at teardown
 ```
 

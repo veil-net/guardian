@@ -114,7 +114,9 @@ run. A dirty or stale sibling is never synced or built against.
    both directions, and guardian's conflux release handling
    (`api/src/conflux/`, `api/scripts/conflux.mjs`, the `api/Dockerfile` conflux
    stages, `ci/conflux-build.sh`) against conflux's releases: asset names,
-   `SHA256SUMS`, `conflux version`, the embedded pair, `make build`.
+   `SHA256SUMS`, `conflux version`, the embedded pair, `make build`. And the
+   certificate toolkit the API drives (`api/src/pki/`): `conflux cert`'s flags,
+   JSON answers, exit codes and CA directory (`siblings.md`).
 6. **Adapt.** Update guardian's code, tests, fixtures, scripts, Dockerfiles, CI
    and docs to match. Adopt anchor's and traveller's breaking changes directly,
    with no compatibility layer. The exception is the fixed contracts (Rule 3):
