@@ -119,8 +119,10 @@ each document also has its own key. Hooks that compose several collections
 [`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
-and `useRealmInventories`, whose entries are the inventory page's own, so the
-Overview's sums and the page share one cache.
+`useRealmInventoryMachines`, and `useRealmInventories`, whose entries are a
+one-realm read's own, so the Overview's sums and Discover's pages share one
+cache. `useScopedInventory` sums them into the one shape every Discover page
+draws, one realm or all.
 
 A document query seeds itself from its collection's map, with
 `initialDataUpdatedAt` so staleness counts from when the map was fetched

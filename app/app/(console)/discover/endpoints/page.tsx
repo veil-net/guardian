@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 
-import { LaterView } from "@/components/console/views/later"
+import { EndpointsView } from "@/components/console/views/endpoints"
 
 export const metadata: Metadata = { title: "TLS endpoints" }
 
 export default function TlsEndpointsPage() {
-  return <LaterView href="/discover/endpoints" />
+  return <EndpointsView />
 }

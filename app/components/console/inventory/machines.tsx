@@ -29,7 +29,6 @@ import type { Refresh } from "@/hooks/use-refresh"
 import type { ApiInventoryMachine } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
-import type { ById } from "@/lib/query"
 
 type Coverage = InventoryParams["coverage"]
 
@@ -46,8 +45,9 @@ const ORDER: ApiInventoryMachine["state"][] = ["not-observing", "silent", "obser
 const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 
 /**
- * Coverage: which machines observe, which were never asked to, and which were
- * asked and have sent nothing in the window. A machine opens its node sheet.
+ * The observers: which machines observe, which were never asked to, and which
+ * were asked and have sent nothing in the window, in one realm or every realm.
+ * A machine opens its node sheet.
  */
 export function InventoryMachines({
   machines,
@@ -57,7 +57,7 @@ export function InventoryMachines({
   set,
   refresh,
 }: {
-  machines: ById<ApiInventoryMachine> | undefined
+  machines: ApiInventoryMachine[] | undefined
   pending: boolean
   error: Error | null
   params: InventoryParams
@@ -69,7 +69,7 @@ export function InventoryMachines({
   const q = query.trim().toLowerCase()
   const coverage = params.coverage
 
-  const all = Object.values(machines ?? {}).sort(
+  const all = [...(machines ?? [])].sort(
     (a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.name.localeCompare(b.name)
   )
   const searched = all.filter((m) => !q || m.name.toLowerCase().includes(q))
@@ -80,7 +80,7 @@ export function InventoryMachines({
   return (
     <Card className="min-h-70 flex-1 gap-0 py-0">
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Machine name" label="Search machines" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Machine name" label="Search observers" />
         <Segmented
           className="max-w-full overflow-x-auto"
           label="Filter by coverage"
@@ -93,7 +93,7 @@ export function InventoryMachines({
             { value: "silent", label: "Silent", count: count("silent") },
           ]}
         />
-        <TableRefresh refresh={refresh} label="Refresh machines" />
+        <TableRefresh refresh={refresh} label="Refresh observers" />
       </DataToolbar>
 
       <div className="flex-1">
@@ -105,7 +105,7 @@ export function InventoryMachines({
           <>
             <ul aria-label="Machines" className="divide-y md:hidden">
               {pageRows.map((m) => (
-                <li key={m.nodeId}>
+                <li key={`${m.realmId}:${m.nodeId}`}>
                   <MachineListItem m={m} address={g.nodeById(m.nodeId)?.address ?? null} />
                 </li>
               ))}
@@ -126,7 +126,7 @@ export function InventoryMachines({
               </TableHeader>
               <TableRows animateKey={`${params.realm}|${params.window}|${coverage}|${pager.page}|${pager.size}`}>
                 {pageRows.map((m) => (
-                  <MachineRow key={m.nodeId} m={m} />
+                  <MachineRow key={`${m.realmId}:${m.nodeId}`} m={m} />
                 ))}
               </TableRows>
             </Table>
@@ -141,7 +141,7 @@ export function InventoryMachines({
                     : undefined
                 }
               >
-                {all.length ? "No machine matches." : "No active machine in this realm."}
+                {all.length ? "No machine matches." : params.realm === "all" ? "No active machine yet." : "No active machine in this realm."}
               </NoMatch>
             )}
           </>

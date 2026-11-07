@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { cn } from "cn"
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
@@ -108,8 +109,12 @@ const DEADLINES = [
   { label: "PQ signatures", at: "2031-12-31", text: "31 Dec 2031" },
 ]
 
-/** 2026 to 2032 on one line, today marked, each deadline a dashed mark labelled to its left. */
-export function Deadlines() {
+/**
+ * 2026 to 2032 on one line, today marked, each deadline a dashed mark labelled
+ * to its left; `list` in a narrow column, where the line's words would shrink
+ * past reading.
+ */
+export function Deadlines({ list = false }: { list?: boolean }) {
   const from = Date.UTC(2026, 0, 1)
   const to = Date.UTC(2032, 0, 1)
   const x = (t: number) => 8 + ((t - from) / (to - from)) * 516
@@ -119,7 +124,7 @@ export function Deadlines() {
   return (
     <>
       {/* A phone's width would shrink the line's words past reading: there they are a list. */}
-      <dl className="flex flex-col gap-1 text-xs sm:hidden">
+      <dl className={cn("flex flex-col gap-1 text-xs", !list && "sm:hidden")}>
         {DEADLINES.map((d) => (
           <div key={d.label} className="flex gap-2">
             <dt className="flex-1 text-muted-foreground">{d.label}</dt>
@@ -127,7 +132,7 @@ export function Deadlines() {
           </div>
         ))}
       </dl>
-      <DeadlineLine x={x} today={today} years={years} />
+      {!list && <DeadlineLine x={x} today={today} years={years} />}
     </>
   )
 }

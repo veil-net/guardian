@@ -1,0 +1,484 @@
+"use client"
+
+import * as React from "react"
+import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon, ListFilterIcon, XIcon } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ClassTag } from "@/components/console/certificates/vocabulary"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { InfoTip } from "@/components/console/info-tip"
+import {
+  KEX_WORDS,
+  kexClass,
+  keyExchangeLabel,
+  protocolGroup,
+  protocolLabel,
+  RiskBadge,
+  RISKS,
+  serviceName,
+  SOURCE_LABEL,
+  WHO_LABEL,
+  type InventoryParams,
+  type WhoFilter,
+} from "@/components/console/inventory/vocabulary"
+import { collapse } from "@/components/console/motion"
+import { Eyebrow, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { useConsole } from "@/hooks/use-console"
+import type { ScopedInventory, ScopedService } from "@/hooks/use-inventory"
+import type { Refresh } from "@/hooks/use-refresh"
+import type { InventorySource } from "@/lib/guardian/api-types"
+import { ago } from "@/lib/guardian/format"
+
+type SortKey = "risk" | "service" | "machines" | "seen"
+interface Sort {
+  by: SortKey
+  desc: boolean
+}
+
+const compare: Record<SortKey, (a: ScopedService, b: ScopedService) => number> = {
+  risk: (a, b) => RISKS.indexOf(a.risk) - RISKS.indexOf(b.risk),
+  service: (a, b) => serviceName(a).localeCompare(serviceName(b), "en", { numeric: true }),
+  machines: (a, b) => a.machines - b.machines,
+  seen: (a, b) => Date.parse(a.lastSeen) - Date.parse(b.lastSeen),
+}
+
+/** Everything a search matches in a pair, lower-cased. */
+const haystack = (s: ScopedService) =>
+  [serviceName(s), s.application, s.group, s.keyExchange, protocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
+
+/** Who must change, as its filter reads: the blocker, or a client-blocked pair whose server is ready. */
+const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker === "client" && s.serverReady : s.blocker === w)
+
+const WHO: { value: WhoFilter; label: string }[] = [
+  { value: "server", label: WHO_LABEL.server },
+  { value: "client", label: WHO_LABEL.client },
+  { value: "unclear", label: WHO_LABEL.unclear },
+  { value: "ready", label: "Server already ready" },
+]
+
+type FacetId = "risk" | "blocker" | "protocol" | "kex" | "source"
+
+interface Facet {
+  id: FacetId
+  title: string
+  info?: { label: string; text: string }
+  options: { value: string; label: React.ReactNode; words: string; count: number | null }[]
+  chosen: string[]
+  toggle: (value: string, on: boolean) => void
+}
+
+/**
+ * The inventory's connections: every service pair in the window, narrowed by
+ * the facets beside it (risk, who must change, protocol, key exchange, where
+ * it was seen) and a search, each row opening its finding. Where it was seen
+ * and the policy are asked of the API; the rest narrow what came back.
+ */
+export function InventoryConnections({
+  report,
+  everySource,
+  params,
+  set,
+  scopeName,
+  refresh,
+  onOpen,
+}: {
+  report: ScopedInventory
+  /** The same window over every source, for the source facet's counts. */
+  everySource: ScopedInventory | undefined
+  params: InventoryParams
+  set: (change: Partial<InventoryParams> | ((now: InventoryParams) => Partial<InventoryParams>)) => void
+  scopeName: string
+  refresh: Refresh
+  onOpen: (s: ScopedService) => void
+}) {
+  const g = useConsole()
+  const [query, setQuery] = React.useState(params.q)
+  const [sort, setSort] = React.useState<Sort>({ by: "risk", desc: false })
+  const [filtersOpen, setFiltersOpen] = React.useState(false)
+  const { risk, blocker, protocol, kex, group } = params
+  const many = report.realmIds.length > 1
+
+  const all = report.services
+  const needle = query.trim().toLowerCase()
+  const tests: Record<FacetId | "group" | "search", (s: ScopedService) => boolean> = {
+    search: (s) => !needle || haystack(s).includes(needle),
+    risk: (s) => !risk.length || risk.includes(s.risk),
+    blocker: (s) => !blocker.length || blocker.some((w) => isWho(s, w)),
+    protocol: (s) => !protocol.length || protocol.includes(protocolGroup(s).key),
+    kex: (s) => !kex.length || kex.includes(s.keyExchange),
+    group: (s) => !group || keyExchangeLabel(s) === group,
+    // Asked of the API: every row that came back passes.
+    source: () => true,
+  }
+  // Each facet's counts are what choosing it would leave, given the others.
+  const allBut = (skip: FacetId | null) => (s: ScopedService) =>
+    (Object.keys(tests) as (keyof typeof tests)[]).every((k) => k === skip || tests[k](s))
+  const pool = (skip: FacetId) => all.filter(allBut(skip))
+  const forSource = (everySource?.services ?? all).filter(allBut(null))
+  const sourceCount = (src: Exclude<InventorySource, "all">) =>
+    everySource || params.source === src || params.source === "all" ? forSource.filter((s) => s.source === src).length : null
+  const present = (key: (s: ScopedService) => string, label: (s: ScopedService) => string) => {
+    const seen = new Map<string, { label: string; n: number }>()
+    for (const s of all) seen.set(key(s), { label: label(s), n: (seen.get(key(s))?.n ?? 0) + 1 })
+    return [...seen.entries()].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label))
+  }
+  // From the address as it is now, so two quick ticks both count.
+  const toggler = (id: "risk" | "blocker" | "protocol" | "kex") => (value: string, on: boolean) =>
+    set((now) => {
+      const chosen: string[] = now[id]
+      return { [id]: on ? [...chosen.filter((x) => x !== value), value] : chosen.filter((x) => x !== value) } as Partial<InventoryParams>
+    })
+
+  const facets: Facet[] = [
+    {
+      id: "risk",
+      title: "Risk",
+      info: {
+        label: "About the risk tiers",
+        text: "Critical is exposed now: TLS 1.1 or older, RSA key transport. High is classical, open to harvest now, decrypt later. Medium is post-quantum but not FIPS 203. Not assessed is never counted as safe.",
+      },
+      options: RISKS.map((r) => ({
+        value: r,
+        label: <RiskBadge risk={r} short />,
+        words: RiskWords[r],
+        count: pool("risk").filter((s) => s.risk === r).length,
+      })),
+      chosen: risk,
+      toggle: toggler("risk"),
+    },
+    {
+      id: "blocker",
+      title: "Who must change",
+      info: {
+        label: "About who must change",
+        text: "The server refused post-quantum a client offered, or the client never offered it. Server already ready: that server agrees post-quantum with other clients, so updating the client is enough.",
+      },
+      options: WHO.map((w) => ({ value: w.value, label: w.label, words: w.label, count: pool("blocker").filter((s) => isWho(s, w.value)).length })),
+      chosen: blocker,
+      toggle: toggler("blocker"),
+    },
+    {
+      id: "protocol",
+      title: "Protocol",
+      options: [
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label),
+        ...protocol.filter((p) => !all.some((s) => protocolGroup(s).key === p)).map((p) => [p, { label: p, n: 0 }] as const),
+      ].map(([value, { label }]) => ({ value, label, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
+      chosen: protocol,
+      toggle: toggler("protocol"),
+    },
+    {
+      id: "kex",
+      title: "Key exchange",
+      options: present((s) => s.keyExchange, (s) => KEX_WORDS[s.keyExchange] ?? s.keyExchange).map(([value, { label }]) => ({
+        value,
+        label,
+        words: label,
+        count: pool("kex").filter((s) => s.keyExchange === value).length,
+      })),
+      chosen: kex,
+      toggle: toggler("kex"),
+    },
+    {
+      id: "source",
+      title: "Seen on",
+      info: { label: "About where it was seen", text: "On the machine's own network, or on the overlay between managed machines." },
+      options: (["interfaces", "overlay"] as const).map((src) => ({
+        value: src,
+        label: src === "interfaces" ? "The machine's own network" : "The overlay",
+        words: src === "interfaces" ? "machine's network" : "overlay",
+        count: sourceCount(src),
+      })),
+      chosen: params.source === "all" ? [] : [params.source],
+      // Both, or neither, is every source.
+      toggle: (value, on) =>
+        set((now) => {
+          const was: string[] = now.source === "all" ? [] : [now.source]
+          const next = on ? [...was.filter((x) => x !== value), value] : was.filter((x) => x !== value)
+          return { source: next.length === 1 ? (next[0] as InventorySource) : "all" }
+        }),
+    },
+  ]
+
+  const rows = all
+    .filter(allBut(null))
+    .sort((a, b) => (sort.desc ? compare[sort.by](b, a) : compare[sort.by](a, b)) || (sort.by === "risk" ? 0 : compare.service(a, b)))
+  const filterKey = [params.realm, params.window, params.source, params.policy, risk, blocker, protocol, kex, group, sort.by, sort.desc].join("|")
+  const { pageRows, pager } = usePager(rows, 10, `${filterKey}|${needle}`)
+  const chips = [
+    ...facets.filter((f) => f.chosen.length).map((f) => ({
+      id: f.id as string,
+      title: f.title,
+      words: f.options.filter((o) => f.chosen.includes(o.value)).map((o) => o.words),
+      clear: () => set(f.id === "source" ? { source: "all" } : ({ [f.id]: [] } as Partial<InventoryParams>)),
+    })),
+    ...(group ? [{ id: "group", title: "Group", words: [group], clear: () => set({ group: null }) }] : []),
+  ]
+  const narrowed = needle !== "" || chips.length > 0
+  const clear = () => {
+    setQuery("")
+    set({ risk: [], blocker: [], protocol: [], kex: [], group: null, source: "all" })
+  }
+  const sortBy = (by: SortKey) => setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: by === "machines" || by === "seen" }))
+
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
+      <aside aria-label="Filters" className="max-lg:hidden">
+        <Facets facets={facets} />
+      </aside>
+
+      <Card className="min-h-70 gap-0 py-0">
+        <DataToolbar>
+          <Button
+            variant="outline"
+            size="sm"
+            className="lg:hidden"
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((o) => !o)}
+          >
+            <ListFilterIcon data-icon="inline-start" />
+            Filters
+            {chips.length > 0 && <span className="font-mono">{chips.length}</span>}
+          </Button>
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, application or group" label="Search connections" />
+          {chips.map((c) => (
+            <span key={c.id} className="inline-flex h-7 items-center gap-1 border bg-muted/50 pr-0.5 pl-2 text-xs">
+              {c.title}: {c.words.join(", ")}
+              <Button variant="ghost" size="icon-xs" aria-label={`Remove the ${c.title.toLowerCase()} filter`} onClick={c.clear}>
+                <XIcon />
+              </Button>
+            </span>
+          ))}
+          {chips.length > 0 && rows.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={clear}>
+              Clear filters
+            </Button>
+          )}
+          <TableRefresh refresh={refresh} label="Refresh connections" />
+        </DataToolbar>
+
+        <AnimatePresence initial={false}>
+          {filtersOpen && (
+            <motion.div key="filters" {...collapse} className="border-b lg:hidden">
+              <Facets facets={facets} className="p-4" />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="flex-1">
+          <ul aria-label="Connections" className="divide-y md:hidden">
+            {pageRows.map((s) => (
+              <li key={s.key}>
+                <ConnectionListItem s={s} onOpen={onOpen} />
+              </li>
+            ))}
+          </ul>
+          <div className="overflow-x-auto max-md:hidden">
+            <Table className="min-w-200">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
+                  <TableHead className={cn(tableHead, "w-24")}>Application</TableHead>
+                  <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
+                  <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
+                  <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
+                  <TableHead className={cn(tableHead, "w-28")}>Who must change</TableHead>
+                  <SortHead label="Machines" by="machines" sort={sort} onSort={sortBy} className="w-18" end />
+                  <SortHead label="Last seen" by="seen" sort={sort} onSort={sortBy} className="w-20" />
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${filterKey}|${pager.page}|${pager.size}`}>
+                {pageRows.map((s) => (
+                  <ConnectionRow key={s.key} s={s} realm={many ? realmName(g, s.realmId) : null} onOpen={onOpen} />
+                ))}
+              </TableRows>
+            </Table>
+          </div>
+          {rows.length === 0 && (
+            <NoMatch onClear={narrowed ? clear : undefined}>
+              {all.length ? "No connection matches." : `Nothing assessed yet in ${scopeName}.`}
+            </NoMatch>
+          )}
+        </div>
+        <DataPager pager={pager} />
+      </Card>
+    </div>
+  )
+}
+
+const RiskWords: Record<string, string> = {
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  safe: "Quantum-safe",
+  unassessed: "Not assessed",
+}
+
+const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {
+  const realm = g.realmById(realmId)
+  return realm ? g.realmLabel(realm) : realmId
+}
+
+/** The facets: each a titled group of choices with what choosing it would leave. */
+function Facets({ facets, className }: { facets: Facet[]; className?: string }) {
+  const id = React.useId()
+  return (
+    <div className={cn("flex flex-col gap-4", className)}>
+      {facets.map((f) => (
+        <fieldset key={f.id} className="flex flex-col gap-1 border-b pb-4 last:border-0 last:pb-0">
+          <legend className="mb-1.5 flex items-center gap-1.5">
+            <Eyebrow>{f.title}</Eyebrow>
+            {f.info && <InfoTip label={f.info.label}>{f.info.text}</InfoTip>}
+          </legend>
+          {f.options.map((o) => {
+            const box = `${id}-${f.id}-${o.value}`
+            const on = f.chosen.includes(o.value)
+            return (
+              <div key={o.value} className="flex min-h-7 items-center gap-2.5 text-sm">
+                <Checkbox id={box} checked={on} onCheckedChange={(v) => f.toggle(o.value, v === true)} />
+                <label htmlFor={box} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                  <span className="min-w-0 flex-1">{o.label}</span>{" "}
+                  {o.count !== null && <span className="font-mono text-xs text-muted-foreground">{o.count}</span>}
+                </label>
+              </div>
+            )
+          })}
+        </fieldset>
+      ))}
+    </div>
+  )
+}
+
+/** Under a service: where it was seen, and its realm when the page reads every realm. */
+const seenOn = (s: ScopedService, realm: string | null) => [realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
+
+/** The key exchange, in mono, and its class beside it. */
+export function KeyExchange({ s }: { s: Pick<ScopedService, "group" | "keyExchange"> }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span className={cn("font-mono text-xs", !kexClass(s) && "text-muted-foreground")}>{keyExchangeLabel(s)}</span>
+      <ClassTag cls={kexClass(s)} />
+    </span>
+  )
+}
+
+/** Who must change, and that the server is ready where it is. */
+export function WhoMustChange({ s }: { s: Pick<ScopedService, "blocker" | "serverReady"> }) {
+  if (!s.blocker) return <span className="text-muted-foreground">—</span>
+  return (
+    <span className="flex flex-col items-start gap-1">
+      <span className={cn(s.blocker === "unclear" && "text-muted-foreground")}>{WHO_LABEL[s.blocker]}</span>
+      {s.serverReady && (
+        <Badge variant="secondary" className={softBadge}>
+          Server ready
+        </Badge>
+      )}
+    </span>
+  )
+}
+
+function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string | null; onOpen: (s: ScopedService) => void }) {
+  const openIt = () => onOpen(s)
+  const open = rowOpenProps(openIt)
+  return (
+    <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
+      <TableCell className={tableCell}>
+        <RowOpenButton
+          name={`${serviceName(s)} from ${s.application ?? "an unnamed application"}`}
+          onOpen={openIt}
+          className="block max-w-72 font-mono"
+        >
+          {serviceName(s)}
+        </RowOpenButton>
+        <span className="text-xs text-muted-foreground">{seenOn(s, realm)}</span>
+      </TableCell>
+      <TableCell className={cn(tableCell, "max-w-24 truncate font-mono text-xs")}>{s.application ?? "—"}</TableCell>
+      <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
+      <TableCell className={tableCell}>
+        <KeyExchange s={s} />
+      </TableCell>
+      <TableCell className={tableCell}>
+        <RiskBadge risk={s.risk} short />
+      </TableCell>
+      <TableCell className={tableCell}>
+        <WhoMustChange s={s} />
+      </TableCell>
+      <TableCell className={cn(tableCell, "text-right font-mono")}>{s.machines}</TableCell>
+      <TableCell className={cn(tableCell, "text-xs text-muted-foreground")}>{ago(s.lastSeen)}</TableCell>
+    </TableRow>
+  )
+}
+
+/** One pair on a phone: the row opens it; its key exchange, risk, who must change and when it was last seen. */
+function ConnectionListItem({ s, onOpen }: { s: ScopedService; onOpen: (s: ScopedService) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(s)}
+      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-mono">
+          <span className="sr-only">Open </span>
+          {serviceName(s)}
+        </span>
+        <span className="block truncate font-mono text-xs text-muted-foreground">
+          {s.application ?? "unnamed"} · {keyExchangeLabel(s)}
+        </span>
+      </span>
+      <span className="flex shrink-0 flex-col items-end gap-1 text-xs">
+        <RiskBadge risk={s.risk} short />
+        <span className="text-muted-foreground">
+          {s.blocker ? `${WHO_LABEL[s.blocker]} · ` : ""}
+          {ago(s.lastSeen)}
+        </span>
+      </span>
+      <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  )
+}
+
+/** A column header that sorts the table; pressing it again turns the order round. */
+function SortHead({
+  label,
+  by,
+  sort,
+  onSort,
+  end = false,
+  className,
+}: {
+  label: string
+  by: SortKey
+  sort: Sort
+  onSort: (by: SortKey) => void
+  end?: boolean
+  className?: string
+}) {
+  const active = sort.by === by
+  const Arrow = sort.desc ? ArrowDownIcon : ArrowUpIcon
+  return (
+    <TableHead
+      aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"}
+      className={cn(tableHead, end && "text-right", className)}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(by)}
+        className={cn(
+          "inline-flex items-center gap-1 font-medium outline-none hover:text-foreground focus-visible:underline",
+          end && "flex-row-reverse"
+        )}
+      >
+        {label}
+        <Arrow className={cn("size-3", !active && "invisible")} aria-hidden />
+      </button>
+    </TableHead>
+  )
+}
