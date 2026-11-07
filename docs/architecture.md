@@ -226,7 +226,8 @@ api  ──HTTPS──> GitHub (api.github.com, github.com and its release files
         conflux's newest release of the image's channel, hourly; allowed to fail,
         and off with GUARDIAN_CONFLUX_UPDATES=off
 api  ──TLS (internal CA), client_credentials──> keycloak admin API
-        people, as guardian-accounts: four realm-management roles, no more
+        people, as guardian-accounts: four realm-management roles and the
+        kc-admin-api scope, no more
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network

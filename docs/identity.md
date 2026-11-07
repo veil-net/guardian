@@ -208,10 +208,17 @@ realm-management `view-users`, `query-users`, `manage-users` and `view-clients`
 — the last because without it Keycloak hides every client-role mapping from it,
 and a `realm-admin` would look like anybody else. It cannot list the Keycloak
 realm's roles, so a role is mapped from the user's own `available` list, and
-Keycloak refuses to let it grant any admin role it does not hold. The realm
+Keycloak refuses to let it grant any admin role it does not hold. Its one
+client scope is `kc-admin-api`: since Keycloak 26.8.2 the admin API takes only a
+token that carries that scope and the realm's admin API address as its audience,
+and answers any other with 401. Nothing else goes into its tokens. The realm
 template carries the client; `./setup.sh` gives it the secret in `./secrets/` and
-puts its roles back to exactly these four on every run, signing in as the bootstrap
-admin; with that account disabled, setup names what to set by hand.
+puts its roles back to exactly these four and its scopes to exactly that one on
+every run, signing in as the bootstrap admin; with that account disabled, setup
+names what to set by hand. A realm imported before 26.8.2 has the scope, made by
+Keycloak's upgrade, but given only to Keycloak's own admin clients: until setup
+runs (or an admin adds it under Clients, `guardian-accounts`, Client scopes, as
+a Default scope), the Accounts page answers that Keycloak refused the client.
 
 **The record.** Every change is a row in `account_events` — when, which admin,
 what, whose account, from where, the role before and after, and how Keycloak

@@ -468,7 +468,9 @@ the updater.
    is off running. Then, as the bootstrap admin, it brings
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
-   client holds the secret in `./secrets/`; its service account holds exactly
+   client holds the secret in `./secrets/` and exactly the `kc-admin-api`
+   client scope, without which Keycloak's admin API refuses its tokens; its
+   service account holds exactly
    `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
    sign in through guardian's login theme with the profile's banner; and the
    master realm holds the profile's lockout, password, session and event
@@ -687,9 +689,17 @@ recreates the roles and databases the first start already made, so psql's
 > file is missing. `./setup.sh` generates what is new, keeps everything already in
 > `./secrets/`, and applies to Keycloak what its realm, imported once, does not
 > take from a re-render: the app client's address, the account-management
-> client's secret and its service account's roles, the login theme and banner, and
-> the master realm's policy. With `bootstrap-admin` disabled that last step is
+> client's secret, scope and service account's roles, the login theme and banner,
+> and the master realm's policy. With `bootstrap-admin` disabled that last step is
 > done by hand, and setup names each setting.
+>
+> **Keycloak 26.8.2** makes its admin API refuse any token without the
+> `kc-admin-api` scope. A realm imported before it has that scope but not on
+> `guardian-accounts`, so the console's Accounts page answers that Keycloak
+> refused the client until setup gives it the scope, or, with `bootstrap-admin`
+> disabled, an admin adds it in Keycloak's admin console: realm guardian,
+> Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,
+> as Default ([identity](identity.md#accounts-in-the-console)).
 
 > ### A schema change starts guardian's database over
 >

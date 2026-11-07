@@ -322,11 +322,15 @@ async function refusal(response: Response): Promise<Error> {
       return new ConflictException(
         message || 'That conflicts with an existing account',
       );
+    // 401 after a fresh token: the client lacks the kc-admin-api scope, which
+    // the admin API requires of every token since Keycloak 26.8.2. 403: its
+    // service account lacks one of its roles.
     case 401:
     case 403:
       return new ServiceUnavailableException(
         'Keycloak refused the guardian-accounts client this call. Run ./setup.sh, ' +
-          'which puts its service account back to the four roles it needs.',
+          'which puts its service account back to the four roles it needs and its ' +
+          'client to the kc-admin-api scope.',
       );
     default:
       return new ServiceUnavailableException(

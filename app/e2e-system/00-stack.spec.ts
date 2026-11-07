@@ -8,7 +8,8 @@ import { Machine } from "./support/machine"
 
 /**
  * The stack before anybody uses it: sealed, routed as a deployment is, and
- * holding Keycloak's account-management client to its four roles.
+ * holding Keycloak's account-management client to its four roles and the
+ * admin API scope.
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.
@@ -74,7 +75,7 @@ test("the BFF refuses what it should", async ({ request }) => {
   expect(res.status()).toBe(403)
 })
 
-test("Keycloak's account-management client holds its four roles and nothing more", async () => {
+test("Keycloak's account-management client holds its four roles, the admin API scope, and nothing more", async () => {
   // As the bootstrap admin, through kcadm in Keycloak's own container; the
   // password goes in on stdin and never on a command line.
   const r = docker(
@@ -87,6 +88,10 @@ test("Keycloak's account-management client holds its four roles and nothing more
         "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password \"$KC_PW\" >/dev/null 2>&1",
         "kc get-roles -r guardian --uusername service-account-guardian-accounts --cclientid realm-management --fields name --format csv --noquotes",
         "kc get-roles -r guardian --uusername service-account-guardian-accounts --fields name --format csv --noquotes | grep -c '^guardian-' || true",
+        // Its client's default scopes, on one line: Keycloak's admin API takes
+        // only a token carrying kc-admin-api (26.8.2 on).
+        "id=$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)",
+        "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
         "rm -f /tmp/system-kcadm.config",
       ].join("\n"),
     ],
@@ -94,6 +99,7 @@ test("Keycloak's account-management client holds its four roles and nothing more
   )
   expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
   const lines = r.out.trim().split("\n")
+  expect(lines.pop()).toBe("scopes=kc-admin-api")
   const guardianRoles = Number(lines.pop())
   expect(lines.sort()).toEqual(["manage-users", "query-users", "view-clients", "view-users"])
   // It holds no guardian role of its own: it acts on people, and is not one.
