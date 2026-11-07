@@ -755,6 +755,7 @@ function createFixtureBackend(): FixtureBackend {
           self: false,
           lastSignInAt: null,
           lockedOut: false,
+          externalAuditor: false,
         }
         accounts.push(account)
         record("created", account.username, { role: account.role })

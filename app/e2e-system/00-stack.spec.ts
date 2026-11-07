@@ -121,6 +121,9 @@ test("Keycloak's audit client holds view-events, the admin API scope, and nothin
         "id=$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)",
         "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
         "echo \"flows=$(kc get clients/$id -r guardian --fields standardFlowEnabled,directAccessGrantsEnabled,implicitFlowEnabled,serviceAccountsEnabled --format csv --noquotes)\"",
+        // The outside auditor's role: outside the ladder, inside no composite.
+        "echo \"external=$(kc get roles/guardian-external-auditor -r guardian --fields composite --format csv --noquotes)\"",
+        "echo \"inladder=$(for r in guardian-admin guardian-manager guardian-auditor guardian-user; do kc get roles/$r/composites -r guardian --fields name --format csv --noquotes; done | grep -c '^guardian-external-auditor$' || true)\"",
         "rm -f /tmp/system-kcadm-audit.config",
       ].join("\n"),
     ],
@@ -138,5 +141,7 @@ test("Keycloak's audit client holds view-events, the admin API scope, and nothin
     realm: "0",
     scopes: "kc-admin-api",
     flows: "false,false,false,true",
+    external: "false",
+    inladder: "0",
   })
 })

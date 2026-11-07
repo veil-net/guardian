@@ -18,7 +18,7 @@ import {
   type NodeCompartments,
 } from '../conflux-node/conflux-node.service';
 import type { ControlAction, NodeRow } from '../database/schema';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, type PrincipalRole } from '../auth/roles';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
@@ -314,7 +314,7 @@ export class RealmControlService {
     realmId: string,
     request: { powers: ControlPower[]; hours?: number },
     actor: ControlActor,
-    roles: GuardianRole[],
+    roles: readonly PrincipalRole[],
   ): Promise<ControlCredentialView> {
     // Found outside the record, which names it; refused inside, as archived.
     const realm = await this.realms.findOne(realmId);

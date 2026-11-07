@@ -3,6 +3,9 @@
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
 
 import type {
+  ApiAudit,
+  ApiAuditDetail,
+  ApiAuditRequest,
   ApiAuditTest,
   ApiAuditTestDetail,
   ApiCatalogue,
@@ -33,6 +36,8 @@ import { jsonBody, pageItems, read, retryUnlessAnswered, type RecordRange } from
  *     ["audit", "reviews", id]                     one, with its rows
  *     ["audit", "tests"]                           every test, as it last ran
  *     ["audit", "tests", id]                       one, with what it found and its history
+ *     ["audit", "audits"]                          the audits outside auditors work in
+ *     ["audit", "audits", id]                      one, with its members and requests
  */
 const auditKeys = {
   audit: ["audit"] as const,
@@ -47,6 +52,8 @@ const auditKeys = {
   review: (id: string) => [...auditKeys.reviews, id] as const,
   tests: ["audit", "tests"] as const,
   test: (id: string) => [...auditKeys.tests, id] as const,
+  audits: ["audit", "audits"] as const,
+  auditOf: (id: string) => [...auditKeys.audits, id] as const,
 }
 
 /** A period, and optionally one of Keycloak's event types: `LOGIN`, `LOGIN_ERROR`, … */
@@ -292,8 +299,88 @@ function useConfigureAuditTest() {
   })
 }
 
+const auditPath = (id: string) => `/api/guardian/audit/audits/${encodeURIComponent(id)}`
+
+/** `GET /audit/audits`: every audit, or an outside auditor's own. */
+function useAudits(enabled: boolean) {
+  return useQuery({
+    queryKey: auditKeys.audits,
+    queryFn: async () => read<ApiAudit[]>(await fetch("/api/guardian/audit/audits")),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /audit/audits/:id`: members, requests and their conversations. */
+function useAudit(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: auditKeys.auditOf(id),
+    queryFn: async () => read<ApiAuditDetail>(await fetch(auditPath(id))),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** Every write in an audit answers it, or a request in it: either way the audit is read again. */
+const refetchAudit = (client: import("@tanstack/react-query").QueryClient, id: string) =>
+  client.invalidateQueries({ queryKey: auditKeys.auditOf(id), exact: true })
+
+/** `POST /audit/audits`. Admin. */
+function useCreateAudit() {
+  return useMutation({
+    mutationFn: async (body: { name: string; frameworks: string[]; from: string; to: string }) =>
+      read<ApiAudit>(await fetch("/api/guardian/audit/audits", { method: "POST", ...jsonBody(body) })),
+    onSuccess: (_audit, _vars, _result, { client }) => client.invalidateQueries({ queryKey: auditKeys.audits, exact: true }),
+  })
+}
+
+/** `POST /audit/audits/:id/members`, or `DELETE …/members/:subject` with `remove`. Admin. */
+function useAuditMember() {
+  return useMutation({
+    mutationFn: async ({ id, account, remove }: { id: string; account: string; remove?: boolean }) =>
+      read<ApiAuditDetail>(
+        remove
+          ? await fetch(`${auditPath(id)}/members/${encodeURIComponent(account)}`, { method: "DELETE" })
+          : await fetch(`${auditPath(id)}/members`, { method: "POST", ...jsonBody({ account }) })
+      ),
+    onSuccess: (audit, _vars, _result, { client }) => client.setQueryData(auditKeys.auditOf(audit.id), audit),
+  })
+}
+
+/** Raise, comment on, answer or decide a request. Who may do which is the API's. */
+function useAuditRequest() {
+  return useMutation({
+    mutationFn: async (
+      a:
+        | { id: string; raise: { title: string; body: string } }
+        | { id: string; request: string; comment: string }
+        | { id: string; request: string; answer: string; evidence: string[] }
+        | { id: string; request: string; decision: "accepted" | "rejected" }
+    ) => {
+      const base = auditPath(a.id)
+      if ("raise" in a) return read<ApiAuditRequest>(await fetch(`${base}/requests`, { method: "POST", ...jsonBody(a.raise) }))
+      const req = `${base}/requests/${encodeURIComponent(a.request)}`
+      if ("comment" in a) return read<ApiAuditRequest>(await fetch(`${req}/comments`, { method: "POST", ...jsonBody({ body: a.comment }) }))
+      if ("answer" in a) return read<ApiAuditRequest>(await fetch(`${req}/answer`, { method: "POST", ...jsonBody({ answer: a.answer, evidence: a.evidence }) }))
+      return read<ApiAuditRequest>(await fetch(`${req}/decision`, { method: "POST", ...jsonBody({ decision: a.decision }) }))
+    },
+    onSettled: (_r, _e, a, _result, { client }) => refetchAudit(client, a.id),
+  })
+}
+
+/** An item for the audit's period, and a pack for its frameworks: links, as files are. */
+const auditEvidenceHref = (id: string, item: string) => `${auditPath(id)}/evidence/${encodeURIComponent(item)}`
+const auditPackHref = (id: string) => `${auditPath(id)}/packs/new`
+
 export {
   auditKeys,
+  auditEvidenceHref,
+  auditPackHref,
+  useAudit,
+  useAuditMember,
+  useAuditRequest,
+  useAudits,
+  useCreateAudit,
   useAuditTest,
   useAuditTests,
   useConfigureAuditTest,

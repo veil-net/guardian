@@ -60,6 +60,8 @@ export interface ApiAccount {
   lastSignInAt: string | null
   /** Locked out by Keycloak's brute-force detection; null when Keycloak's records have not been read. */
   lockedOut: boolean | null
+  /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
+  externalAuditor: boolean
 }
 
 export interface ApiAccounts {
@@ -889,4 +891,41 @@ export interface ApiAuditTest {
 export interface ApiAuditTestDetail extends ApiAuditTest {
   items: { label: string; detail: string }[]
   history: { at: string; status: "passing" | "attention" | "failing"; total: number; found: number }[]
+}
+
+/** `GET /audit/audits`: an audit an outside auditor works in. */
+export interface ApiAudit {
+  id: string
+  name: string
+  frameworks: string[]
+  period: { from: string; to: string }
+  status: "open" | "closed"
+  createdBy: string
+  createdAt: string
+  closedBy: string | null
+  closedAt: string | null
+}
+
+/** A request an auditor raised in an audit, and its conversation. */
+export interface ApiAuditRequest {
+  id: string
+  title: string
+  body: string
+  raisedBy: string
+  raisedAt: string
+  status: "open" | "answered" | "accepted" | "rejected"
+  answer: string | null
+  /** The evidence items the answer points at. */
+  evidence: string[]
+  answeredBy: string | null
+  answeredAt: string | null
+  decidedBy: string | null
+  decidedAt: string | null
+  comments: { at: string; author: string; body: string }[]
+}
+
+/** `GET /audit/audits/:id`. */
+export interface ApiAuditDetail extends ApiAudit {
+  members: { subject: string; username: string; addedBy: string; addedAt: string; removedBy: string | null; removedAt: string | null }[]
+  requests: ApiAuditRequest[]
 }

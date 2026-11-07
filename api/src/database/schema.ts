@@ -1823,6 +1823,136 @@ export const auditTestSettings = pgTable('audit_test_settings', {
   updatedBy: text('updated_by').notNull(),
 });
 
+/**
+ * An audit an outside auditor works in: its frameworks and its period, the
+ * auditors admitted to it, and what they asked for. Evidence read through an
+ * audit is always for its period.
+ */
+export const audits = pgTable(
+  'audits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    frameworks: jsonb('frameworks').$type<string[]>().notNull(),
+    periodFrom: timestamp('period_from', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    periodTo: timestamp('period_to', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    status: text('status').$type<'open' | 'closed'>().notNull().default('open'),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    closedBySubject: text('closed_by_subject'),
+    closedByUsername: text('closed_by_username'),
+    closedAt: timestamp('closed_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check('audits_status_valid', sql`${table.status} IN ('open', 'closed')`),
+    check('audits_period_valid', sql`${table.periodFrom} < ${table.periodTo}`),
+  ],
+);
+
+/**
+ * Who is admitted to an audit, and when they stopped being: only grows. A
+ * member removed keeps their row, with who removed them.
+ */
+export const auditMembers = pgTable(
+  'audit_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    auditId: uuid('audit_id')
+      .notNull()
+      .references(() => audits.id, { onDelete: 'restrict' }),
+    subject: text('subject').notNull(),
+    username: text('username').notNull(),
+    addedBySubject: text('added_by_subject').notNull(),
+    addedByUsername: text('added_by_username'),
+    addedAt: timestamp('added_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    removedBySubject: text('removed_by_subject'),
+    removedByUsername: text('removed_by_username'),
+    removedAt: timestamp('removed_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    // One current membership per person per audit.
+    uniqueIndex('audit_members_current')
+      .on(table.auditId, table.subject)
+      .where(sql`${table.removedAt} IS NULL`),
+  ],
+);
+
+/** What an auditor asked for in an audit, and how it was answered. */
+export const auditRequests = pgTable(
+  'audit_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    auditId: uuid('audit_id')
+      .notNull()
+      .references(() => audits.id, { onDelete: 'restrict' }),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    raisedBySubject: text('raised_by_subject').notNull(),
+    raisedByUsername: text('raised_by_username'),
+    raisedAt: timestamp('raised_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    status: text('status')
+      .$type<'open' | 'answered' | 'accepted' | 'rejected'>()
+      .notNull()
+      .default('open'),
+    answer: text('answer'),
+    /** The evidence items the answer points at. */
+    evidence: jsonb('evidence')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    answeredBySubject: text('answered_by_subject'),
+    answeredByUsername: text('answered_by_username'),
+    answeredAt: timestamp('answered_at', { withTimezone: true, precision: 3 }),
+    decidedBySubject: text('decided_by_subject'),
+    decidedByUsername: text('decided_by_username'),
+    decidedAt: timestamp('decided_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check(
+      'audit_requests_status_valid',
+      sql`${table.status} IN ('open', 'answered', 'accepted', 'rejected')`,
+    ),
+    index('audit_requests_audit').on(table.auditId, table.raisedAt.desc()),
+  ],
+);
+
+/** The conversation on a request. Only grows. */
+export const auditRequestComments = pgTable(
+  'audit_request_comments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => auditRequests.id, { onDelete: 'restrict' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    authorSubject: text('author_subject').notNull(),
+    authorUsername: text('author_username'),
+    body: text('body').notNull(),
+  },
+  (table) => [
+    index('audit_request_comments_request').on(table.requestId, table.at),
+  ],
+);
+
+export type AuditRow = typeof audits.$inferSelect;
+export type AuditMemberRow = typeof auditMembers.$inferSelect;
+export type AuditRequestRow = typeof auditRequests.$inferSelect;
+
 export type AccessReviewRow = typeof accessReviews.$inferSelect;
 export type AccessReviewItemRow = typeof accessReviewItems.$inferSelect;
 

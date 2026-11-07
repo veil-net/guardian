@@ -1,0 +1,522 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
+
+import { AccountsService } from '../../accounts/accounts.service';
+import {
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  type GuardianPrincipal,
+} from '../../auth/roles';
+import { DRIZZLE, type Database } from '../../database/database.module';
+import {
+  auditMembers,
+  auditRequestComments,
+  auditRequests,
+  audits,
+  type AuditRequestRow,
+  type AuditRow,
+} from '../../database/schema';
+import { CATALOGUE, type Framework } from '../catalogue';
+import {
+  EvidenceService,
+  type EvidenceOutput,
+} from '../evidence/evidence.service';
+import { PackService, type EvidenceActor } from '../evidence/pack.service';
+
+export interface AuditView {
+  id: string;
+  name: string;
+  frameworks: string[];
+  period: { from: string; to: string };
+  status: 'open' | 'closed';
+  createdBy: string;
+  createdAt: string;
+  closedBy: string | null;
+  closedAt: string | null;
+}
+
+export interface RequestView {
+  id: string;
+  title: string;
+  body: string;
+  raisedBy: string;
+  raisedAt: string;
+  status: AuditRequestRow['status'];
+  answer: string | null;
+  evidence: string[];
+  answeredBy: string | null;
+  answeredAt: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  comments: { at: string; author: string; body: string }[];
+}
+
+export interface AuditDetail extends AuditView {
+  members: {
+    subject: string;
+    username: string;
+    addedBy: string;
+    addedAt: string;
+    removedBy: string | null;
+    removedAt: string | null;
+  }[];
+  requests: RequestView[];
+}
+
+/** Whether the principal holds a tier of the ladder at auditor or above. */
+const internal = (user: GuardianPrincipal) =>
+  user.roles.includes(GuardianRole.Auditor);
+const who = (user: GuardianPrincipal) => user.username ?? user.subject;
+
+/**
+ * Audits an outside auditor works in. An admin opens one -- its frameworks
+ * and period -- and admits accounts holding `guardian-external-auditor`.
+ *
+ * **Access needs both** the Keycloak role and a current membership: an
+ * external auditor sees the audits they are in, and gets 404 for any other,
+ * so they cannot learn what else exists. Everyone at auditor and above reads
+ * every audit. Evidence and packs read through an audit are always for its
+ * period and frameworks, whatever is asked.
+ *
+ * Members raise requests and accept or reject the answers; managers and
+ * above answer, pointing at evidence; both comment. A closed audit is read,
+ * not written. Membership and comments only grow.
+ */
+@Injectable()
+export class WorkspaceService {
+  private readonly logger = new Logger(WorkspaceService.name);
+
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly accounts: AccountsService,
+    private readonly evidence: EvidenceService,
+    private readonly packs: PackService,
+  ) {}
+
+  async create(
+    body: { name: string; frameworks: Framework['id'][]; from: Date; to: Date },
+    user: GuardianPrincipal,
+  ): Promise<AuditView> {
+    if (body.from.getTime() >= body.to.getTime()) {
+      throw new BadRequestException('`from` must come before `to`.');
+    }
+    const [row] = await this.db
+      .insert(audits)
+      .values({
+        name: body.name.trim(),
+        frameworks: body.frameworks,
+        periodFrom: body.from,
+        periodTo: body.to,
+        createdBySubject: user.subject,
+        createdByUsername: user.username ?? null,
+      })
+      .returning();
+    this.logger.log(`Audit ${row.id} opened by ${who(user)}`);
+    return toView(row);
+  }
+
+  async list(user: GuardianPrincipal): Promise<AuditView[]> {
+    if (internal(user)) {
+      return (
+        await this.db.select().from(audits).orderBy(desc(audits.createdAt))
+      ).map(toView);
+    }
+    const mine = await this.db
+      .select({ auditId: auditMembers.auditId })
+      .from(auditMembers)
+      .where(
+        and(
+          eq(auditMembers.subject, user.subject),
+          isNull(auditMembers.removedAt),
+        ),
+      );
+    if (!mine.length) return [];
+    const rows = await this.db
+      .select()
+      .from(audits)
+      .where(
+        inArray(
+          audits.id,
+          mine.map((m) => m.auditId),
+        ),
+      )
+      .orderBy(desc(audits.createdAt));
+    return rows.map(toView);
+  }
+
+  async detail(id: string, user: GuardianPrincipal): Promise<AuditDetail> {
+    const audit = await this.access(id, user);
+    const [members, requests] = await Promise.all([
+      this.db
+        .select()
+        .from(auditMembers)
+        .where(eq(auditMembers.auditId, id))
+        .orderBy(asc(auditMembers.addedAt)),
+      this.requests(id),
+    ]);
+    return {
+      ...toView(audit),
+      members: members.map((m) => ({
+        subject: m.subject,
+        username: m.username,
+        addedBy: m.addedByUsername ?? m.addedBySubject,
+        addedAt: m.addedAt.toISOString(),
+        removedBy: m.removedByUsername ?? m.removedBySubject,
+        removedAt: m.removedAt?.toISOString() ?? null,
+      })),
+      requests,
+    };
+  }
+
+  async addMember(
+    id: string,
+    accountId: string,
+    user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    const audit = await this.writable(id, user);
+    const { accounts } = await this.accounts.list(user.subject);
+    const account = accounts.find((a) => a.id === accountId);
+    if (!account) throw new NotFoundException('There is no such account.');
+    if (!account.enabled)
+      throw new BadRequestException(`${account.username} is disabled.`);
+    if (!account.externalAuditor) {
+      throw new BadRequestException(
+        `${account.username} holds no ${EXTERNAL_AUDITOR} role: grant it in Keycloak first.`,
+      );
+    }
+    const inserted = await this.db
+      .insert(auditMembers)
+      .values({
+        auditId: audit.id,
+        subject: account.id,
+        username: account.username,
+        addedBySubject: user.subject,
+        addedByUsername: user.username ?? null,
+      })
+      .onConflictDoNothing()
+      .returning({ id: auditMembers.id });
+    if (!inserted.length)
+      throw new ConflictException(
+        `${account.username} is already in this audit.`,
+      );
+    this.logger.log(
+      `${account.username} admitted to audit ${id} by ${who(user)}`,
+    );
+    return this.detail(id, user);
+  }
+
+  async removeMember(
+    id: string,
+    subject: string,
+    user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    await this.writable(id, user);
+    const removed = await this.db
+      .update(auditMembers)
+      .set({
+        removedAt: new Date(),
+        removedBySubject: user.subject,
+        removedByUsername: user.username ?? null,
+      })
+      .where(
+        and(
+          eq(auditMembers.auditId, id),
+          eq(auditMembers.subject, subject),
+          isNull(auditMembers.removedAt),
+        ),
+      )
+      .returning({ id: auditMembers.id });
+    if (!removed.length)
+      throw new NotFoundException('That account is not in this audit.');
+    return this.detail(id, user);
+  }
+
+  async close(id: string, user: GuardianPrincipal): Promise<AuditDetail> {
+    await this.writable(id, user);
+    await this.db
+      .update(audits)
+      .set({
+        status: 'closed',
+        closedAt: new Date(),
+        closedBySubject: user.subject,
+        closedByUsername: user.username ?? null,
+      })
+      .where(eq(audits.id, id));
+    return this.detail(id, user);
+  }
+
+  async raise(
+    id: string,
+    body: { title: string; body: string },
+    user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    await this.writable(id, user, { memberOnly: true });
+    const [row] = await this.db
+      .insert(auditRequests)
+      .values({
+        auditId: id,
+        title: body.title.trim(),
+        body: body.body.trim(),
+        raisedBySubject: user.subject,
+        raisedByUsername: user.username ?? null,
+      })
+      .returning();
+    return toRequestView(row, []);
+  }
+
+  async comment(
+    id: string,
+    requestId: string,
+    body: string,
+    user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    await this.writable(id, user);
+    await this.request(id, requestId);
+    await this.db.insert(auditRequestComments).values({
+      requestId,
+      authorSubject: user.subject,
+      authorUsername: user.username ?? null,
+      body: body.trim(),
+    });
+    return this.oneRequest(id, requestId);
+  }
+
+  async answer(
+    id: string,
+    requestId: string,
+    body: { answer: string; evidence: string[] },
+    user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    await this.writable(id, user);
+    const known = new Set(CATALOGUE.evidence.map((e) => e.id as string));
+    const unknown = body.evidence.filter((e) => !known.has(e));
+    if (unknown.length)
+      throw new BadRequestException(
+        `There is no evidence item ${unknown.join(', ')}.`,
+      );
+    await this.request(id, requestId);
+    await this.db
+      .update(auditRequests)
+      .set({
+        status: 'answered',
+        answer: body.answer.trim(),
+        evidence: body.evidence,
+        answeredAt: new Date(),
+        answeredBySubject: user.subject,
+        answeredByUsername: user.username ?? null,
+        decidedAt: null,
+        decidedBySubject: null,
+        decidedByUsername: null,
+      })
+      .where(eq(auditRequests.id, requestId));
+    return this.oneRequest(id, requestId);
+  }
+
+  async decide(
+    id: string,
+    requestId: string,
+    decision: 'accepted' | 'rejected',
+    user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    await this.writable(id, user, { memberOnly: true });
+    const request = await this.request(id, requestId);
+    if (request.status !== 'answered')
+      throw new ConflictException(
+        'Only an answered request is accepted or rejected.',
+      );
+    await this.db
+      .update(auditRequests)
+      .set({
+        status: decision,
+        decidedAt: new Date(),
+        decidedBySubject: user.subject,
+        decidedByUsername: user.username ?? null,
+      })
+      .where(eq(auditRequests.id, requestId));
+    return this.oneRequest(id, requestId);
+  }
+
+  /** One evidence item for the audit's period; recorded. */
+  async evidenceItem(
+    id: string,
+    item: string,
+    user: GuardianPrincipal,
+    sourceAddr: string | null,
+  ): Promise<EvidenceOutput> {
+    const audit = await this.access(id, user);
+    const q = { from: audit.periodFrom, to: audit.periodTo, realmIds: [] };
+    const output = await this.evidence.produce(item, q);
+    await this.packs.recordDownload(item, q, actorOf(user, sourceAddr));
+    return output;
+  }
+
+  /** A pack for the audit's frameworks and period. */
+  async pack(
+    id: string,
+    user: GuardianPrincipal,
+    sourceAddr: string | null,
+  ): Promise<{ audit: AuditRow; stream: Readable }> {
+    const audit = await this.access(id, user);
+    const { stream } = await this.packs.build(
+      { from: audit.periodFrom, to: audit.periodTo, realmIds: [] },
+      audit.frameworks as Framework['id'][],
+      actorOf(user, sourceAddr),
+    );
+    return { audit, stream };
+  }
+
+  // --- access --------------------------------------------------------------
+
+  /** The audit, if the principal may read it; 404 to anyone else. */
+  async access(id: string, user: GuardianPrincipal): Promise<AuditRow> {
+    const [audit] = await this.db
+      .select()
+      .from(audits)
+      .where(eq(audits.id, id));
+    if (audit && (internal(user) || (await this.isMember(id, user))))
+      return audit;
+    throw new NotFoundException('There is no such audit.');
+  }
+
+  /** The audit, open, for a write; `memberOnly` for what only its auditors do. */
+  private async writable(
+    id: string,
+    user: GuardianPrincipal,
+    { memberOnly = false } = {},
+  ): Promise<AuditRow> {
+    const audit = await this.access(id, user);
+    if (memberOnly && !(await this.isMember(id, user))) {
+      throw new ConflictException("That is for the audit's own auditors.");
+    }
+    if (audit.status !== 'open')
+      throw new ConflictException('That audit is closed.');
+    return audit;
+  }
+
+  private async isMember(
+    id: string,
+    user: GuardianPrincipal,
+  ): Promise<boolean> {
+    if (!user.roles.includes(EXTERNAL_AUDITOR)) return false;
+    const [row] = await this.db
+      .select({ id: auditMembers.id })
+      .from(auditMembers)
+      .where(
+        and(
+          eq(auditMembers.auditId, id),
+          eq(auditMembers.subject, user.subject),
+          isNull(auditMembers.removedAt),
+        ),
+      );
+    return !!row;
+  }
+
+  private async request(
+    auditId: string,
+    requestId: string,
+  ): Promise<AuditRequestRow> {
+    const [row] = await this.db
+      .select()
+      .from(auditRequests)
+      .where(
+        and(
+          eq(auditRequests.id, requestId),
+          eq(auditRequests.auditId, auditId),
+        ),
+      );
+    if (!row)
+      throw new NotFoundException('There is no such request in this audit.');
+    return row;
+  }
+
+  private async oneRequest(
+    auditId: string,
+    requestId: string,
+  ): Promise<RequestView> {
+    return (await this.requests(auditId)).find((r) => r.id === requestId)!;
+  }
+
+  private async requests(auditId: string): Promise<RequestView[]> {
+    const rows = await this.db
+      .select()
+      .from(auditRequests)
+      .where(eq(auditRequests.auditId, auditId))
+      .orderBy(desc(auditRequests.raisedAt));
+    if (!rows.length) return [];
+    const comments = await this.db
+      .select()
+      .from(auditRequestComments)
+      .where(
+        inArray(
+          auditRequestComments.requestId,
+          rows.map((r) => r.id),
+        ),
+      )
+      .orderBy(asc(auditRequestComments.at));
+    return rows.map((r) =>
+      toRequestView(
+        r,
+        comments.filter((c) => c.requestId === r.id),
+      ),
+    );
+  }
+}
+
+function actorOf(
+  user: GuardianPrincipal,
+  sourceAddr: string | null,
+): EvidenceActor {
+  return { subject: user.subject, username: user.username ?? null, sourceAddr };
+}
+
+function toView(r: AuditRow): AuditView {
+  return {
+    id: r.id,
+    name: r.name,
+    frameworks: r.frameworks,
+    period: { from: r.periodFrom.toISOString(), to: r.periodTo.toISOString() },
+    status: r.status,
+    createdBy: r.createdByUsername ?? r.createdBySubject,
+    createdAt: r.createdAt.toISOString(),
+    closedBy: r.closedByUsername ?? r.closedBySubject,
+    closedAt: r.closedAt?.toISOString() ?? null,
+  };
+}
+
+function toRequestView(
+  r: AuditRequestRow,
+  comments: {
+    at: Date;
+    authorUsername: string | null;
+    authorSubject: string;
+    body: string;
+  }[],
+): RequestView {
+  return {
+    id: r.id,
+    title: r.title,
+    body: r.body,
+    raisedBy: r.raisedByUsername ?? r.raisedBySubject,
+    raisedAt: r.raisedAt.toISOString(),
+    status: r.status,
+    answer: r.answer,
+    evidence: r.evidence,
+    answeredBy: r.answeredByUsername ?? r.answeredBySubject,
+    answeredAt: r.answeredAt?.toISOString() ?? null,
+    decidedBy: r.decidedByUsername ?? r.decidedBySubject,
+    decidedAt: r.decidedAt?.toISOString() ?? null,
+    comments: comments.map((c) => ({
+      at: c.at.toISOString(),
+      author: c.authorUsername ?? c.authorSubject,
+      body: c.body,
+    })),
+  };
+}

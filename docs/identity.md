@@ -317,6 +317,17 @@ box at the top of this page says.
 | `guardian-auditor` | Reads everything, including the renewal record. Acts on nothing |
 | `guardian-user` | Deploys machines with credentials handed to them, and reads enough to see whether it worked |
 
+A fifth role stands **outside the ladder**: `guardian-external-auditor`, for an
+auditor from outside the organisation. No composite contains it and it contains
+none, so it carries nothing of the four. On its own it reaches `/auth/me` and the
+audits its holder is a member of ([audit](audit.md#the-auditor-workspace)), for
+those audits' period, and nothing else: every other route is refused to an
+account holding no tier of the ladder. It is granted in Keycloak -- or by an
+identity-provider mapper the deployer adds in brokered mode -- never by guardian,
+which lists such an account (`externalAuditor`) and leaves the role alone. Both
+realm templates carry it, and `./setup.sh` creates it in a realm imported before
+it existed.
+
 ### They are a ladder, and Keycloak holds it
 
 ```

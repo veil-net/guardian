@@ -95,6 +95,8 @@ auditKeys.reviews                    ["audit", "reviews"]
 auditKeys.review(id)                 ["audit", "reviews", reviewId]
 auditKeys.tests                      ["audit", "tests"]
 auditKeys.test(id)                   ["audit", "tests", testId]
+auditKeys.audits                     ["audit", "audits"]
+auditKeys.auditOf(id)                ["audit", "audits", auditId]
 meKeys.me                            ["auth", "me"]
 ```
 
