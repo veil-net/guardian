@@ -14,6 +14,7 @@ an auditor the evidence -- framework by framework, for the period asked about
 | [Evidence](#evidence) and [packs](#evidence-packs) | each item on its own, or every item a framework calls on in one signed zip |
 | [Access reviews](#access-reviews) | a periodic review of everyone's access, recorded row by row |
 | [Tests](#tests) | guardian's checks on its own records, and each requirement's status from them |
+| [The auditor workspace](#the-auditor-workspace) | an audit an outside auditor works in: its period, its members, their requests |
 | [Known gaps](compliance.md) | what guardian does not do, each against the requirement it falls short of |
 
 ## The control catalogue
@@ -169,4 +170,24 @@ the requirements it bears on. They run hourly, and when a manager asks
   from its tests' latest run: the worst of them, or `untested` when it has none.
   A requirement passing its tests is not a requirement met -- that is the
   auditor's finding.
+
+## The auditor workspace
+
+An admin opens an audit (`POST /audit/audits`): a name, the frameworks, the
+period. Outside auditors join it by an admin admitting their account
+(`POST /audit/audits/:id/members`), which must hold `guardian-external-auditor`
+([identity](identity.md#roles)).
+
+- **Access needs both** the role and a current membership. An outside auditor
+  lists the audits they are in and gets 404 for any other, so cannot learn what
+  else exists; removed, they read nothing of it. Everyone at auditor and above
+  reads every audit.
+- **Its period, whatever is asked.** An item read through an audit
+  (`/audit/audits/:id/evidence/:item`) and a pack built through it (`…/packs/new`)
+  are for the audit's period and frameworks.
+- **Requests.** The audit's auditors raise them and accept or reject the
+  answers; managers and above answer, pointing at evidence items; both comment.
+- **Kept.** Membership only grows -- a removal keeps the row, with who removed
+  it and when -- and so do requests and comments. A closed audit is read, not
+  written.
 

@@ -1,5 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
-import { CurrentUser, Roles } from './decorators';
+import { CurrentUser, Roles, AnyAccount } from './decorators';
 import { GuardianRole, type GuardianPrincipal } from './roles';
 
 @Controller('auth')
@@ -14,6 +14,7 @@ export class AuthController {
    * Requires authentication (the global guard) but no particular role.
    */
   @Get('me')
+  @AnyAccount()
   me(@CurrentUser() user: GuardianPrincipal) {
     return {
       subject: user.subject,

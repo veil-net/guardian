@@ -100,6 +100,8 @@ export interface AccountView {
   /** Signed in through the agency IdP: the account is its, not this stack's. */
   federated: boolean;
   protected: string | null;
+  /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
+  externalAuditor: boolean;
   /** The caller's own account, which no admin may change for themselves. */
   self: boolean;
   /**

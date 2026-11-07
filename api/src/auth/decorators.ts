@@ -3,7 +3,7 @@ import {
   createParamDecorator,
   type ExecutionContext,
 } from '@nestjs/common';
-import type { GuardianPrincipal, GuardianRole } from './roles';
+import type { GuardianPrincipal, PrincipalRole } from './roles';
 
 export const IS_PUBLIC_KEY = 'guardian:isPublic';
 export const REQUIRED_ROLES_KEY = 'guardian:requiredRoles';
@@ -32,8 +32,17 @@ export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
  * reading for the case that remains: two tiers that are genuinely siblings. A
  * handler needing a conjunction should say so in the handler.
  */
-export const Roles = (...roles: GuardianRole[]) =>
+export const Roles = (...roles: PrincipalRole[]) =>
   SetMetadata(REQUIRED_ROLES_KEY, roles);
+
+export const ANY_ACCOUNT_KEY = 'guardian:anyAccount';
+
+/**
+ * A route any signed-in account reaches, the external auditor's included:
+ * `/auth/me`, which the console asks first. Every other route with no
+ * `@Roles()` is refused to an account holding no tier of the ladder.
+ */
+export const AnyAccount = () => SetMetadata(ANY_ACCOUNT_KEY, true);
 
 /** Injects the authenticated principal, or a single field from it. */
 export const CurrentUser = createParamDecorator(

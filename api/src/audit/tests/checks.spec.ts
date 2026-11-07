@@ -20,6 +20,7 @@ const account = (over: Partial<AccountView>): AccountView => ({
   pending: [],
   federated: false,
   protected: null,
+  externalAuditor: false,
   self: false,
   lastSignInAt: null,
   lockedOut: false,

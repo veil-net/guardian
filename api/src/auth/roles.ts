@@ -57,13 +57,29 @@ export enum GuardianRole {
   User = 'guardian-user',
 }
 
+/**
+ * An auditor from outside the organisation: a Keycloak realm role **outside
+ * the ladder**, no composite containing it and it containing none. On its own
+ * it reaches nothing but `/auth/me` and the audits its holder is a member of
+ * (`/audit/audits`), for those audits' period; a route admits it only by
+ * naming it. Granted in Keycloak, or by the agency IdP, never by guardian.
+ */
+export const EXTERNAL_AUDITOR = 'guardian-external-auditor' as const;
+
+/** Any role a principal can carry: a tier of the ladder, or the external auditor's. */
+export type PrincipalRole = GuardianRole | typeof EXTERNAL_AUDITOR;
+
+/** Whether the principal holds any tier of the ladder. */
+export const onTheLadder = (roles: readonly PrincipalRole[]): boolean =>
+  roles.some((r) => r !== EXTERNAL_AUDITOR);
+
 /** The authenticated principal attached to a request after JWT validation. */
 export interface GuardianPrincipal {
   /** Keycloak `sub` -- stable across username changes, so this is the identity. */
   subject: string;
   username?: string;
   email?: string;
-  roles: GuardianRole[];
+  roles: PrincipalRole[];
   /** Session id, for correlating audit records with a Keycloak session. */
   sessionId?: string;
   issuedAt?: Date;

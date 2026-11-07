@@ -109,6 +109,8 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
 
   return (method: string, parts: string[], query: URLSearchParams): unknown => {
     const [, what, id] = parts
+    // No audit is open in the fixture fleet.
+    if (what === "audits" && method === "GET" && !id) return []
     if (what === "tests") {
       const [, , tid, sub] = parts
       if (method === "POST" && tid === "run") return TESTS

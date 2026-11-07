@@ -62,6 +62,48 @@ CREATE TABLE "admin_nodes" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "audit_members" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"audit_id" uuid NOT NULL,
+	"subject" text NOT NULL,
+	"username" text NOT NULL,
+	"added_by_subject" text NOT NULL,
+	"added_by_username" text,
+	"added_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"removed_by_subject" text,
+	"removed_by_username" text,
+	"removed_at" timestamp (3) with time zone
+);
+--> statement-breakpoint
+CREATE TABLE "audit_request_comments" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"request_id" uuid NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"author_subject" text NOT NULL,
+	"author_username" text,
+	"body" text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "audit_requests" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"audit_id" uuid NOT NULL,
+	"title" text NOT NULL,
+	"body" text NOT NULL,
+	"raised_by_subject" text NOT NULL,
+	"raised_by_username" text,
+	"raised_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"status" text DEFAULT 'open' NOT NULL,
+	"answer" text,
+	"evidence" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"answered_by_subject" text,
+	"answered_by_username" text,
+	"answered_at" timestamp (3) with time zone,
+	"decided_by_subject" text,
+	"decided_by_username" text,
+	"decided_at" timestamp (3) with time zone,
+	CONSTRAINT "audit_requests_status_valid" CHECK ("audit_requests"."status" IN ('open', 'answered', 'accepted', 'rejected'))
+);
+--> statement-breakpoint
 CREATE TABLE "audit_state" (
 	"key" text PRIMARY KEY NOT NULL,
 	"value" jsonb NOT NULL,
@@ -85,6 +127,23 @@ CREATE TABLE "audit_test_transitions" (
 	"total" integer NOT NULL,
 	"found" integer NOT NULL,
 	CONSTRAINT "audit_test_transitions_status_valid" CHECK ("audit_test_transitions"."status" IN ('passing', 'attention', 'failing'))
+);
+--> statement-breakpoint
+CREATE TABLE "audits" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"name" text NOT NULL,
+	"frameworks" jsonb NOT NULL,
+	"period_from" timestamp (3) with time zone NOT NULL,
+	"period_to" timestamp (3) with time zone NOT NULL,
+	"status" text DEFAULT 'open' NOT NULL,
+	"created_by_subject" text NOT NULL,
+	"created_by_username" text,
+	"created_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"closed_by_subject" text,
+	"closed_by_username" text,
+	"closed_at" timestamp (3) with time zone,
+	CONSTRAINT "audits_status_valid" CHECK ("audits"."status" IN ('open', 'closed')),
+	CONSTRAINT "audits_period_valid" CHECK ("audits"."period_from" < "audits"."period_to")
 );
 --> statement-breakpoint
 CREATE TABLE "cert_authorities" (
@@ -388,6 +447,9 @@ CREATE TABLE "signing_keys" (
 --> statement-breakpoint
 ALTER TABLE "access_review_items" ADD CONSTRAINT "access_review_items_review_id_access_reviews_id_fk" FOREIGN KEY ("review_id") REFERENCES "public"."access_reviews"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "admin_nodes" ADD CONSTRAINT "admin_nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "audit_members" ADD CONSTRAINT "audit_members_audit_id_audits_id_fk" FOREIGN KEY ("audit_id") REFERENCES "public"."audits"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "audit_request_comments" ADD CONSTRAINT "audit_request_comments_request_id_audit_requests_id_fk" FOREIGN KEY ("request_id") REFERENCES "public"."audit_requests"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "audit_requests" ADD CONSTRAINT "audit_requests_audit_id_audits_id_fk" FOREIGN KEY ("audit_id") REFERENCES "public"."audits"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "cert_endpoints" ADD CONSTRAINT "cert_endpoints_served_serial_certificates_serial_fk" FOREIGN KEY ("served_serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "certificates" ADD CONSTRAINT "certificates_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "certificates" ADD CONSTRAINT "certificates_replaces_certificates_serial_fk" FOREIGN KEY ("replaces") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -404,6 +466,9 @@ CREATE UNIQUE INDEX "access_review_items_account" ON "access_review_items" USING
 CREATE INDEX "access_reviews_started" ON "access_reviews" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "audit_members_current" ON "audit_members" USING btree ("audit_id","subject") WHERE "audit_members"."removed_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "audit_request_comments_request" ON "audit_request_comments" USING btree ("request_id","at");--> statement-breakpoint
+CREATE INDEX "audit_requests_audit" ON "audit_requests" USING btree ("audit_id","raised_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "audit_test_transitions_test_at" ON "audit_test_transitions" USING btree ("test_id","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
 CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint

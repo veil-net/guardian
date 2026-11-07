@@ -12,7 +12,7 @@ import type { Readable } from 'node:stream';
 
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
-import { GuardianRole } from '../auth/roles';
+import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -56,6 +56,8 @@ interface Inspected {
   direct: KeycloakRole[];
   federated: boolean;
   protected: string | null;
+  /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
+  externalAuditor: boolean;
 }
 
 /**
@@ -430,7 +432,12 @@ export class AccountsService {
     const direct = mappings.realmMappings ?? [];
     const foreign = direct
       .map((role) => role.name)
-      .filter((name) => !GRANTABLE.has(name) && !IMPLICIT.has(name));
+      .filter(
+        (name) =>
+          !GRANTABLE.has(name) &&
+          !IMPLICIT.has(name) &&
+          name !== EXTERNAL_AUDITOR,
+      );
     const clientRoles = Object.entries(mappings.clientMappings ?? {}).flatMap(
       ([client, { mappings: roles = [] }]) =>
         roles.map((role) => `${client} ${role.name}`),
@@ -450,6 +457,7 @@ export class AccountsService {
       direct: direct.filter((role) => GRANTABLE.has(role.name)),
       federated: federated.length > 0,
       protected: reason,
+      externalAuditor: effective.some((role) => role.name === EXTERNAL_AUDITOR),
     };
   }
 
@@ -692,6 +700,7 @@ function toView(
     pending: user.requiredActions ?? [],
     federated: inspected.federated,
     protected: inspected.protected,
+    externalAuditor: inspected.externalAuditor,
     self: user.id === caller,
     lastSignInAt: last?.toISOString() ?? null,
     lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,

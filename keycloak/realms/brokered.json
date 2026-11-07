@@ -76,6 +76,11 @@
         "name": "guardian-user",
         "description": "Deploys machines with credentials handed to them, and reads enough to see whether it worked",
         "composite": false
+      },
+      {
+        "name": "guardian-external-auditor",
+        "description": "An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian",
+        "composite": false
       }
     ]
   },

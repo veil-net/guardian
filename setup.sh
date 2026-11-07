@@ -2150,6 +2150,16 @@ case "$have" in *",kc-admin-api"*) ;; *)
   changed=1 ;;
 esac
 [ "$changed" -eq 1 ] && echo "audit_scope=set" || echo "audit_scope=unchanged"
+
+# guardian-external-auditor, the outside auditor's realm role: outside the
+# ladder, no composite. A realm imported before it existed lacks it.
+if kc get roles/guardian-external-auditor -r guardian >/dev/null 2>&1; then
+  echo "external_role=unchanged"
+else
+  kc create roles -r guardian -s name=guardian-external-auditor -s composite=false \
+    -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else' >/dev/null
+  echo "external_role=created"
+fi
 AUDIT
 then
   echo "audit_client=failed"
@@ -2226,6 +2236,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *audit_roles=set*) info "set guardian-audit's service account to view-events alone" ;; esac
     case "$RECONCILED" in *audit_scope=set*) info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
     case "$RECONCILED" in *audit_client=failed*) warn "$AUDIT_BY_HAND" ;; esac
+    case "$RECONCILED" in *external_role=created*) info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in

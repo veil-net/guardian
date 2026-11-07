@@ -9,6 +9,8 @@ import { AuditModule } from '../audit.module';
 import { ReviewsController } from '../reviews/reviews.controller';
 import { AuditTestsService } from '../tests/audit-tests.service';
 import { TestsController } from '../tests/tests.controller';
+import { WorkspaceController } from '../workspace/workspace.controller';
+import { WorkspaceService } from '../workspace/workspace.service';
 import { ReviewsService } from '../reviews/reviews.service';
 import { EvidenceController } from './evidence.controller';
 import { EvidenceService } from './evidence.service';
@@ -28,13 +30,19 @@ import { SigningService } from './signing.service';
     RealmControlModule,
     ConfluxModule,
   ],
-  controllers: [EvidenceController, ReviewsController, TestsController],
+  controllers: [
+    EvidenceController,
+    ReviewsController,
+    TestsController,
+    WorkspaceController,
+  ],
   providers: [
     EvidenceService,
     PackService,
     SigningService,
     ReviewsService,
     AuditTestsService,
+    WorkspaceService,
   ],
 })
 export class EvidenceModule {}
