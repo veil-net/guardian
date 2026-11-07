@@ -109,6 +109,18 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
 
   return (method: string, parts: string[], query: URLSearchParams): unknown => {
     const [, what, id] = parts
+    if (what === "tests") {
+      const [, , tid, sub] = parts
+      if (method === "POST" && tid === "run") return TESTS
+      if (method === "GET" && !tid) return TESTS
+      const test = TESTS.find((t) => t.id === tid)
+      if (!test) return undefined
+      if (method === "GET" && !sub) {
+        return { ...test, items: test.found ? [{ label: "t.nguyen", detail: "Has not set up an authenticator" }] : [], history: [{ at: test.since, status: test.status, total: test.total, found: test.found }] }
+      }
+      if (method === "PATCH") return test
+      return undefined
+    }
     if (what === "reviews") {
       const me = accounts().find((a) => a.self)!
       const [, , rid, sub, accountId] = parts
@@ -211,11 +223,11 @@ const CATALOGUE: ApiCatalogue = {
       name: "SOC 2",
       edition: "Trust Services Criteria 2017 (points of focus revised 2022)",
       controls: [
-        { id: "CC6.1", title: "Access is limited to identified and authenticated people and machines", coverage: "evidence", evidence: ["people-roles", "sign-ins", "machine-inventory", "platform-configuration"], tests: ["everyone-has-an-authenticator", "named-commissioner"], gaps: [] },
-        { id: "CC6.3", title: "Access is changed and removed by role, with least privilege", coverage: "evidence", evidence: ["access-changes", "privileged-accounts", "revocations", "access-review"], tests: ["no-self-change", "fewest-admins"], gaps: [] },
-        { id: "CC6.6", title: "The system boundary is protected from outside threats", coverage: "evidence", evidence: ["platform-configuration", "blocks-in-force"], tests: ["blocks-have-reasons"], gaps: [6] },
-        { id: "CC6.7", title: "Data in transit is restricted and protected", coverage: "evidence", evidence: ["cbom", "tls-probes", "certificate-inventory"], tests: ["no-weak-transport", "endpoints-hold-pqc"], gaps: [] },
-        { id: "CC7.3", title: "Security events are evaluated", coverage: "partial", evidence: ["sign-ins", "credential-renewals"], tests: ["no-refused-renewals"], gaps: [], note: "Guardian keeps the events; evaluating them is the entity's process." },
+        { id: "CC6.1", title: "Access is limited to identified and authenticated people and machines", coverage: "evidence", evidence: ["people-roles", "sign-ins", "machine-inventory", "platform-configuration"], tests: ["everyone-has-an-authenticator", "named-commissioner"], gaps: [], status: "attention" },
+        { id: "CC6.3", title: "Access is changed and removed by role, with least privilege", coverage: "evidence", evidence: ["access-changes", "privileged-accounts", "revocations", "access-review"], tests: ["no-self-change", "fewest-admins"], gaps: [], status: "passing" },
+        { id: "CC6.6", title: "The system boundary is protected from outside threats", coverage: "evidence", evidence: ["platform-configuration", "blocks-in-force"], tests: ["blocks-have-reasons"], gaps: [6], status: "passing" },
+        { id: "CC6.7", title: "Data in transit is restricted and protected", coverage: "evidence", evidence: ["cbom", "tls-probes", "certificate-inventory"], tests: ["no-weak-transport", "endpoints-hold-pqc"], gaps: [], status: "failing" },
+        { id: "CC7.3", title: "Security events are evaluated", coverage: "partial", evidence: ["sign-ins", "credential-renewals"], tests: ["no-refused-renewals"], gaps: [], note: "Guardian keeps the events; evaluating them is the entity's process.", status: "attention" },
       ],
       outside: ["CC1.1", "CC1.2", "CC1.3", "CC1.4", "CC1.5", "CC2.1", "CC2.2", "CC2.3", "CC9.1", "CC9.2"],
     },
@@ -224,8 +236,8 @@ const CATALOGUE: ApiCatalogue = {
       name: "ISO/IEC 27001",
       edition: "ISO/IEC 27001:2022, Annex A",
       controls: [
-        { id: "5.18", title: "Access rights are granted, reviewed and removed", coverage: "evidence", evidence: ["access-changes", "access-review", "revocations"], tests: ["no-self-change", "changes-settled"], gaps: [] },
-        { id: "8.24", title: "Cryptography is used to rule", coverage: "evidence", evidence: ["cbom", "certificate-inventory", "key-management-record", "tls-probes"], tests: ["no-weak-transport", "authorities-sign-with-ml-dsa"], gaps: [1, 17, 18] },
+        { id: "5.18", title: "Access rights are granted, reviewed and removed", coverage: "evidence", evidence: ["access-changes", "access-review", "revocations"], tests: ["no-self-change", "changes-settled"], gaps: [], status: "passing" },
+        { id: "8.24", title: "Cryptography is used to rule", coverage: "evidence", evidence: ["cbom", "certificate-inventory", "key-management-record", "tls-probes"], tests: ["no-weak-transport", "authorities-sign-with-ml-dsa"], gaps: [1, 17, 18], status: "failing" },
       ],
       outside: ["5.1", "5.2", "5.3", "6.1", "7.1"],
     },
@@ -255,3 +267,13 @@ const KEYS: ApiSigningKey[] = [
   { id: "9c41d2a7e0b3f6c58d1e2a4b7c9f0e3d6a8b1c4e7f2a5d8b0c3e6f9a1b4d7e0f", algorithm: "ES384", publicPem: "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE\n-----END PUBLIC KEY-----\n", createdAt: "2026-06-02T09:20:00Z", retiredAt: null },
   { id: "3e7a0c5f9b2d8e1a4c6f0b3d7e9a2c5f8b1d4e7a0c3f6b9d2e5a8c1f4b7d0e3a", algorithm: "ML-DSA-87", publicPem: "-----BEGIN PUBLIC KEY-----\nMIIKMjALBglghkgBZQMEAxMDggohAA==\n-----END PUBLIC KEY-----\n", createdAt: "2026-06-02T09:20:00Z", retiredAt: null },
 ]
+
+/** The tests as they last ran, consistent with the fixture fleet. */
+const TESTS = [
+  { id: "no-weak-transport", title: "No traffic in the clear or below TLS 1.2", area: "discover", status: "failing", since: "2026-09-21T08:00:00Z", total: 43, found: 6 },
+  { id: "no-expired-machine-credential", title: "No commissioned machine runs on an expired credential", area: "protect", status: "failing", since: "2026-10-27T08:00:00Z", total: 17, found: 1 },
+  { id: "everyone-has-an-authenticator", title: "Everyone who can sign in has an authenticator", area: "manage", status: "attention", since: "2026-09-22T16:00:00Z", total: 5, found: 1 },
+  { id: "no-self-change", title: "No one changes their own access", area: "manage", status: "passing", since: "2026-06-02T09:00:00Z", total: 23, found: 0 },
+].map((t) => ({ ...t, checkedAt: "2026-11-03T06:00:00Z", owner: null, deadlineDays: null, overdue: false })) as {
+  id: string; title: string; area: "discover" | "protect" | "manage"; status: "passing" | "attention" | "failing"; since: string; checkedAt: string; total: number; found: number; owner: string | null; deadlineDays: number | null; overdue: boolean
+}[]

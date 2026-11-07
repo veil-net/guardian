@@ -774,6 +774,8 @@ export interface ApiCatalogueControl {
   /** Known gaps by number. */
   gaps: number[]
   note?: string
+  /** From its tests' latest run: the worst of them, or untested when it has none. */
+  status: "passing" | "attention" | "failing" | "untested"
 }
 
 /** `GET /audit/catalogue`: what guardian can evidence, framework by framework. */
@@ -865,4 +867,26 @@ export interface ApiReviewItem {
 /** `GET /audit/reviews/:id`. */
 export interface ApiReviewDetail extends ApiReview {
   rows: ApiReviewItem[]
+}
+
+/** `GET /audit/tests`: one of guardian's tests of its own records, as it last ran. */
+export interface ApiAuditTest {
+  id: string
+  title: string
+  area: "discover" | "protect" | "manage"
+  status: "passing" | "attention" | "failing" | null
+  /** When it came to be in this status. */
+  since: string | null
+  checkedAt: string | null
+  total: number
+  found: number
+  owner: string | null
+  deadlineDays: number | null
+  overdue: boolean
+}
+
+/** `GET /audit/tests/:id`: what it found, and every change of status. */
+export interface ApiAuditTestDetail extends ApiAuditTest {
+  items: { label: string; detail: string }[]
+  history: { at: string; status: "passing" | "attention" | "failing"; total: number; found: number }[]
 }
