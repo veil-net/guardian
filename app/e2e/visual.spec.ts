@@ -20,12 +20,14 @@ test.describe("screens @visual", () => {
     ["telemetry", "/protect/telemetry"],
     ["telemetry-nodes", "/protect/telemetry?view=nodes"],
     ["inventory", "/discover/inventory"],
-    ["inventory-services", "/discover/inventory?tab=services"],
-    ["inventory-machines", "/discover/inventory?tab=machines"],
+    ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
+    ["inventory-machines", "/discover/inventory?tab=observers"],
     ["inventory-empty", "/discover/inventory?realm=lab"],
+    ["plan", "/discover/plan?realm=office"],
+    ["endpoints", "/discover/endpoints"],
+    ["reports", "/discover/reports?realm=office"],
     ["certificates", "/manage/certificates"],
     ["certificates-authorities", "/manage/certificates?tab=authorities"],
-    ["certificates-endpoints", "/manage/certificates?tab=endpoints"],
     ["people", "/manage/people"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
@@ -35,8 +37,8 @@ test.describe("screens @visual", () => {
     test(name, async ({ page }) => {
       await page.goto(path)
       if (name === "telemetry-nodes") await page.getByRole("tab", { name: "Nodes" }).click()
-      // The Overview reads each product's records after the fleet: every summary in, before the picture.
-      if (name === "overview") await expect(page.getByRole("status").filter({ hasText: /^Reading / })).toHaveCount(0)
+      // The Overview and Discover read their records after the fleet: every summary in, before the picture.
+      await expect(page.getByRole("status").filter({ hasText: /^(Reading|Working out) / })).toHaveCount(0)
       await settle(page)
       await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
     })
@@ -66,10 +68,10 @@ test.describe("screens @visual", () => {
   }
 
   test("inventory sheet and exports", async ({ page }) => {
-    await page.goto("/discover/inventory?tab=services")
+    await page.goto("/discover/inventory?q=10.20.0.12")
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     const sheet = dialog(page, "10.20.0.12:5432")
-    await expect(sheet).toContainText("Machines that observed it")
+    await expect(sheet).toContainText("Seen by")
     await settle(page)
     await expect(sheet).toHaveScreenshot("inventory-sheet.png")
     await page.keyboard.press("Escape")

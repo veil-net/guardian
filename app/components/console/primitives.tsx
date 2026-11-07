@@ -169,22 +169,28 @@ export interface Fact {
   tone?: Tone
 }
 
-/** Key/value pairs; values are monospace and truncate unless `wrap`. */
+/**
+ * Key/value pairs; values are monospace and truncate unless `wrap`. `ruled`
+ * draws them as a bordered list, a rule between rows: a record read line by
+ * line, such as a handshake's facts.
+ */
 export function FactList({
   facts,
   keyClassName = "w-26",
   wrap = false,
+  ruled = false,
   className,
 }: {
   facts: Fact[]
   keyClassName?: string
   wrap?: boolean
+  ruled?: boolean
   className?: string
 }) {
   return (
-    <dl className={cn("flex flex-col gap-2 text-xs", className)}>
+    <dl className={cn("flex flex-col text-xs", ruled ? "divide-y border" : "gap-2", className)}>
       {facts.map((x, i) => (
-        <div key={i} className="flex items-baseline gap-2.5">
+        <div key={i} className={cn("flex items-baseline gap-2.5", ruled && "px-3 py-2 max-sm:flex-col max-sm:gap-0.5")}>
           <dt className={cn("shrink-0 text-muted-foreground", keyClassName)}>{x.k}</dt>
           <dd
             className={cn(
@@ -227,7 +233,8 @@ export function FactGrid({
 
 /**
  * A summary's main figure: its name over it, and a note after it. `lg` is a
- * card's headline; the default, a phone row's.
+ * card's headline; the default, a phone row's. A figure whose note says what
+ * it is takes no name.
  */
 export function KeyFigure({
   label,
@@ -237,7 +244,7 @@ export function KeyFigure({
   size = "default",
   className,
 }: {
-  label: React.ReactNode
+  label?: React.ReactNode
   value: React.ReactNode
   note?: React.ReactNode
   tone?: Tone
@@ -246,7 +253,7 @@ export function KeyFigure({
 }) {
   return (
     <div className={cn("min-w-0", className)}>
-      <Eyebrow>{label}</Eyebrow>
+      {label && <Eyebrow>{label}</Eyebrow>}
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className={cn("font-mono font-semibold tracking-tight", size === "lg" ? "text-3xl" : "text-2xl", toneText[tone])}>
           {value}
@@ -265,7 +272,7 @@ export interface Figure {
   tone?: Tone
 }
 
-/** A summary's small figures side by side, each its name over its value. */
+/** A summary's small figures side by side, each its name over its value; three across unless `className` says. */
 export function FigureList({ figures, className }: { figures: Figure[]; className?: string }) {
   return (
     <dl className={cn("grid grid-cols-3 gap-3", className)}>
@@ -304,6 +311,70 @@ export function MixBar({
           <span key={p.key} className={cn("h-full", toneFill[p.tone])} style={{ flex: `${p.value} 1 0%` }} />
         ))}
     </div>
+  )
+}
+
+/** The words of a mix, in a line: each part's dot, its name and its count. */
+export function MixLegend({
+  parts,
+  className,
+}: {
+  parts: { key: string; label: React.ReactNode; value: React.ReactNode; tone: Tone }[]
+  className?: string
+}) {
+  return (
+    <ul className={cn("flex flex-wrap gap-x-3 gap-y-1 text-xs", className)}>
+      {parts.map((p) => (
+        <li key={p.key} className="flex items-center gap-1.5">
+          <StatusDot tone={p.tone} className="size-2" />
+          {p.label} <b className="font-mono font-medium">{p.value}</b>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export interface Bar {
+  key: string
+  /** The row's name, and its meter's for a screen reader. */
+  name: string
+  /** What the row shows for its name, a link say; `name` unless given. */
+  label?: React.ReactNode
+  /** The bar's length, as a share of `of`. */
+  value: number
+  of: number
+  tone?: Tone
+  /** What the row says at its end; the value, unless given. */
+  figure?: React.ReactNode
+  /** The figure's own tone, where it alone carries the warning. */
+  figureTone?: Tone
+}
+
+/**
+ * Rows of name, meter and figure: how a whole splits by one thing (who must
+ * change, each protocol, each key). `label` names the list for a screen reader.
+ */
+export function BarList({
+  bars,
+  label,
+  labelClassName = "w-32",
+  className,
+}: {
+  bars: Bar[]
+  label: string
+  labelClassName?: string
+  className?: string
+}) {
+  return (
+    <ul aria-label={label} className={cn("flex flex-col gap-2.5 text-xs", className)}>
+      {bars.map((b) => (
+        <li key={b.key} className="flex items-center gap-3">
+          <span className={cn("min-w-0 shrink-0 truncate", labelClassName)}>{b.label ?? b.name}</span>
+          <Meter value={b.of ? (b.value / b.of) * 100 : 0} tone={b.tone ?? "ok"} label={b.name} />
+          <span className={cn("w-14 shrink-0 text-right font-mono", toneText[b.figureTone ?? "default"])}>{b.figure ?? b.value}</span>
+        </li>
+      ))}
+    </ul>
   )
 }
 

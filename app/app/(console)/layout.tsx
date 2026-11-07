@@ -22,12 +22,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         <IdleSignOut />
         <ConsoleGate>
           <FleetPoller />
-          <SidebarProvider>
+          {/* Printed, a page is its own content: the shell, the banners and the tab bar stay on screen. */}
+          <SidebarProvider className="print:[&_[data-slot=sidebar-container]]:hidden print:[&_[data-slot=sidebar-gap]]:hidden print:[&_[data-slot=tab-bar]]:hidden">
             <AppSidebar />
-            <SidebarInset className="min-w-0">
+            <SidebarInset className="min-w-0 print:m-0! print:rounded-none! print:shadow-none!">
               <ConsoleHeader />
               {/* On a phone the tab bar covers the bottom: the page ends clear of it. */}
-              <div className="flex flex-1 flex-col gap-4 px-4 pb-24 md:pb-4">
+              <div className="flex flex-1 flex-col gap-4 px-4 pb-24 md:pb-4 print:p-0 print:[&>[data-slot=alert]]:hidden">
                 <ConsoleBanners />
                 {children}
               </div>

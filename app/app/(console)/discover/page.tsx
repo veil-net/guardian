@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 
-import { ProductHomeView } from "@/components/console/views/later"
+import { DiscoverView } from "@/components/console/views/discover"
 
 export const metadata: Metadata = { title: "Discover" }
 
 export default function DiscoverPage() {
-  return <ProductHomeView product="discover" />
+  return <DiscoverView />
 }

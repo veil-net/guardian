@@ -37,7 +37,7 @@ serve are done from conflux, and those edits disappear from the console.
 | Authority card | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
 | Authority card, Revocation list | lifetimes (issues for, lists valid) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
 | Authority card | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
-| Endpoints tab | watch, probe, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
+| Discover, TLS endpoints | watch, probe, probe all, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
 
 Brokered identity (`identityMode === "brokered"`): the agency IdP owns
 accounts, so only "disable" and "sign out everywhere" on a federated account

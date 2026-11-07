@@ -7,47 +7,51 @@ import { Badge } from "@/components/ui/badge"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { InfoTip } from "@/components/console/info-tip"
+import { KeyExchange } from "@/components/console/inventory/connections"
 import {
-  BLOCKER_LABEL,
-  keyExchangeLabel,
   POLICY_LABEL,
   protocolLabel,
   RiskBadge,
   serviceName,
-  SOURCE_LABEL,
+  SOURCE_WORDS,
+  WHO_LABEL,
 } from "@/components/console/inventory/vocabulary"
-import { Eyebrow, FactGrid, Loading, Note, StatusDot, tableCell, tableHead, tableHeadRow, type Fact } from "@/components/console/primitives"
+import { FactGrid, FactList, Loading, Note, StatusDot, tableCell, tableHead, tableHeadRow, type Fact } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { useInventoryService } from "@/hooks/use-inventory"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
-import type { ApiInventoryServiceDetail, InventoryPolicy, InventoryRisk, InventoryWindow } from "@/lib/guardian/api-types"
-import { ago, ftime } from "@/lib/guardian/format"
+import type { ApiInventoryServiceDetail, InventoryBlocker, InventoryPolicy, InventoryRisk, InventoryWindow } from "@/lib/guardian/api-types"
+import { ago, fdate } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 
+/** The pair a finding sheet shows: its realm and its id. */
+export interface OpenPair {
+  realmId: string
+  id: string
+}
+
 /**
- * One service pair: its risk and why, who must change, the handshake that
- * showed it, whether the server also takes classical, and the machines that saw
- * it. 672 wide, from the right; from the bottom on a phone.
+ * One service pair, as a finding: who must change and why, its key facts, the
+ * handshake that showed it, and the machines that saw it. 672 wide, from the
+ * right; from the bottom on a phone.
  */
 export function ServiceSheet({
-  realmId,
-  serviceId,
+  open,
   window,
   policy,
   onClose,
 }: {
-  realmId: string
-  serviceId: string | null
+  open: OpenPair | null
   window: InventoryWindow
   policy: InventoryPolicy
   onClose: () => void
 }) {
   // Kept while the sheet animates closed, so it closes on what it showed, and
   // forgotten once it has: a closed sheet asks nothing, and never asks another
-  // realm (its own once the realm select moves) for this pair.
-  const [shown, forget] = useLatest(serviceId)
-  const q = useInventoryService(realmId, shown, { window, policy })
+  // realm for this pair.
+  const [shown, forget] = useLatest(open)
+  const q = useInventoryService(shown?.realmId ?? "", shown?.id ?? null, { window, policy })
   const phone = useIsMobile()
   // Focus opens on the sheet's own column, not its first control: that is an
   // info mark, whose tip would open with the sheet.
@@ -55,7 +59,7 @@ export function ServiceSheet({
 
   return (
     <Sheet
-      open={serviceId !== null}
+      open={open !== null}
       onOpenChange={(open) => !open && onClose()}
       onOpenChangeComplete={(open) => !open && forget()}
     >
@@ -66,8 +70,8 @@ export function ServiceSheet({
       >
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-          {q.data ? (
-            <ServiceBody s={q.data} policy={policy} onClose={onClose} />
+          {q.data && shown ? (
+            <ServiceBody s={q.data} realmId={shown.realmId} policy={policy} onClose={onClose} />
           ) : (
             <>
               <SheetHeader className="border-b pr-12">
@@ -179,18 +183,36 @@ function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number 
   return null
 }
 
-/** The API's sentence, with its last clause — who must change — in bold. */
-function Why({ text }: { text: string }) {
-  const m = text.match(/^(.*?)\s*((?:Likely the|The) (?:server|client) must change\.)$/)
-  if (!m) return <>{text}</>
-  return (
-    <>
-      {m[1]} <b className="font-semibold">{m[2]}</b>
-    </>
-  )
+/**
+ * The API's sentence split where it says who must change: what the handshake
+ * showed ("The client offered ML-KEM-768; the server chose x25519."), the
+ * clause itself ("The server must change."), and anything it adds after it
+ * ("The server already agrees ML-KEM with curl.").
+ */
+function splitWhy(text: string, blocker: InventoryBlocker | null) {
+  const m = text.match(/^(.*?)\s*((?:Likely the|The) (?:server|client) must change)(?:[.;]\s*(.*))?$/)
+  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "Who must change cannot be told." : `${WHO_LABEL[blocker]} must change.`, more: "" }
+  const more = (m[3] ?? "").trim()
+  return { said: m[1], who: `${m[2]}.`, more: more && `${more.charAt(0).toUpperCase()}${more.slice(1)}` }
 }
 
-function ServiceBody({ s, policy, onClose }: { s: ApiInventoryServiceDetail; policy: InventoryPolicy; onClose: () => void }) {
+const ACCEPTS: Record<string, { tone: "muted" | "warn" | "ok"; word: string; note: string }> = {
+  unknown: { tone: "muted", word: "Not known", note: "nothing on these flows says" },
+  yes: { tone: "warn", word: "Seen", note: "a classical exchange in the window" },
+  no: { tone: "ok", word: "Not seen", note: "only post-quantum in the window" },
+}
+
+function ServiceBody({
+  s,
+  realmId,
+  policy,
+  onClose,
+}: {
+  s: ApiInventoryServiceDetail
+  realmId: string
+  policy: InventoryPolicy
+  onClose: () => void
+}) {
   const g = useConsole()
   const facts = new Map(Object.entries(s.evidence).map(([k, v]) => [canonical(k), v] as const))
   const certainty = grade(s, facts)
@@ -201,179 +223,158 @@ function ServiceBody({ s, policy, onClose }: { s: ApiInventoryServiceDetail; pol
   const authentication = facts.get("authentication") ?? (encrypted ? "unobservable" : undefined)
   const machineCount = s.machines.length
   const peer = s.machines.find((m) => m.peer)?.peer ?? null
+  const realm = g.realmById(realmId)
+  const accepts = ACCEPTS[s.acceptsClassical === null ? "unknown" : s.acceptsClassical ? "yes" : "no"]
 
   const known = new Set(EVIDENCE.flatMap((e) => e.keys))
-  const evidence: (Fact & { wide?: boolean; two?: boolean })[] = [
+  const evidence: Fact[] = [
     ...EVIDENCE.flatMap((e) => {
       const key = e.keys.find((k) => facts.has(k))
       if (!key) return []
       const label = key === "version" && s.protocol !== "quic" ? "Version" : e.label
-      return [{ k: label, v: shown(key, facts.get(key)!), wide: e.span === "full", two: e.span === "two" }]
+      return [{ k: label, v: shown(key, facts.get(key)!) }]
     }),
     ...Object.entries(s.evidence)
       .filter(([k]) => !known.has(canonical(k)) && !ELSEWHERE.has(canonical(k)))
       .map(([k, v]) => ({ k: humane(k), v: shown(canonical(k), v) })),
+    ...(authentication !== undefined
+      ? [
+          {
+            k: (
+              <span className="flex items-center gap-1.5">
+                Authentication
+                <InfoTip label="About authentication">TLS 1.3 encrypts the certificate, so the observer cannot class it.</InfoTip>
+              </span>
+            ),
+            v:
+              authentication === "unobservable" ? (
+                <span className="text-muted-foreground">Not visible: TLS 1.3 encrypts the certificate</span>
+              ) : (
+                String(authentication)
+              ),
+          },
+        ]
+      : []),
   ]
 
   const subtitle = [
     `${s.application ?? "An unnamed application"} on ${machineCount} ${machineCount === 1 ? "machine" : "machines"}`,
-    SOURCE_LABEL[s.source],
-    s.blocker ? `Blocker: ${BLOCKER_LABEL[s.blocker]}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ")
+    protocolLabel(s),
+    `seen on ${SOURCE_WORDS[s.source]}${peer ? `, with ${peer}` : ""}`,
+  ].join(" · ")
+  const why = splitWhy(s.why, s.blocker)
 
   return (
     <>
       <SheetHeader className="gap-1 border-b pr-12">
-        <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-muted-foreground">Service pair · {realm ? g.realmLabel(realm) : realmId}</span>
+        <SheetTitle className="font-mono text-xl font-semibold wrap-anywhere">{serviceName(s)}</SheetTitle>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <RiskBadge risk={s.risk} />
-          <SheetTitle className="font-mono text-lg font-semibold">{serviceName(s)}</SheetTitle>
-          <span className="flex items-center gap-2">
-            <Badge variant="outline">{protocolLabel(s)}</Badge>
-            <span className="font-mono text-xs text-muted-foreground">{keyExchangeLabel(s)}</span>
-          </span>
+          <SheetDescription>{subtitle}</SheetDescription>
         </div>
-        <SheetDescription>{subtitle}</SheetDescription>
       </SheetHeader>
 
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
-        <section className="flex flex-col gap-2">
-          <Eyebrow>Why this risk</Eyebrow>
-          <p className="bg-muted px-4 py-3.5 text-sm">
-            {s.blocker ? `${s.riskReason}. ${MEANS[s.risk](policy)}` : s.why}
-          </p>
+        {/* The finding: who must change, what the handshake said, and what the risk means. */}
+        <section aria-label="Finding" className="flex flex-col gap-1.5 bg-muted px-4 py-3.5 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <b className="font-semibold">{s.blocker ? why.who : `${s.riskReason}.`}</b>
+            {certainty && (
+              <Badge variant="secondary" className="bg-background">
+                {certainty}
+              </Badge>
+            )}
+          </div>
+          <p>{s.blocker ? [why.said, why.more].filter(Boolean).join(" ") : s.why}</p>
+          <p className="text-foreground/60">{s.blocker ? `${s.riskReason}. ${MEANS[s.risk](policy)}` : MEANS[s.risk](policy)}</p>
         </section>
 
-        {s.blocker && (
-          <section className="flex flex-col gap-2">
-            <Eyebrow>Blocker</Eyebrow>
-            <div className="flex items-start gap-3 bg-muted px-4 py-3.5 max-sm:flex-col">
-              <p className="min-w-0 flex-1 text-sm">
-                <Why text={s.why} />
-              </p>
-              {certainty && (
-                <Badge variant="secondary" className="bg-background">
-                  {certainty}
-                </Badge>
-              )}
-            </div>
-          </section>
-        )}
+        <FactGrid
+          className="text-sm sm:grid-cols-3"
+          facts={[
+            { k: "Key exchange", v: <KeyExchange s={s} /> },
+            {
+              k: (
+                <span className="flex items-center gap-1.5">
+                  Accepts classical
+                  <InfoTip label="About accepts classical">
+                    One hybrid flow does not prove the server insists on it. This says whether it also took classical
+                    from a client.
+                  </InfoTip>
+                </span>
+              ),
+              v: (
+                <span className="flex flex-col font-sans">
+                  <span className="flex items-center gap-2">
+                    <StatusDot tone={accepts.tone} />
+                    {accepts.word}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{accepts.note}</span>
+                </span>
+              ),
+            },
+            { k: "Protocol", v: <span className="font-sans">{protocolLabel(s)}</span> },
+            { k: "Flows", v: s.flows },
+            { k: "To the server", v: bytes(s.bytesToServer) },
+            { k: "To the client", v: bytes(s.bytesToClient) },
+            { k: "First seen", v: fdate(s.firstSeen) },
+            { k: "Last seen", v: ago(s.lastSeen) },
+            { k: "Policy", v: <span className="font-sans">{POLICY_LABEL[policy]}</span> },
+          ]}
+        />
 
-        <section className="flex flex-col gap-2">
-          <Eyebrow>Evidence</Eyebrow>
-          {evidence.length === 0 && authentication === undefined ? (
+        <section aria-labelledby="pair-evidence" className="flex flex-col gap-2">
+          <h3 id="pair-evidence" className="text-sm font-semibold">
+            Evidence
+          </h3>
+          {evidence.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {s.keyExchange === "unknown" || s.keyExchange === "resumed"
                 ? "No handshake was seen on these flows."
                 : "The observer keeps no more of this protocol's handshake."}
             </p>
           ) : (
-            <FactGrid
-              facts={[
-                ...evidence,
-                ...(authentication !== undefined
-                  ? [
-                      {
-                        k: (
-                          <span className="flex items-center gap-1.5">
-                            Authentication
-                            <InfoTip label="About authentication">
-                              TLS 1.3 encrypts the certificate, so the observer cannot class it.
-                            </InfoTip>
-                          </span>
-                        ),
-                        v:
-                          authentication === "unobservable" ? (
-                            <span className="text-muted-foreground">Not visible: TLS 1.3 encrypts the certificate</span>
-                          ) : (
-                            String(authentication)
-                          ),
-                        wide: true,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
+            <FactList ruled wrap keyClassName="w-40" facts={evidence} />
           )}
         </section>
 
-        <section className="flex flex-col gap-2">
-          <span className="flex items-center gap-1.5">
-            <Eyebrow>Accepts classical</Eyebrow>
-            <InfoTip label="About accepts classical">
-              One hybrid flow does not prove the server insists on it. This says whether it also took classical from a
-              client.
-            </InfoTip>
-          </span>
-          <p className="flex items-center gap-2 text-sm">
-            <StatusDot tone={s.acceptsClassical === null ? "muted" : s.acceptsClassical ? "warn" : "ok"} />
-            <span className="font-medium">
-              {s.acceptsClassical === null ? "Not known" : s.acceptsClassical ? "Seen" : "Not seen"}
-            </span>
-            <span className="text-muted-foreground">
-              {s.acceptsClassical === null
-                ? "nothing on these flows says"
-                : s.acceptsClassical
-                  ? "the server agreed a classical exchange in the window"
-                  : "only post-quantum in the window"}
-            </span>
-          </p>
-        </section>
-
-        <section className="flex flex-col gap-2">
-          <Eyebrow>Machines that observed it</Eyebrow>
-          <div className="-mx-4">
+        <section aria-labelledby="pair-seen-by" className="flex flex-col gap-2">
+          <h3 id="pair-seen-by" className="text-sm font-semibold">
+            Seen by
+          </h3>
+          <div className="border">
             <Table className="text-xs">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Machine</TableHead>
-                  <TableHead className={tableHead}>Realm</TableHead>
                   <TableHead className={cn(tableHead, "text-right")}>Flows</TableHead>
                   <TableHead className={tableHead}>Last seen</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {s.machines.map((m) => {
-                  const realm = g.realmById(m.realmId)
-                  return (
-                    <TableRow key={m.nodeId} className="hover:bg-transparent">
-                      <TableCell className={tableCell}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose()
-                            g.openNode(m.nodeId)
-                          }}
-                          className="font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
-                        >
-                          {m.name}
-                        </button>
-                      </TableCell>
-                      <TableCell className={tableCell}>{realm ? g.realmLabel(realm) : m.realmId}</TableCell>
-                      <TableCell className={cn(tableCell, "text-right font-mono")}>{m.flows}</TableCell>
-                      <TableCell className={cn(tableCell, "text-muted-foreground")}>{ago(m.lastSeen)}</TableCell>
-                    </TableRow>
-                  )
-                })}
+                {s.machines.map((m) => (
+                  <TableRow key={m.nodeId} className="hover:bg-transparent">
+                    <TableCell className={tableCell}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          g.openNode(m.nodeId)
+                        }}
+                        className="font-mono font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
+                      >
+                        {m.name}
+                      </button>
+                      {m.peer && <span className="ml-2 text-muted-foreground">with {m.peer}</span>}
+                    </TableCell>
+                    <TableCell className={cn(tableCell, "text-right font-mono")}>{m.flows}</TableCell>
+                    <TableCell className={cn(tableCell, "text-muted-foreground")}>{ago(m.lastSeen)}</TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           </div>
-        </section>
-
-        <section className="flex flex-col gap-2">
-          <Eyebrow>Record</Eyebrow>
-          <FactGrid
-            facts={[
-              { k: "First seen", v: ftime(s.firstSeen) },
-              { k: "Last seen", v: ftime(s.lastSeen) },
-              { k: "Flows", v: s.flows },
-              { k: "Bytes", v: bytes(s.bytesToServer + s.bytesToClient) },
-              { k: "Source", v: peer ? `overlay · with ${peer}` : SOURCE_LABEL[s.source] },
-              { k: "Application", v: s.application ?? "—" },
-            ]}
-          />
         </section>
       </div>
     </>

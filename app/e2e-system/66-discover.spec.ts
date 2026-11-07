@@ -1,10 +1,11 @@
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 import { load, node, person } from "./support/state"
 
 /**
  * The fleet in one read: whose each machine is, where every machine in a
- * realm sits, the realm's largest flows, and every realm's CBOM in one file.
+ * realm sits, the realm's largest flows, and every realm's CBOM in one file,
+ * which Discover's overview and reports offer across every realm.
  *
  * web is handed to aud and back, so the specs after this one find it as the
  * commissioner left it.
@@ -83,4 +84,36 @@ test("an auditor reads a realm's largest flows, and every realm's CBOM in one fi
   expect(new Set(refs).size, "every bom-ref is unique across realms").toBe(refs.length)
   const platforms = (bom.components as { type: string; name: string }[]).filter((c) => c.type === "platform")
   expect(platforms.map((p) => p.name)).toEqual(expect.arrayContaining(["office"]))
+})
+
+test("Discover reads every realm one at a time, sums them, and offers the one CBOM of them all", async ({ as }) => {
+  const aud = await as("aud")
+  const href = "/api/guardian/inventory/cbom?window=24h&source=all&policy=nist"
+
+  await aud.goto("/discover?window=24h")
+  await expect(aud.getByLabel("Realm")).toHaveValue("all")
+  // office's machines reported in 65: the sum has pairs in it.
+  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* service pairs? quantum-safe/)
+  await expect(aud.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", href)
+  await evidence(aud, "66-discover-overview")
+
+  // The reports: the same file, and each realm's own.
+  await aud.goto("/discover/reports?window=24h")
+  await expect(aud.getByRole("region", { name: "Downloads" }).getByRole("link", { name: "Download CBOM" })).toHaveAttribute("href", href)
+  const office = load().realms.office
+  await expect(aud.getByRole("link", { name: "office CBOM" })).toHaveAttribute(
+    "href",
+    `/api/guardian/realms/${office}/inventory/cbom?window=24h&source=all&policy=nist`
+  )
+  await evidence(aud, "66-discover-reports")
+  const file = await aud.request.get(href)
+  expect(file.status()).toBe(200)
+  expect(file.headers()["content-disposition"]).toMatch(/^attachment; filename=".+"$/)
+  expect((await file.json()).bomFormat).toBe("CycloneDX")
+
+  // The plan is worked out in the browser, from the same reads.
+  await aud.goto("/discover/plan?window=24h")
+  await expect(aud.getByRole("heading", { level: 1, name: "Migration plan" })).toBeVisible()
+  await expect(aud.getByRole("status").filter({ hasText: "Working out the plan" })).toHaveCount(0)
+  await evidence(aud, "66-discover-plan")
 })

@@ -18,6 +18,9 @@ const PAGES = [
   { product: "Overview", url: /\/overview$/, heading: "Overview" },
   { product: "Discover", url: /\/discover$/, heading: "Discover" },
   { product: "Discover", page: "Inventory", url: /\/discover\/inventory$/, heading: "Inventory" },
+  { product: "Discover", page: "Migration plan", url: /\/discover\/plan$/, heading: "Migration plan" },
+  { product: "Discover", page: "TLS endpoints", url: /\/discover\/endpoints$/, heading: "TLS endpoints" },
+  { product: "Discover", page: "Reports", url: /\/discover\/reports$/, heading: "Reports" },
   { product: "Protect", url: /\/protect$/, heading: "Protect" },
   { product: "Protect", page: "Machines", url: /\/protect\/machines$/, heading: "Machines" },
   { product: "Protect", page: "Realms", url: /\/protect\/realms$/, heading: "Realms" },
@@ -65,9 +68,6 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 
 test("a page the redesign has not reached yet is a route and nothing links to it", async ({ page }) => {
   for (const [path, heading, product] of [
-    ["/discover/plan", "Migration plan", "Discover"],
-    ["/discover/endpoints", "TLS endpoints", "Discover"],
-    ["/discover/reports", "Reports", "Discover"],
     ["/protect/access", "Access", "Protect"],
     ["/manage/authorities", "Authorities", "Manage"],
     ["/manage/activity", "Activity", "Manage"],
@@ -81,9 +81,11 @@ test("a page the redesign has not reached yet is a route and nothing links to it
     // Its name is in the header, as the page you are on; no link anywhere leads to it.
     await expect(page.locator(`a[href="${path}"]`)).toHaveCount(0)
   }
+  // Discover is whole: its overview is its own, and every page it lists is a real one.
   await page.goto("/discover")
-  await expect(page.getByText("Discover's overview arrives with its redesign.")).toBeVisible()
-  await expect(productPages(page, "Discover").getByRole("link")).toHaveText(isMobile(page) ? ["Inventory"] : ["Overview", "Inventory"])
+  await expect(page.getByText("Discover's overview arrives with its redesign.")).toHaveCount(0)
+  const discover = ["Inventory", "Migration plan", "TLS endpoints", "Reports"]
+  await expect(productPages(page, "Discover").getByRole("link")).toHaveText(isMobile(page) ? discover : ["Overview", ...discover])
 })
 
 test("old addresses land where their pages live now", async ({ page }) => {
@@ -97,6 +99,8 @@ test("old addresses land where their pages live now", async ({ page }) => {
     ["/inventory", "/discover/inventory"],
     ["/accounts", "/manage/people"],
     ["/certificates", "/manage/certificates"],
+    // The TLS endpoints were a tab of Certificates.
+    ["/manage/certificates?tab=endpoints", "/discover/endpoints?tab=endpoints"],
   ]) {
     const res = await page.request.get(from, { maxRedirects: 0 })
     expect(res.status(), from).toBe(308)
@@ -223,8 +227,12 @@ test("the jump list offers only what the role may do, and no page still to come"
   // An admin of a standalone guardian: every action, every product and page.
   for (const name of ["Commission node", "New sub-realm", "Create account", "Discover", "Audit", "Machines", "People"])
     await expect(palette.getByRole("option", { name, exact: true })).toBeVisible()
+  // Discover's pages are all real now: each is listed.
   await palette.getByRole("combobox").fill("migration")
-  await expect(palette.getByText("Nothing matches “migration”.")).toBeVisible()
+  await expect(palette.getByRole("option", { name: "Migration plan", exact: true })).toBeVisible()
+  // A page still to come is not.
+  await palette.getByRole("combobox").fill("evidence")
+  await expect(palette.getByText("Nothing matches “evidence”.")).toBeVisible()
 })
 
 test("a phone moves between products with the tab bar, and a product's overview lists its pages", async ({ page }) => {

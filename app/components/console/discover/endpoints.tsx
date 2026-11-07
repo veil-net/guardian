@@ -37,7 +37,11 @@ type Filter = "all" | "failing" | "holding"
 const passes = (f: Filter, e: ApiEndpoint) =>
   f === "all" || (f === "holding" ? e.outcome === "holds" : e.outcome !== null && e.outcome !== "holds")
 
-/** Every TLS endpoint this guardian probes, and whether each holds the requirement. */
+/**
+ * Every TLS endpoint this guardian probes, and whether each holds post-quantum
+ * key exchange. A manager watches one, probes one or all now, and stops
+ * watching one.
+ */
 export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEndpoint[]; initial?: Filter }) {
   const g = useConsole()
   const refresh = useRefreshEndpoints()
@@ -85,9 +89,10 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
           </Button>
         )}
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          Every 6 hours, from this guardian · requires post-quantum key exchange
+          Requires post-quantum key exchange
           <InfoTip label="About probing">
-            A TLS handshake from this guardian, nothing sent after it. It holds when the key exchange is ML-KEM, alone or in a hybrid.
+            A TLS handshake from this guardian every 6 hours, nothing sent after it. It holds when the key exchange is ML-KEM, alone or
+            in a hybrid.
           </InfoTip>
         </span>
       </DataToolbar>
@@ -112,7 +117,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
         ))}
       </ul>
 
-      <Table className="min-w-245 max-md:hidden">
+      <Table className="min-w-230 max-md:hidden">
         <TableHeader>
           <TableRow className={tableHeadRow}>
             <TableHead className={tableHead}>Endpoint</TableHead>
@@ -150,7 +155,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
               <TableCell className={cn(tableCell, "font-mono text-xs")}>{e.report?.version?.replace("TLS ", "") ?? "—"}</TableCell>
               <TableCell className={tableCell}>
                 {e.report?.group ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs">
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="font-mono">{e.report.group}</span>
                     <ClassTag cls={e.report.groupClass} />
                   </span>
@@ -160,7 +165,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
               </TableCell>
               <TableCell className={tableCell}>
                 {e.report?.signature ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs">
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="font-mono">{e.report.signature}</span>
                     <ClassTag cls={e.report.chainValid ? e.report.authentication : e.report.presentedClass} />
                   </span>

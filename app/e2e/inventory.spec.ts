@@ -5,148 +5,146 @@ import { asRole, dialog, expect, isMobile, nodeSheet, openPage, rail, tabBar, te
 /**
  * The PQC inventory over the fixture fleet. office's machines see 31 service
  * pairs in 7 days: 5 at critical risk, 11 high, 1 medium, 12 quantum-safe and 2
- * not assessed; servers block 9 and clients 6. ws-ops-04 was commissioned
- * without the observer, ws-ops-03 has sent nothing, and lab has no record yet.
+ * not assessed; servers block 9 and clients 6, and 2 of those clients reach a
+ * server already ready. ws-ops-04 was commissioned without the observer,
+ * ws-ops-03 has sent nothing, and lab has no record yet. Every realm holds 41.
  */
 
 /** "Showing 1–10 of 11": how many rows the filters leave, whichever page is shown. */
 const showing = (page: Page, n: number) => page.getByText(new RegExp(`^Showing \\d+–\\d+ of ${n}$`))
 
-/** Picks a risk, as the viewport offers it: the segmented filter, or a phone's select. */
-async function pickRisk(page: Page, label: string, value: string) {
-  if (isMobile(page)) await page.getByRole("combobox", { name: "Risk" }).selectOption(value)
-  else await page.getByRole("tablist", { name: "Filter by risk" }).getByRole("tab", { name: new RegExp(`^${label} \\d+$`) }).click()
+/**
+ * A facet's choice, as the viewport offers it: beside the table on a wide
+ * screen, behind Filters on a phone. Its name is its words and its count.
+ */
+async function choice(page: Page, label: string) {
+  if (isMobile(page)) {
+    const filters = page.getByRole("button", { name: /^Filters/ })
+    if ((await filters.getAttribute("aria-expanded")) !== "true") await filters.click()
+  }
+  return page.getByRole("checkbox", { name: new RegExp(`^${label} \\d+$`) })
+}
+
+/**
+ * Ticks or clears a choice. Its state is the address's, which follows the
+ * click a moment later: so a click, then the state, rather than `check()`.
+ */
+async function pick(page: Page, label: string, on = true) {
+  const box = await choice(page, label)
+  await box.click()
+  if (on) await expect(box).toBeChecked()
+  else await expect(box).not.toBeChecked()
 }
 
 const openPair = (page: Page, service: string) =>
   page.getByRole("button", { name: new RegExp(`^Open ${service.replaceAll(".", "\\.")}\\b`) }).first().click()
 
-test.describe("overview", () => {
-  test("coverage first, then readiness, the mix, what to fix, and what changed", async ({ page }) => {
+const search = (page: Page) => page.getByRole("searchbox", { name: "Search connections" })
+
+test.describe("connections", () => {
+  test.beforeEach(async ({ page }) => {
     await page.goto("/discover/inventory")
+  })
+
+  test("every pair, narrowed by risk, who must change, protocol, search and where it was seen", async ({ page }) => {
     await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible()
     await expect(page.getByLabel("Realm")).toHaveValue("office")
     await expect(page.getByText("Observing on 4 of 6 machines")).toBeVisible()
-    await expect(page.getByRole("link", { name: "1 not observing, 1 silent" })).toBeVisible()
-
-    await expect(page.getByText("12 of 31 service pairs")).toBeVisible()
-    for (const name of ["Critical risk 5 16%", "High risk 11 35%", "Medium risk 1 3%", "Quantum-safe 12 39%", "Not assessed 2 6%"])
-      await expect(page.getByRole("link", { name, exact: true })).toBeVisible()
-
-    await expect(page.getByRole("link", { name: "View all 9" })).toBeVisible()
-    await expect(page.getByRole("link", { name: "View all 6" })).toBeVisible()
-    await expect(page.getByText("Server ready").filter({ visible: true }).first()).toBeVisible()
-
-    // Changes: never "fixed", only no longer seen.
-    for (const word of ["Became quantum-safe", "Regressed: now at risk", "No longer observed"])
-      await expect(page.getByText(word, { exact: true }).first()).toBeVisible()
-    await expect(page.getByText(/fixed/i)).toHaveCount(0)
-    // A line of years on a wide screen, a list on a phone: the same three dates either way.
-    await expect(page.getByText(/TLS 1\.3 required/).filter({ visible: true })).toHaveCount(1)
-  })
-
-  test("a figure leads to its pairs, and back returns to the overview", async ({ page }) => {
-    await page.goto("/discover/inventory")
-    await page.getByRole("link", { name: "Critical risk 5 16%", exact: true }).click()
-    await expect(page).toHaveURL(/\/discover\/inventory\?tab=services&realm=office&risk=critical$/)
-    await expect(showing(page, 5)).toBeVisible()
-    await page.goBack()
-    await expect(page.getByText("Observing on 4 of 6 machines")).toBeVisible()
-
-    await page.getByRole("link", { name: "At risk · server side", exact: true }).click()
-    await expect(page).toHaveURL(/blocker=server/)
-    await expect(page.getByRole("combobox", { name: "Blocker" })).toHaveValue("server")
-    await expect(showing(page, 9)).toBeVisible()
-  })
-
-  test("a top risk opens its pair", async ({ page }) => {
-    await page.goto("/discover/inventory")
-    await openPair(page, "10.20.0.9:6514")
-    const sheet = dialog(page, "10.20.0.9:6514")
-    await expect(sheet).toContainText("Critical risk")
-    await expect(sheet).toContainText("RSA key transport, no forward secrecy.")
-  })
-})
-
-test.describe("services", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/discover/inventory?tab=services")
-  })
-
-  test("every pair, filtered by risk, blocker, protocol, search and source", async ({ page }) => {
+    await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 31" })).toHaveAttribute("aria-selected", "true")
     await expect(showing(page, 31)).toBeVisible()
-    await pickRisk(page, "High", "high")
+
+    await pick(page, "High")
     await expect(showing(page, 11)).toBeVisible()
-    await pickRisk(page, "All", "all")
+    await expect(page).toHaveURL(/risk=high/)
+    await pick(page, "High", false)
 
-    const blocker = page.getByRole("combobox", { name: "Blocker" })
-    await expect(blocker.locator("option", { hasText: "server (9)" })).toBeAttached()
-    await blocker.selectOption("client")
+    await expect(await choice(page, "The server")).toHaveAccessibleName("The server 9")
+    await pick(page, "The client")
     await expect(showing(page, 6)).toBeVisible()
-    await blocker.selectOption("any")
+    await pick(page, "Server already ready")
+    // Within the client-blocked: the ones whose server is ready are among them.
+    await expect(showing(page, 6)).toBeVisible()
+    await pick(page, "The client", false)
+    await expect(showing(page, 2)).toBeVisible()
+    await pick(page, "Server already ready", false)
 
-    await page.getByRole("combobox", { name: "Protocol" }).selectOption("SSH 2")
+    await pick(page, "SSH 2")
     await expect(showing(page, 3)).toBeVisible()
-    await page.getByRole("combobox", { name: "Protocol" }).selectOption("all")
+    await pick(page, "SSH 2", false)
 
-    await page.getByRole("searchbox", { name: "Search services" }).fill("psql")
+    await search(page).fill("psql")
     await expect(showing(page, 1)).toBeVisible()
-    await page.getByRole("searchbox", { name: "Search services" }).fill("")
+    await search(page).fill("")
 
-    // The source is asked of the API: only the pairs between managed machines.
-    const source = page.getByRole("combobox", { name: "Source" })
-    await expect(source.locator("option", { hasText: "Overlay (2)" })).toBeAttached()
-    await source.selectOption("overlay")
+    // Where it was seen is asked of the API: only the pairs between managed machines.
+    await expect(await choice(page, "The overlay")).toHaveAccessibleName("The overlay 2")
+    await pick(page, "The overlay")
     await expect(showing(page, 2)).toBeVisible()
     await expect(page).toHaveURL(/source=overlay/)
   })
 
+  test("each filter is a chip that removes it, and Clear filters clears them all", async ({ page }) => {
+    await pick(page, "Critical")
+    await pick(page, "High")
+    await expect(showing(page, 16)).toBeVisible()
+    await expect(page.getByText("Risk: Critical, High")).toBeVisible()
+    await page.getByRole("button", { name: "Remove the risk filter" }).click()
+    await expect(showing(page, 31)).toBeVisible()
+
+    await pick(page, "Critical")
+    await search(page).fill("nothing-like-this")
+    await expect(page.getByText("No connection matches.")).toBeVisible()
+    await page.getByRole("button", { name: "Clear filters" }).click()
+    await expect(showing(page, 31)).toBeVisible()
+    await expect(search(page)).toHaveValue("")
+  })
+
   test("a policy changes which groups pass, never the rows", async ({ page }) => {
-    await page.getByRole("combobox", { name: "Policy" }).selectOption("cnsa")
+    await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
     await expect(showing(page, 31)).toBeVisible()
     // CNSA 2.0 wants ML-KEM-1024: only vault's SecP384r1MLKEM1024 still passes.
-    await pickRisk(page, "Quantum-safe", "safe")
+    await pick(page, "Quantum-safe")
     await expect(showing(page, 1)).toBeVisible()
     await expect(page.getByRole("button", { name: /^Open vault\.office\.example\.gov:8200/ })).toBeVisible()
   })
 
-  test("a filter that leaves nothing says so and clears", async ({ page }) => {
-    await page.getByRole("searchbox", { name: "Search services" }).fill("nothing-like-this")
-    await expect(page.getByText("No service matches.")).toBeVisible()
-    await page.getByRole("button", { name: "Clear filters" }).click()
-    await expect(showing(page, 31)).toBeVisible()
-  })
-
-  test("the sheet: why, who must change, the evidence, and the machines that saw it", async ({ page }) => {
+  test("the finding: who must change and why, its facts, the evidence, and the machines that saw it", async ({ page }) => {
+    await search(page).fill("psql")
     await openPair(page, "10.20.0.12:5432")
     const sheet = dialog(page, "10.20.0.12:5432")
     await expect(sheet).toBeVisible()
+    await expect(sheet.getByText("Service pair · office")).toBeVisible()
     await expect(sheet.getByText("High risk", { exact: true })).toBeVisible()
-    await expect(sheet).toContainText("psql on 2 machines · host network · Blocker: Server")
-    await expect(sheet).toContainText("Classical key exchange: harvest now, decrypt later.")
-    await expect(sheet).toContainText("The client offered ML-KEM-768; the server chose x25519. The server must change.")
-    await expect(sheet.getByText("certain", { exact: true })).toBeVisible()
+    await expect(sheet).toContainText("psql on 2 machines · TLS 1.3 · seen on the machine's own network")
+    const finding = sheet.getByRole("region", { name: "Finding" })
+    await expect(finding.getByText("The server must change.", { exact: true })).toBeVisible()
+    await expect(finding).toContainText("The client offered ML-KEM-768; the server chose x25519.")
+    await expect(finding).toContainText("Classical key exchange: harvest now, decrypt later.")
+    await expect(finding.getByText("certain", { exact: true })).toBeVisible()
     await expect(sheet).toContainText("X25519MLKEM768, x25519")
     await expect(sheet).toContainText("Not visible: TLS 1.3 encrypts the certificate")
-    await expect(sheet).toContainText("Seen")
+    await expect(sheet.getByText("Seen", { exact: true })).toBeVisible()
+    await expect(sheet).toContainText("NIST / OMB")
 
     // A machine that saw it opens its own sheet.
+    await expect(sheet.getByRole("heading", { name: "Seen by" })).toBeVisible()
     await sheet.getByRole("button", { name: "ws-ops-01", exact: true }).click()
     await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
   })
 
-  test("a pair the client holds back says the client must change", async ({ page }) => {
+  test("a pair the client holds back says the client must change, and that the server is ready", async ({ page }) => {
     // The registry also agrees ML-KEM with curl: node is the one holding it back.
-    await page.getByRole("searchbox", { name: "Search services" }).fill("node")
+    await search(page).fill("node")
     await expect(showing(page, 1)).toBeVisible()
+    await expect(page.getByText("Server ready").filter({ visible: true })).toHaveCount(isMobile(page) ? 0 : 1)
     await openPair(page, "registry.npmjs.org:443")
     const sheet = dialog(page, "registry.npmjs.org:443")
-    await expect(sheet).toContainText("Blocker: Client")
-    await expect(sheet).toContainText("node offered no post-quantum group. The client must change")
+    await expect(sheet).toContainText("node offered no post-quantum group.")
+    await expect(sheet.getByText("The client must change.", { exact: true })).toBeVisible()
   })
 
   test("the exports download the inventory as filtered", async ({ page }) => {
-    await page.getByRole("combobox", { name: "Policy" }).selectOption("cnsa")
+    await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
     await page.getByRole("button", { name: "Export" }).click()
     const cbom = page.getByRole("menuitem", { name: /CycloneDX CBOM/ })
     const csv = page.getByRole("menuitem", { name: /Inventory \(CSV, M-23-02 columns\)/ })
@@ -169,9 +167,50 @@ test.describe("services", () => {
   })
 })
 
-test.describe("machines", () => {
+test("every realm, one realm at a time, summed, with the API's one CBOM of them all", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (/\/api\/guardian\/realms\/[^/]+\/inventory\?/.test(r.url())) asked.push(new URL(r.url()).pathname)
+  })
+  await page.goto("/discover/inventory?realm=all")
+  await expect(page.getByLabel("Realm")).toHaveValue("all")
+  await expect(showing(page, 41)).toBeVisible()
+  await expect(page.getByText("Observing on 9 of 17 machines")).toBeVisible()
+  for (const realm of ["g", "office", "field", "lab"]) expect(asked).toContain(`/api/guardian/realms/${realm}/inventory`)
+  // A pair from field, beside office's.
+  await search(page).fill("connectivity-check")
+  await expect(showing(page, 1)).toBeVisible()
+  await search(page).fill("")
+
+  await page.getByRole("button", { name: "Export" }).click()
+  await expect(page.getByRole("menu")).toContainText("All realms · 7 days · NIST / OMB")
+  await expect(page.getByRole("menuitem", { name: /CycloneDX CBOM \(JSON, every realm\)/ })).toHaveAttribute(
+    "href",
+    "/api/guardian/inventory/cbom?window=7d&source=all&policy=nist"
+  )
+  // A CSV covers one realm: one per realm.
+  await expect(page.getByRole("menuitem", { name: "field (CSV)" })).toHaveAttribute(
+    "href",
+    "/api/guardian/realms/field/inventory/csv?window=7d&source=all&policy=nist"
+  )
+})
+
+test("algorithms: every group agreed, each leading to its connections", async ({ page }) => {
+  await page.goto("/discover/inventory?tab=algorithms")
+  const tabs = page.getByRole("tablist", { name: "View" })
+  await expect(tabs.getByRole("tab", { name: /^Algorithms \d+$/ })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByText(/^Showing \d+–\d+ of \d+$/)).toBeVisible()
+  await page.getByRole("button", { name: /^Open x25519\b/ }).click()
+  await expect(page).toHaveURL(/group=x25519/)
+  await expect(tabs.getByRole("tab", { name: /^Connections/ })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByText("Group: x25519")).toBeVisible()
+  await page.getByRole("button", { name: "Remove the group filter" }).click()
+  await expect(showing(page, 31)).toBeVisible()
+})
+
+test.describe("observers", () => {
   test("who observes, who was never asked, and who has been silent", async ({ page }) => {
-    await page.goto("/discover/inventory?tab=machines")
+    await page.goto("/discover/inventory?tab=observers")
     const coverage = page.getByRole("tablist", { name: "Filter by coverage" })
     await expect(coverage.getByRole("tab", { name: "Observing 4" })).toBeVisible()
     await coverage.getByRole("tab", { name: "Not observing 1" }).click()
@@ -187,11 +226,11 @@ test.describe("machines", () => {
     await expect(nodeSheet(page, "gateway-1")).toBeVisible()
   })
 
-  test("the coverage strip's link opens them", async ({ page }) => {
-    await page.goto("/discover/inventory")
-    await page.getByRole("link", { name: "1 not observing, 1 silent" }).click()
-    await expect(page).toHaveURL(/tab=machines/)
+  test("the addresses from before the products redesign open their tabs", async ({ page }) => {
+    await page.goto("/discover/inventory?tab=machines")
     await expect(page.getByRole("tablist", { name: "Filter by coverage" })).toBeVisible()
+    await page.goto("/discover/inventory?tab=services&realm=office&risk=critical")
+    await expect(showing(page, 5)).toBeVisible()
   })
 })
 
@@ -202,15 +241,16 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
   await expect(page.getByText(/0 at risk/)).toHaveCount(0)
   await expect(page.getByText("Critical risk")).toHaveCount(0)
   await expect(page.getByText("sudo conflux up --observe --export guardian.example.gov:443")).toBeVisible()
-  await page.getByRole("link", { name: "Open Machines" }).click()
+  await page.getByRole("link", { name: "Open Observers" }).click()
   await expect(page.getByRole("button", { name: /^Open bench-3/ })).toBeVisible()
 })
 
 test("a window and a realm are asked of the API", async ({ page }) => {
-  await page.goto("/discover/inventory?tab=services")
-  await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24h" }).click()
+  await page.goto("/discover/inventory")
+  await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24 h" }).click()
   // 10.20.0.32:443 was last seen five days ago.
   await expect(showing(page, 30)).toBeVisible()
+  await expect(page).toHaveURL(/window=24h/)
   await page.getByLabel("Realm").selectOption("g")
   await expect(showing(page, 5)).toBeVisible()
   await expect(page).toHaveURL(/realm=g/)

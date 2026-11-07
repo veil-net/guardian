@@ -92,12 +92,11 @@ export function useNavPages(): {
     pages: [
       { title: "Overview", href: "/discover" },
       { title: "Inventory", href: "/discover/inventory" },
-    ],
-    later: [
       { title: "Migration plan", href: "/discover/plan" },
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
     ],
+    later: [],
   }
   const protect: NavProduct = {
     id: "protect",

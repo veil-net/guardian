@@ -32,6 +32,13 @@ const nextConfig: NextConfig = {
       { source: "/inventory", destination: "/discover/inventory", permanent: true },
       { source: "/accounts", destination: "/manage/people", permanent: true },
       { source: "/certificates", destination: "/manage/certificates", permanent: true },
+      // The TLS endpoints were a tab of Certificates; they are Discover's page now.
+      {
+        source: "/manage/certificates",
+        has: [{ type: "query", key: "tab", value: "endpoints" }],
+        destination: "/discover/endpoints",
+        permanent: true,
+      },
     ];
   },
   headers() {

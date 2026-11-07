@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 
-import { LaterView } from "@/components/console/views/later"
+import { PlanView } from "@/components/console/views/plan"
 
 export const metadata: Metadata = { title: "Migration plan" }
 
 export default function MigrationPlanPage() {
-  return <LaterView href="/discover/plan" />
+  return <PlanView />
 }

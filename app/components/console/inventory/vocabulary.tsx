@@ -17,7 +17,6 @@ import { riskBadge, riskDot } from "@/lib/guardian/tone"
  * the side that must change is the blocker.
  */
 
-/** Worst first: the order the API lists pairs in, and every filter reads in. */
 /**
  * What turns a machine's observer on so its records reach this guardian:
  * `--observe` alone keeps a machine commissioned with Observe traffic unticked
@@ -29,6 +28,7 @@ import { riskBadge, riskDot } from "@/lib/guardian/tone"
 export const observeCommand = (otlpEndpoint: string) =>
   otlpEndpoint ? `sudo conflux up --observe --export ${otlpEndpoint}` : "sudo conflux up --observe"
 
+/** Worst first: the order every filter reads in. */
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed"]
 
 export const RISK_LABEL: Record<InventoryRisk, string> = {
@@ -48,22 +48,33 @@ export const RISK_SHORT: Record<InventoryRisk, string> = {
   unassessed: "Not assessed",
 }
 
-export const BLOCKER_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Unclear" }
+/** Who must change for a pair at risk, as Discover says it. */
+export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "The server", client: "The client", unclear: "Cannot be told" }
 
 export const SOURCE_LABEL: Record<Exclude<InventorySource, "all">, string> = { interfaces: "host network", overlay: "overlay" }
+
+/** Where a pair was seen, in a sentence: "seen on the machine's own network". */
+export const SOURCE_WORDS: Record<Exclude<InventorySource, "all">, string> = {
+  interfaces: "the machine's own network",
+  overlay: "the overlay",
+}
 
 export const POLICY_LABEL: Record<InventoryPolicy, string> = { nist: "NIST / OMB", cnsa: "CNSA 2.0" }
 
 export const WINDOWS: InventoryWindow[] = ["24h", "7d", "30d", "90d"]
 
+/** A window as its choice reads: "24 h", "7 days". */
+export const WINDOW_LABEL: Record<InventoryWindow, string> = { "24h": "24 h", "7d": "7 days", "30d": "30 days", "90d": "90 days" }
+
 /** A window in running text: "over 7 days". */
 export const WINDOW_WORDS: Record<InventoryWindow, string> = { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days" }
 
-export function RiskBadge({ risk, className }: { risk: InventoryRisk; className?: string }) {
+/** A risk tier as its badge. `short` drops "risk" where a column or filter already says it. */
+export function RiskBadge({ risk, short = false, className }: { risk: InventoryRisk; short?: boolean; className?: string }) {
   return (
     <Badge variant="outline" className={cn("gap-1.5", riskBadge[risk], className)}>
       <span aria-hidden className={cn("size-1.5 shrink-0", riskDot[risk])} />
-      {RISK_LABEL[risk]}
+      {short ? RISK_SHORT[risk] : RISK_LABEL[risk]}
     </Badge>
   )
 }
@@ -91,49 +102,143 @@ export function protocolLabel(s: Pick<ApiInventoryService, "protocol" | "transpo
   return (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion ? `${family} ${s.tlsVersion}` : family
 }
 
-const GROUP: Record<string, string> = { rsa: "RSA key transport", dhe: "finite-field DHE" }
+/**
+ * The protocol a pair is counted under in a filter or a summary: TLS by its
+ * version, what went in the clear on its own, and the rest by family. `key`
+ * is what an address names it by.
+ */
+export function protocolGroup(s: Pick<ApiInventoryService, "protocol" | "transport" | "tlsVersion" | "keyExchange">) {
+  if (s.keyExchange === "none") return { key: "clear", label: `${protocolFamily(s)}, in the clear` }
+  if (s.protocol === "tls" || s.protocol === "dtls") {
+    if (s.tlsVersion === "1.3") return { key: "tls13", label: `${protocolFamily(s)} 1.3` }
+    if (s.tlsVersion === "1.2") return { key: "tls12", label: `${protocolFamily(s)} 1.2` }
+    if (s.tlsVersion) return { key: "tls-old", label: `${protocolFamily(s)} 1.1 and older` }
+  }
+  const family = protocolFamily(s)
+  return { key: family.toLowerCase().replace(/[^a-z0-9]+/g, ""), label: family }
+}
 
-const VERDICT: Record<string, string> = {
+/** The class a key exchange is drawn with: post-quantum, hybrid or classical; none for what was not agreed. */
+export const kexClass = (s: Pick<ApiInventoryService, "keyExchange">) =>
+  s.keyExchange === "pqc" || s.keyExchange === "hybrid" || s.keyExchange === "classical" ? s.keyExchange : null
+
+/** A key exchange's verdict in a filter: "classical", "in the clear". */
+export const KEX_WORDS: Record<string, string> = {
+  pqc: "post-quantum",
+  hybrid: "hybrid",
+  classical: "classical",
   none: "in the clear",
   resumed: "resumed",
   unknown: "not seen",
-  classical: "classical",
-  hybrid: "hybrid",
-  pqc: "post-quantum",
 }
+
+const GROUP: Record<string, string> = { rsa: "RSA key transport", dhe: "finite-field DHE" }
 
 /** The key exchange as it is shown, in mono: the group, or what anchor said of one it could not name. */
 export const keyExchangeLabel = (s: Pick<ApiInventoryService, "group" | "keyExchange">) =>
-  s.group ? (GROUP[s.group] ?? s.group) : (VERDICT[s.keyExchange] ?? s.keyExchange)
+  s.group ? (GROUP[s.group] ?? s.group) : (KEX_WORDS[s.keyExchange] ?? s.keyExchange)
 
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
 
-/** What the inventory page opens on, and what a link to part of it names. */
-export interface InventoryParams {
-  tab: "overview" | "services" | "machines"
+/** Every Discover page reads one realm, or every realm summed; this is the choice of them all. */
+export const ALL_REALMS = "all"
+
+/** What every Discover page reads: a realm (or all of them), a window, where pairs were seen, and the policy. */
+export interface DiscoverScope {
   realm: string
   window: InventoryWindow
   source: InventorySource
   policy: InventoryPolicy
-  risk: InventoryRisk | "all"
-  blocker: InventoryBlocker | "any"
+}
+
+/** Who must change, as a filter: the three blockers, and the client-blocked pairs whose server is ready. */
+export type WhoFilter = InventoryBlocker | "ready"
+
+/** What the inventory page opens on, and what a link to part of it names. */
+export interface InventoryParams extends DiscoverScope {
+  tab: "connections" | "algorithms" | "observers"
+  risk: InventoryRisk[]
+  blocker: WhoFilter[]
+  /** Protocol groups, by `protocolGroup(…).key`. */
+  protocol: string[]
+  /** Key exchange verdicts: classical, none, resumed… */
+  kex: string[]
+  /** One key exchange group, as the Algorithms tab names it. */
+  group: string | null
+  /** A search to open on. */
+  q: string
   coverage: "all" | "observing" | "not-observing" | "silent"
 }
 
-/** The link to the inventory as `p` names it, leaving out what is its default. */
-export function inventoryHref(p: Partial<InventoryParams>) {
+const pick = <T extends string>(v: string | null, of: readonly T[], fallback: T): T => (of.includes(v as T) ? (v as T) : fallback)
+const list = <T extends string>(v: string | null, of?: readonly T[]): T[] =>
+  (v ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x): x is T => x !== "" && (!of || of.includes(x as T)))
+
+/**
+ * The scope as an address holds it, each choice falling back to its default:
+ * `realm` to `fallbackRealm` when it names no realm here.
+ */
+export function scopeFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm: string): DiscoverScope {
+  const realm = sp.get("realm")
+  return {
+    realm: realm && (realm === ALL_REALMS || realmIds.includes(realm)) ? realm : fallbackRealm,
+    window: pick(sp.get("window"), WINDOWS, "7d"),
+    source: pick(sp.get("source"), ["all", "interfaces", "overlay"] as const, "all"),
+    policy: pick(sp.get("policy"), ["nist", "cnsa"] as const, "nist"),
+  }
+}
+
+/** The inventory page's choices as the address holds them. Tabs before the products redesign still open. */
+export function inventoryParamsFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm: string): InventoryParams {
+  const tab = ({ services: "connections", machines: "observers", overview: "connections" } as Record<string, string>)[sp.get("tab") ?? ""] ?? sp.get("tab")
+  return {
+    ...scopeFrom(sp, realmIds, fallbackRealm),
+    tab: pick(tab, ["connections", "algorithms", "observers"] as const, "connections"),
+    risk: list(sp.get("risk"), RISKS),
+    blocker: list(sp.get("blocker"), ["server", "client", "unclear", "ready"] as const),
+    protocol: list(sp.get("protocol")),
+    kex: list(sp.get("kex")),
+    group: sp.get("group") || null,
+    q: sp.get("q") ?? "",
+    coverage: pick(sp.get("coverage"), ["all", "observing", "not-observing", "silent"] as const, "all"),
+  }
+}
+
+/** The scope's part of an address, leaving out what is its default; the realm, when named, always. */
+function scopeQuery(p: Partial<DiscoverScope>) {
   const q = new URLSearchParams()
-  if (p.tab && p.tab !== "overview") q.set("tab", p.tab)
   if (p.realm) q.set("realm", p.realm)
   if (p.window && p.window !== "7d") q.set("window", p.window)
   if (p.source && p.source !== "all") q.set("source", p.source)
   if (p.policy && p.policy !== "nist") q.set("policy", p.policy)
-  if (p.risk && p.risk !== "all") q.set("risk", p.risk)
-  if (p.blocker && p.blocker !== "any") q.set("blocker", p.blocker)
-  if (p.coverage && p.coverage !== "all") q.set("coverage", p.coverage)
+  return q
+}
+
+const withQuery = (path: string, q: URLSearchParams) => {
   const s = q.toString()
-  return s ? `/discover/inventory?${s}` : "/discover/inventory"
+  return s ? `${path}?${s}` : path
+}
+
+/** A Discover page over the scope `p` names. */
+export const discoverHref = (path: string, p: Partial<DiscoverScope>) => withQuery(path, scopeQuery(p))
+
+/** The link to the inventory as `p` names it, leaving out what is its default. */
+export function inventoryHref(p: Partial<InventoryParams>) {
+  const q = new URLSearchParams()
+  if (p.tab && p.tab !== "connections") q.set("tab", p.tab)
+  for (const [k, v] of scopeQuery(p)) q.set(k, v)
+  if (p.risk?.length) q.set("risk", p.risk.join(","))
+  if (p.blocker?.length) q.set("blocker", p.blocker.join(","))
+  if (p.protocol?.length) q.set("protocol", p.protocol.join(","))
+  if (p.kex?.length) q.set("kex", p.kex.join(","))
+  if (p.group) q.set("group", p.group)
+  if (p.q) q.set("q", p.q)
+  if (p.coverage && p.coverage !== "all") q.set("coverage", p.coverage)
+  return withQuery("/discover/inventory", q)
 }
 
 /** A link's classes in running text or a panel header, as the console draws one. */

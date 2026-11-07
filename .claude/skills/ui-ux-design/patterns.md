@@ -13,15 +13,20 @@ the code is the reference, and this page says when to reach for which.
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
-| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshInventory`, `useRefreshInventoryMachines` | `hooks/` |
+| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry` (`use-console.ts`), `useRefreshAccounts`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshInventories`, `useRefreshInventoryMachines` | `hooks/` |
 | A node row on a phone | `NodeListItem` | `node-list.tsx` |
 | Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`; `info` for a tip beside the label, which then becomes the stretched link) | `primitives.tsx` |
-| A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline), `FigureList`, `MixBar` (parts in tones, words in `label`) | `primitives.tsx` |
+| A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
+| How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
+| A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
 | A card that opens a page | `LiftLink` | `primitives.tsx` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
-| A PQC risk tier | `RiskBadge` (colours from `riskBadge`/`riskDot` in `tone.ts`); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
+| A PQC risk tier | `RiskBadge` (colours from `riskBadge`/`riskDot` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
+| Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (group in mono, `ClassTag` beside it), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |
+| What a Discover page reads: one realm or every realm, the window, where seen, the policy | `useAddressParams` (the choices in the address), `RealmChoice`, `PolicyChoice`, `WindowChoice`, `SourceChoice`, `ExportMenu`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
+| A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` | `primitives.tsx` |
@@ -146,6 +151,12 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   share one message.
 - A paged log (account activity, control activity) gets the search and the
   refresh, even with four columns.
+- A table narrowed by several things at once (the inventory's connections)
+  takes facets beside it: a titled group of checkboxes per filter, each with
+  what choosing it would leave. Each active facet is a chip in the toolbar with
+  a button that removes it, and Clear filters clears them all. Below `lg` the
+  facets open from a Filters button in the toolbar (`collapse`). Every facet
+  sits in the address, as a comma-separated list.
 
 ## Phone list
 
@@ -157,6 +168,23 @@ never an `aria-label` that leaves the visible text out (axe,
 label-content-name-mismatch). Show the name, the state, one or two key facts
 and the figure that needs attention; the rest is in the sheet the row opens.
 Nodes, the realm page, Renewals and Telemetry all have one.
+
+## Discover's scope
+
+Every Discover page reads one realm or every realm the role can read, over a
+window, a source and a policy, all in the address (`useAddressParams`), so a
+link from one page opens the next on the same choice. Every realm is one read
+per realm, summed in the browser (`useScopedInventory`); a pair's `key` then
+carries its realm. An export is a link: one realm's CBOM and CSV, or, across
+every realm, the API's one CBOM and a CSV per realm. A page with no control for
+a choice keeps the default (the overview reads every source).
+
+## Printing
+
+A page made to be printed (Discover's readiness summary) marks everything but
+what prints `print:hidden`; the shell keeps itself off the page (the console
+layout hides the sidebar, the header, the banners and the tab bar in print).
+The print button calls the browser's own print, which needs no route.
 
 ## Motion
 

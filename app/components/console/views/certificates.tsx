@@ -9,29 +9,26 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AuthorityCards } from "@/components/console/certificates/authorities-tab"
 import { CertificateStats, CertificateTable } from "@/components/console/certificates/certificates-tab"
-import { EndpointTable } from "@/components/console/certificates/endpoints-tab"
 import { Loading, Note, Page, PageHeader, Segmented } from "@/components/console/primitives"
 import { useAuthorities, useCertificates, useCertToolkit, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 
-type Tab = "certificates" | "authorities" | "endpoints"
-const TABS: Tab[] = ["certificates", "authorities", "endpoints"]
+type Tab = "certificates" | "authorities"
+const TABS: Tab[] = ["certificates", "authorities"]
 
-const href = (tab: Tab, filter?: string) =>
-  `/manage/certificates${tab === "certificates" ? "" : `?tab=${tab}`}${filter ? `${tab === "certificates" ? "?" : "&"}filter=${filter}` : ""}`
+const href = (tab: Tab) => `/manage/certificates${tab === "certificates" ? "" : `?tab=${tab}`}`
 
 /**
  * Certificate management: the post-quantum certificates this guardian's
- * authorities issue, the authorities themselves, and the TLS endpoints it
- * probes. All of it made and checked by conflux cert in the API. Auditors and
- * up read it; a user is told it is not theirs.
+ * authorities issue, and the authorities themselves, all made and checked by
+ * conflux cert in the API. The TLS endpoints it probes are Discover's. Auditors
+ * and up read it; a user is told it is not theirs.
  */
 export function CertificatesView() {
   const g = useConsole()
   const sp = useSearchParams()
   const asked = sp.get("tab")
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : "certificates"
-  const failing = sp.get("filter") === "failing"
   const set = (next: Tab) => window.history.replaceState(null, "", href(next))
 
   const toolkit = useCertToolkit({ enabled: g.can.audit })
@@ -76,22 +73,13 @@ export function CertificatesView() {
         unavailable
       )
     }
-    if (tab === "endpoints" && g.can.commission) {
-      return blocked(
-        <Button disabled={!!unavailable} onClick={() => g.openModal({ kind: "watch-endpoint" })}>
-          <PlusIcon data-icon="inline-start" />
-          Watch an endpoint
-        </Button>,
-        unavailable
-      )
-    }
     return null
   })()
 
   const header = (
     <PageHeader
       title="Certificates"
-      description="Post-quantum certificates this guardian issues, and the TLS endpoints that serve them."
+      description="Post-quantum certificates this guardian issues, and the authorities that sign them."
       info={{
         label: "About certificates",
         text: "Made, signed and checked by conflux cert in FIPS 140-3 mode: ML-DSA from the root to the leaf unless you choose otherwise.",
@@ -107,7 +95,6 @@ export function CertificatesView() {
             items={[
               { value: "certificates", label: "Certificates" },
               { value: "authorities", label: "Authorities" },
-              { value: "endpoints", label: "Endpoints" },
             ]}
           />
           {action}
@@ -139,7 +126,7 @@ export function CertificatesView() {
   const body = (() => {
     if (pending) return <Loading label="Reading the certificates…" lines={6} />
     if (error) return <Note>{error.message}</Note>
-    if (noAuthority && tab !== "endpoints") {
+    if (noAuthority) {
       return (
         <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
@@ -160,10 +147,9 @@ export function CertificatesView() {
       )
     }
     if (tab === "authorities") return <AuthorityCards authorities={authorityList} />
-    if (tab === "endpoints") return <EndpointTable key={failing ? "failing" : "all"} endpoints={endpointList} initial={failing ? "failing" : "all"} />
     return (
       <>
-        <CertificateStats certs={certList} authorities={authorityList} endpoints={endpointList} onEndpoints={href("endpoints", "failing")} />
+        <CertificateStats certs={certList} authorities={authorityList} endpoints={endpointList} onEndpoints="/discover/endpoints?filter=failing" />
         <CertificateTable certs={certList} authorities={authorityList} />
       </>
     )
@@ -175,7 +161,7 @@ export function CertificatesView() {
       {unavailable && (
         <Note role="alert" className="flex gap-2 text-foreground">
           <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
-          {unavailable}. Nothing can be issued, revoked or probed until it can.
+          {unavailable}. Nothing can be issued or revoked until it can.
         </Note>
       )}
       {body}

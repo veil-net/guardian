@@ -173,7 +173,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
           title: `${plural(r.summary.critical, "service pair")} at critical risk in ${g.realmLabel(realm)}`,
           sub: "Exposed now: TLS 1.1 or older, or RSA key transport.",
           action: "Review",
-          href: inventoryHref({ tab: "services", realm: realm.id, risk: "critical" }),
+          href: inventoryHref({ realm: realm.id, risk: ["critical"] }),
         })
       // The quickest fixes: only the client must change, and the server already takes post-quantum.
       const ready = rankedServices(r).filter((x) => x.blocker === "client" && x.serverReady).length
@@ -187,7 +187,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
               ? `1 client-blocked pair reaches a server that is already ready, in ${g.realmLabel(realm)}`
               : `${ready} client-blocked pairs reach servers that are already ready, in ${g.realmLabel(realm)}`,
           action: "See them",
-          href: inventoryHref({ tab: "services", realm: realm.id, blocker: "client" }),
+          href: inventoryHref({ realm: realm.id, blocker: ["ready"] }),
         })
     })
     const pct = s.pairs ? Math.round((s.safe / s.pairs) * 100) : null

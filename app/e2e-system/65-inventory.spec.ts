@@ -44,14 +44,20 @@ test("the machines' own TLS to the stack is listed, and assessed", async ({ as }
   )
   const pair = toStack[0]
 
-  // The coverage it was built from: office's machines observe.
+  // Discover's overview reads it: office's readiness, and the coverage it was built from.
+  await aud.goto(`/discover?realm=${office}&window=24h`)
+  const readiness = aud.getByRole("region", { name: "Readiness" })
+  await expect(readiness).toContainText(/of [1-9]\d* service pairs? quantum-safe/)
+  await expect(readiness).toContainText(/of \d+ machines? reporting/)
+  await evidence(aud, "65-discover-overview")
+
+  // The inventory's coverage: office's machines observe.
   await aud.goto(`/discover/inventory?realm=${office}&window=24h`)
   await expect(aud.getByText(/^Observing on [1-9]\d* of \d+ machines$/)).toBeVisible()
   await evidence(aud, "65-inventory-overview")
 
   // In the console: the pair, its risk, never "Not assessed".
-  await aud.goto(`/discover/inventory?tab=services&realm=${office}&window=24h`)
-  await aud.getByRole("searchbox", { name: "Search services" }).fill(HOST)
+  await aud.getByRole("searchbox", { name: "Search connections" }).fill(HOST)
   const open = aud.getByRole("button", { name: `Open ${HOST}:443 from ${pair.application ?? "an unnamed application"}`, exact: true })
   await expect(open).toBeVisible()
   const row = aud.locator("table tbody tr").filter({ has: open })
@@ -60,7 +66,7 @@ test("the machines' own TLS to the stack is listed, and assessed", async ({ as }
 
   await open.click()
   const sheet = aud.getByRole("dialog", { name: `${HOST}:443` })
-  await expect(sheet.getByText("Machines that observed it")).toBeVisible()
+  await expect(sheet.getByRole("heading", { name: "Seen by" })).toBeVisible()
   await expect(sheet).not.toContainText("Not assessed")
   await expect(sheet.locator("tbody tr").first()).toBeVisible()
   await evidence(aud, "65-inventory-sheet")
@@ -83,4 +89,6 @@ test("a user is refused the inventory, and offered no way to it", async ({ as })
   await usr.goto("/discover/inventory")
   await expect(usr.getByText("The PQC inventory needs guardian-auditor")).toBeVisible()
   await evidence(usr, "65-inventory-as-user")
+  await usr.goto("/discover")
+  await expect(usr.getByText("Discover needs guardian-auditor")).toBeVisible()
 })

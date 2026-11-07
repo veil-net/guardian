@@ -1,13 +1,16 @@
 "use client"
 
+import * as React from "react"
 import { keepPreviousData, queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
   ApiInventory,
+  ApiInventoryChange,
   ApiInventoryMachine,
   ApiInventoryService,
   ApiInventoryServiceDetail,
   InventoryPolicy,
+  InventoryRisk,
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
@@ -109,19 +112,19 @@ const machinesQuery = (realmId: string, window: InventoryWindow, poll: boolean) 
     retry: retryUnlessAnswered,
   })
 
-function useInventory(realmId: string, filters: InventoryFilters, { enabled, poll }: { enabled: boolean; poll: boolean }) {
-  return useQuery({ ...inventoryQuery(realmId, filters, poll), enabled })
-}
-
 /**
  * Every realm's inventory over the same filters: one read per realm, each the
- * same entry the inventory page reads, so the Overview's sums and the page's
- * figures come from one cache. `reports` is in `realmIds`' order, undefined
- * until a realm's answer is in.
+ * same entry a one-realm read makes, so the Overview's sums and Discover's
+ * pages come from one cache. `reports` is in `realmIds`' order, undefined until
+ * a realm's answer is in. One realm is a list of one.
  */
-function useRealmInventories(realmIds: string[], filters: InventoryFilters, { enabled }: { enabled: boolean }) {
+function useRealmInventories(
+  realmIds: string[],
+  filters: InventoryFilters,
+  { enabled, poll = false }: { enabled: boolean; poll?: boolean }
+) {
   return useQueries({
-    queries: enabled ? realmIds.map((id) => inventoryQuery(id, filters, false)) : [],
+    queries: enabled ? realmIds.map((id) => inventoryQuery(id, filters, poll)) : [],
     combine: combineInventories,
   })
 }
@@ -134,6 +137,116 @@ function combineInventories(results: UseQueryResult<InventoryReport>[]) {
   }
 }
 
+/**
+ * Discover reads one realm or every realm. Every realm is one read per realm,
+ * summed here, so each page draws one shape either way: the pairs carry their
+ * realm, and a pair's `key` is unique across realms (its id is unique within
+ * one).
+ */
+interface ScopedService extends ApiInventoryService {
+  realmId: string
+  key: string
+}
+
+interface ScopedChange extends ApiInventoryChange {
+  realmId: string
+  key: string
+}
+
+interface ScopedInventory extends Omit<ApiInventory, "services" | "changes"> {
+  realmIds: string[]
+  /** Worst risk first, then the most recently seen: the API's order, across realms. */
+  services: ScopedService[]
+  changes: { becameSafe: ScopedChange[]; regressed: ScopedChange[]; noLongerObserved: ScopedChange[] }
+}
+
+/** The API's order: worst first, what could not be judged before what is safe. */
+const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe"]
+
+const SUMMARY: (keyof ApiInventory["summary"])[] = [
+  "pairs",
+  "safe",
+  "critical",
+  "high",
+  "medium",
+  "unassessed",
+  "blockedByServer",
+  "blockedByClient",
+]
+
+const tagged =
+  (realmId: string) =>
+  <T extends { id: string }>(x: T) => ({ ...x, realmId, key: `${realmId}:${x.id}` })
+
+const later = (a: string | null, b: string | null) => (!a ? b : !b ? a : a > b ? a : b)
+
+/**
+ * `reports` in `realmIds`' order, summed: undefined until every one is in. One
+ * realm keeps the API's own order; several are put back in it.
+ */
+function mergeInventories(realmIds: string[], reports: (InventoryReport | undefined)[]): ScopedInventory | undefined {
+  if (!reports.length || reports.some((r) => !r)) return undefined
+  const all = reports as InventoryReport[]
+  const sum = (f: (r: InventoryReport) => number) => all.reduce((n, r) => n + f(r), 0)
+  const services = all.flatMap((r, i) => rankedServices(r).map(tagged(realmIds[i])))
+  if (all.length > 1)
+    services.sort((a, b) => WORST.indexOf(a.risk) - WORST.indexOf(b.risk) || b.lastSeen.localeCompare(a.lastSeen))
+  const changes = (k: keyof ApiInventory["changes"]) =>
+    all.flatMap((r, i) => r.changes[k].map(tagged(realmIds[i]))).sort((a, b) => b.at.localeCompare(a.at))
+  const days = new Map<string, { day: string; pairs: number; safe: number }>()
+  for (const r of all)
+    for (const t of r.trend) {
+      const d = days.get(t.day) ?? { day: t.day, pairs: 0, safe: 0 }
+      days.set(t.day, { day: t.day, pairs: d.pairs + t.pairs, safe: d.safe + t.safe })
+    }
+  return {
+    realmIds,
+    window: all[0].window,
+    source: all[0].source,
+    policy: all[0].policy,
+    coverage: {
+      machines: sum((r) => r.coverage.machines),
+      observing: sum((r) => r.coverage.observing),
+      reporting: sum((r) => r.coverage.reporting),
+      lastRecordAt: all.reduce<string | null>((at, r) => later(at, r.coverage.lastRecordAt), null),
+    },
+    summary: Object.fromEntries(SUMMARY.map((k) => [k, sum((r) => r.summary[k])])) as ApiInventory["summary"],
+    services,
+    total: sum((r) => r.total),
+    changes: { becameSafe: changes("becameSafe"), regressed: changes("regressed"), noLongerObserved: changes("noLongerObserved") },
+    trend: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)),
+  }
+}
+
+/**
+ * The inventory of one realm or several, summed as one: what every Discover
+ * page reads. `data` waits for every realm.
+ */
+function useScopedInventory(
+  realmIds: string[],
+  filters: InventoryFilters,
+  { enabled, poll = false }: { enabled: boolean; poll?: boolean }
+) {
+  const { reports, pending, error } = useRealmInventories(realmIds, filters, { enabled, poll })
+  // By value: the caller's list is a new array each render.
+  const ids = realmIds.join("\n")
+  const data = React.useMemo(() => mergeInventories(ids ? ids.split("\n") : [], reports), [ids, reports])
+  const shown = useKept(ids, data)
+  return { data: shown, pending: pending && !shown, error }
+}
+
+/**
+ * The last answer for the same realms while a new window, source or policy is
+ * read, as `keepPreviousData` keeps one query's: one read per realm is a new
+ * query each, which keeps nothing. Another set of realms never shows this
+ * one's.
+ */
+function useKept<T>(ids: string, data: T | undefined) {
+  const [kept, setKept] = React.useState<{ ids: string; data: T } | null>(null)
+  if (data !== undefined && (kept?.data !== data || kept.ids !== ids)) setKept({ ids, data })
+  return data ?? (kept?.ids === ids ? kept.data : undefined)
+}
+
 /** One pair with its evidence, while its sheet is open. */
 function useInventoryService(
   realmId: string,
@@ -143,18 +256,36 @@ function useInventoryService(
   return useQuery({ ...serviceQuery(realmId, serviceId ?? "", filters), enabled: serviceId !== null })
 }
 
-function useInventoryMachines(realmId: string, window: InventoryWindow, { enabled, poll }: { enabled: boolean; poll: boolean }) {
-  return useQuery({ ...machinesQuery(realmId, window, poll), enabled })
+/** Who observes, in every realm of `realmIds`: one read per realm, flattened. */
+function useRealmInventoryMachines(
+  realmIds: string[],
+  window: InventoryWindow,
+  { enabled, poll }: { enabled: boolean; poll: boolean }
+) {
+  const q = useQueries({
+    queries: enabled ? realmIds.map((id) => machinesQuery(id, window, poll)) : [],
+    combine: combineMachines,
+  })
+  const machines = useKept(realmIds.join("\n"), q.machines)
+  return { ...q, machines, pending: q.pending && !machines }
 }
 
-/** The inventory, read again on the operator's ask. */
-function useRefreshInventory(realmId: string, filters: InventoryFilters) {
-  return useRefresh([inventoryKeys.report(realmId, filters)])
+function combineMachines(results: UseQueryResult<ById<ApiInventoryMachine>>[]) {
+  return {
+    machines: results.every((r) => r.data) ? results.flatMap((r) => Object.values(r.data!)) : undefined,
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
 }
 
-/** Who observes, read again on the operator's ask. */
-function useRefreshInventoryMachines(realmId: string, window: InventoryWindow) {
-  return useRefresh([inventoryKeys.machines(realmId, window)])
+/** The inventories of `realmIds`, read again on the operator's ask. */
+function useRefreshInventories(realmIds: string[], filters: InventoryFilters) {
+  return useRefresh(realmIds.map((id) => inventoryKeys.report(id, filters)))
+}
+
+/** Who observes in `realmIds`, read again on the operator's ask. */
+function useRefreshInventoryMachines(realmIds: string[], window: InventoryWindow) {
+  return useRefresh(realmIds.map((id) => inventoryKeys.machines(id, window)))
 }
 
 /**
@@ -177,12 +308,15 @@ export {
   inventoryExportHref,
   inventoryKeys,
   rankedServices,
-  useInventory,
-  useInventoryMachines,
   useInventoryService,
   useRealmInventories,
-  useRefreshInventory,
+  useRealmInventoryMachines,
+  useRefreshInventories,
   useRefreshInventoryMachines,
+  useScopedInventory,
   type InventoryFilters,
   type InventoryReport,
+  type ScopedChange,
+  type ScopedInventory,
+  type ScopedService,
 }
