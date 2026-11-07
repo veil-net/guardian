@@ -51,6 +51,7 @@ import {
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
+import { AuditFile, createFixtureAudit } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
@@ -300,9 +301,17 @@ function createFixtureBackend(): FixtureBackend {
 
   // The certificate service: its authorities, what they issued, the endpoints probed.
   const pki = createFixturePki()
+  // Keycloak's own records, as guardian keeps them.
+  const audit = createFixtureAudit(() => accounts)
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
+
+    if (a === "audit") {
+      const answer = audit(method, path.split("/").filter(Boolean), query)
+      if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
+      return answer instanceof AuditFile ? new Download(answer.file) : answer
+    }
 
     if (a === "pki") {
       try {
@@ -738,6 +747,8 @@ function createFixtureBackend(): FixtureBackend {
           federated: false,
           protected: null,
           self: false,
+          lastSignInAt: null,
+          lockedOut: false,
         }
         accounts.push(account)
         record("created", account.username, { role: account.role })
@@ -796,6 +807,12 @@ function createFixtureBackend(): FixtureBackend {
     if (id && b === "sign-out" && method === "POST") {
       record("signed-out", target(id).username)
       return null
+    }
+    if (id && b === "unlock" && method === "POST") {
+      const acct = target(id)
+      acct.lockedOut = false
+      record("unlocked", acct.username)
+      return acct
     }
 
     throw new Refusal(404, `No fixture for ${method} /accounts.`)

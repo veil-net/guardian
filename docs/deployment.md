@@ -700,6 +700,13 @@ recreates the roles and databases the first start already made, so psql's
 > disabled, an admin adds it in Keycloak's admin console: realm guardian,
 > Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,
 > as Default ([identity](identity.md#accounts-in-the-console)).
+>
+> **The `guardian-audit` client** reads Keycloak's own sign-in and change
+> records into guardian ([identity](identity.md#keycloaks-own-records)). A realm
+> imported before it existed has no such client, and setup creates it, with its
+> secret in `./secrets/keycloak_audit_client_secret`. With `bootstrap-admin`
+> disabled, setup says what to create by hand; until it exists the sign-in
+> records answer 503 and accounts show no last sign-in.
 
 > ### A schema change starts guardian's database over
 >
@@ -728,18 +735,19 @@ recreates the roles and databases the first start already made, so psql's
 > ```
 >
 >
-> **Keep the records first.** The logs -- account, control and certificate events, and
-> every renewal attempt -- go with the database, so take them out before it goes. Save
+> **Keep the records first.** The logs -- account, control and certificate events,
+> every renewal attempt, and Keycloak's records past its own 90 days -- go with the database, so take them out before it goes. Save
 > each one's whole period as CSV: signed in to the console, open its `.csv` route with no
 > range under `https://<GUARDIAN_HOST>/api/guardian/` -- `accounts/events.csv`,
 > `pki/events.csv`, and for each realm `realms/<id>/control-events.csv` and
-> `realms/<id>/renewals/history.csv`
+> `realms/<id>/renewals/history.csv`, and Keycloak's records as guardian keeps
+> them, `audit/sign-ins.csv?type=` for each kind and `audit/keycloak-changes.csv`
 > ([architecture](architecture.md#records-any-period-a-page-at-a-time)). Then dump the
-> four tables as they stand:
+> tables as they stand:
 >
 > ```bash
 > docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
->   -t account_events -t control_events -t pki_events -t node_renewals \
+>   -t account_events -t control_events -t pki_events -t node_renewals -t keycloak_events \
 >   | gzip > guardian-records-$(date -u +%F).sql.gz
 > ```
 >

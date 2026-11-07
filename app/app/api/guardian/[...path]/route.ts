@@ -13,7 +13,7 @@ import { randomToken, type Session } from "@/lib/server/session"
  * Limited to the operator routes, and a change must come from this console's
  * own origin.
  */
-const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health", "conflux", "pki"])
+const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health", "conflux", "pki", "audit"])
 const FIXTURE_COOKIE = "guardian_fixture"
 
 /**

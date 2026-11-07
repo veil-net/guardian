@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { AuditModule } from '../audit/audit.module';
 import { AuthModule } from '../auth/auth.module';
 import { AccountsController } from './accounts.controller';
 import { AccountsService } from './accounts.service';
@@ -10,7 +11,7 @@ import { KeycloakAdmin } from './keycloak-admin.client';
  * admin API. Depends on nothing in the overlay and nothing there depends on it.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, AuditModule],
   controllers: [AccountsController],
   providers: [AccountsService, KeycloakAdmin],
 })

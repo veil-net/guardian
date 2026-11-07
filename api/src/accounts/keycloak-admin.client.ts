@@ -29,6 +29,15 @@ export interface KeycloakRoleMappings {
   clientMappings?: Record<string, { mappings?: KeycloakRole[] }>;
 }
 
+/** Keycloak's brute-force detection, for one user. */
+export interface KeycloakBruteForce {
+  /** Locked out: temporarily, or until an admin lets them in again. */
+  disabled: boolean;
+  numFailures: number;
+  /** Epoch milliseconds; 0 when there is none. */
+  lastFailure: number;
+}
+
 /** What a new account is created with. */
 export interface NewKeycloakUser {
   username: string;
@@ -178,6 +187,22 @@ export class KeycloakAdmin extends KeycloakServiceClient {
 
   async deleteUser(id: string): Promise<void> {
     await this.call('DELETE', `/users/${encodeURIComponent(id)}`);
+  }
+
+  /** Whether brute-force detection has locked the user out. Needs view-users. */
+  bruteForceStatus(id: string): Promise<KeycloakBruteForce> {
+    return this.call(
+      'GET',
+      `/attack-detection/brute-force/users/${encodeURIComponent(id)}`,
+    );
+  }
+
+  /** Clears the user's failures, which ends a lockout. Needs manage-users. */
+  async unlock(id: string): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/attack-detection/brute-force/users/${encodeURIComponent(id)}`,
+    );
   }
 }
 

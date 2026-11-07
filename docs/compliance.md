@@ -67,9 +67,9 @@ with no re-import and so no account lost.
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
-| AC-6 | The API's Keycloak service account holds four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), and its client one scope, `kc-admin-api`, so its tokens are good for Keycloak's admin API and carry no profile or role claims; both re-asserted by every `setup.sh` run; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
+| AC-6 | The API's two Keycloak service accounts hold what each needs and no more: `guardian-accounts` four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), `guardian-audit` `view-events` alone, which reads Keycloak's records and nothing else; each client one scope, `kc-admin-api`, so its tokens are good for Keycloak's admin API and carry no profile or role claims; all re-asserted by every `setup.sh` run, which creates `guardian-audit` where a realm imported before it lacks it; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
-| AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`) |
+| AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run. The console shows which accounts are locked out, and an admin lets one in again, recorded in `account_events` as `unlocked` | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`), `api/src/accounts/` |
 | AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans, from the profile. Keycloak enforces both, and the console enforces the idle one too: it polls, a poll can refresh the token, and to Keycloak a refreshed token is a session in use — so the console signs out after the idle period Keycloak gave the sign-in with no key, click, scroll, touch or return to the window in any of its tabs, and warns a minute before with a way to stay (WCAG 2.2.1). The session cookie carries no lifetime of its own; the session behind it ends with its refresh token, a refusal from Keycloak, or that sign-out | `profiles/*.env`, `app/components/console/idle-sign-out.tsx` |
 
@@ -77,11 +77,11 @@ with no re-import and so no account lost.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
-| AU-7 | Every record guardian keeps -- account, control and certificate events, and every renewal attempt -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole. Keycloak's own login and admin events are read in its admin console | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
+| AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
-| AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
+| AU-11 | Retention per profile; long-term retention is the deployer's SIEM. Keycloak's own records are kept in guardian's database past the profile's period (gap 19) | `profiles/*.env` |
 
 `pgaudit.log` deliberately omits `read`, in both databases. On a control plane,
 read auditing produces enormous volume with little forensic value. The Keycloak
@@ -358,20 +358,23 @@ observed it, never one the client claimed — and the per-address renewal thrott
 counts by it too. Nothing derives a decision from it beyond the throttle; it is
 read by people.
 
-### 13. Account management runs as one service account, from one API instance
+### 13. Account management runs as service accounts, from one API instance
 
-Three things follow from the API changing accounts itself rather than an
-operator doing it in Keycloak's console.
+Three things follow from the API changing accounts, and reading Keycloak's
+records, itself rather than an operator doing it in Keycloak's console.
 
-- **`account_events` is not append-only at the database.** The API's database
-  role owns the table, so the process that writes a record could also rewrite
-  one. pgaudit records every write to it, which is what an assessor checks.
+- **`account_events` and `keycloak_events` are not append-only at the
+  database.** The API's database role owns the tables, so the process that
+  writes a record could also rewrite one. pgaudit records every write to them,
+  which is what an assessor checks.
 - **Token revocation is in the API's memory**, seeded from `account_events` at
   start. Two API instances would each refuse only the changes made through
   them — the same single-instance assumption as the throttle.
-- **The service account's token endpoint is reachable at the edge**, because
+- **The service accounts' token endpoint is reachable at the edge**, because
   caddy forwards `/auth/*` and Keycloak serves every client there. What stands
-  in the way is a 256-bit secret held in one file mounted into one container.
+  in the way of each is a 256-bit secret held in one file mounted into one
+  container; `guardian-audit`'s, taken, reads Keycloak's records and nothing
+  else.
 
 **Contained by:** pgaudit on the table; a single API instance by design; the
 secret's entropy and placement.
@@ -379,7 +382,7 @@ secret's entropy and placement.
 **To close:** a `REVOKE UPDATE, DELETE` on the table for a separate writer role;
 a shared revocation store if the API is ever scaled out; a caddy rule refusing
 `/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`
-from outside the stack.
+and `guardian-audit` from outside the stack.
 
 ### 14. Smartcard sign-in does not reach Keycloak behind caddy
 
@@ -498,3 +501,30 @@ The rest an assessor will ask for:
 6. pgaudit output for a privileged action
 7. SBOM per image, with digests matching what is deployed
 8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)
+
+### 19. Keycloak's sign-in records are kept past its expiry, and not for master
+
+Guardian reads the guardian realm's sign-ins and admin changes into
+`keycloak_events` every five minutes and keeps them for as long as its database
+lasts ([identity](identity.md#keycloaks-own-records)), so an auditor can be
+shown a year of them where Keycloak keeps 90 days.
+
+- **What is kept is personal information.** Each sign-in carries the username
+  and the address it came from, and failed ones the username somebody typed.
+  Keeping them past the profile's 90 days is a decision about personal
+  information as well as about evidence, and nothing here expires them.
+- **The `master` realm is not read.** The bootstrap admin and Keycloak's own
+  administrators sign in there; their sign-ins are in Keycloak's own record for
+  its 90 days, and in pgaudit's view of the Keycloak database, but not in
+  guardian's.
+- **A record Keycloak expires before guardian reads it is lost.** That takes a
+  guardian down for longer than Keycloak's expiry, or a reset after it: the read
+  carries on from the newest record held, and an empty table takes whatever
+  Keycloak still has.
+
+**Contained by:** auditor-only reading; the read-only client; the reset's
+pre-reset export ([deployment](deployment.md#upgrades)).
+**Against:** AU-11 (a stated retention period rather than none), AU-2 for the
+master realm, and the deployer's privacy obligations for sign-in data.
+**To close:** a retention setting with a delete that writes its own record; the
+master realm read by a client of its own.

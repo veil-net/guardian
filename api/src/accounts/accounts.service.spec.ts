@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import type { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { GuardianRole } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Database } from '../database/database.module';
@@ -33,6 +34,9 @@ class FakeKeycloak {
     }
   >();
   readonly loggedOut: string[] = [];
+  /** Accounts brute-force detection has locked out, and who was asked about. */
+  readonly locked = new Set<string>();
+  readonly lockAsked: string[] = [];
   failPassword = false;
   /** How many changes Keycloak has been asked to make. */
   calls = 0;
@@ -155,6 +159,20 @@ class FakeKeycloak {
     this.users.delete(id);
     return Promise.resolve();
   };
+  bruteForceStatus = (id: string) => {
+    this.lockAsked.push(id);
+    return Promise.resolve({
+      disabled: this.locked.has(id),
+      numFailures: this.locked.has(id) ? 3 : 0,
+      lastFailure: 0,
+    });
+  };
+  unlock = (id: string): Promise<void> => {
+    this.calls++;
+    this.entry(id);
+    this.locked.delete(id);
+    return Promise.resolve();
+  };
 }
 
 const role = (name: string): KeycloakRole => ({ id: `role-${name}`, name });
@@ -170,7 +188,16 @@ const COMPOSITES: Record<string, string[]> = {
   [GuardianRole.User]: [GuardianRole.User],
 };
 
-function setup(mode: 'standalone' | 'brokered' = 'standalone') {
+/** Keycloak's records as `keycloak_events` holds them: per subject, the last good and failed sign-in. */
+type SignInRows = Record<
+  string,
+  { last_sign_in: string | null; last_failure: string | null }
+>;
+
+function setup(
+  mode: 'standalone' | 'brokered' = 'standalone',
+  records: { read: boolean; signIns?: SignInRows } = { read: false },
+) {
   const keycloak = new FakeKeycloak();
   const recorded: Record<string, unknown>[] = [];
   /** What Keycloak had been asked by the time each record was written. */
@@ -192,6 +219,13 @@ function setup(mode: 'standalone' | 'brokered' = 'standalone') {
         });
       },
     }),
+    execute: () =>
+      Promise.resolve({
+        rows: Object.entries(records.signIns ?? {}).map(([subject, r]) => ({
+          subject,
+          ...r,
+        })),
+      }),
     // A change settles the one record it began, the newest: they run in turn.
     update: () => ({
       set: (patch: Record<string, unknown>) => ({
@@ -207,6 +241,15 @@ function setup(mode: 'standalone' | 'brokered' = 'standalone') {
     keycloak as unknown as KeycloakAdmin,
     revocations,
     db,
+    {
+      configured: records.read,
+      state: () =>
+        Promise.resolve({
+          syncedAt: records.read ? '2026-11-07T10:00:00.000Z' : null,
+          error: null,
+          failedAt: null,
+        }),
+    } as unknown as KeycloakEventsService,
     new ConfigService({ accounts: { mode } }),
   );
 
@@ -343,6 +386,93 @@ describe('AccountsService', () => {
       );
       expect(byName['odd-role'].protected).toMatch(/some-other-role/);
       expect(byName.grouped.protected).toMatch(/group ops/);
+    });
+
+    it("says nothing of signing in until Keycloak's records have been read", async () => {
+      const { keycloak, service, adminId } = setup();
+      const { accounts } = await service.list(adminId);
+
+      expect(accounts[0]).toMatchObject({
+        lastSignInAt: null,
+        lockedOut: null,
+      });
+      expect(keycloak.lockAsked).toEqual([]);
+    });
+
+    it('gives each last sign-in, and asks Keycloak about a lockout only after a failure', async () => {
+      const keycloakIds: Record<string, string> = {};
+      const signIns: SignInRows = {};
+      const { keycloak, service, adminId } = setup('standalone', {
+        read: true,
+        signIns,
+      });
+      for (const name of ['fine', 'failed-then-in', 'locked', 'never']) {
+        keycloakIds[name] = keycloak.add(name, { realm: [GuardianRole.User] });
+      }
+      signIns[keycloakIds.fine] = {
+        last_sign_in: '2026-11-06T09:00:00.000Z',
+        last_failure: null,
+      };
+      signIns[keycloakIds['failed-then-in']] = {
+        last_sign_in: '2026-11-06T09:05:00.000Z',
+        last_failure: '2026-11-06T09:04:00.000Z',
+      };
+      signIns[keycloakIds.locked] = {
+        last_sign_in: '2026-11-01T08:00:00.000Z',
+        last_failure: '2026-11-06T09:10:00.000Z',
+      };
+      keycloak.locked.add(keycloakIds.locked);
+
+      const { accounts } = await service.list(adminId);
+      const byName = Object.fromEntries(accounts.map((a) => [a.username, a]));
+
+      expect(byName.fine).toMatchObject({
+        lastSignInAt: '2026-11-06T09:00:00.000Z',
+        lockedOut: false,
+      });
+      expect(byName['failed-then-in'].lockedOut).toBe(false);
+      expect(byName.locked).toMatchObject({
+        lastSignInAt: '2026-11-01T08:00:00.000Z',
+        lockedOut: true,
+      });
+      expect(byName.never).toMatchObject({
+        lastSignInAt: null,
+        lockedOut: false,
+      });
+      // One call, not one per account.
+      expect(keycloak.lockAsked).toEqual([keycloakIds.locked]);
+    });
+  });
+
+  describe('unlocking', () => {
+    it('lets a locked-out account in, records it, and takes no token away', async () => {
+      const { keycloak, recorded, revocations, service, actor } = setup();
+      const before = Math.floor(Date.now() / 1000) - 1;
+      const id = keycloak.add('locked', { realm: [GuardianRole.User] });
+      keycloak.locked.add(id);
+
+      const view = await service.unlock(id, actor);
+
+      expect(keycloak.locked.has(id)).toBe(false);
+      expect(view.username).toBe('locked');
+      expect(recorded.at(-1)).toMatchObject({
+        action: 'unlocked',
+        targetSubject: id,
+        details: { outcome: 'done' },
+      });
+      expect(revocations.refuses(id, before)).toBe(false);
+    });
+
+    it("leaves the admin's own account, and one guardian did not grant, alone", async () => {
+      const { keycloak, service, actor, adminId } = setup();
+      const odd = keycloak.add('odd', { realm: ['some-other-role'] });
+
+      await expect(service.unlock(adminId, actor)).rejects.toThrow(
+        ConflictException,
+      );
+      await expect(service.unlock(odd, actor)).rejects.toThrow(
+        /leaves it alone/,
+      );
     });
   });
 

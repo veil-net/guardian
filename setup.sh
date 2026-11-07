@@ -1202,6 +1202,12 @@ ACCOUNTS_SECRET_NEW=0
 if [ ! -s "${SECRETS}/keycloak_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; then
   ACCOUNTS_SECRET_NEW=1
 fi
+# And guardian-audit's, which a Keycloak whose realm was imported before the
+# client existed does not have at all: reconcile_keycloak creates it.
+AUDIT_SECRET_NEW=0
+if [ ! -s "${SECRETS}/keycloak_audit_client_secret" ] || [ "$FORCE" -eq 1 ]; then
+  AUDIT_SECRET_NEW=1
+fi
 
 # inventory_token is the bearer the collector hands observed flows to the API
 # with; compose mounts it into those two and nothing else.
@@ -1214,6 +1220,7 @@ for s in \
   keycloak_truststore_password \
   keycloak_app_client_secret \
   keycloak_accounts_client_secret \
+  keycloak_audit_client_secret \
   guardian_seal_key \
   inventory_token
 do
@@ -1566,6 +1573,8 @@ KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
 export KC_APP_CLIENT_SECRET
 KC_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")"
 export KC_ACCOUNTS_CLIENT_SECRET
+KC_AUDIT_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")"
+export KC_AUDIT_CLIENT_SECRET
 
 # Rendered beside the current one and swapped in only if it differs, so an
 # unchanged realm is left exactly as it was.
@@ -1877,6 +1886,10 @@ fi
 #     client exactly the kc-admin-api scope: a secret --force drew is set, and a
 #     role or scope somebody added by hand is taken away.
 #   - with --first-admin, that account exists.
+#   - guardian-audit exists -- made here in a realm imported before it did --
+#     with the secret in ./secrets/, its service account exactly view-events,
+#     and its client exactly the kc-admin-api scope. Last, and on its own, so
+#     a failure there costs that step alone.
 #
 # Secrets reach the container through the environment and kcadm through stdin,
 # never a command line. kcadm cannot read the BCFKS truststore (it does not
@@ -1931,12 +1944,13 @@ BANNER
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
        APP_URL="$GUARDIAN_APP_URL" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
+       AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
-         -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
+         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 set -euo pipefail
@@ -2081,8 +2095,70 @@ if [ -n "$FIRST_ADMIN" ]; then
     echo "first_admin=created"
   fi
 fi
+
+# guardian-audit, the API's reader of Keycloak's own records. A realm imported
+# before it existed lacks it, and Keycloak imports a realm once, so it is made
+# here. Run as a script of its own, with errexit of its own: what failed is
+# said (audit_client=failed), and every step above has already happened.
+if ! bash -euo pipefail -s <<'AUDIT'
+kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
+if [ -z "$id" ]; then
+  printf '{"clientId":"guardian-audit","name":"Guardian API (audit records)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
+    "$AUDIT_SECRET" | kc create clients -r guardian -f - >/dev/null
+  id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
+  [ -n "$id" ]
+  echo "audit_client=created"
+elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$AUDIT_SECRET" ]; then
+  printf '{"secret":"%s"}' "$AUDIT_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+  echo "audit_client=secret"
+else
+  echo "audit_client=unchanged"
+fi
+
+# Its service account: view-events, and nothing else.
+sa="service-account-guardian-audit"
+have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
+  --fields name --format csv --noquotes | tr '\n' ' ')"
+changed=0
+case " $have " in *" view-events "*) ;; *)
+  kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename view-events
+  changed=1 ;;
+esac
+for role in $have; do
+  [ "$role" = view-events ] && continue
+  kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
+  changed=1
+done
+[ "$changed" -eq 1 ] && echo "audit_roles=set" || echo "audit_roles=unchanged"
+
+# Its client scope: kc-admin-api, and no other default.
+scope=""
+while IFS=, read -r sid sname; do
+  [ "$sname" = kc-admin-api ] && scope="$sid"
+done <<< "$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+[ -n "$scope" ]
+changed=0
+have="$(kc get "clients/${id}/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
+while IFS=, read -r sid sname; do
+  [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
+  kc delete "clients/${id}/default-client-scopes/${sid}" -r guardian
+  changed=1
+done <<< "$have"
+case "$have" in *",kc-admin-api"*) ;; *)
+  kc update "clients/${id}/default-client-scopes/${scope}" -r guardian
+  changed=1 ;;
+esac
+[ "$changed" -eq 1 ] && echo "audit_scope=set" || echo "audit_scope=unchanged"
+AUDIT
+then
+  echo "audit_client=failed"
+fi
 KCADM
 }
+
+# What an admin does in Keycloak when setup cannot make guardian-audit itself.
+AUDIT_BY_HAND="could not make sure Keycloak has the guardian-audit client with this run's secret -- usually because the bootstrap admin has been disabled, as it should be. Until it does, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 
 APP_URL_MOVED=0
 if [ -n "$PRIOR_APP_URL" ] && [ "$PRIOR_APP_URL" != "$GUARDIAN_APP_URL" ]; then
@@ -2145,6 +2221,11 @@ print("".join(chars))')"
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
     case "$RECONCILED" in *accounts_scope=set*) info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
+    case "$RECONCILED" in *audit_client=created*) info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian" ;; esac
+    case "$RECONCILED" in *audit_client=secret*) info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret" ;; esac
+    case "$RECONCILED" in *audit_roles=set*) info "set guardian-audit's service account to view-events alone" ;; esac
+    case "$RECONCILED" in *audit_scope=set*) info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
+    case "$RECONCILED" in *audit_client=failed*) warn "$AUDIT_BY_HAND" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in
@@ -2167,6 +2248,7 @@ print("".join(chars))')"
     [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
     [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
     [ "$BANNER_MOVED" -eq 0 ] || warn "could not put the login banner on Keycloak's sign-in pages -- usually because the bootstrap admin has been disabled, as it should be. Until a Keycloak administrator does, they show the old one, or none. See docs/deployment.md#the-login-banner."
+    [ "$AUDIT_SECRET_NEW" -eq 0 ] || warn "$AUDIT_BY_HAND"
     [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not give Keycloak's guardian-accounts client the secret this run drew -- usually because the bootstrap admin has been disabled, as it should be. Until it has it the console's Accounts page answers 503. In Keycloak's admin console, realm guardian, Clients, guardian-accounts, Credentials: set the client secret to the contents of ./secrets/keycloak_accounts_client_secret. See docs/identity.md#accounts-in-the-console."
   fi
 else

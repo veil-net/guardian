@@ -56,6 +56,10 @@ export interface ApiAccount {
   /** Why guardian will not change this account, when it will not. */
   protected: string | null
   self: boolean
+  /** Their last sign-in, from Keycloak's records as guardian keeps them; null when there is none, or none read. */
+  lastSignInAt: string | null
+  /** Locked out by Keycloak's brute-force detection; null when Keycloak's records have not been read. */
+  lockedOut: boolean | null
 }
 
 export interface ApiAccounts {
@@ -69,7 +73,15 @@ export interface ApiCreatedAccount {
   temporaryPassword: string
 }
 
-export type ApiAccountAction = "created" | "role-changed" | "disabled" | "enabled" | "password-reset" | "deleted" | "signed-out"
+export type ApiAccountAction =
+  | "created"
+  | "role-changed"
+  | "disabled"
+  | "enabled"
+  | "password-reset"
+  | "deleted"
+  | "signed-out"
+  | "unlocked"
 
 export interface ApiAccountEvent {
   id: string
@@ -708,4 +720,44 @@ export interface ApiCertRequest {
   names: string[]
   verifies: boolean
   problem: string | null
+}
+
+/** `GET /audit/sign-ins`: one of Keycloak's events -- a sign-in, a failure, a logout. */
+export interface ApiSignIn {
+  id: string
+  at: string
+  /** Keycloak's own name: `LOGIN`, `LOGIN_ERROR`, `LOGOUT`, … */
+  type: string
+  username: string | null
+  userId: string | null
+  client: string | null
+  ipAddress: string | null
+  /** Keycloak's word for a failure: `invalid_user_credentials`, `user_temporarily_disabled`, … */
+  error: string | null
+  details: Record<string, string>
+}
+
+/** `GET /audit/keycloak-changes`: a change made through Keycloak's admin API, here or in its own console. */
+export interface ApiKeycloakChange {
+  id: string
+  at: string
+  /** `CREATE`, `UPDATE`, `DELETE`, `ACTION`. */
+  operation: string
+  resourceType: string | null
+  resourcePath: string | null
+  /** Who made it, by the username Keycloak last recorded for them. */
+  actor: string | null
+  actorId: string | null
+  ipAddress: string | null
+  error: string | null
+}
+
+/** `GET /audit/keycloak`: how far Keycloak's records reach here, and how the last read went. */
+export interface ApiKeycloakRecords {
+  configured: boolean
+  syncedAt: string | null
+  error: string | null
+  failedAt: string | null
+  signIns: { oldest: string | null; newest: string | null }
+  changes: { oldest: string | null; newest: string | null }
 }

@@ -106,7 +106,7 @@
     ]
   },
 
-  "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management, and nothing else.",
+  "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management, and nothing else; guardian-audit its reader of Keycloak's own records, and nothing else.",
   "clients": [
     {
       "clientId": "guardian-api",
@@ -186,10 +186,28 @@
       "attributes": {
         "access.token.lifespan": "300"
       }
+    },
+    {
+      "_comment": "The API's reading of Keycloak's own records: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-events alone, which reads the realm's events and admin events and nothing more: not a user, not a client, not a role. Its one client scope is kc-admin-api, as guardian-accounts' is. setup.sh creates it in a realm imported before it existed, and puts its role, scope and secret back to exactly these on every run.",
+      "clientId": "guardian-audit",
+      "name": "Guardian API (Keycloak's records)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_AUDIT_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
     }
   ],
 
-  "_comment_users": "Only guardian-accounts' service account, holding exactly the four realm-management roles it needs; setup.sh puts it back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
+  "_comment_users": "Only the two service accounts: guardian-accounts', holding exactly the four realm-management roles it needs, and guardian-audit's, holding view-events alone; setup.sh puts both back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
   "users": [
     {
       "username": "service-account-guardian-accounts",
@@ -197,6 +215,14 @@
       "serviceAccountClientId": "guardian-accounts",
       "clientRoles": {
         "realm-management": ["view-users", "query-users", "manage-users", "view-clients"]
+      }
+    },
+    {
+      "username": "service-account-guardian-audit",
+      "enabled": true,
+      "serviceAccountClientId": "guardian-audit",
+      "clientRoles": {
+        "realm-management": ["view-events"]
       }
     }
   ],
