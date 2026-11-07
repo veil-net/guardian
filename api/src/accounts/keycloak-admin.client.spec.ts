@@ -217,7 +217,11 @@ describe('KeycloakAdmin', () => {
   });
 
   it('has no way to grant a client role: there is no such URL in this module', () => {
-    for (const file of ['keycloak-admin.client.ts', 'accounts.service.ts']) {
+    for (const file of [
+      'keycloak-admin.client.ts',
+      'accounts.service.ts',
+      '../common/keycloak.ts',
+    ]) {
       const source = readFileSync(join(__dirname, file), 'utf8');
       expect(source).not.toMatch(/role-mappings\/clients/);
     }
