@@ -63,7 +63,7 @@ with no re-import and so no account lost.
 | AC-2(j) | Access review: auditors read every account, its role and status, and the change record, and write nothing | `api/src/accounts/accounts.controller.ts` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
 | AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
-| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, as are block, unblock and moving a node's compartments; the node write surface — commissioning, manifests, revocation, what a node serves, a CLI control credential — is `manager` | `docs/identity.md#where-they-bite` |
+| AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, as are block, unblock and moving a node's compartments; the node write surface — commissioning, manifests, revocation, what a node serves, a CLI control credential — is `manager`. Certificates follow the same line: issuing and renewing (which lapse on their own) and probing are `manager`; revoking a certificate (final) and everything about an authority are `admin`; auditors read them all and change nothing | `docs/identity.md#where-they-bite`, [certificates.md](certificates.md#who-may-do-what) |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
@@ -77,7 +77,7 @@ with no re-import and so no account lost.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms; pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, and every control credential issued for the CLI, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
 | AU-11 | Retention per profile; long-term retention is the deployer's SIEM | `profiles/*.env` |
@@ -106,8 +106,9 @@ server log either (`log_parameter_max_length = 0`).
 | SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
+| SC-12 / SC-17 | Certificate authorities kept by guardian: every key, certificate, list and check made by `conflux cert` in FIPS 140-3 mode (the Go Cryptographic Module), ML-DSA from the root to the leaf by default; CA keys PBES2-encrypted under a sealed passphrase and laid out only on the API's tmpfs for one command; a key made for an operator handed over once in an approved-profile PKCS#12 and kept nowhere; revocation final, lists published again daily and on every revocation, at a distribution point caddy serves without a session. No OCSP, and ML-DSA outside the validated module's approved services — gap 18 | [certificates.md](certificates.md), `api/src/pki/` |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0`; the console is never framed (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), and its sign-in page says only its own sentences, never text from a link | realm, BFF, `app/next.config.ts` |
-| SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for the realm root, every renewal and collector secret, the telemetry secret and node compartments. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
+| SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for the realm root, every renewal and collector secret, the telemetry secret, node compartments and each certificate authority's key passphrase (its keys are PBES2-encrypted under it besides). Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a machine's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
 
@@ -162,7 +163,7 @@ Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
-### 6. One API route and the collector are reachable from the network
+### 6. The renewal route, the CA distribution point and the collector are reachable from the network
 
 The API is reachable from the network, through caddy, on one route: **renewal and
 telemetry are inbound calls from machines in the field**, and a node whose
@@ -171,9 +172,13 @@ expired credential, so the machine has no overlay to come over. A control plane
 its own fleet cannot reach is not one.
 
 **Contained by:** caddy is the only published port, and forwards exactly one API
-route — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
+route that acts — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
 and authenticated in its service by constant-time comparison against a sealed
-per-node secret, throttled per source address. Every operator route is reached
+per-node secret, throttled per source address. Beside it, four reads under `/ca/`:
+each certificate authority's revocation lists and CA certificates, which relying
+parties fetch and which are public by design (RFC 5280). They are answered from the
+database, sign nothing, take no input but an authority's slug, and are throttled at
+60 a minute per address ([certificates.md](certificates.md#the-distribution-point)). Every operator route is reached
 through the app and nowhere else, with a Keycloak token carrying an audience
 and a role. The collector accepts only OTLP/gRPC behind a per-node credential —
 metrics, and flow records, nothing else — and exports to Prometheus, which is not
@@ -440,6 +445,31 @@ replaces beside the new one.
 is set.
 **To close:** load the previous key beside the current one, open with whichever a
 value names and seal with the current one, and re-seal every row.
+
+### 18. Certificates: no OCSP, lists over HTTPS, ML-DSA outside the validated module
+
+Guardian's certificate authorities ([certificates.md](certificates.md)) are made and
+checked by `conflux cert`, and inherit what it does not do.
+
+- **Revocation is by CRL alone.** There is no OCSP responder, so a relying party learns
+  of a revocation at its next fetch of the list, at most `crlDays` (7 by default) after
+  it was published; the list is published again at once on every revocation and daily
+  besides.
+- **The distribution point is HTTPS**, on the stack's one published port, where RFC 5280
+  suggests plain HTTP: a relying party that cannot verify this stack's own TLS
+  certificate cannot fetch a list. Under `GUARDIAN_TLS=internal`, relying parties trust
+  the stack's CA for the edge as well.
+- **ML-DSA is not yet in a validated module.** `conflux cert` runs the Go Cryptographic
+  Module v1.26.0, which has ML-DSA and is in CMVP review; the validated v1.0.0
+  (certificate #5247) approves every other service it uses but has no ML-DSA (conflux's
+  `docs/security.md`). The same holds for `anchord`'s signatures (gap 7).
+- **A probe reaches what the API reaches**: any host on the stack's networks and the
+  edge's. It is a TLS handshake with nothing sent after it, a manager's to ask, and
+  recorded.
+
+**Against:** SC-17 where an assessor requires OCSP or a validated ML-DSA
+implementation. **To close:** an OCSP responder in conflux; the module's certificate;
+an HTTP distribution point where a site wants one.
 
 ## Evidence to collect
 

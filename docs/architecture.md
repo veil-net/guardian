@@ -15,7 +15,8 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                its sign-in page carries the profile's AC-8 notice
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 12 — OIDC resource server; overlay realms and nodes;
-│   │            the post-quantum inventory, from the collector's observed flows
+│   │            the post-quantum inventory, from the collector's observed flows;
+│   │            certificate authorities, made and checked by conflux cert
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
 │   │            hosts no anchor: no UDP listener, no membership, no peers
 │   └── admin    one more anchord per realm, made with the realm, Credentials
@@ -207,6 +208,13 @@ admin node ──UDP, overlay (QUIC)──> genesis nodes ──> members
 node ──TLS, Bearer <nodeId>.<secret>──> caddy ──http──> api      renew a credential
 node ──OTLP/gRPC, TLS, Basic per node──> caddy ──h2c──> collector ──internal──> prometheus
         TLS ends at caddy; the hops behind it are plaintext (compliance.md, gap 1)
+
+anyone ──TLS, no session──> caddy ──http──> api      GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}
+        each certificate authority's lists and CA certificates, read from the
+        database; the distribution point every certificate names (certificates.md)
+
+api ──conflux cert probe, TLS──> any endpoint the operators watch
+        a handshake every six hours, nothing sent after it
 
 collector ──http, compose network, Bearer inventory_token──> api ──> postgres
         observed flows, OTLP/HTTP JSON on POST /otlp/v1/logs: the post-quantum

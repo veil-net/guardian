@@ -61,7 +61,7 @@ Every named volume holds something that must be encrypted at rest:
 
 | Volume | Contents |
 |---|---|
-| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns and the post-quantum inventory, which is traffic metadata |
+| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns, the certificate authorities with their encrypted keys and everything they issued, and the post-quantum inventory, which is traffic metadata |
 | `pgaudit` | Audit records |
 | `keycloak-data` | Keycloak's working directory. The rendered realm it imports, client secrets among it, is staged on a tmpfs and never lands here |
 | `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
@@ -720,7 +720,8 @@ recreates the roles and databases the first start already made, so psql's
 > **What it costs:** the realm root comes back from the credential, and people's
 > accounts are Keycloak's, so both stay. Everything else guardian held is gone —
 > every sub-realm, node, renewal record, account and control event, the
-> post-quantum inventory's ninety days, and the telemetry secret — so every machine
+> post-quantum inventory's ninety days, every certificate authority with what it
+> issued (relying parties then trust new roots), and the telemetry secret — so every machine
 > in the fleet is commissioned again, and the inventory starts empty and fills as
 > their observers report. The `inventory_flows` table is such a change, and with it
 > comes the `inventory_token` secret, which compose will not start without and

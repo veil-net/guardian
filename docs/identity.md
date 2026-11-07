@@ -289,6 +289,9 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 | set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
 | read flow records, the post-quantum inventory and control activity | ✓ | ✓ | ✓ | |
 | read accounts and their change record | ✓ | ✓ | ✓ | |
+| read certificates, authorities, endpoints and their record | ✓ | ✓ | ✓ | |
+| issue or renew a certificate; watch and probe an endpoint | ✓ | ✓ | | |
+| revoke a certificate; make an authority, change it, publish its lists | ✓ | | | |
 | create, re-role, disable, reset or delete an account | ✓ | | | |
 
 Two of those are worth the sentence they cost.
