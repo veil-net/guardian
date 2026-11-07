@@ -36,7 +36,7 @@ anchorctl="$(sha256sum "${PAIR}/anchorctl-linux-amd64" | cut -d' ' -f1)"
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
 kept="${CACHE}/conflux-build/${commit:0:12}-$(printf '%s %s' "$anchord" "$anchorctl" | sha256sum | cut -c1-12)"
-mkdir -p "$(dirname "$OUT")" "${CACHE}/go"
+mkdir -p "$(dirname "$OUT")" "${CACHE}/go" "$(dirname "$kept")"
 
 if [ ! -x "${kept}/conflux" ]; then
   echo "conflux-build: building conflux ${commit:0:12} for linux/amd64 around anchord ${anchord:0:12}, in golang:${go}"

@@ -61,7 +61,7 @@ Every named volume holds something that must be encrypted at rest:
 
 | Volume | Contents |
 |---|---|
-| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns and the post-quantum inventory, which is traffic metadata |
+| `pgdata` | Both databases — the identity store, and control-plane state with its sealed columns, the certificate authorities with their encrypted keys and everything they issued, and the post-quantum inventory, which is traffic metadata |
 | `pgaudit` | Audit records |
 | `keycloak-data` | Keycloak's working directory. The rendered realm it imports, client secrets among it, is staged on a tmpfs and never lands here |
 | `guardian_anchor` | The signer's socket and token, and each admin node's anchor state |
@@ -468,7 +468,9 @@ the updater.
    is off running. Then, as the bootstrap admin, it brings
    Keycloak in line with what setup decided since its realm was imported: the
    `guardian-app` client names the current address; the `guardian-accounts`
-   client holds the secret in `./secrets/`; its service account holds exactly
+   client holds the secret in `./secrets/` and exactly the `kc-admin-api`
+   client scope, without which Keycloak's admin API refuses its tokens; its
+   service account holds exactly
    `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
    sign in through guardian's login theme with the profile's banner; and the
    master realm holds the profile's lockout, password, session and event
@@ -580,13 +582,13 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.8.1 \
+  guardian/keycloak:26.8.2 \
   guardian/postgres:18.6 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.164.0 \
-  guardian/prometheus:3.15.1 \
+  guardian/collector:0.165.0 \
+  guardian/prometheus:3.16.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
 
@@ -687,9 +689,17 @@ recreates the roles and databases the first start already made, so psql's
 > file is missing. `./setup.sh` generates what is new, keeps everything already in
 > `./secrets/`, and applies to Keycloak what its realm, imported once, does not
 > take from a re-render: the app client's address, the account-management
-> client's secret and its service account's roles, the login theme and banner, and
-> the master realm's policy. With `bootstrap-admin` disabled that last step is
+> client's secret, scope and service account's roles, the login theme and banner,
+> and the master realm's policy. With `bootstrap-admin` disabled that last step is
 > done by hand, and setup names each setting.
+>
+> **Keycloak 26.8.2** makes its admin API refuse any token without the
+> `kc-admin-api` scope. A realm imported before it has that scope but not on
+> `guardian-accounts`, so the console's Accounts page answers that Keycloak
+> refused the client until setup gives it the scope, or, with `bootstrap-admin`
+> disabled, an admin adds it in Keycloak's admin console: realm guardian,
+> Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,
+> as Default ([identity](identity.md#accounts-in-the-console)).
 
 > ### A schema change starts guardian's database over
 >
@@ -720,7 +730,8 @@ recreates the roles and databases the first start already made, so psql's
 > **What it costs:** the realm root comes back from the credential, and people's
 > accounts are Keycloak's, so both stay. Everything else guardian held is gone —
 > every sub-realm, node, renewal record, account and control event, the
-> post-quantum inventory's ninety days, and the telemetry secret — so every machine
+> post-quantum inventory's ninety days, every certificate authority with what it
+> issued (relying parties then trust new roots), and the telemetry secret — so every machine
 > in the fleet is commissioned again, and the inventory starts empty and fills as
 > their observers report. The `inventory_flows` table is such a change, and with it
 > comes the `inventory_token` secret, which compose will not start without and

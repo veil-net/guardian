@@ -222,7 +222,7 @@
       ]
     },
     {
-      "_comment": "The API's account management: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-users, query-users and manage-users (below), which is what listing, creating, re-roling, disabling and deleting people takes, and view-clients, without which Keycloak hides every client-role mapping from it: a user holding realm-admin would read as an ordinary one, and manage-users can reset that user's password. With it the API sees those roles and refuses to touch such an account. view-clients shows no client secret. It cannot list the realm's roles, and Keycloak refuses to let it grant any admin role it does not hold itself; the API maps only the four guardian-* roles.",
+      "_comment": "The API's account management: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-users, query-users and manage-users (below), which is what listing, creating, re-roling, disabling and deleting people takes, and view-clients, without which Keycloak hides every client-role mapping from it: a user holding realm-admin would read as an ordinary one, and manage-users can reset that user's password. With it the API sees those roles and refuses to touch such an account. view-clients shows no client secret. It cannot list the realm's roles, and Keycloak refuses to let it grant any admin role it does not hold itself; the API maps only the four guardian-* roles. Its one client scope is kc-admin-api: since Keycloak 26.8.2 the admin REST API takes only a token carrying that scope and the realm's admin API address as its audience, and nothing else goes into this client's tokens -- no profile, email or role claims. setup.sh puts its default scopes back to exactly this one on every run.",
       "clientId": "guardian-accounts",
       "name": "Guardian API (account management)",
       "enabled": true,
@@ -233,6 +233,8 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
       "attributes": {
         "access.token.lifespan": "300"
       }

@@ -2,6 +2,7 @@
 
 import {
   ActivityIcon,
+  BadgeCheckIcon,
   LayersIcon,
   LayoutDashboardIcon,
   NetworkIcon,
@@ -41,6 +42,8 @@ export function useNavPages(): { platform: NavItem[]; deployment: NavItem[] } {
       { title: "Telemetry", href: "/telemetry", icon: <ActivityIcon /> },
       // What every machine talks to, and how: an auditor's record, like flows.
       ...(g.can.audit ? [{ title: "PQC inventory", href: "/inventory", icon: <ShieldCheckIcon /> }] : []),
+      // What this guardian certified and where it is served: an auditor's record too.
+      ...(g.can.audit ? [{ title: "Certificates", href: "/certificates", icon: <BadgeCheckIcon /> }] : []),
     ],
     deployment: [
       // The access review: auditors and up. A user's own account is Keycloak's page.

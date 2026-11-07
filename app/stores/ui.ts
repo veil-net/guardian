@@ -20,6 +20,10 @@ type Overlay =
    */
   | { kind: "account-password"; username: string; password: string; created: boolean }
   | { kind: "account-enable" | "account-reset" | "account-delete"; accountId: string }
+  | { kind: "issue-certificate"; authorityId?: string }
+  | { kind: "renew-certificate" | "revoke-certificate"; serial: string }
+  | { kind: "new-authority" }
+  | { kind: "watch-endpoint" }
 
 /** The tabs under a node's facts in its sheet. */
 type NodeTab = "metrics" | "flows"
@@ -32,6 +36,10 @@ interface UiState {
   drawerTab: NodeTab
   modal: Overlay | null
   bannerDismissed: boolean
+  /** The certificate whose sheet is open, by serial. */
+  certificate: string | null
+  openCertificate: (serial: string) => void
+  closeCertificate: () => void
   openNode: (nodeId: string, tab?: NodeTab) => void
   setDrawerTab: (tab: NodeTab) => void
   closeNode: () => void
@@ -58,6 +66,9 @@ const useUiStore = create<UiState>()((set, get) => ({
   drawerTab: "metrics",
   modal: null,
   bannerDismissed: false,
+  certificate: null,
+  openCertificate: (serial) => set({ certificate: serial }),
+  closeCertificate: () => set({ certificate: null }),
   openNode: (nodeId, tab = "metrics") => set({ drawer: nodeId, drawerTab: tab }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
   closeNode: () => set({ drawer: null }),
@@ -74,7 +85,7 @@ const useUiStore = create<UiState>()((set, get) => ({
     return true
   },
   dismissBanner: () => set({ bannerDismissed: true }),
-  reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false }),
+  reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false, certificate: null }),
 }))
 
 export { useUiStore, type NodeTab, type Overlay }

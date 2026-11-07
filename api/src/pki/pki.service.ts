@@ -1,0 +1,1391 @@
+import { isIP } from 'node:net';
+
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
+
+import { AnchorBinary } from '../anchor/anchor.binary';
+import type { GuardianConfig } from '../config/guardian.config';
+import { SealService } from '../crypto/seal.service';
+import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  certAuthorities,
+  certEndpoints,
+  certificates,
+  pkiEvents,
+  type AuthorityTier,
+  type CertAuthorityRow,
+  type CertEndpointRow,
+  type CertificateRow,
+  type PkiAction,
+  type PkiEventRow,
+} from '../database/schema';
+import type {
+  Algorithm,
+  AuthorityFile,
+  AuthorityView,
+  CertificateDetail,
+  CertificateView,
+  CertStatus,
+  CreateAuthorityDto,
+  Download,
+  EndpointRef,
+  IssueDto,
+  IssuedView,
+  PkiEventView,
+  RenewDto,
+  RequestView,
+  RevocationReason,
+  ToolkitView,
+  UpdateAuthorityDto,
+} from './pki.dto';
+import { EndpointsService, endpointView } from './pki.endpoints';
+import {
+  CA_PASSPHRASE_ENV,
+  CertTool,
+  CertToolRefused,
+  CertToolUnavailable,
+  P12_PASSPHRASE_ENV,
+  type Shown,
+} from './pki.tool';
+import {
+  CA_DIR,
+  filesOf,
+  inWorkspace,
+  layOut,
+  newPassphrase,
+  pemBlocks,
+  pemToDer,
+  readBack,
+  type Workspace,
+} from './pki.workspace';
+
+/** Who acted, as every record here names them. */
+export interface PkiActor {
+  subject: string;
+  username: string | null;
+  sourceAddr: string | null;
+}
+
+/** A certificate this close to its end is expiring, and the console says renew. */
+export const EXPIRING_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** How often a list is published again: daily, well inside any `crlDays`. */
+const REPUBLISH_MS = 24 * 60 * 60 * 1000;
+
+/** How often the lists due are looked for. */
+const CRL_TICK_MS = 60 * 60 * 1000;
+
+/** The defaults `conflux cert ca init` makes a CA with. */
+const ROOT_ALGORITHM: Algorithm = 'ml-dsa-87';
+const ISSUING_ALGORITHM: Algorithm = 'ml-dsa-65';
+
+/** A file to hand over: its bytes, type and name. */
+export interface Attachment {
+  body: Buffer;
+  type: string;
+  name: string;
+}
+
+/**
+ * The certificates this guardian issues: its authorities, what they issued and
+ * revoked, and their lists. Every key, signature and check is `conflux cert`'s
+ * (`pki.tool.ts`); this service keeps the records, and holds a CA's row locked
+ * for the length of any command that changes it, as conflux's own `.lock` holds
+ * its directory.
+ *
+ * **One transaction per change.** A command runs in a workspace laid out from
+ * the authority's row, which is locked `FOR UPDATE`; what it changed is written
+ * back, with the certificate it issued and the record of it, before the lock is
+ * let go. So a certificate is recorded before it is handed out, as conflux
+ * records one, and a CRL number is used once: a list the database never took
+ * was never published, and its number is used again.
+ */
+@Injectable()
+export class PkiService
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
+  private readonly logger = new Logger(PkiService.name);
+  private timer?: NodeJS.Timeout;
+  private first?: NodeJS.Timeout;
+
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly sealer: SealService,
+    private readonly tool: CertTool,
+    private readonly config: ConfigService,
+    private readonly binary: AnchorBinary,
+    private readonly endpoints: EndpointsService,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    // A first look a minute after boot, then hourly. `unref`, so neither holds
+    // the process open at shutdown.
+    this.first = setTimeout(() => void this.republishDue(), 60_000);
+    this.first.unref();
+    this.timer = setInterval(() => void this.republishDue(), CRL_TICK_MS);
+    this.timer.unref();
+  }
+
+  onApplicationShutdown(): void {
+    if (this.first) clearTimeout(this.first);
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  // --- the toolkit ---------------------------------------------------------
+
+  async toolkit(): Promise<ToolkitView> {
+    const reason = await this.tool.unavailable();
+    return {
+      available: reason === null,
+      reason,
+      conflux: this.binary.status.tag,
+    };
+  }
+
+  // --- authorities ---------------------------------------------------------
+
+  async authorities(): Promise<AuthorityView[]> {
+    const [rows, counts] = await Promise.all([
+      this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
+      this.db
+        .select({
+          authorityId: certificates.authorityId,
+          issued: sql<number>`count(*)::int`,
+          revoked: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NOT NULL)::int`,
+          expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
+        })
+        .from(certificates)
+        .groupBy(certificates.authorityId),
+    ]);
+    const byId = new Map(counts.map((c) => [c.authorityId, c]));
+    return rows.map((row) => this.authorityView(row, byId.get(row.id)));
+  }
+
+  async authority(id: string): Promise<AuthorityView> {
+    const row = await this.findAuthority(id);
+    const [count] = await this.db
+      .select({
+        authorityId: certificates.authorityId,
+        issued: sql<number>`count(*)::int`,
+        revoked: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NOT NULL)::int`,
+        expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
+      })
+      .from(certificates)
+      .where(eq(certificates.authorityId, id))
+      .groupBy(certificates.authorityId);
+    return this.authorityView(row, count);
+  }
+
+  async createAuthority(
+    dto: CreateAuthorityDto,
+    actor: PkiActor,
+  ): Promise<AuthorityView> {
+    await this.requireToolkit();
+    const [taken] = await this.db
+      .select({ id: certAuthorities.id })
+      .from(certAuthorities)
+      .where(eq(certAuthorities.name, dto.name));
+    if (taken) {
+      throw new ConflictException(
+        `There is an authority named ${dto.name} already.`,
+      );
+    }
+
+    const slug = await this.freeSlug(dto.name);
+    const passphrase = newPassphrase();
+    const crlUrl = this.crlUrl(slug);
+
+    const made = await this.refusals(
+      { action: 'authority-created', actor, details: { name: dto.name } },
+      () =>
+        inWorkspace(async (ws) => {
+          const args = [
+            'ca',
+            'init',
+            CA_DIR,
+            '--name',
+            dto.name,
+            '--alg',
+            dto.rootAlgorithm ?? ROOT_ALGORITHM,
+            '--leaf-days',
+            String(dto.leafDays),
+            '--crl-days',
+            String(dto.crlDays),
+            '--crl-url',
+            crlUrl,
+            '--passphrase-env',
+            CA_PASSPHRASE_ENV,
+          ];
+          if (dto.organization) args.push('--org', dto.organization);
+          if (dto.intermediate) {
+            args.push(
+              '--intermediate',
+              '--intermediate-alg',
+              dto.issuingAlgorithm ?? ISSUING_ALGORITHM,
+            );
+          }
+          await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
+          return {
+            files: await readBack(ws, dto.intermediate),
+            tiers: await this.describeTiers(ws, dto.intermediate),
+            crl: await this.describeCrl(ws),
+          };
+        }),
+    );
+
+    const row = await this.db.transaction(async (tx) => {
+      const [inserted] = await tx
+        .insert(certAuthorities)
+        .values({
+          name: dto.name,
+          slug,
+          organization: dto.organization ?? null,
+          purpose: dto.purpose || null,
+          intermediate: dto.intermediate,
+          leafDays: dto.leafDays,
+          crlDays: dto.crlDays,
+          passphrase: this.sealer.seal(Buffer.from(passphrase, 'utf8')),
+          ...made.files,
+          tiers: made.tiers,
+          crlNumber: made.crl.number,
+          crlPublishedAt: made.crl.publishedAt,
+          crlNextUpdate: made.crl.nextUpdate,
+          createdBySubject: actor.subject,
+          createdByUsername: actor.username,
+        })
+        .returning();
+      await tx.insert(pkiEvents).values(
+        event('authority-created', actor, {
+          authorityId: inserted.id,
+          details: {
+            name: dto.name,
+            intermediate: dto.intermediate,
+            tiers: made.tiers.map((t) => t.algorithm),
+          },
+        }),
+      );
+      return inserted;
+    });
+    return this.authorityView(row, undefined);
+  }
+
+  async updateAuthority(
+    id: string,
+    dto: UpdateAuthorityDto,
+    actor: PkiActor,
+  ): Promise<AuthorityView> {
+    await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(certAuthorities)
+        .where(eq(certAuthorities.id, id))
+        .for('update');
+      if (!row) throw new NotFoundException('No such authority.');
+
+      // conflux reads ca.json for what it issues and publishes: the two lifetimes
+      // are written there too, so a list published by hand says the same.
+      const settings = JSON.parse(row.settings) as Record<string, unknown>;
+      if (dto.leafDays !== undefined) settings.leafDays = dto.leafDays;
+      if (dto.crlDays !== undefined) settings.crlDays = dto.crlDays;
+
+      await tx
+        .update(certAuthorities)
+        .set({
+          purpose:
+            dto.purpose === undefined ? row.purpose : dto.purpose || null,
+          leafDays: dto.leafDays ?? row.leafDays,
+          crlDays: dto.crlDays ?? row.crlDays,
+          settings: `${JSON.stringify(settings, null, 2)}\n`,
+        })
+        .where(eq(certAuthorities.id, id));
+      await tx.insert(pkiEvents).values(
+        event('authority-changed', actor, {
+          authorityId: id,
+          details: {
+            ...(dto.purpose !== undefined ? { purpose: dto.purpose } : {}),
+            ...(dto.leafDays !== undefined ? { leafDays: dto.leafDays } : {}),
+            ...(dto.crlDays !== undefined ? { crlDays: dto.crlDays } : {}),
+          },
+        }),
+      );
+    });
+    return this.authority(id);
+  }
+
+  /** Publishes an authority's lists again, numbered on: by hand, or daily. */
+  async publishCrl(id: string, actor: PkiActor | null): Promise<AuthorityView> {
+    await this.withAuthority(
+      id,
+      { action: 'crl-published', actor },
+      async ({ tx, row, ws, passphrase }) => {
+        await this.tool.run(
+          ['ca', 'crl', CA_DIR, '--passphrase-env', CA_PASSPHRASE_ENV],
+          { cwd: ws.dir, caPassphrase: passphrase },
+        );
+        const files = await readBack(ws, row.intermediate);
+        const crl = await this.describeCrl(ws);
+        await tx
+          .update(certAuthorities)
+          .set({
+            indexJson: files.indexJson,
+            crlPem: files.crlPem,
+            rootCrlPem: files.rootCrlPem,
+            crlNumber: crl.number,
+            crlPublishedAt: crl.publishedAt,
+            crlNextUpdate: crl.nextUpdate,
+          })
+          .where(eq(certAuthorities.id, id));
+        await tx.insert(pkiEvents).values(
+          event('crl-published', actor, {
+            authorityId: id,
+            details: { number: crl.number, nextUpdate: crl.nextUpdate },
+          }),
+        );
+      },
+    );
+    return this.authority(id);
+  }
+
+  /** The lists a day old or more, published again. */
+  async republishDue(): Promise<void> {
+    if (await this.tool.unavailable()) return;
+    const due = await this.db
+      .select({ id: certAuthorities.id, name: certAuthorities.name })
+      .from(certAuthorities)
+      .where(
+        lt(certAuthorities.crlPublishedAt, new Date(Date.now() - REPUBLISH_MS)),
+      );
+    for (const { id, name } of due) {
+      await this.publishCrl(id, null).catch((error: Error) =>
+        this.logger.warn(
+          `The revocation list of ${name} was not published again: ${error.message}`,
+        ),
+      );
+    }
+  }
+
+  async authorityFile(id: string, file: AuthorityFile): Promise<Attachment> {
+    return authorityAttachment(await this.findAuthority(id), file);
+  }
+
+  /** For the public distribution point: an authority's file by its slug. */
+  async publicFile(slug: string, file: AuthorityFile): Promise<Attachment> {
+    const [row] = await this.db
+      .select()
+      .from(certAuthorities)
+      .where(eq(certAuthorities.slug, slug));
+    if (!row) throw new NotFoundException('No such authority.');
+    return authorityAttachment(row, file);
+  }
+
+  // --- certificates ---------------------------------------------------------
+
+  async certificates(): Promise<CertificateView[]> {
+    const [rows, authorities, served] = await Promise.all([
+      this.db.select().from(certificates).orderBy(certificates.notAfter),
+      this.db
+        .select({
+          id: certAuthorities.id,
+          name: certAuthorities.name,
+          intermediate: certAuthorities.intermediate,
+        })
+        .from(certAuthorities),
+      this.db
+        .select()
+        .from(certEndpoints)
+        .where(isNotNull(certEndpoints.servedSerial)),
+    ]);
+    const issuers = new Map(authorities.map((a) => [a.id, issuerName(a)]));
+    const replacedBy = new Map(
+      rows
+        .filter((r) => r.replaces)
+        .map((r) => [r.replaces as string, r.serial]),
+    );
+    const servedOn = groupServed(served);
+    const now = Date.now();
+    return rows.map((row) =>
+      certificateView(row, {
+        issuer: issuers.get(row.authorityId) ?? '',
+        replacedBy: replacedBy.get(row.serial) ?? null,
+        servedOn: servedOn.get(row.serial) ?? [],
+        now,
+      }),
+    );
+  }
+
+  async certificate(serial: string): Promise<CertificateDetail> {
+    const row = await this.findCertificate(serial);
+    const authority = await this.findAuthority(row.authorityId);
+    const [endpoints, events, [successor]] = await Promise.all([
+      this.db
+        .select()
+        .from(certEndpoints)
+        .where(eq(certEndpoints.servedSerial, row.serial)),
+      this.db
+        .select()
+        .from(pkiEvents)
+        .where(eq(pkiEvents.serial, row.serial))
+        .orderBy(desc(pkiEvents.at))
+        .limit(100),
+      this.db
+        .select({ serial: certificates.serial })
+        .from(certificates)
+        .where(eq(certificates.replaces, row.serial)),
+    ]);
+    const view = certificateView(row, {
+      issuer: issuerName(authority),
+      replacedBy: successor?.serial ?? null,
+      servedOn: endpoints.map(endpointRef),
+      now: Date.now(),
+    });
+    return {
+      ...view,
+      sha256: row.sha256,
+      spkiSha256: row.spkiSha256,
+      keyUsage: row.keyUsage,
+      extKeyUsage: row.extKeyUsage,
+      crlUrls: row.crlUrls,
+      sourceAddr: row.sourceAddr,
+      verification: await this.verification(row, authority),
+      endpoints: endpoints.map((e) =>
+        endpointView(e, { serial: row.serial, commonName: row.commonName }),
+      ),
+      events: events.map(eventView),
+    };
+  }
+
+  /** What a request asks for, read before anything is issued for it. */
+  async inspectRequest(request: string): Promise<RequestView> {
+    await this.requireToolkit();
+    return this.refusals(null, () =>
+      inWorkspace(async (ws) => {
+        await ws.write('req.csr', request);
+        return requestView(await this.showRequest(ws, 'req.csr'));
+      }),
+    );
+  }
+
+  async issue(dto: IssueDto, actor: PkiActor): Promise<IssuedView> {
+    if ((dto.request === undefined) === (dto.algorithm === undefined)) {
+      throw new BadRequestException(
+        'Give a signing request, or the algorithm of a key to make here: one of the two.',
+      );
+    }
+    if (dto.algorithm !== undefined && (!dto.commonName || !dto.passphrase)) {
+      throw new BadRequestException(
+        'A key made here needs a common name, and a passphrase for the file it is handed over in.',
+      );
+    }
+    return this.issueFor(
+      dto.authorityId,
+      {
+        source:
+          dto.algorithm !== undefined
+            ? { algorithm: dto.algorithm, passphrase: dto.passphrase as string }
+            : { request: dto.request as string },
+        commonName: dto.commonName,
+        names: dto.names,
+        profile: dto.profile,
+        days: dto.days,
+      },
+      actor,
+      null,
+    );
+  }
+
+  /**
+   * A new certificate for the same subject, names and use, from the same
+   * authority: for the same key when it stayed where it was made, or a new key
+   * made here, handed over once, when this guardian made the old one.
+   */
+  async renew(
+    serial: string,
+    dto: RenewDto,
+    actor: PkiActor,
+  ): Promise<IssuedView> {
+    const row = await this.findCertificate(serial);
+    if (row.revokedAt) {
+      throw new ConflictException(
+        `${row.serial} was revoked: issue a new certificate rather than renew it.`,
+      );
+    }
+    if (row.keyOrigin === 'generated' && !dto.passphrase) {
+      throw new BadRequestException(
+        'Its key was made here, so its renewal is a new key: give a passphrase for the file it is handed over in.',
+      );
+    }
+    return this.issueFor(
+      row.authorityId,
+      {
+        source:
+          row.keyOrigin === 'generated'
+            ? {
+                algorithm: algorithmOf(row.keyAlgorithm),
+                passphrase: dto.passphrase as string,
+              }
+            : { request: row.request },
+        subject: row.subject,
+        commonName: row.commonName,
+        names: row.names,
+        profile: row.profile,
+        days: dto.days,
+      },
+      actor,
+      row,
+    );
+  }
+
+  async revoke(
+    serial: string,
+    reason: RevocationReason,
+    actor: PkiActor,
+  ): Promise<CertificateView> {
+    const row = await this.findCertificate(serial);
+    if (row.revokedAt) {
+      throw new ConflictException(`${row.serial} was revoked already.`);
+    }
+    await this.withAuthority(
+      row.authorityId,
+      { action: 'revoked', actor, serial: row.serial, details: { reason } },
+      async ({ tx, authority, ws, passphrase }) => {
+        const [locked] = await tx
+          .select({ revokedAt: certificates.revokedAt })
+          .from(certificates)
+          .where(eq(certificates.serial, row.serial))
+          .for('update');
+        if (locked?.revokedAt) {
+          throw new ConflictException(`${row.serial} was revoked already.`);
+        }
+        await this.tool.run(
+          [
+            'ca',
+            'revoke',
+            CA_DIR,
+            row.serial,
+            '--reason',
+            reason,
+            '--passphrase-env',
+            CA_PASSPHRASE_ENV,
+          ],
+          { cwd: ws.dir, caPassphrase: passphrase },
+        );
+        const files = await readBack(ws, authority.intermediate);
+        const crl = await this.describeCrl(ws);
+        await tx
+          .update(certAuthorities)
+          .set({
+            indexJson: files.indexJson,
+            crlPem: files.crlPem,
+            rootCrlPem: files.rootCrlPem,
+            crlNumber: crl.number,
+            crlPublishedAt: crl.publishedAt,
+            crlNextUpdate: crl.nextUpdate,
+          })
+          .where(eq(certAuthorities.id, authority.id));
+        await tx
+          .update(certificates)
+          .set({
+            revokedAt: new Date(),
+            revocationReason: reason,
+            revokedBySubject: actor.subject,
+            revokedByUsername: actor.username,
+          })
+          .where(eq(certificates.serial, row.serial));
+        await tx.insert(pkiEvents).values(
+          event('revoked', actor, {
+            authorityId: authority.id,
+            serial: row.serial,
+            details: { reason, crlNumber: crl.number },
+          }),
+        );
+      },
+      [{ serial: row.serial, pem: row.pem }],
+    );
+    const [view] = (await this.certificates()).filter(
+      (c) => c.serial === row.serial,
+    );
+    return view;
+  }
+
+  async download(serial: string, form: Download): Promise<Attachment> {
+    const row = await this.findCertificate(serial);
+    const base = fileName(row.commonName);
+    switch (form) {
+      case 'pem':
+        return pem(row.pem, `${base}.pem`);
+      case 'der':
+        return {
+          body: pemToDer(row.pem),
+          type: 'application/pkix-cert',
+          name: `${base}.der`,
+        };
+      case 'chain': {
+        const authority = await this.findAuthority(row.authorityId);
+        return pem(
+          row.pem + (authority.intermediatePem ?? ''),
+          `${base}-chain.pem`,
+        );
+      }
+      case 'ca': {
+        const authority = await this.findAuthority(row.authorityId);
+        return pem(authority.chainPem, `${authority.slug}-ca.pem`);
+      }
+    }
+  }
+
+  async events(limit: number): Promise<PkiEventView[]> {
+    const rows = await this.db
+      .select()
+      .from(pkiEvents)
+      .orderBy(desc(pkiEvents.at))
+      .limit(limit);
+    return rows.map(eventView);
+  }
+
+  // --- the work -----------------------------------------------------------
+
+  private async issueFor(
+    authorityId: string,
+    what: {
+      source:
+        { request: string } | { algorithm: Algorithm; passphrase: string };
+      subject?: string;
+      commonName?: string;
+      names?: string[];
+      profile: CertificateRow['profile'];
+      days?: number;
+    },
+    actor: PkiActor,
+    replaces: CertificateRow | null,
+  ): Promise<IssuedView> {
+    const action: PkiAction = replaces ? 'renewed' : 'issued';
+    let watching: EndpointRef | null = null;
+
+    const issued = await this.withAuthority(
+      authorityId,
+      {
+        action,
+        actor,
+        serial: replaces?.serial,
+        details: { profile: what.profile, commonName: what.commonName ?? null },
+      },
+      async ({ tx, authority, ws, passphrase }) => {
+        const generated = 'algorithm' in what.source;
+        const names = what.names?.map(typedName);
+
+        if ('algorithm' in what.source) {
+          await this.tool.run(
+            ['genkey', '--alg', what.source.algorithm, '--out', 'key.pem'],
+            { cwd: ws.dir },
+          );
+          const req = [
+            'req',
+            '--key',
+            'key.pem',
+            '--subject',
+            what.subject ?? `CN=${escapeDn(what.commonName as string)}`,
+            '--out',
+            'req.csr',
+          ];
+          for (const n of names ?? []) req.push('--san', n);
+          await this.tool.run(req, { cwd: ws.dir });
+        } else {
+          await ws.write('req.csr', what.source.request);
+          const shown = await this.showRequest(ws, 'req.csr');
+          if (shown.status !== 'signature verifies') {
+            throw new CertToolRefused(
+              `the request's signature does not verify: ${shown.status ?? 'it says nothing of it'}`,
+            );
+          }
+        }
+
+        const args = [
+          'ca',
+          'issue',
+          CA_DIR,
+          '--csr',
+          'req.csr',
+          '--profile',
+          what.profile,
+          '--days',
+          String(what.days ?? authority.leafDays),
+          '--out',
+          'leaf.pem',
+          '--passphrase-env',
+          CA_PASSPHRASE_ENV,
+        ];
+        // A request asks only for its subject and names; what the operator
+        // changed of them replaces them (docs/cert.md, Profiles).
+        if (!generated) {
+          if (what.subject) args.push('--subject', what.subject);
+          else if (what.commonName) {
+            args.push('--subject', `CN=${escapeDn(what.commonName)}`);
+          }
+          for (const n of names ?? []) args.push('--san', n);
+        }
+        await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
+
+        const [leaf] = await this.tool.show(['leaf.pem'], ws.dir);
+        const chain = await this.tool.verify(
+          [
+            'leaf.pem',
+            '--ca',
+            `${CA_DIR}/root.pem`,
+            '--untrusted',
+            `${CA_DIR}/chain.pem`,
+          ],
+          ws.dir,
+        );
+
+        let pkcs12: string | null = null;
+        if ('algorithm' in what.source) {
+          await this.tool.run(
+            [
+              'p12',
+              'export',
+              '--key',
+              'key.pem',
+              '--cert',
+              'leaf.pem',
+              '--chain',
+              `${CA_DIR}/chain.pem`,
+              '--out',
+              'bundle.p12',
+              '--p12-passphrase-env',
+              P12_PASSPHRASE_ENV,
+            ],
+            { cwd: ws.dir, p12Passphrase: what.source.passphrase },
+          );
+          pkcs12 = (await ws.read('bundle.p12')).toString('base64');
+        }
+
+        const pem = await ws.text('leaf.pem');
+        const request = await ws.text('req.csr');
+        const row = certificateRow(leaf, chain.authentication ?? 'classical', {
+          authorityId: authority.id,
+          pem,
+          request,
+          profile: what.profile,
+          keyOrigin: generated ? 'generated' : 'request',
+          replaces: replaces?.serial ?? null,
+          actor,
+        });
+
+        const [inserted] = await tx
+          .insert(certificates)
+          .values(row)
+          .returning();
+        await tx.insert(pkiEvents).values(
+          event(action, actor, {
+            authorityId: authority.id,
+            serial: inserted.serial,
+            details: {
+              keyOrigin: inserted.keyOrigin,
+              profile: inserted.profile,
+              notAfter: inserted.notAfter,
+              ...(replaces ? { replaces: replaces.serial } : {}),
+            },
+          }),
+        );
+
+        // A server's certificate is watched where it will be served: its
+        // name, on 443, unless something watches it there already.
+        const host = watchable(inserted);
+        if (host) {
+          const [endpoint] = await tx
+            .insert(certEndpoints)
+            .values({
+              host,
+              port: 443,
+              origin: 'issued',
+              addedBySubject: actor.subject,
+              addedByUsername: actor.username,
+            })
+            .onConflictDoNothing()
+            .returning();
+          const [existing] = endpoint
+            ? [endpoint]
+            : await tx
+                .select()
+                .from(certEndpoints)
+                .where(
+                  and(
+                    eq(certEndpoints.host, host),
+                    eq(certEndpoints.port, 443),
+                    eq(certEndpoints.serverName, ''),
+                  ),
+                );
+          if (endpoint) {
+            await tx.insert(pkiEvents).values(
+              event('endpoint-added', actor, {
+                serial: inserted.serial,
+                details: { host, port: 443, origin: 'issued' },
+              }),
+            );
+          }
+          if (existing) watching = endpointRef(existing);
+        }
+        return { inserted, pkcs12, issuer: issuerName(authority) };
+      },
+    );
+
+    if (watching) this.endpoints.probeSoon((watching as EndpointRef).id);
+
+    return {
+      certificate: certificateView(issued.inserted, {
+        issuer: issued.issuer,
+        replacedBy: null,
+        servedOn: [],
+        now: Date.now(),
+      }),
+      pkcs12: issued.pkcs12,
+      watching,
+    };
+  }
+
+  /**
+   * Runs `fn` with an authority's row locked and its directory laid out, in one
+   * transaction; a refusal by conflux is recorded, as a failure, after the
+   * transaction is rolled back, and answered with conflux's own words.
+   */
+  private async withAuthority<T>(
+    id: string,
+    record: {
+      action: PkiAction;
+      actor: PkiActor | null;
+      serial?: string;
+      details?: Record<string, unknown>;
+    },
+    fn: (ctx: {
+      tx: Parameters<Parameters<Database['transaction']>[0]>[0];
+      row: CertAuthorityRow;
+      authority: CertAuthorityRow;
+      ws: Workspace;
+      passphrase: string;
+    }) => Promise<T>,
+    issued: { serial: string; pem: string }[] = [],
+  ): Promise<T> {
+    await this.requireToolkit();
+    return this.refusals({ ...record, authorityId: id }, () =>
+      this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(certAuthorities)
+          .where(eq(certAuthorities.id, id))
+          .for('update');
+        if (!row) throw new NotFoundException('No such authority.');
+        const passphrase = this.sealer.open(row.passphrase).toString('utf8');
+        return inWorkspace(async (ws) => {
+          await layOut(ws, filesOf(row), issued);
+          return fn({ tx, row, authority: row, ws, passphrase });
+        });
+      }),
+    );
+  }
+
+  /**
+   * `fn`, with conflux's refusals answered as the operator's to fix (400) and a
+   * toolkit that cannot run as the service's (503); a refusal is recorded when
+   * `record` names what was being done.
+   */
+  private async refusals<T>(
+    record: {
+      action: PkiAction;
+      actor: PkiActor | null;
+      authorityId?: string;
+      serial?: string;
+      details?: Record<string, unknown>;
+    } | null,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof CertToolUnavailable) {
+        throw new ServiceUnavailableException(error.message);
+      }
+      if (!(error instanceof CertToolRefused)) throw error;
+      if (record) {
+        await this.db
+          .insert(pkiEvents)
+          .values({
+            ...event(record.action, record.actor, {
+              authorityId: record.authorityId,
+              serial: record.serial,
+              details: record.details,
+            }),
+            outcome: 'failed',
+            message: error.message,
+          })
+          .catch((e: Error) =>
+            this.logger.error(
+              `A failed ${record.action} was not recorded: ${e.message}`,
+            ),
+          );
+      }
+      throw new BadRequestException(`conflux refused: ${error.message}`);
+    }
+  }
+
+  private async requireToolkit(): Promise<void> {
+    const reason = await this.tool.unavailable();
+    if (reason) throw new ServiceUnavailableException(reason);
+  }
+
+  private async verification(
+    row: CertificateRow,
+    authority: CertAuthorityRow,
+  ): Promise<CertificateDetail['verification']> {
+    if (await this.tool.unavailable()) return null;
+    const name =
+      row.profile !== 'client' && row.names.length > 0 ? row.names[0] : null;
+    const purpose =
+      row.profile === 'server'
+        ? 'server'
+        : row.profile === 'client'
+          ? 'client'
+          : 'any';
+    const result = await inWorkspace(async (ws) => {
+      await ws.write('leaf.pem', row.pem);
+      await ws.write('root.pem', authority.rootPem);
+      await ws.write('chain.pem', authority.chainPem);
+      await ws.write('ca.crl', authority.crlPem);
+      const args = [
+        'leaf.pem',
+        '--ca',
+        'root.pem',
+        '--untrusted',
+        'chain.pem',
+        '--crl',
+        'ca.crl',
+        '--purpose',
+        purpose,
+      ];
+      if (authority.rootCrlPem) {
+        await ws.write('root.crl', authority.rootCrlPem);
+        args.push('--crl', 'root.crl');
+      }
+      if (name) args.push('--name', name);
+      return this.tool.verify(args, ws.dir);
+    }).catch((error: Error) => {
+      this.logger.warn(`${row.serial} was not verified: ${error.message}`);
+      return null;
+    });
+    if (!result) return null;
+    return {
+      at: result.at,
+      valid: result.valid,
+      problem: result.problem ?? null,
+      name: result.name ?? null,
+      purpose: result.purpose,
+      authentication: result.authentication ?? null,
+      chain: (result.chain ?? []).map((l) => ({
+        subject: l.subject,
+        serial: l.serial,
+        algorithm: l.key.algorithm,
+        signature: l.signature,
+        notAfter: l.notAfter,
+        root: l.root ?? false,
+      })),
+      revocation: (result.revocation ?? []).map((r) => ({
+        subject: r.subject,
+        status: r.status,
+        crlNumber: r.crlNumber ?? null,
+      })),
+    };
+  }
+
+  private async showRequest(ws: Workspace, file: string): Promise<Shown> {
+    const [shown] = await this.tool.show([file], ws.dir);
+    if (!shown || shown.kind !== 'certificate request') {
+      throw new CertToolRefused(
+        `that is a ${shown?.kind ?? 'file'} conflux reads, not a certificate signing request`,
+      );
+    }
+    return shown;
+  }
+
+  private async describeTiers(
+    ws: Workspace,
+    intermediate: boolean,
+  ): Promise<AuthorityTier[]> {
+    const files = [`${CA_DIR}/root.pem`];
+    if (intermediate) files.push(`${CA_DIR}/intermediate.pem`);
+    const shown = await this.tool.show(files, ws.dir);
+    return shown.map((s, i) => ({
+      role: i === 0 ? 'root' : 'issuing',
+      subject: s.subject ?? '',
+      serial: s.serial ?? '',
+      algorithm: s.key?.algorithm ?? '',
+      keyClass: s.key?.class ?? 'classical',
+      signature: s.signature ?? '',
+      notBefore: s.notBefore ?? '',
+      notAfter: s.notAfter ?? '',
+      pathLen: s.pathLen ?? (s.ca ? 0 : null),
+    }));
+  }
+
+  private async describeCrl(ws: Workspace): Promise<{
+    number: number;
+    publishedAt: Date;
+    nextUpdate: Date;
+  }> {
+    const [crl] = await this.tool.show([`${CA_DIR}/crl.pem`], ws.dir);
+    return {
+      number: Number(crl.crlNumber ?? 0),
+      publishedAt: new Date(crl.thisUpdate ?? Date.now()),
+      nextUpdate: new Date(crl.nextUpdate ?? Date.now()),
+    };
+  }
+
+  private async findAuthority(id: string): Promise<CertAuthorityRow> {
+    const [row] = await this.db
+      .select()
+      .from(certAuthorities)
+      .where(eq(certAuthorities.id, id));
+    if (!row) throw new NotFoundException('No such authority.');
+    return row;
+  }
+
+  private async findCertificate(serial: string): Promise<CertificateRow> {
+    const [row] = await this.db
+      .select()
+      .from(certificates)
+      .where(eq(certificates.serial, serial));
+    if (!row)
+      throw new NotFoundException('No certificate here has that serial.');
+    return row;
+  }
+
+  private async freeSlug(name: string): Promise<string> {
+    const base = slugOf(name);
+    for (let n = 1; ; n++) {
+      const slug = n === 1 ? base : `${base}-${n}`;
+      const [taken] = await this.db
+        .select({ id: certAuthorities.id })
+        .from(certAuthorities)
+        .where(eq(certAuthorities.slug, slug));
+      if (!taken) return slug;
+    }
+  }
+
+  private crlUrl(slug: string): string {
+    return `${this.apiUrl()}/ca/${slug}/ca.crl`;
+  }
+
+  private apiUrl(): string {
+    return this.config.getOrThrow<GuardianConfig['apiUrl']>('guardian.apiUrl');
+  }
+
+  private authorityView(
+    row: CertAuthorityRow,
+    counts: { issued: number; revoked: number; expired: number } | undefined,
+  ): AuthorityView {
+    const index = JSON.parse(row.indexJson) as { revoked?: unknown[] };
+    const issued = counts?.issued ?? 0;
+    const revoked = counts?.revoked ?? 0;
+    const expired = counts?.expired ?? 0;
+    return {
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      organization: row.organization,
+      purpose: row.purpose,
+      intermediate: row.intermediate,
+      issuer: issuerName(row),
+      tiers: row.tiers,
+      pqcThroughout: row.tiers.every((t) => t.keyClass === 'pqc'),
+      leafDays: row.leafDays,
+      crlDays: row.crlDays,
+      crl: {
+        number: row.crlNumber,
+        publishedAt: row.crlPublishedAt.toISOString(),
+        nextUpdate: row.crlNextUpdate.toISOString(),
+        revoked: index.revoked?.length ?? 0,
+        url: this.crlUrl(row.slug),
+        rootUrl: row.intermediate
+          ? `${this.apiUrl()}/ca/${row.slug}/root.crl`
+          : null,
+      },
+      counts: { issued, valid: issued - revoked - expired, revoked, expired },
+      createdAt: row.createdAt.toISOString(),
+      createdBy: row.createdByUsername ?? row.createdBySubject,
+    };
+  }
+}
+
+// --- pure parts ------------------------------------------------------------
+
+/** The CA that signs what an authority issues, as conflux names it. */
+export function issuerName(a: { name: string; intermediate: boolean }): string {
+  return `${a.name} ${a.intermediate ? 'Issuing CA' : 'Root CA'}`;
+}
+
+/** A name as the URL of an authority's lists carries it. */
+export function slugOf(name: string): string {
+  return (
+    name
+      .normalize('NFKD')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40)
+      .replace(/-+$/, '') || 'ca'
+  );
+}
+
+/**
+ * A value inside an RFC 4514 name as conflux reads one: a comma, slash, plus,
+ * equals or backslash takes a backslash in front (docs/cert.md, Names).
+ */
+export function escapeDn(value: string): string {
+  return value.replace(/([\\,+=/])/g, '\\$1');
+}
+
+/** A name as `--san` takes it, typed, so conflux never guesses. */
+export function typedName(name: string): string {
+  return isIP(name) ? `IP:${name}` : `DNS:${name}`;
+}
+
+/** The host a server's certificate is watched on: its CN, a name or an address. */
+export function watchable(
+  row: Pick<CertificateRow, 'profile' | 'commonName' | 'names'>,
+): string | null {
+  if (row.profile === 'client') return null;
+  const cn = row.commonName;
+  if (cn.includes('*') || !row.names.includes(cn)) return null;
+  return cn;
+}
+
+/** The `--alg` of a key conflux described: `ML-DSA-65` → `ml-dsa-65`. */
+export function algorithmOf(described: string): Algorithm {
+  const d = described.toLowerCase();
+  if (d.startsWith('ml-dsa-')) return d as Algorithm;
+  if (d.startsWith('ecdsa p-'))
+    return `ecdsa-p${d.slice('ecdsa p-'.length)}` as Algorithm;
+  if (d.startsWith('rsa')) return `rsa-${d.replace(/\D/g, '')}` as Algorithm;
+  if (d === 'ed25519') return 'ed25519';
+  throw new BadRequestException(
+    `A key of ${described} cannot be made again here.`,
+  );
+}
+
+/** A certificate's state now. */
+export function statusOf(
+  row: Pick<CertificateRow, 'revokedAt' | 'notAfter'>,
+  now: number,
+): CertStatus {
+  if (row.revokedAt) return 'revoked';
+  const left = row.notAfter.getTime() - now;
+  if (left <= 0) return 'expired';
+  return left <= EXPIRING_MS ? 'expiring' : 'valid';
+}
+
+/** The row for a certificate conflux issued and described. */
+export function certificateRow(
+  leaf: Shown,
+  authentication: 'pqc' | 'classical',
+  ctx: {
+    authorityId: string;
+    pem: string;
+    request: string;
+    profile: CertificateRow['profile'];
+    keyOrigin: CertificateRow['keyOrigin'];
+    replaces: string | null;
+    actor: PkiActor;
+  },
+): typeof certificates.$inferInsert {
+  const subject = leaf.subject ?? '';
+  return {
+    serial: leaf.serial ?? '',
+    authorityId: ctx.authorityId,
+    commonName: commonNameOf(subject),
+    subject,
+    names: [...(leaf.dnsNames ?? []), ...(leaf.ipAddresses ?? [])],
+    profile: ctx.profile,
+    keyAlgorithm: leaf.key?.algorithm ?? '',
+    keyClass: leaf.key?.class ?? 'classical',
+    signature: leaf.signature ?? '',
+    keyUsage: leaf.keyUsage ?? [],
+    extKeyUsage: leaf.extKeyUsage ?? [],
+    crlUrls: leaf.crlDistributionPoints ?? [],
+    authentication,
+    notBefore: new Date(leaf.notBefore ?? Date.now()),
+    notAfter: new Date(leaf.notAfter ?? Date.now()),
+    sha256: leaf.sha256 ?? '',
+    spkiSha256: leaf.keySHA256 ?? '',
+    pem: ctx.pem,
+    request: ctx.request,
+    keyOrigin: ctx.keyOrigin,
+    replaces: ctx.replaces,
+    issuedAt: new Date(),
+    issuedBySubject: ctx.actor.subject,
+    issuedByUsername: ctx.actor.username,
+    sourceAddr: ctx.actor.sourceAddr,
+  };
+}
+
+/** The CN of an RFC 4514 subject as Go writes one, unescaped. */
+export function commonNameOf(subject: string): string {
+  const parts = subject.match(/(?:[^,\\]|\\.)+/g) ?? [];
+  const cn = parts.find((p) => p.startsWith('CN='));
+  return cn ? cn.slice(3).replace(/\\(.)/g, '$1') : '';
+}
+
+export function certificateView(
+  row: CertificateRow,
+  ctx: {
+    issuer: string;
+    replacedBy: string | null;
+    servedOn: EndpointRef[];
+    now: number;
+  },
+): CertificateView {
+  return {
+    serial: row.serial,
+    authorityId: row.authorityId,
+    issuer: ctx.issuer,
+    commonName: row.commonName,
+    subject: row.subject,
+    names: row.names,
+    profile: row.profile,
+    keyAlgorithm: row.keyAlgorithm,
+    keyClass: row.keyClass,
+    signature: row.signature,
+    authentication: row.authentication,
+    notBefore: row.notBefore.toISOString(),
+    notAfter: row.notAfter.toISOString(),
+    status: statusOf(row, ctx.now),
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+    revocationReason: row.revocationReason,
+    keyOrigin: row.keyOrigin,
+    issuedAt: row.issuedAt.toISOString(),
+    issuedBy: row.issuedByUsername ?? row.issuedBySubject,
+    replaces: row.replaces,
+    replacedBy: ctx.replacedBy,
+    servedOn: ctx.servedOn,
+  };
+}
+
+export function requestView(shown: Shown): RequestView {
+  const subject = shown.subject ?? '';
+  return {
+    subject,
+    commonName: commonNameOf(subject),
+    key: shown.key ?? { algorithm: '', class: 'classical' },
+    names: [...(shown.dnsNames ?? []), ...(shown.ipAddresses ?? [])],
+    verifies: shown.status === 'signature verifies',
+    problem:
+      shown.status === 'signature verifies' ? null : (shown.status ?? null),
+  };
+}
+
+export function eventView(row: PkiEventRow): PkiEventView {
+  return {
+    id: row.id,
+    at: row.at.toISOString(),
+    actor: row.actorUsername ?? row.actorSubject,
+    action: row.action,
+    outcome: row.outcome,
+    serial: row.serial,
+    details: row.details,
+    message: row.message,
+  };
+}
+
+export function endpointRef(row: CertEndpointRow): EndpointRef {
+  return {
+    id: row.id,
+    host: row.host,
+    port: row.port,
+    serverName: row.serverName || null,
+  };
+}
+
+function groupServed(rows: CertEndpointRow[]): Map<string, EndpointRef[]> {
+  const out = new Map<string, EndpointRef[]>();
+  for (const row of rows) {
+    const serial = row.servedSerial as string;
+    out.set(serial, [...(out.get(serial) ?? []), endpointRef(row)]);
+  }
+  return out;
+}
+
+function event(
+  action: PkiAction,
+  actor: PkiActor | null,
+  what: {
+    authorityId?: string;
+    serial?: string;
+    details?: Record<string, unknown>;
+  },
+): typeof pkiEvents.$inferInsert {
+  return {
+    action,
+    outcome: 'done',
+    actorSubject: actor?.subject ?? null,
+    actorUsername: actor?.username ?? null,
+    sourceAddr: actor?.sourceAddr ?? null,
+    authorityId: what.authorityId ?? null,
+    serial: what.serial ?? null,
+    details: what.details ?? {},
+  };
+}
+
+function authorityAttachment(
+  row: CertAuthorityRow,
+  file: AuthorityFile,
+): Attachment {
+  switch (file) {
+    case 'chain':
+      return pem(row.chainPem, `${row.slug}-ca.pem`);
+    case 'root':
+      return pem(row.rootPem, `${row.slug}-root.pem`);
+    case 'crl':
+      return crl(row.crlPem, `${row.slug}.crl`);
+    case 'root-crl':
+      if (!row.rootCrlPem) {
+        throw new NotFoundException(
+          'This authority has one tier: its root publishes the one list.',
+        );
+      }
+      return crl(row.rootCrlPem, `${row.slug}-root.crl`);
+  }
+}
+
+function pem(body: string, name: string): Attachment {
+  return {
+    body: Buffer.from(body, 'utf8'),
+    type: 'application/x-pem-file',
+    name,
+  };
+}
+
+/** A list as RFC 5280 says one is served over HTTP: one DER CRL. */
+function crl(body: string, name: string): Attachment {
+  const [block] = pemBlocks(body);
+  return { body: pemToDer(block), type: 'application/pkix-crl', name };
+}
+
+/** A common name as a file name: what no header or file system minds. */
+function fileName(cn: string): string {
+  return (
+    cn
+      .toLowerCase()
+      .replace(/^\*\./, 'wildcard.')
+      .replace(/[^a-z0-9.-]+/g, '-')
+      .replace(/^[-.]+|[-.]+$/g, '')
+      .slice(0, 64) || 'certificate'
+  );
+}

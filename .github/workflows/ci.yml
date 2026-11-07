@@ -150,7 +150,7 @@ jobs:
   # over the same sources, so building here too would only build it twice.
   api:
     name: API · unit
-    needs: anchor
+    needs: [anchor, conflux]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 20
@@ -165,8 +165,14 @@ jobs:
         with:
           name: anchor-pair
           path: bin
+      # The certificate specs run conflux cert (src/pki/pki.tool.spec.ts), from the
+      # conflux built around the pair; without it they fail rather than skip.
+      - uses: actions/download-artifact@v8
+        with:
+          name: conflux-ci
+          path: conflux-ci
       # An artifact keeps no file modes.
-      - run: chmod 0755 bin/*
+      - run: chmod 0755 bin/* conflux-ci/conflux
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm test
 
@@ -290,7 +296,7 @@ jobs:
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
               -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5 \
+              caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee \
               caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done

@@ -12,7 +12,7 @@ key that never leaves this host — so a deployment goes on running its own flee
 whatever happens to the one edge that reaches upward.
 
 ```
-keycloak 26.8.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
@@ -36,6 +36,7 @@ prometheus 3.15   the anchor_* metrics, under anchor's own names
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
 | **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
+| **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates and TLS probes, made by conflux cert |
 | **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
@@ -223,6 +224,7 @@ api/
   src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
   src/inventory/        The post-quantum inventory: the collector's observed flows in, risk out to auditors
+  src/pki/              Certificate authorities, certificates and TLS probes, on conflux cert (docs/certificates.md)
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
   e2e/                  the browser suite on fixtures, with its screenshots

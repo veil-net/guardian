@@ -1097,6 +1097,368 @@ export const inventoryFlows = pgTable(
   ],
 );
 
+/** One CA certificate of an authority, as `conflux cert show` describes it. */
+export interface AuthorityTier {
+  role: 'root' | 'issuing';
+  subject: string;
+  serial: string;
+  algorithm: string;
+  keyClass: string;
+  signature: string;
+  notBefore: string;
+  notAfter: string;
+  pathLen: number | null;
+}
+
+/**
+ * A certificate authority this guardian keeps, as `conflux cert ca` keeps one: a
+ * root, and with two tiers an issuing CA beneath it.
+ *
+ * **The CA's directory, as columns.** conflux keeps a managed CA in a directory
+ * (`ca.json`, the certificates and keys, `chain.pem`, `index.json`, the CRLs).
+ * Guardian keeps those files here instead, and writes them into a private
+ * directory on the API's tmpfs for the length of one `conflux cert ca` command,
+ * reading back what it changed in the same transaction (`pki/pki.workspace.ts`).
+ * The database is the one place a deployment's state lives, so a backup of it is
+ * a backup of every CA, and nothing about a CA outlives a restart on disk.
+ *
+ * **The keys are sealed twice over.** conflux writes each CA key encrypted under
+ * PBES2 (PBKDF2-HMAC-SHA-256, 600,000 iterations, AES-256-CBC) with a passphrase
+ * of 32 random bytes; that passphrase is sealed with the deployment's seal key,
+ * as a realm's root seed is. The database alone opens neither.
+ *
+ * **What it issued is `certificates`**, not conflux's `issued/`: a command that
+ * revokes is handed the one record it needs. Never deleted (RESTRICT): a CA that
+ * should issue no more is one an admin stops using, and its list is still owed
+ * to whoever relies on what it issued.
+ */
+export const certAuthorities = pgTable(
+  'cert_authorities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /** Its name: the root is `NAME Root CA`, an issuing CA `NAME Issuing CA`. */
+    name: text('name').notNull().unique(),
+
+    /** The URL segment its revocation lists are published under: `/ca/<slug>/`. */
+    slug: text('slug').notNull().unique(),
+
+    /** The organisation (O) in both CA names, if one was given. */
+    organization: text('organization'),
+
+    /** What it is for, in the operator's words; shown, never certified. */
+    purpose: text('purpose'),
+
+    /** Two tiers (a root and an issuing CA), or one (the root issues). */
+    intermediate: boolean('intermediate').notNull(),
+
+    /** How long what it issues is valid for unless asked, and each CRL. */
+    leafDays: integer('leaf_days').notNull(),
+    crlDays: integer('crl_days').notNull(),
+
+    /** The 32-byte passphrase conflux encrypts the CA's keys under, sealed. */
+    passphrase: jsonb('passphrase').$type<Sealed>().notNull(),
+
+    // The directory, file by file, as conflux wrote it. PEM text throughout;
+    // the two keys are PBES2-encrypted PKCS#8.
+    settings: text('settings').notNull(),
+    rootPem: text('root_pem').notNull(),
+    rootKey: text('root_key').notNull(),
+    intermediatePem: text('intermediate_pem'),
+    intermediateKey: text('intermediate_key'),
+    chainPem: text('chain_pem').notNull(),
+    indexJson: text('index_json').notNull(),
+    crlPem: text('crl_pem').notNull(),
+    rootCrlPem: text('root_crl_pem'),
+
+    /**
+     * Its CA certificates as conflux describes them, root first: what the
+     * authority's card shows of each tier, read once when it was made.
+     */
+    tiers: jsonb('tiers').$type<AuthorityTier[]>().notNull(),
+
+    /** The issuing CA's latest list: its number, and when it lapses. */
+    crlNumber: integer('crl_number').notNull(),
+    crlPublishedAt: timestamp('crl_published_at', {
+      withTimezone: true,
+    }).notNull(),
+    crlNextUpdate: timestamp('crl_next_update', {
+      withTimezone: true,
+    }).notNull(),
+
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+  },
+  (table) => [
+    check(
+      'cert_authorities_tiers_valid',
+      sql`(${table.intermediate} AND ${table.intermediatePem} IS NOT NULL AND ${table.intermediateKey} IS NOT NULL AND ${table.rootCrlPem} IS NOT NULL) OR (NOT ${table.intermediate} AND ${table.intermediatePem} IS NULL AND ${table.intermediateKey} IS NULL AND ${table.rootCrlPem} IS NULL)`,
+    ),
+    check(
+      'cert_authorities_days_valid',
+      sql`${table.leafDays} > 0 AND ${table.crlDays} > 0`,
+    ),
+  ],
+);
+
+/** What a certificate is for, as conflux's profiles name it. */
+export type CertProfile = 'server' | 'client' | 'server+client';
+
+/**
+ * Every certificate an authority here issued: the record of what was issued, as
+ * `issued/` is conflux's, written in the same transaction as the CA's own files.
+ *
+ * **No subscriber's key.** A certificate is issued for a request, and the request
+ * is kept (public: a subject, names and a public key) so the certificate can be
+ * renewed for the same key. A key guardian made for the operator was handed over
+ * once, in a PKCS#12 file, and is in no row.
+ *
+ * Revocation is final, as conflux's is: `revoked_at` once set is never cleared.
+ */
+export const certificates = pgTable(
+  'certificates',
+  {
+    /** The serial as conflux prints it: colon-separated upper-case hex. */
+    serial: text('serial').primaryKey(),
+
+    authorityId: uuid('authority_id')
+      .notNull()
+      .references(() => certAuthorities.id, { onDelete: 'restrict' }),
+
+    commonName: text('common_name').notNull(),
+    subject: text('subject').notNull(),
+
+    /** Its alternative names, DNS names and addresses, as certified. */
+    names: jsonb('names').$type<string[]>().notNull(),
+
+    profile: text('profile').$type<CertProfile>().notNull(),
+
+    /** The subject's key: its algorithm, and whether it is post-quantum. */
+    keyAlgorithm: text('key_algorithm').notNull(),
+    keyClass: text('key_class').$type<'pqc' | 'classical'>().notNull(),
+
+    /** What the issuer signed it with. */
+    signature: text('signature').notNull(),
+
+    /** What it may be used for, as certified. */
+    keyUsage: jsonb('key_usage').$type<string[]>().notNull(),
+    extKeyUsage: jsonb('ext_key_usage').$type<string[]>().notNull(),
+
+    /** Where its issuer's revocation list is published, as certified. */
+    crlUrls: jsonb('crl_urls').$type<string[]>().notNull(),
+
+    /** The chain's class, root to leaf: pqc only when ML-DSA throughout. */
+    authentication: text('authentication')
+      .$type<'pqc' | 'classical'>()
+      .notNull(),
+
+    notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
+    notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
+
+    /** SHA-256 of the certificate, and of its public key (the pin). */
+    sha256: text('sha256').notNull(),
+    spkiSha256: text('spki_sha256').notNull(),
+
+    pem: text('pem').notNull(),
+
+    /** The request it was issued for, kept to renew it for the same key. */
+    request: text('request').notNull(),
+
+    /** `request`: the key stayed where it was made. `generated`: made here, handed over once. */
+    keyOrigin: text('key_origin').$type<'request' | 'generated'>().notNull(),
+
+    /** The certificate this one renewed. */
+    replaces: text('replaces').references(
+      (): AnyPgColumn => certificates.serial,
+      {
+        onDelete: 'restrict',
+      },
+    ),
+
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    issuedBySubject: text('issued_by_subject').notNull(),
+    issuedByUsername: text('issued_by_username'),
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revocationReason: text('revocation_reason'),
+    revokedBySubject: text('revoked_by_subject'),
+    revokedByUsername: text('revoked_by_username'),
+  },
+  (table) => [
+    check(
+      'certificates_profile_valid',
+      sql`${table.profile} IN ('server', 'client', 'server+client')`,
+    ),
+    check(
+      'certificates_key_origin_valid',
+      sql`${table.keyOrigin} IN ('request', 'generated')`,
+    ),
+    check(
+      'certificates_revoked_complete',
+      sql`(${table.revokedAt} IS NULL) = (${table.revocationReason} IS NULL)`,
+    ),
+    // An authority's certificates, as its card counts them.
+    index('certificates_authority').on(table.authorityId),
+  ],
+);
+
+/** How a probe went against the requirement: post-quantum key exchange. */
+export type ProbeOutcome = 'holds' | 'fails' | 'unreachable';
+
+/** What a probe saw, as the console shows it. Names and classes, never a payload. */
+export interface ProbeReport {
+  peer?: string;
+  version?: string;
+  cipher?: string;
+  group?: string;
+  groupClass?: string;
+  signature?: string;
+  signatureClass?: string;
+  presentedClass?: string;
+  /** Whether the chain verified against an authority here. */
+  chainValid?: boolean;
+  /** The chain's class where it verified. */
+  authentication?: string;
+  /** The leaf's serial, where the chain verified to an authority here. */
+  leafSerial?: string;
+  /** Why it did not hold, or did not connect. */
+  problem?: string;
+}
+
+/**
+ * A TLS endpoint this guardian probes, every six hours and when asked, with
+ * `conflux cert probe`: what it negotiated, and whether that holds the
+ * requirement, a post-quantum key exchange.
+ *
+ * Added by an operator, or by issuing a server certificate (its name, port
+ * 443). An endpoint is any TLS server, not only one serving a certificate from
+ * here; one that is, by a chain that verifies to an authority here, names it in
+ * `served_serial`.
+ *
+ * Deleted when an operator stops watching it; its probes stay in `pki_events`.
+ */
+export const certEndpoints = pgTable(
+  'cert_endpoints',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    host: text('host').notNull(),
+    port: integer('port').notNull(),
+    /** The name sent and checked; empty for the host's. */
+    serverName: text('server_name').notNull().default(''),
+
+    origin: text('origin').$type<'operator' | 'issued'>().notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    addedBySubject: text('added_by_subject').notNull(),
+    addedByUsername: text('added_by_username'),
+
+    probedAt: timestamp('probed_at', { withTimezone: true }),
+    outcome: text('outcome').$type<ProbeOutcome>(),
+    report: jsonb('report').$type<ProbeReport>(),
+
+    /** The certificate from here it served at its last probe. */
+    servedSerial: text('served_serial').references(() => certificates.serial, {
+      onDelete: 'restrict',
+    }),
+  },
+  (table) => [
+    unique('cert_endpoints_address').on(
+      table.host,
+      table.port,
+      table.serverName,
+    ),
+    check('cert_endpoints_port_valid', sql`${table.port} BETWEEN 1 AND 65535`),
+    check(
+      'cert_endpoints_outcome_valid',
+      sql`${table.outcome} IS NULL OR ${table.outcome} IN ('holds', 'fails', 'unreachable')`,
+    ),
+    check(
+      'cert_endpoints_origin_valid',
+      sql`${table.origin} IN ('operator', 'issued')`,
+    ),
+    index('cert_endpoints_served').on(table.servedSerial),
+  ],
+);
+
+/** What happened to an authority, a certificate or an endpoint. */
+export type PkiAction =
+  | 'authority-created'
+  | 'authority-changed'
+  | 'crl-published'
+  | 'issued'
+  | 'renewed'
+  | 'revoked'
+  | 'endpoint-added'
+  | 'endpoint-removed'
+  | 'served'
+  | 'probe-held'
+  | 'probe-failed'
+  | 'probe-unreachable';
+
+/**
+ * The record of the certificate service: who made an authority, issued,
+ * renewed or revoked a certificate, published a list, or watched an endpoint;
+ * and what the probes found, each time an endpoint's outcome or the certificate
+ * it serves changed. The AU-2 record of what this guardian certified.
+ *
+ * **Failures are kept.** A `conflux cert` command that refused is recorded with
+ * its own words in `message`, as realm control records anchor's.
+ *
+ * `actor_subject` is null for what guardian did on its own: the daily lists and
+ * the probes. An endpoint is named in `details` (host, port), not referenced, as
+ * it may stop being watched. Grows forever, like `control_events`.
+ */
+export const pkiEvents = pgTable(
+  'pki_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+
+    actorSubject: text('actor_subject'),
+    actorUsername: text('actor_username'),
+
+    action: text('action').$type<PkiAction>().notNull(),
+    outcome: text('outcome').$type<'done' | 'failed'>().notNull(),
+
+    authorityId: uuid('authority_id').references(() => certAuthorities.id, {
+      onDelete: 'restrict',
+    }),
+    serial: text('serial').references(() => certificates.serial, {
+      onDelete: 'restrict',
+    }),
+
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    /** conflux's own words, for a failure. */
+    message: text('message'),
+
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+  },
+  (table) => [
+    check(
+      'pki_events_action_valid',
+      sql`${table.action} IN ('authority-created', 'authority-changed', 'crl-published', 'issued', 'renewed', 'revoked', 'endpoint-added', 'endpoint-removed', 'served', 'probe-held', 'probe-failed', 'probe-unreachable')`,
+    ),
+    check(
+      'pki_events_outcome_valid',
+      sql`${table.outcome} IN ('done', 'failed')`,
+    ),
+    index('pki_events_at').on(table.at.desc()),
+    // A certificate's history, as its sheet reads it.
+    index('pki_events_serial_at').on(table.serial, table.at.desc()),
+  ],
+);
+
 export type GuardianRow = typeof guardian.$inferSelect;
 export type RealmRow = typeof realms.$inferSelect;
 export type NodeRow = typeof nodes.$inferSelect;
@@ -1105,3 +1467,7 @@ export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
 export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
+export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
+export type CertificateRow = typeof certificates.$inferSelect;
+export type CertEndpointRow = typeof certEndpoints.$inferSelect;
+export type PkiEventRow = typeof pkiEvents.$inferSelect;

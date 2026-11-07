@@ -10,12 +10,13 @@ licensed open-source components with no paid tier anywhere in the stack.
 ```
 [ host: FIPS mode, encrypted volumes, PKI, time sync, log sink ]
 │                                          (deployer's responsibility)
-├── keycloak     26.8.1, upstream + BC-FIPS jars, --fips-mode=strict
+├── keycloak     26.8.2, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                its sign-in page carries the profile's AC-8 notice
 ├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 12 — OIDC resource server; overlay realms and nodes;
-│   │            the post-quantum inventory, from the collector's observed flows
+│   │            the post-quantum inventory, from the collector's observed flows;
+│   │            certificate authorities, made and checked by conflux cert
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket. Signs, and
 │   │            hosts no anchor: no UDP listener, no membership, no peers
 │   └── admin    one more anchord per realm, made with the realm, Credentials
@@ -208,6 +209,13 @@ node ──TLS, Bearer <nodeId>.<secret>──> caddy ──http──> api     
 node ──OTLP/gRPC, TLS, Basic per node──> caddy ──h2c──> collector ──internal──> prometheus
         TLS ends at caddy; the hops behind it are plaintext (compliance.md, gap 1)
 
+anyone ──TLS, no session──> caddy ──http──> api      GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}
+        each certificate authority's lists and CA certificates, read from the
+        database; the distribution point every certificate names (certificates.md)
+
+api ──conflux cert probe, TLS──> any endpoint the operators watch
+        a handshake every six hours, nothing sent after it
+
 collector ──http, compose network, Bearer inventory_token──> api ──> postgres
         observed flows, OTLP/HTTP JSON on POST /otlp/v1/logs: the post-quantum
         inventory. caddy does not forward it; the collector is its only caller
@@ -218,7 +226,8 @@ api  ──HTTPS──> GitHub (api.github.com, github.com and its release files
         conflux's newest release of the image's channel, hourly; allowed to fail,
         and off with GUARDIAN_CONFLUX_UPDATES=off
 api  ──TLS (internal CA), client_credentials──> keycloak admin API
-        people, as guardian-accounts: four realm-management roles, no more
+        people, as guardian-accounts: four realm-management roles and the
+        kc-admin-api scope, no more
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network

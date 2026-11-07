@@ -29,6 +29,7 @@ const PAGES: Record<string, string> = {
   renewals: "Renewals",
   telemetry: "Telemetry",
   inventory: "PQC inventory",
+  certificates: "Certificates",
   accounts: "Accounts",
   deployment: "Stack & compliance",
   settings: "Settings",

@@ -50,6 +50,7 @@ import {
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
+import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
@@ -283,8 +284,21 @@ function createFixtureBackend(): FixtureBackend {
     return n
   }
 
+  // The certificate service: its authorities, what they issued, the endpoints probed.
+  const pki = createFixturePki()
+
   function route(method: string, path: string, query: URLSearchParams, body: unknown): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
+
+    if (a === "pki") {
+      try {
+        const answer = pki(method, path.split("/").filter(Boolean), query, body)
+        return answer instanceof PkiFile ? new Download(answer.file) : answer
+      } catch (e) {
+        if (e instanceof PkiRefusal) throw new Refusal(e.status, e.message)
+        throw e
+      }
+    }
 
     if (method === "GET" && a === "guardian" && !id) {
       return {

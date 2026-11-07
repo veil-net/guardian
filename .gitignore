@@ -28,6 +28,7 @@
 # garbled binary that does not belong in the repository. A deployment never
 # reads it: the API image takes its pair out of conflux.
 /bin/
+/conflux-ci/
 
 # A conflux given to setup.sh --conflux, copied here for the API image's build.
 /api/conflux-local/

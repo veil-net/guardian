@@ -526,3 +526,173 @@ export interface ApiConfluxCheck {
   anchordRestarted: boolean
   status: ApiConfluxStatus
 }
+
+// --- certificates (`/pki/…`), made and checked by conflux cert ---------------
+
+export type CertProfile = "server" | "client" | "server+client"
+export type CertStatus = "valid" | "expiring" | "expired" | "revoked"
+export type KeyClass = "pqc" | "classical"
+export type ProbeOutcome = "holds" | "fails" | "unreachable"
+export type RevocationReason = "superseded" | "keyCompromise" | "affiliationChanged" | "cessationOfOperation" | "unspecified"
+/** The key algorithms conflux cert makes, as `--alg` names them. */
+export type KeyAlgorithm =
+  | "ml-dsa-44"
+  | "ml-dsa-65"
+  | "ml-dsa-87"
+  | "ecdsa-p256"
+  | "ecdsa-p384"
+  | "ecdsa-p521"
+  | "rsa-2048"
+  | "rsa-3072"
+  | "rsa-4096"
+  | "ed25519"
+
+/** `GET /pki/toolkit`: auditor. Whether this guardian's conflux can make certificates. */
+export interface ApiCertToolkit {
+  available: boolean
+  reason: string | null
+  conflux: string | null
+}
+
+/** One CA certificate of an authority, root first. */
+export interface ApiAuthorityTier {
+  role: "root" | "issuing"
+  subject: string
+  serial: string
+  algorithm: string
+  keyClass: string
+  signature: string
+  notBefore: string
+  notAfter: string
+  pathLen: number | null
+}
+
+/** `GET /pki/authorities`: auditor. */
+export interface ApiAuthority {
+  id: string
+  name: string
+  slug: string
+  organization: string | null
+  purpose: string | null
+  intermediate: boolean
+  /** The CA that signs what it issues. */
+  issuer: string
+  tiers: ApiAuthorityTier[]
+  pqcThroughout: boolean
+  leafDays: number
+  crlDays: number
+  crl: { number: number; publishedAt: string; nextUpdate: string; revoked: number; url: string; rootUrl: string | null }
+  counts: { issued: number; valid: number; revoked: number; expired: number }
+  createdAt: string
+  createdBy: string
+}
+
+export interface ApiEndpointRef {
+  id: string
+  host: string
+  port: number
+  serverName: string | null
+}
+
+/** `GET /pki/certificates`: auditor. */
+export interface ApiCertificate {
+  serial: string
+  authorityId: string
+  issuer: string
+  commonName: string
+  subject: string
+  names: string[]
+  profile: CertProfile
+  keyAlgorithm: string
+  keyClass: KeyClass
+  signature: string
+  authentication: KeyClass
+  notBefore: string
+  notAfter: string
+  status: CertStatus
+  revokedAt: string | null
+  revocationReason: string | null
+  keyOrigin: "request" | "generated"
+  issuedAt: string
+  issuedBy: string
+  replaces: string | null
+  replacedBy: string | null
+  servedOn: ApiEndpointRef[]
+}
+
+export interface ApiPkiEvent {
+  id: string
+  at: string
+  actor: string | null
+  action: string
+  outcome: "done" | "failed"
+  serial: string | null
+  details: Record<string, unknown>
+  message: string | null
+}
+
+/** What a probe saw. */
+export interface ApiProbeReport {
+  peer?: string
+  version?: string
+  cipher?: string
+  group?: string
+  groupClass?: string
+  signature?: string
+  signatureClass?: string
+  presentedClass?: string
+  chainValid?: boolean
+  authentication?: string
+  leafSerial?: string
+  problem?: string
+}
+
+/** `GET /pki/endpoints`: auditor. */
+export interface ApiEndpoint extends ApiEndpointRef {
+  origin: "operator" | "issued"
+  addedAt: string
+  addedBy: string
+  probedAt: string | null
+  outcome: ProbeOutcome | null
+  report: ApiProbeReport | null
+  served: { serial: string; commonName: string } | null
+}
+
+/** `GET /pki/certificates/:serial`: auditor. */
+export interface ApiCertificateDetail extends ApiCertificate {
+  sha256: string
+  spkiSha256: string
+  keyUsage: string[]
+  extKeyUsage: string[]
+  crlUrls: string[]
+  sourceAddr: string | null
+  verification: {
+    at: string
+    valid: boolean
+    problem: string | null
+    name: string | null
+    purpose: string
+    authentication: KeyClass | null
+    chain: { subject: string; serial: string; algorithm: string; signature: string; notAfter: string; root: boolean }[]
+    revocation: { subject: string; status: string; crlNumber: string | null }[]
+  } | null
+  endpoints: ApiEndpoint[]
+  events: ApiPkiEvent[]
+}
+
+/** `POST /pki/certificates` and `…/renew`: manager. A key made here comes back once, as PKCS#12. */
+export interface ApiIssued {
+  certificate: ApiCertificate
+  pkcs12: string | null
+  watching: ApiEndpointRef | null
+}
+
+/** `POST /pki/requests`: manager. What a signing request asks for. */
+export interface ApiCertRequest {
+  subject: string
+  commonName: string
+  key: { algorithm: string; class: KeyClass }
+  names: string[]
+  verifies: boolean
+  problem: string | null
+}

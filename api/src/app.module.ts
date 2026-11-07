@@ -19,6 +19,7 @@ import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
+import { PkiModule } from './pki/pki.module';
 import { RealmModule } from './realm/realm.module';
 import { RealmControlModule } from './realm-control/realm-control.module';
 
@@ -100,6 +101,10 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // handed over by the collector and read by auditors. A view, like
     // ObservabilityModule, with a table of its own; nothing depends on it.
     InventoryModule,
+
+    // The certificates this guardian issues and the TLS endpoints it probes,
+    // made and checked by conflux cert. Its own tables; nothing depends on it.
+    PkiModule,
 
     // People rather than machines: Keycloak's accounts, changed by admins.
     // Apart from the overlay entirely -- a Keycloak that is down costs the

@@ -1378,7 +1378,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4"
+  STAGE_IMAGE="debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
   STAGE_PULL=missing
 fi
 stage_volume() {
@@ -1872,9 +1872,10 @@ fi
 #   - the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
 #     sign-in failing with "invalid redirect_uri".
-#   - guardian-accounts holds the secret in ./secrets/, and its service account
-#     exactly view-users, query-users, manage-users and view-clients: a secret
-#     --force drew is set, and a role somebody added by hand is taken away.
+#   - guardian-accounts holds the secret in ./secrets/, its service account
+#     exactly view-users, query-users, manage-users and view-clients, and its
+#     client exactly the kc-admin-api scope: a secret --force drew is set, and a
+#     role or scope somebody added by hand is taken away.
 #   - with --first-admin, that account exists.
 #
 # Secrets reach the container through the environment and kcadm through stdin,
@@ -1994,6 +1995,31 @@ for role in $have; do
   esac
 done
 [ "$changed" -eq 1 ] && echo "accounts_roles=set" || echo "accounts_roles=unchanged"
+
+# Its client scope: kc-admin-api, and no other default. Keycloak's admin API
+# takes only a token carrying it (26.8.2 on); a realm imported earlier has the
+# scope, made by Keycloak's upgrade, but given to its own admin clients alone.
+# Plain bash: Keycloak's image has no awk.
+scope=""
+while IFS=, read -r sid sname; do
+  [ "$sname" = kc-admin-api ] && scope="$sid"
+done <<< "$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+if [ -z "$scope" ]; then
+  echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2
+  exit 1
+fi
+changed=0
+have="$(kc get "clients/${id}/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
+while IFS=, read -r sid sname; do
+  [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
+  kc delete "clients/${id}/default-client-scopes/${sid}" -r guardian
+  changed=1
+done <<< "$have"
+case "$have" in *",kc-admin-api"*) ;; *)
+  kc update "clients/${id}/default-client-scopes/${scope}" -r guardian
+  changed=1 ;;
+esac
+[ "$changed" -eq 1 ] && echo "accounts_scope=set" || echo "accounts_scope=unchanged"
 
 # The login theme and its system-use notice (AC-8), in both realms anybody signs
 # in to: guardian's, and master's, where Keycloak's own administrators do.
@@ -2118,6 +2144,7 @@ print("".join(chars))')"
     case "$RECONCILED" in *app=updated*) info "re-pointed Keycloak's guardian-app client at https://${HOST}" ;; esac
     case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
     case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
+    case "$RECONCILED" in *accounts_scope=set*) info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
     case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
     case "$RECONCILED" in

@@ -1,5 +1,5 @@
 {
-  "id": "dde8c299-4ae9-4c63-99b3-d1854ce77f4f",
+  "id": "3fb82ca7-3fb8-4a46-bfc0-fac62f76a78c",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -193,6 +193,579 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.cert_authorities": {
+      "name": "cert_authorities",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "organization": {
+          "name": "organization",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "intermediate": {
+          "name": "intermediate",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "leaf_days": {
+          "name": "leaf_days",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_days": {
+          "name": "crl_days",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "passphrase": {
+          "name": "passphrase",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "settings": {
+          "name": "settings",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_pem": {
+          "name": "root_pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_key": {
+          "name": "root_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "intermediate_pem": {
+          "name": "intermediate_pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "intermediate_key": {
+          "name": "intermediate_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chain_pem": {
+          "name": "chain_pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "index_json": {
+          "name": "index_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_pem": {
+          "name": "crl_pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_crl_pem": {
+          "name": "root_crl_pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tiers": {
+          "name": "tiers",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_number": {
+          "name": "crl_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_published_at": {
+          "name": "crl_published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_next_update": {
+          "name": "crl_next_update",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_subject": {
+          "name": "created_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_username": {
+          "name": "created_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "cert_authorities_name_unique": {
+          "name": "cert_authorities_name_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "name"
+          ]
+        },
+        "cert_authorities_slug_unique": {
+          "name": "cert_authorities_slug_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "slug"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "cert_authorities_tiers_valid": {
+          "name": "cert_authorities_tiers_valid",
+          "value": "(\"cert_authorities\".\"intermediate\" AND \"cert_authorities\".\"intermediate_pem\" IS NOT NULL AND \"cert_authorities\".\"intermediate_key\" IS NOT NULL AND \"cert_authorities\".\"root_crl_pem\" IS NOT NULL) OR (NOT \"cert_authorities\".\"intermediate\" AND \"cert_authorities\".\"intermediate_pem\" IS NULL AND \"cert_authorities\".\"intermediate_key\" IS NULL AND \"cert_authorities\".\"root_crl_pem\" IS NULL)"
+        },
+        "cert_authorities_days_valid": {
+          "name": "cert_authorities_days_valid",
+          "value": "\"cert_authorities\".\"leaf_days\" > 0 AND \"cert_authorities\".\"crl_days\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.cert_endpoints": {
+      "name": "cert_endpoints",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "host": {
+          "name": "host",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "port": {
+          "name": "port",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "server_name": {
+          "name": "server_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "added_at": {
+          "name": "added_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "added_by_subject": {
+          "name": "added_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "added_by_username": {
+          "name": "added_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "probed_at": {
+          "name": "probed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "report": {
+          "name": "report",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "served_serial": {
+          "name": "served_serial",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "cert_endpoints_served": {
+          "name": "cert_endpoints_served",
+          "columns": [
+            {
+              "expression": "served_serial",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "cert_endpoints_served_serial_certificates_serial_fk": {
+          "name": "cert_endpoints_served_serial_certificates_serial_fk",
+          "tableFrom": "cert_endpoints",
+          "tableTo": "certificates",
+          "columnsFrom": [
+            "served_serial"
+          ],
+          "columnsTo": [
+            "serial"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "cert_endpoints_address": {
+          "name": "cert_endpoints_address",
+          "nullsNotDistinct": false,
+          "columns": [
+            "host",
+            "port",
+            "server_name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "cert_endpoints_port_valid": {
+          "name": "cert_endpoints_port_valid",
+          "value": "\"cert_endpoints\".\"port\" BETWEEN 1 AND 65535"
+        },
+        "cert_endpoints_outcome_valid": {
+          "name": "cert_endpoints_outcome_valid",
+          "value": "\"cert_endpoints\".\"outcome\" IS NULL OR \"cert_endpoints\".\"outcome\" IN ('holds', 'fails', 'unreachable')"
+        },
+        "cert_endpoints_origin_valid": {
+          "name": "cert_endpoints_origin_valid",
+          "value": "\"cert_endpoints\".\"origin\" IN ('operator', 'issued')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.certificates": {
+      "name": "certificates",
+      "schema": "",
+      "columns": {
+        "serial": {
+          "name": "serial",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "authority_id": {
+          "name": "authority_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "common_name": {
+          "name": "common_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subject": {
+          "name": "subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "names": {
+          "name": "names",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "profile": {
+          "name": "profile",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_algorithm": {
+          "name": "key_algorithm",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_class": {
+          "name": "key_class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "signature": {
+          "name": "signature",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_usage": {
+          "name": "key_usage",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ext_key_usage": {
+          "name": "ext_key_usage",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "crl_urls": {
+          "name": "crl_urls",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "authentication": {
+          "name": "authentication",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "not_before": {
+          "name": "not_before",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "not_after": {
+          "name": "not_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sha256": {
+          "name": "sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "spki_sha256": {
+          "name": "spki_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pem": {
+          "name": "pem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request": {
+          "name": "request",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_origin": {
+          "name": "key_origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "replaces": {
+          "name": "replaces",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_by_subject": {
+          "name": "issued_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_by_username": {
+          "name": "issued_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_addr": {
+          "name": "source_addr",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revocation_reason": {
+          "name": "revocation_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_subject": {
+          "name": "revoked_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_username": {
+          "name": "revoked_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "certificates_authority": {
+          "name": "certificates_authority",
+          "columns": [
+            {
+              "expression": "authority_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "certificates_authority_id_cert_authorities_id_fk": {
+          "name": "certificates_authority_id_cert_authorities_id_fk",
+          "tableFrom": "certificates",
+          "tableTo": "cert_authorities",
+          "columnsFrom": [
+            "authority_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "certificates_replaces_certificates_serial_fk": {
+          "name": "certificates_replaces_certificates_serial_fk",
+          "tableFrom": "certificates",
+          "tableTo": "certificates",
+          "columnsFrom": [
+            "replaces"
+          ],
+          "columnsTo": [
+            "serial"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "certificates_profile_valid": {
+          "name": "certificates_profile_valid",
+          "value": "\"certificates\".\"profile\" IN ('server', 'client', 'server+client')"
+        },
+        "certificates_key_origin_valid": {
+          "name": "certificates_key_origin_valid",
+          "value": "\"certificates\".\"key_origin\" IN ('request', 'generated')"
+        },
+        "certificates_revoked_complete": {
+          "name": "certificates_revoked_complete",
+          "value": "(\"certificates\".\"revoked_at\" IS NULL) = (\"certificates\".\"revocation_reason\" IS NULL)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.control_events": {
@@ -1135,6 +1708,161 @@
         "nodes_public_addr_matches_role": {
           "name": "nodes_public_addr_matches_role",
           "value": "(\"nodes\".\"role\" = 'genesis') = (\"nodes\".\"public_addr\" IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.pki_events": {
+      "name": "pki_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "actor_subject": {
+          "name": "actor_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_username": {
+          "name": "actor_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "authority_id": {
+          "name": "authority_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "serial": {
+          "name": "serial",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "details": {
+          "name": "details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "message": {
+          "name": "message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_addr": {
+          "name": "source_addr",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "pki_events_at": {
+          "name": "pki_events_at",
+          "columns": [
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "pki_events_serial_at": {
+          "name": "pki_events_serial_at",
+          "columns": [
+            {
+              "expression": "serial",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "pki_events_authority_id_cert_authorities_id_fk": {
+          "name": "pki_events_authority_id_cert_authorities_id_fk",
+          "tableFrom": "pki_events",
+          "tableTo": "cert_authorities",
+          "columnsFrom": [
+            "authority_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "pki_events_serial_certificates_serial_fk": {
+          "name": "pki_events_serial_certificates_serial_fk",
+          "tableFrom": "pki_events",
+          "tableTo": "certificates",
+          "columnsFrom": [
+            "serial"
+          ],
+          "columnsTo": [
+            "serial"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "pki_events_action_valid": {
+          "name": "pki_events_action_valid",
+          "value": "\"pki_events\".\"action\" IN ('authority-created', 'authority-changed', 'crl-published', 'issued', 'renewed', 'revoked', 'endpoint-added', 'endpoint-removed', 'served', 'probe-held', 'probe-failed', 'probe-unreachable')"
+        },
+        "pki_events_outcome_valid": {
+          "name": "pki_events_outcome_valid",
+          "value": "\"pki_events\".\"outcome\" IN ('done', 'failed')"
         }
       },
       "isRLSEnabled": false

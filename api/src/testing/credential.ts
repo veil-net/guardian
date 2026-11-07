@@ -90,3 +90,24 @@ export function givenCredential(): GivenCredential {
 
   return given;
 }
+
+/**
+ * The conflux the certificate specs run `conflux cert` from: the one CI builds
+ * around the pair (ci/conflux-build.sh, the `conflux` job's `conflux-ci/`), or
+ * wherever `GUARDIAN_TEST_CONFLUX` names one. `conflux cert` uses no anchor, so
+ * any conflux of 1.1.0 or later in FIPS 140-3 mode would do; this is the one a
+ * run already has. Missing, the suite fails rather than skips.
+ */
+export const PINNED_CONFLUX =
+  process.env.GUARDIAN_TEST_CONFLUX ?? join(ROOT, 'conflux-ci', 'conflux');
+
+export function givenConflux(): string {
+  if (!existsSync(PINNED_CONFLUX)) {
+    throw new Error(
+      `No conflux at ${PINNED_CONFLUX}. The certificate specs run conflux cert: ` +
+        'ci/conflux-build.sh <conflux> bin conflux-ci/conflux (docs/ci.md), or ' +
+        'GUARDIAN_TEST_CONFLUX naming one.',
+    );
+  }
+  return PINNED_CONFLUX;
+}

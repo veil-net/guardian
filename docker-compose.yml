@@ -104,7 +104,7 @@ services:
   keycloak:
     build:
       context: ./keycloak
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.1
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.2
     <<: *hardening
     logging: *logging
     depends_on:
@@ -378,7 +378,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.164.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.165.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -423,7 +423,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.15.1
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.16.0
     <<: *hardening
     logging: *logging
     networks:
