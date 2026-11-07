@@ -35,6 +35,7 @@ import { EndpointsService } from '../../pki/pki.endpoints';
 import { PkiService } from '../../pki/pki.service';
 import { RealmControlService } from '../../realm-control/realm-control.service';
 import { AuditService, usernames } from '../audit.service';
+import { ReviewsService } from '../reviews/reviews.service';
 import { CATALOGUE, type EvidenceId } from '../catalogue';
 
 /** What an evidence item is asked for: a period, and the realms it covers. */
@@ -114,6 +115,7 @@ export class EvidenceService {
     private readonly endpoints: EndpointsService,
     private readonly control: RealmControlService,
     private readonly conflux: ConfluxService,
+    private readonly reviews: ReviewsService,
     private readonly config: ConfigService,
   ) {
     this.producers = {
@@ -145,22 +147,14 @@ export class EvidenceService {
           'keycloak',
           await this.audit.keycloakChangesCsv(q),
         ),
-      'access-review': () =>
-        Promise.reject(
-          new EvidenceUnavailable(
-            'Recorded access reviews are not in this version of guardian.',
-          ),
-        ),
+      'access-review': (q) => this.accessReview(q),
       'known-gaps': () => Promise.resolve(this.knownGaps()),
     };
   }
 
   /** Every item, as the catalogue names it, and whether this guardian makes it. */
   items() {
-    return CATALOGUE.evidence.map((e) => ({
-      ...e,
-      available: e.id !== 'access-review',
-    }));
+    return CATALOGUE.evidence.map((e) => ({ ...e, available: true }));
   }
 
   async produce(id: string, q: EvidenceQuery): Promise<EvidenceOutput> {
@@ -728,6 +722,35 @@ export class EvidenceService {
         "Published ports are those docker-compose.yml declares; a scan from outside the stack is the deployer's.",
       ],
     });
+  }
+
+  /** The latest review closed in the period, decisions and all. */
+  private async accessReview(q: EvidenceQuery): Promise<EvidenceOutput> {
+    const id = await this.reviews.latestClosed(q);
+    if (!id) {
+      throw new EvidenceUnavailable(
+        'No access review was closed in the period.',
+      );
+    }
+    const { review, body } = await this.reviews.csv(id);
+    const notes = [
+      `${review.title}: started by ${review.startedBy} ${review.startedAt}, closed by ${review.closedBy} ${review.closedAt}.`,
+    ];
+    if (review.noIndependentReviewer) {
+      notes.push('Closed with no admin independent of the one who started it.');
+    }
+    return {
+      files: [
+        {
+          path: 'access-review.csv',
+          type: CSV,
+          body: Buffer.from(body, 'utf8'),
+        },
+      ],
+      asOf: 'period',
+      source: 'guardian',
+      notes,
+    };
   }
 
   private knownGaps(): EvidenceOutput {

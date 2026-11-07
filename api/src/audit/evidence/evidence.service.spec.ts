@@ -14,15 +14,14 @@ describe('the evidence registry', () => {
     none,
     none,
     none,
+    none,
     new ConfigService({}),
   );
 
-  it('makes every item the catalogue names, and says which it cannot', () => {
+  it('makes every item the catalogue names', () => {
     const items = service.items();
     expect(items.map((i) => i.id)).toEqual(CATALOGUE.evidence.map((e) => e.id));
-    expect(items.filter((i) => !i.available).map((i) => i.id)).toEqual([
-      'access-review',
-    ]);
+    expect(items.every((i) => i.available)).toBe(true);
     const producers = Object.keys(
       (service as unknown as { producers: object }).producers,
     ).sort();

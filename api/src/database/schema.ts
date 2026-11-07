@@ -1700,5 +1700,91 @@ export const evidenceDownloads = pgTable(
   ],
 );
 
+/** What a reviewer decided for one account. */
+export type ReviewDecision = 'keep' | 'change' | 'remove';
+
+/**
+ * A periodic access review: every account as it stood when the review began,
+ * and what a reviewer decided for each. A decision records the review; it
+ * changes no account -- that is done in People, and recorded there.
+ */
+export const accessReviews = pgTable(
+  'access_reviews',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    title: text('title').notNull(),
+    status: text('status').$type<'open' | 'closed'>().notNull().default('open'),
+    /** The period whose access changes each row counts. */
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    startedBySubject: text('started_by_subject').notNull(),
+    startedByUsername: text('started_by_username'),
+    startedAt: timestamp('started_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    closedBySubject: text('closed_by_subject'),
+    closedByUsername: text('closed_by_username'),
+    closedAt: timestamp('closed_at', { withTimezone: true, precision: 3 }),
+    /** Set when it closed with no admin independent of the one who started it. */
+    noIndependentReviewer: boolean('no_independent_reviewer')
+      .notNull()
+      .default(false),
+    note: text('note'),
+  },
+  (table) => [
+    check(
+      'access_reviews_status_valid',
+      sql`${table.status} IN ('open', 'closed')`,
+    ),
+    index('access_reviews_started').on(table.startedAt.desc(), table.id.desc()),
+  ],
+);
+
+/** One account in a review, as it stood when the review began, and its decision. */
+export const accessReviewItems = pgTable(
+  'access_review_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    reviewId: uuid('review_id')
+      .notNull()
+      .references(() => accessReviews.id, { onDelete: 'restrict' }),
+    accountSubject: text('account_subject').notNull(),
+    username: text('username').notNull(),
+    role: text('role'),
+    enabled: boolean('enabled').notNull(),
+    pending: jsonb('pending').$type<string[]>().notNull(),
+    federated: boolean('federated').notNull(),
+    protected: text('protected'),
+    /** Machines this person commissioned, over all time, as the review began. */
+    machines: integer('machines').notNull(),
+    /** Certificates this person issued in the review's period. */
+    certificates: integer('certificates').notNull(),
+    /** Changes made to this account in the review's period. */
+    accessChanges: integer('access_changes').notNull(),
+    lastSignInAt: timestamp('last_sign_in_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    decision: text('decision').$type<ReviewDecision>(),
+    decidedBySubject: text('decided_by_subject'),
+    decidedByUsername: text('decided_by_username'),
+    decidedAt: timestamp('decided_at', { withTimezone: true, precision: 3 }),
+    note: text('note'),
+  },
+  (table) => [
+    check(
+      'access_review_items_decision_valid',
+      sql`${table.decision} IS NULL OR ${table.decision} IN ('keep', 'change', 'remove')`,
+    ),
+    uniqueIndex('access_review_items_account').on(
+      table.reviewId,
+      table.accountSubject,
+    ),
+  ],
+);
+
+export type AccessReviewRow = typeof accessReviews.$inferSelect;
+export type AccessReviewItemRow = typeof accessReviewItems.$inferSelect;
+
 export type SigningKeyRow = typeof signingKeys.$inferSelect;
 export type EvidencePackRow = typeof evidencePacks.$inferSelect;

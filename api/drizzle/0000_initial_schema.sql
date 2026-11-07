@@ -1,3 +1,42 @@
+CREATE TABLE "access_review_items" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"review_id" uuid NOT NULL,
+	"account_subject" text NOT NULL,
+	"username" text NOT NULL,
+	"role" text,
+	"enabled" boolean NOT NULL,
+	"pending" jsonb NOT NULL,
+	"federated" boolean NOT NULL,
+	"protected" text,
+	"machines" integer NOT NULL,
+	"certificates" integer NOT NULL,
+	"access_changes" integer NOT NULL,
+	"last_sign_in_at" timestamp (3) with time zone,
+	"decision" text,
+	"decided_by_subject" text,
+	"decided_by_username" text,
+	"decided_at" timestamp (3) with time zone,
+	"note" text,
+	CONSTRAINT "access_review_items_decision_valid" CHECK ("access_review_items"."decision" IS NULL OR "access_review_items"."decision" IN ('keep', 'change', 'remove'))
+);
+--> statement-breakpoint
+CREATE TABLE "access_reviews" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"title" text NOT NULL,
+	"status" text DEFAULT 'open' NOT NULL,
+	"period_from" timestamp (3) with time zone,
+	"period_to" timestamp (3) with time zone,
+	"started_by_subject" text NOT NULL,
+	"started_by_username" text,
+	"started_at" timestamp (3) with time zone DEFAULT now() NOT NULL,
+	"closed_by_subject" text,
+	"closed_by_username" text,
+	"closed_at" timestamp (3) with time zone,
+	"no_independent_reviewer" boolean DEFAULT false NOT NULL,
+	"note" text,
+	CONSTRAINT "access_reviews_status_valid" CHECK ("access_reviews"."status" IN ('open', 'closed'))
+);
+--> statement-breakpoint
 CREATE TABLE "account_events" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
@@ -328,6 +367,7 @@ CREATE TABLE "signing_keys" (
 	CONSTRAINT "signing_keys_algorithm_valid" CHECK ("signing_keys"."algorithm" IN ('ES384', 'ML-DSA-87'))
 );
 --> statement-breakpoint
+ALTER TABLE "access_review_items" ADD CONSTRAINT "access_review_items_review_id_access_reviews_id_fk" FOREIGN KEY ("review_id") REFERENCES "public"."access_reviews"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "admin_nodes" ADD CONSTRAINT "admin_nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "cert_endpoints" ADD CONSTRAINT "cert_endpoints_served_serial_certificates_serial_fk" FOREIGN KEY ("served_serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "certificates" ADD CONSTRAINT "certificates_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -341,6 +381,8 @@ ALTER TABLE "nodes" ADD CONSTRAINT "nodes_realm_id_realms_id_fk" FOREIGN KEY ("r
 ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_serial_certificates_serial_fk" FOREIGN KEY ("serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIGN KEY ("parent_realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "access_review_items_account" ON "access_review_items" USING btree ("review_id","account_subject");--> statement-breakpoint
+CREATE INDEX "access_reviews_started" ON "access_reviews" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
