@@ -695,7 +695,7 @@ recreates the roles and databases the first start already made, so psql's
 >
 > **Keycloak 26.8.2** makes its admin API refuse any token without the
 > `kc-admin-api` scope. A realm imported before it has that scope but not on
-> `guardian-accounts`, so the console's Accounts page answers that Keycloak
+> `guardian-accounts`, so the console's People page answers that Keycloak
 > refused the client until setup gives it the scope, or, with `bootstrap-admin`
 > disabled, an admin adds it in Keycloak's admin console: realm guardian,
 > Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,

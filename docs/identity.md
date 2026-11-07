@@ -225,7 +225,7 @@ every run, signing in as the bootstrap admin; with that account disabled, setup
 names what to set by hand. A realm imported before 26.8.2 has the scope, made by
 Keycloak's upgrade, but given only to Keycloak's own admin clients: until setup
 runs (or an admin adds it under Clients, `guardian-accounts`, Client scopes, as
-a Default scope), the Accounts page answers that Keycloak refused the client.
+a Default scope), the People page answers that Keycloak refused the client.
 
 **The record.** Every change is a row in `account_events` — when, which admin,
 what, whose account, from where, the role before and after, and how Keycloak

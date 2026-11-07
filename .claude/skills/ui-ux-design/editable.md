@@ -29,7 +29,7 @@ serve are done from conflux, and those edits disappear from the console.
 | Accounts table, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select, Save |
 | Accounts table, State | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
 | Accounts table, row menu | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu; reset and delete confirm |
-| Accounts page | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
+| People page | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
 | Certificates page | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `Steps` dialog; a key made here handed over once |
 | Certificate sheet, header | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
 | Certificate sheet, header | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, type the name to confirm |
