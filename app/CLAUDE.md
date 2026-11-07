@@ -8,9 +8,12 @@ Five rules, and nothing else talks to the API:
    `mutationFn` of a TanStack Query hook, and nowhere else in the browser.
 2. **Stores are Zustand `create` stores**, never vanilla stores.
 3. **Query keys are hierarchical**: `[collection, id, subCollection, subId, …]`.
-4. **A collection is cached as a map keyed by id.** A log — renewals, control
-   and account events — stays an ordered array, newest first: its order is the
-   record, and nothing looks an entry up by id.
+4. **A collection is cached as a map keyed by id.** A log — renewals, control,
+   account and certificate events — stays an ordered array, newest first: its
+   order is the record, and nothing looks an entry up by id. The API hands a log
+   out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
+   whose `select: pageItems` flattens the pages into that array, and its
+   `.csv` is a link (`…CsvHref`), never a fetch.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -28,7 +31,7 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 
 `hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
 `use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-inventory.ts`,
-`use-conflux.ts`, `use-control.ts`,
+`use-conflux.ts`, `use-control.ts`, `use-certificates.ts`,
 `use-accounts.ts`, `use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
@@ -74,11 +77,13 @@ realmKeys.realm(id)                  ["realms", realmId]
 nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
 nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId)        ["realms", realmId, "renewals"]
+renewalKeys.history(realmId, range)  ["realms", realmId, "renewals", "history", { from, to }]
 telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
+pkiKeys.events                       ["pki", "events"]
 meKeys.me                            ["auth", "me"]
 ```
 

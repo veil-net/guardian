@@ -1,3 +1,4 @@
+import { attachment } from '../common/files';
 import {
   Controller,
   Get,
@@ -78,11 +79,11 @@ export class InventoryController {
       withDefaults(query),
     );
 
-    return attachment(
-      JSON.stringify(bom, null, 2),
-      'application/vnd.cyclonedx+json',
-      `${filename(realm.name)}-cbom.json`,
-    );
+    return attachment({
+      body: JSON.stringify(bom, null, 2),
+      type: 'application/vnd.cyclonedx+json',
+      name: `${filename(realm.name)}-cbom.json`,
+    });
   }
 
   /** The inventory as CSV, one line per service pair, to save. */
@@ -97,11 +98,11 @@ export class InventoryController {
       withDefaults(query),
     );
 
-    return attachment(
-      csv,
-      'text/csv; charset=utf-8',
-      `${filename(realm.name)}-inventory.csv`,
-    );
+    return attachment({
+      body: csv,
+      type: 'text/csv; charset=utf-8',
+      name: `${filename(realm.name)}-inventory.csv`,
+    });
   }
 }
 
@@ -114,13 +115,4 @@ function filename(realm: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 48) || 'realm';
   return `pqc-${slug}-${new Date().toISOString().slice(0, 10)}`;
-}
-
-function attachment(body: string, type: string, name: string): StreamableFile {
-  const bytes = Buffer.from(body, 'utf8');
-  return new StreamableFile(bytes, {
-    type,
-    disposition: `attachment; filename="${name}"`,
-    length: bytes.length,
-  });
 }

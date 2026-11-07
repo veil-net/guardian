@@ -1,18 +1,19 @@
 "use client"
 
-import { queryOptions, useQueries, type UseQueryResult } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useQueries, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiRealmRenewal } from "@/lib/guardian/api-types"
+import type { ApiPage, ApiRealmRenewal } from "@/lib/guardian/api-types"
 import { renewalFromApi } from "@/lib/guardian/map"
 import { getNow, p2 } from "@/lib/guardian/format"
 import type { RenewalRecord } from "@/lib/guardian/types"
-import { read, retryUnlessAnswered } from "@/lib/query"
+import { pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 
 /**
  * Every time a machine came back for a fresh credential, a realm at a time.
  *
- *     ["realms", realmId, "renewals"]    every node's record in one overlay realm
+ *     ["realms", realmId, "renewals"]                           each node's latest, in one overlay realm
+ *     ["realms", realmId, "renewals", "history", {from, to}]    the whole record over a period
  *
  * One request per realm, not per node: a page load used to send one for every
  * node, all to one throttled route from one address, and an auditor with a
@@ -20,7 +21,34 @@ import { realmKeys } from "@/hooks/use-realms"
  */
 const renewalKeys = {
   renewals: (realmId: string) => [...realmKeys.realm(realmId), "renewals"] as const,
+  history: (realmId: string, range: RecordRange) =>
+    [...realmKeys.realm(realmId), "renewals", "history", range] as const,
 }
+
+const enc = encodeURIComponent
+
+/**
+ * `GET /realms/:id/renewals/history`: a realm's whole record over a period,
+ * newest first, two hundred at a time. Requires auditor.
+ */
+function useRenewalHistory(realmId: string, range: RecordRange, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: renewalKeys.history(realmId, range),
+    queryFn: async ({ pageParam }) => {
+      const q = new URLSearchParams({ ...range, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
+      return read<ApiPage<ApiRealmRenewal>>(await fetch(`/api/guardian/realms/${enc(realmId)}/renewals/history?${q}`))
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /realms/:id/renewals/history.csv`: the record over a period as a file, whole. */
+const renewalsCsvHref = (realmId: string, range: RecordRange = {}) =>
+  `/api/guardian/realms/${enc(realmId)}/renewals/history.csv?${new URLSearchParams({ ...range })}`
 
 /** `GET /realms/:id/renewals`: each node's latest fifty. Requires auditor. */
 const renewalsQuery = (realmId: string) =>
@@ -69,4 +97,4 @@ function useRenewals(realmIds: string[], enabled: boolean) {
   return useQueries({ queries: enabled ? realmIds.map(renewalsQuery) : [], combine: combineRenewals })
 }
 
-export { renewalKeys, renewalsQuery, useRenewals }
+export { renewalKeys, renewalsCsvHref, renewalsQuery, useRenewalHistory, useRenewals }

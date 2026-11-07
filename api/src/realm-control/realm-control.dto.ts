@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayNotEmpty,
@@ -176,17 +175,6 @@ export interface ControlCredentialView {
   notAfter: string;
   /** The control manifest, base64 of the JSON: identity seed and chain included. */
   manifest: string;
-}
-
-export class ListControlEventsDto {
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? Number(value) : value,
-  )
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  limit?: number;
 }
 
 /** One recorded action, as the console's control activity shows it. */

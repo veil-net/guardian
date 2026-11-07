@@ -1,3 +1,4 @@
+import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import type {
   ApiAuthority,
   ApiAuthorityTier,
@@ -177,7 +178,7 @@ export function createFixturePki() {
   let eventSeq = 0
 
   const record = (action: string, serial: string | null, actor: string | null, when: string, details: Record<string, unknown> = {}) => {
-    events.push({ id: `e-${++eventSeq}`, at: when, actor, action, outcome: "done", serial, details, message: null })
+    events.push({ id: `e-${++eventSeq}`, at: when, actor, action, outcome: "done", authorityId: null, serial, details, message: null, sourceAddr: actor ? "10.4.0.12" : null })
   }
 
   const issue = (s: Seed): ApiCertificate => {
@@ -599,9 +600,18 @@ export function createFixturePki() {
       }
     }
 
-    if (a === "events" && method === "GET") {
-      const limit = Number(query.get("limit") ?? 200)
-      return [...events].sort((x, y) => y.at.localeCompare(x.at)).slice(0, limit)
+    if (a === "events" && method === "GET") return fixturePage(events, query)
+    if (a === "events.csv" && method === "GET") {
+      return new PkiFile({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName("certificate-events", query),
+        text: fixtureCsv(
+          ["at", "actor", "action", "outcome", "authority_id", "serial", "details", "message", "source_addr"],
+          events,
+          query,
+          (e) => [e.at, e.actor, e.action, e.outcome, e.authorityId, e.serial, JSON.stringify(e.details), e.message, e.sourceAddr]
+        ),
+      })
     }
 
     throw new PkiRefusal(404, `No fixture for ${method} /${parts.join("/")}.`)

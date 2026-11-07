@@ -114,7 +114,7 @@ All under `/pki`, through the console's BFF (`app/app/api/guardian/[...path]`):
 | `POST /pki/certificates/:serial/revoke` | admin |
 | `GET /pki/endpoints` | auditor |
 | `POST /pki/endpoints`, `POST /pki/endpoints/probe`, `POST /pki/endpoints/:id/probe`, `DELETE /pki/endpoints/:id` | manager |
-| `GET /pki/events` | auditor |
+| `GET /pki/events`, `GET /pki/events.csv` -- any period, a page at a time ([architecture](architecture.md#records-any-period-a-page-at-a-time)) | auditor |
 
 A serial is written with or without its colons. The code is `api/src/pki/`: `pki.tool.ts`
 (conflux, as a process), `pki.workspace.ts` (the directory one command runs in),

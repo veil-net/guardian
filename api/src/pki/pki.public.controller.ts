@@ -2,7 +2,7 @@ import { Controller, Get, Param, StreamableFile } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 
 import { Public } from '../auth/decorators';
-import { attachment } from './pki.controller';
+import { attachment } from '../common/files';
 import { PkiService } from './pki.service';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

@@ -1,5 +1,15 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
+
+import { streamCsv, type Transaction } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -71,15 +81,59 @@ export class ControlEventsService {
     }
   }
 
-  /** A realm's record, newest first. */
-  async list(realmId: string, limit = 100): Promise<ControlEventView[]> {
-    const rows = await this.db
+  /** A realm's record over a period, a page at a time, newest first. */
+  async list(realmId: string, range: Range): Promise<Page<ControlEventView>> {
+    const rows = await this.read(this.db, realmId, range, range.limit + 1);
+    return toPage(rows, range.limit, toControlEventView);
+  }
+
+  /** A realm's record over a period as CSV, however long; see `streamCsv`. */
+  csv(realmId: string, range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'node_id',
+        'action',
+        'outcome',
+        'details',
+        'message',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.read(tx, realmId, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = toControlEventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.nodeId,
+          e.action,
+          e.outcome,
+          JSON.stringify(e.details),
+          e.message,
+          e.sourceAddr,
+        ];
+      },
+    });
+  }
+
+  private read(
+    db: Database | Transaction,
+    realmId: string,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
       .select()
       .from(controlEvents)
-      .where(eq(controlEvents.realmId, realmId))
-      .orderBy(desc(controlEvents.at))
+      .where(
+        and(
+          eq(controlEvents.realmId, realmId),
+          ...rangeWhere(controlEvents.at, controlEvents.id, range),
+        ),
+      )
+      .orderBy(...newestFirst(controlEvents.at, controlEvents.id))
       .limit(limit);
-
-    return rows.map(toControlEventView);
   }
 }

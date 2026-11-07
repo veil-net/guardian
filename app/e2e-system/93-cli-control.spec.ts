@@ -145,7 +145,7 @@ test("an admin issues a control credential, and the operator blocks db from conf
 test("the issue is on record, and a manager is held to the networks", async ({ as }) => {
   const { realms } = load()
   const aud = await as("aud")
-  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body as {
+  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body.items as {
     actor: string
     action: string
     outcome: string

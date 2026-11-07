@@ -7,9 +7,18 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
 
 import { GuardianRole } from '../auth/roles';
+import { streamCsv, type Transaction } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
 import { revokes, TokenRevocations } from '../auth/token-revocations';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { accountEvents, type AccountAction } from '../database/schema';
@@ -278,14 +287,52 @@ export class AccountsService {
     });
   }
 
-  async events(limit = 100): Promise<AccountEventView[]> {
-    const rows = await this.db
+  /** The record over a period, a page at a time, newest first. */
+  async events(range: Range): Promise<Page<AccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1);
+    return toPage(rows, range.limit, toAccountEventView);
+  }
+
+  /** The record over a period as CSV, however long; see `streamCsv`. */
+  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'action',
+        'target',
+        'outcome',
+        'details',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.readEvents(tx, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = toAccountEventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.action,
+          e.target,
+          e.outcome,
+          JSON.stringify(e.details),
+          e.sourceAddr,
+        ];
+      },
+    });
+  }
+
+  private readEvents(
+    db: Database | Transaction,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
       .select()
       .from(accountEvents)
-      .orderBy(desc(accountEvents.at))
+      .where(and(...rangeWhere(accountEvents.at, accountEvents.id, range)))
+      .orderBy(...newestFirst(accountEvents.at, accountEvents.id))
       .limit(limit);
-
-    return rows.map(toAccountEventView);
   }
 
   /**

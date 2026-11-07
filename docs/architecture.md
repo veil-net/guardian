@@ -117,6 +117,36 @@ Percona would only become correct if an accreditor rules **in writing** that
 LUKS is insufficient and database-level TDE is required. Ask that question early;
 do not assume the answer is yes.
 
+### Records: any period, a page at a time
+
+Every log guardian keeps -- account, control and certificate events, and renewal
+attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
+
+| Route | Role |
+|---|---|
+| `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
+| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
+| `GET /pki/events`, `GET /pki/events.csv` | auditor |
+| `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` | auditor |
+
+- **Any period.** `?from` (inclusive) and `?to` (exclusive) are ISO 8601 instants;
+  either may be left open, and one that runs backwards is refused, not emptied.
+- **A page at a time.** A page is `{ items, next }`, newest first by `(at, id)`, up to
+  `?limit` rows (100 by default, 1,000 at most). `next` is an opaque cursor naming the
+  page's last row; passed back as `?cursor`, the next page carries on from that row, so
+  rows written meanwhile neither repeat nor shift it. The `at` columns hold milliseconds,
+  what the cursor carries, so it names its row exactly.
+- **The whole period as a file.** The `.csv` beside each route takes the same range and
+  streams every row in it, newest first, from one read-only snapshot
+  (`REPEATABLE READ`), so a long export is one consistent picture however much is written
+  while it runs. It is read a thousand rows at a time and paused while the client is slow;
+  a client that goes away stops the read, and a read that fails part way ends the response
+  without its last chunk, so the file is seen to be cut short rather than taken as whole. A
+  client that stops reading for five minutes is one of those: Postgres ends a transaction
+  left idle that long (`idle_in_transaction_session_timeout`).
+  A field that a spreadsheet would run as a formula is quoted with a leading `'`.
+- `GET /realms/:realmId/renewals` keeps its meaning: each node's latest attempt.
+
 ### Telemetry: OpenTelemetry Collector + Prometheus
 
 The full table, and why **Grafana, Loki and Tempo are disqualified by the same

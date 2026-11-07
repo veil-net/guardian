@@ -727,6 +727,25 @@ recreates the roles and databases the first start already made, so psql's
 > ./setup.sh
 > ```
 >
+>
+> **Keep the records first.** The logs -- account, control and certificate events, and
+> every renewal attempt -- go with the database, so take them out before it goes. Save
+> each one's whole period as CSV: signed in to the console, open its `.csv` route with no
+> range under `https://<GUARDIAN_HOST>/api/guardian/` -- `accounts/events.csv`,
+> `pki/events.csv`, and for each realm `realms/<id>/control-events.csv` and
+> `realms/<id>/renewals/history.csv`
+> ([architecture](architecture.md#records-any-period-a-page-at-a-time)). Then dump the
+> four tables as they stand:
+>
+> ```bash
+> docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
+>   -t account_events -t control_events -t pki_events -t node_renewals \
+>   | gzip > guardian-records-$(date -u +%F).sql.gz
+> ```
+>
+> The dump is a copy to keep, under the custody of your other audit records; it is
+> not loaded back, since the new schema may differ. The CSVs are what an auditor reads.
+>
 > **What it costs:** the realm root comes back from the credential, and people's
 > accounts are Keycloak's, so both stay. Everything else guardian held is gone —
 > every sub-realm, node, renewal record, account and control event, the

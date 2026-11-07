@@ -33,6 +33,27 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   const realm = (await call(aud, "GET", `/realms/${client.realmId}/renewals`)).body as { nodeId: string; outcome: string }[]
   expect(realm.filter((r) => r.nodeId === client.id && r.outcome === "renewed")).toHaveLength(after.length)
 
+  // The whole record over a period, a page at a time, carrying on by cursor.
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString()
+  const seen: string[] = []
+  let next: string | null = null
+  do {
+    const query: string = `from=${encodeURIComponent(since)}&limit=1${next ? `&cursor=${next}` : ""}`
+    const { status, body } = await call(aud, "GET", `/realms/${client.realmId}/renewals/history?${query}`)
+    expect(status).toBe(200)
+    expect(body.items.length).toBeLessThanOrEqual(1)
+    seen.push(...(body.items as { id: string }[]).map((r) => r.id))
+    next = body.next
+  } while (next)
+  expect(new Set(seen).size, "no row twice across pages").toBe(seen.length)
+  expect(seen.length).toBeGreaterThanOrEqual(after.length)
+  // And as a file, whole.
+  const file = await call(aud, "GET", `/realms/${client.realmId}/renewals/history.csv?from=${encodeURIComponent(since)}`)
+  expect(file.status).toBe(200)
+  const lines = String(file.body).trim().split("\r\n")
+  expect(lines[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
+  expect(lines.length - 1).toBe(seen.length)
+
   // Loaded afresh: the page this auditor opened before the renewal still holds the record as it was.
   await aud.goto("/renewals")
   const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })

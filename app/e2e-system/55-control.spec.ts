@@ -75,7 +75,7 @@ test("the action is on record, by whom, for an auditor", async ({ as }) => {
 
   const events = await call(aud, "GET", `/realms/${realms.office}/control-events`)
   expect(events.status).toBe(200)
-  expect(events.body[0]).toEqual(
+  expect(events.body.items[0]).toEqual(
     expect.objectContaining({ actor: "sysadmin", nodeId: node("db").id, action: "blocked", outcome: "done" })
   )
   // A manager may not block: realm control's tiers hold at the API.
@@ -134,7 +134,7 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   )
   // On record by how many, never which; and a manager neither reads nor moves compartments.
   const aud = await as("aud")
-  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body as { action: string; details: object }[]
+  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body.items as { action: string; details: object }[]
   expect(events[0]).toEqual(expect.objectContaining({ action: "taints-moved", outcome: "done", details: { count: 1, gen: expect.any(String) } }))
   const mgr = await as("mgr")
   expect((await call(mgr, "GET", taints)).status).toBe(403)
@@ -220,7 +220,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     )
     const aud = await as("aud")
     expect((await call(aud, "GET", subnets)).status, "an auditor does not ask a machine what it serves").toBe(403)
-    const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body as object[]
+    const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body.items as object[]
     expect(events[0]).toEqual(expect.objectContaining({ actor: "mgr", action: "subnets-set", outcome: "done" }))
 
     // Serving nothing takes the LAN away again.

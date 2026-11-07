@@ -123,7 +123,7 @@ test("an auditor reads the record; a user is refused it, and offered no way to i
   const aud = await as("aud")
   const events = await call(aud, "GET", "/pki/events")
   expect(events.status).toBe(200)
-  const actions = (events.body as { action: string }[]).map((e) => e.action)
+  const actions = (events.body.items as { action: string }[]).map((e) => e.action)
   for (const a of ["authority-created", "issued", "revoked"]) expect(actions).toContain(a)
 
   const usr = await as("usr")

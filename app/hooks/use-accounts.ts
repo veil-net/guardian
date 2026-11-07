@@ -1,15 +1,25 @@
 "use client"
 
-import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
 
 import type {
   ApiAccount,
   ApiAccountEvent,
   ApiAccounts,
   ApiCreatedAccount,
+  ApiPage,
   CreateAccountBody,
 } from "@/lib/guardian/api-types"
-import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import {
+  byId,
+  jsonBody,
+  pageItems,
+  putEntry,
+  read,
+  retryUnlessAnswered,
+  type ById,
+  type RecordRange,
+} from "@/lib/query"
 import { useRefresh } from "@/hooks/use-refresh"
 
 /**
@@ -43,15 +53,28 @@ function useAccounts(enabled: boolean) {
   return useQuery({ ...accountsQuery(), enabled })
 }
 
-/** `GET /accounts/events`. Auditor and up. */
+/**
+ * `GET /accounts/events`: the record, newest first, two hundred at a time; the
+ * next page is the query's `fetchNextPage`. Auditor and up.
+ */
 function useAccountEvents(enabled: boolean) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: accountKeys.events,
-    queryFn: async () => read<ApiAccountEvent[]>(await fetch("/api/guardian/accounts/events?limit=200")),
+    queryFn: async ({ pageParam }) =>
+      read<ApiPage<ApiAccountEvent>>(
+        await fetch(`/api/guardian/accounts/events?limit=200${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`)
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
     enabled,
     retry: retryUnlessAnswered,
   })
 }
+
+/** `GET /accounts/events.csv`: the record over a period as a file, whole. Auditor and up. */
+const accountEventsCsvHref = (range: RecordRange = {}) =>
+  `/api/guardian/accounts/events.csv?${new URLSearchParams({ ...range })}`
 
 /** `POST /accounts`. Admin. Answers the temporary password once; nothing keeps it. */
 function useCreateAccount() {
@@ -122,6 +145,7 @@ function useRefreshAccounts() {
 }
 
 export {
+  accountEventsCsvHref,
   accountKeys,
   accountsQuery,
   useAccountEvents,

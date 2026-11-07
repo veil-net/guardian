@@ -1,6 +1,6 @@
 "use client"
 
-import { queryOptions, useMutation, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
   ApiBlock,
@@ -8,10 +8,11 @@ import type {
   ApiCompartments,
   ApiControlCredential,
   ApiControlEvent,
+  ApiPage,
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { ApiError, jsonBody, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { ApiError, jsonBody, pageItems, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -130,15 +131,28 @@ function useUnblockNode() {
   })
 }
 
-/** `GET /realms/:id/control-events`: the realm's record, newest first. Requires auditor. */
+/**
+ * `GET /realms/:id/control-events`: the realm's record, newest first, two
+ * hundred at a time; the next page is the query's `fetchNextPage`. Requires auditor.
+ */
 function useControlEvents(realmId: string, enabled: boolean) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: controlKeys.events(realmId),
-    queryFn: async () => read<ApiControlEvent[]>(await fetch(`${realmPath(realmId)}/control-events?limit=200`)),
+    queryFn: async ({ pageParam }) =>
+      read<ApiPage<ApiControlEvent>>(
+        await fetch(`${realmPath(realmId)}/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
     enabled,
     retry: retryUnlessAnswered,
   })
 }
+
+/** `GET /realms/:id/control-events.csv`: the realm's record over a period as a file, whole. */
+const controlEventsCsvHref = (realmId: string, range: RecordRange = {}) =>
+  `${realmPath(realmId)}/control-events.csv?${new URLSearchParams({ ...range })}`
 
 /**
  * `GET /realms/:id/nodes/:id/taints`: where a node sits — commissioned, and
@@ -233,6 +247,7 @@ function useRefreshControl(realmId: string) {
 }
 
 export {
+  controlEventsCsvHref,
   controlKeys,
   useBlockNode,
   useControlEvents,

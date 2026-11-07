@@ -10,9 +10,18 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
 
 import { AnchorClient } from '../anchor/anchor.client';
+import { streamCsv } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
 import { secretMatches } from '../auth/machine.token';
 import type { GuardianConfig } from '../config/guardian.config';
 import { SealService } from '../crypto/seal.service';
@@ -29,6 +38,7 @@ import {
 } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
 import { issueNodeCredential } from './conflux-node.credential';
+import { toRealmRenewalView, type RealmRenewalView } from './conflux-node.dto';
 import {
   buildManifest,
   dialPort,
@@ -432,7 +442,7 @@ export class ConfluxNodeService {
         .returning();
       if (!renewed) throw revoked();
       node = renewed;
-      await this.record(node.id, 'renewed', 'manifest re-issued', null, null);
+      await this.record(node, 'renewed', 'manifest re-issued', null, null);
     }
 
     this.logger.warn(
@@ -502,8 +512,7 @@ export class ConfluxNodeService {
      * the fleet size and, because the route is throttled, by a rate.
      */
     const refuse = async (reason: string) => {
-      if (row)
-        await this.record(row.id, 'refused', reason, sourceAddr, anchorId);
+      if (row) await this.record(row, 'refused', reason, sourceAddr, anchorId);
 
       return new ForbiddenException('Not renewable');
     };
@@ -589,7 +598,7 @@ export class ConfluxNodeService {
     // `lastRenewedAt` is kept as well as this, deliberately: a listing wants one
     // column rather than a correlated subquery over a table that only grows, and
     // the history answers the questions the column cannot.
-    await this.record(row.id, 'renewed', null, sourceAddr, anchorId);
+    await this.record(row, 'renewed', null, sourceAddr, anchorId);
 
     this.logger.log(
       `Renewed ${row.anchorId} in realm ${realm.name} until ${notAfter.toISOString()}`,
@@ -616,19 +625,24 @@ export class ConfluxNodeService {
    * is the wrong way round for both.
    */
   private async record(
-    nodeId: string,
+    node: { id: string; realmId: string },
     outcome: 'renewed' | 'refused',
     reason: string | null,
     sourceAddr: string | null,
     presentedAnchorId: string | null,
   ): Promise<void> {
     try {
-      await this.db
-        .insert(nodeRenewals)
-        .values({ nodeId, outcome, reason, sourceAddr, presentedAnchorId });
+      await this.db.insert(nodeRenewals).values({
+        nodeId: node.id,
+        realmId: node.realmId,
+        outcome,
+        reason,
+        sourceAddr,
+        presentedAnchorId,
+      });
     } catch (error) {
       this.logger.error(
-        `Could not record a ${outcome} renewal for ${nodeId}: ` +
+        `Could not record a ${outcome} renewal for ${node.id}: ` +
           `${(error as Error).message}`,
       );
     }
@@ -671,6 +685,7 @@ export class ConfluxNodeService {
       .select({
         id: nodeRenewals.id,
         nodeId: nodeRenewals.nodeId,
+        realmId: nodeRenewals.realmId,
         at: nodeRenewals.at,
         outcome: nodeRenewals.outcome,
         reason: nodeRenewals.reason,
@@ -689,6 +704,7 @@ export class ConfluxNodeService {
         .select({
           id: recent.id,
           nodeId: recent.nodeId,
+          realmId: recent.realmId,
           at: recent.at,
           outcome: recent.outcome,
           reason: recent.reason,
@@ -702,6 +718,84 @@ export class ConfluxNodeService {
     ]);
 
     return rows;
+  }
+
+  /**
+   * A realm's renewals over a period, every node's, a page at a time, newest
+   * first -- read through `node_renewals_realm_at`, the realm written with
+   * each row.
+   */
+  async realmRenewalHistory(
+    realmId: string,
+    range: Range,
+  ): Promise<Page<RealmRenewalView>> {
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.readRealmRenewals(this.db, realmId, range, range.limit + 1),
+    ]);
+    return toPage(rows, range.limit, toRealmRenewalView);
+  }
+
+  /** A realm's renewals over a period as CSV, however long; see `streamCsv`. */
+  async realmRenewalsCsv(
+    realmId: string,
+    range: Pick<Range, 'from' | 'to'>,
+  ): Promise<{ realmName: string; stream: Readable }> {
+    const realm = await this.realms.findOne(realmId);
+    const stream = streamCsv(this.db, {
+      header: [
+        'at',
+        'node_id',
+        'node',
+        'outcome',
+        'reason',
+        'source_addr',
+        'presented_anchor_id',
+      ],
+      // The node's name from the same snapshot as its renewals.
+      read: (tx, cursor, limit) =>
+        tx
+          .select({ ...getTableColumns(nodeRenewals), node: nodes.name })
+          .from(nodeRenewals)
+          .leftJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
+          .where(this.realmRenewalsWhere(realmId, { ...range, cursor }))
+          .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
+          .limit(limit),
+      cells: (row) => [
+        row.at.toISOString(),
+        row.nodeId,
+        row.node,
+        row.outcome,
+        row.reason,
+        row.sourceAddr,
+        row.presentedAnchorId,
+      ],
+    });
+    return { realmName: realm.name, stream };
+  }
+
+  private realmRenewalsWhere(
+    realmId: string,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+  ) {
+    return and(
+      eq(nodeRenewals.realmId, realmId),
+      ...rangeWhere(nodeRenewals.at, nodeRenewals.id, range),
+    );
+  }
+
+  private readRealmRenewals(
+    db: Database,
+    realmId: string,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
+      .select()
+      .from(nodeRenewals)
+      .where(this.realmRenewalsWhere(realmId, range))
+      .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
+      .limit(limit);
   }
 
   // --- revocation ----------------------------------------------------------

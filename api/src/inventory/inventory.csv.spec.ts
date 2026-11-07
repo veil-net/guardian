@@ -1,5 +1,6 @@
 import type { InventoryFlowRow } from '../database/schema';
-import { csv, CSV_HEADER, field } from './inventory.csv';
+import { field } from '../common/files';
+import { csv, CSV_HEADER } from './inventory.csv';
 import type { InventoryQuery } from './inventory.dto';
 import type { Scope } from './inventory.view';
 

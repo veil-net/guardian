@@ -30,6 +30,13 @@ than guessing. The checkout persists no token: the script hands the workflow's t
 git's environment, for the push alone, and a push refused because `dev` moved while it ran says
 so, which a second run settles.
 
+**A series of schema changes reaches `main` once.** A schema change starts a deployment's
+database over ([deployment.md](deployment.md#upgrades)), so when several pull requests in a row
+change it, `dev` goes into `main` only after the last of them has merged: a deployment starts
+over once for the series, not once per pull request. The audit series (full-period records,
+sign-in records, evidence, reviews, tests, the auditor workspace, node owners) is one; until its
+last schema change is in `dev`, `dev` is not proposed for `main`.
+
 **guardian follows anchor's branches.** `dev` is synced from anchor's `dev`: the contract in
 `api/proto/`, and the lock that names its commit (`pnpm proto:sync`, `pnpm proto`). `main` is
 deployed, so it takes only an anchor that anchor has released: a pull request into `main`

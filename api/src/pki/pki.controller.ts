@@ -18,7 +18,13 @@ import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
-import { field } from '../inventory/inventory.csv';
+import {
+  attachment,
+  field,
+  rangeFilename,
+  streamedAttachment,
+} from '../common/files';
+import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import {
   AUTHORITY_FILES,
   CreateAuthorityDto,
@@ -41,7 +47,7 @@ import {
   type ToolkitView,
 } from './pki.dto';
 import { EndpointsService } from './pki.endpoints';
-import { PkiService, type Attachment, type PkiActor } from './pki.service';
+import { PkiService, type PkiActor } from './pki.service';
 import { parseSerial } from './pki.workspace';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
@@ -219,15 +225,23 @@ export class PkiController {
     );
   }
 
-  /** The record, newest first. */
+  /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
   @Roles(GuardianRole.Auditor)
-  events(@Query('limit') limit?: string): Promise<PkiEventView[]> {
-    const n = limit === undefined ? 200 : Number(limit);
-    if (!Number.isInteger(n) || n < 1 || n > 1000) {
-      throw new BadRequestException('limit is a whole number from 1 to 1000');
-    }
-    return this.pki.events(n);
+  events(@Query() query: RangeQueryDto): Promise<Page<PkiEventView>> {
+    return this.pki.events(toRange(query));
+  }
+
+  /** The record over a period as CSV, whole: `?from&to`. */
+  @Get('events.csv')
+  @Roles(GuardianRole.Auditor)
+  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+    const range = toRange(query);
+    return streamedAttachment(
+      this.pki.eventsCsv(range),
+      'text/csv; charset=utf-8',
+      rangeFilename('certificate-events', range.from, range.to, 'csv'),
+    );
   }
 
   // --- endpoints -----------------------------------------------------------
@@ -288,14 +302,6 @@ function serialOf(value: string): string {
   const serial = parseSerial(value);
   if (!serial) throw new BadRequestException('That is not a serial number.');
   return serial;
-}
-
-export function attachment({ body, type, name }: Attachment): StreamableFile {
-  return new StreamableFile(body, {
-    type,
-    disposition: `attachment; filename="${name}"`,
-    length: body.length,
-  });
 }
 
 /** `GET /pki/certificates/export.csv`: one line per certificate, as the table lists them. */
