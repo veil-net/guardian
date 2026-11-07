@@ -4,6 +4,7 @@
  * its real request against it. One backend per browser session, in memory, so
  * one person's commissions — or one test's — never show up in another's.
  */
+import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -173,6 +174,19 @@ class Answer {
 /** A file to save rather than JSON: an export, or a conflux build. */
 class Download {
   constructor(readonly file: Attachment) {}
+}
+
+/** A renewal as the API answers it, its id stable for as long as the fixture lives. */
+function renewalOut(r: { at: string; nodeId: string; outcome: string; reason: string; source: string; anchor: string }) {
+  return {
+    id: `${r.nodeId}:${r.at}`,
+    nodeId: r.nodeId,
+    at: r.at,
+    outcome: r.outcome,
+    reason: r.reason || null,
+    sourceAddr: r.source,
+    presentedAnchorId: r.anchor,
+  }
 }
 
 /** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
@@ -465,22 +479,49 @@ function createFixtureBackend(): FixtureBackend {
       return blocks.filter((x) => x.realm === id).map(withoutRealm)
     }
 
-    // /realms/:id/control-events: the realm's record, newest first.
+    // /realms/:id/control-events: the realm's record over a period, a page at a time.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
-      return controlEvents
-        .filter((e) => e.realm === id)
-        .slice(0, Number(query.get("limit") ?? 100))
-        .map(withoutRealm)
+      const page = fixturePage(controlEvents.filter((e) => e.realm === id), query)
+      return { items: page.items.map(withoutRealm), next: page.next }
+    }
+    if (id && b === "control-events.csv" && !nodeId && method === "GET") {
+      const realm = realmOf(id)
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName(`control-events-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        text: fixtureCsv(
+          ["at", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
+          controlEvents.filter((e) => e.realm === id),
+          query,
+          (e) => [e.at, e.actor, e.nodeId, e.action, e.outcome, JSON.stringify(e.details), e.message, e.sourceAddr]
+        ),
+      })
     }
 
     // /realms/:id/telemetry/hour
     if (id && b === "renewals" && !nodeId && method === "GET") {
       realmOf(id)
       const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
-      return renewals
-        .filter((r) => inRealm.has(r.nodeId))
-        .map((r) => ({ nodeId: r.nodeId, at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
+      return renewals.filter((r) => inRealm.has(r.nodeId)).map(renewalOut)
+    }
+    // /realms/:id/renewals/history(.csv): the whole record over a period.
+    if (id && b === "renewals" && (nodeId === "history" || nodeId === "history.csv") && method === "GET") {
+      const realm = realmOf(id)
+      const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
+      const rows = renewals.filter((r) => inRealm.has(r.nodeId)).map(renewalOut)
+      if (nodeId === "history") return fixturePage(rows, query)
+      const names = new Map(nodes.map((n) => [n.id, n.name]))
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName(`renewals-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        text: fixtureCsv(
+          ["at", "node_id", "node", "outcome", "reason", "source_addr", "presented_anchor_id"],
+          rows,
+          query,
+          (r) => [r.at, r.nodeId, names.get(r.nodeId) ?? null, r.outcome, r.reason, r.sourceAddr, r.presentedAnchorId]
+        ),
+      })
     }
 
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
@@ -645,7 +686,10 @@ function createFixtureBackend(): FixtureBackend {
       if (c === "renewals" && method === "GET") {
         return renewals
           .filter((r) => r.nodeId === nodeId)
-          .map<ApiRenewal>((r) => ({ at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
+          .map<ApiRenewal>((r) => {
+            const { id, at, outcome, reason, sourceAddr, presentedAnchorId } = renewalOut(r)
+            return { id, at, outcome, reason, sourceAddr, presentedAnchorId }
+          })
       }
     }
 
@@ -701,7 +745,19 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
-    if (id === "events" && method === "GET") return accountEvents.slice(0, Number(query.get("limit") ?? 100))
+    if (id === "events" && method === "GET") return fixturePage(accountEvents, query)
+    if (id === "events.csv" && method === "GET") {
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName("account-events", query),
+        text: fixtureCsv(
+          ["at", "actor", "action", "target", "outcome", "details", "source_addr"],
+          accountEvents,
+          query,
+          (e) => [e.at, e.actor, e.action, e.target, e.outcome, JSON.stringify(e.details), e.sourceAddr]
+        ),
+      })
+    }
 
     if (id && !b) {
       const acct = target(id)

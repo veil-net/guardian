@@ -13,8 +13,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
+import { streamCsv, type Transaction } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
@@ -91,11 +100,8 @@ const ROOT_ALGORITHM: Algorithm = 'ml-dsa-87';
 const ISSUING_ALGORITHM: Algorithm = 'ml-dsa-65';
 
 /** A file to hand over: its bytes, type and name. */
-export interface Attachment {
-  body: Buffer;
-  type: string;
-  name: string;
-}
+import type { Attachment } from '../common/files';
+export type { Attachment };
 
 /**
  * The certificates this guardian issues: its authorities, what they issued and
@@ -644,13 +650,56 @@ export class PkiService
     }
   }
 
-  async events(limit: number): Promise<PkiEventView[]> {
-    const rows = await this.db
+  /** The record over a period, a page at a time, newest first. */
+  async events(range: Range): Promise<Page<PkiEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1);
+    return toPage(rows, range.limit, eventView);
+  }
+
+  /** The record over a period as CSV, however long; see `streamCsv`. */
+  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'action',
+        'outcome',
+        'authority_id',
+        'serial',
+        'details',
+        'message',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.readEvents(tx, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = eventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.action,
+          e.outcome,
+          e.authorityId,
+          e.serial,
+          JSON.stringify(e.details),
+          e.message,
+          e.sourceAddr,
+        ];
+      },
+    });
+  }
+
+  private readEvents(
+    db: Database | Transaction,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
       .select()
       .from(pkiEvents)
-      .orderBy(desc(pkiEvents.at))
+      .where(and(...rangeWhere(pkiEvents.at, pkiEvents.id, range)))
+      .orderBy(...newestFirst(pkiEvents.at, pkiEvents.id))
       .limit(limit);
-    return rows.map(eventView);
   }
 
   // --- the work -----------------------------------------------------------
@@ -1298,9 +1347,11 @@ export function eventView(row: PkiEventRow): PkiEventView {
     actor: row.actorUsername ?? row.actorSubject,
     action: row.action,
     outcome: row.outcome,
+    authorityId: row.authorityId,
     serial: row.serial,
     details: row.details,
     message: row.message,
+    sourceAddr: row.sourceAddr,
   };
 }
 

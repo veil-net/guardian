@@ -1,6 +1,6 @@
 CREATE TABLE "account_events" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
 	"actor_subject" text NOT NULL,
 	"actor_username" text,
 	"action" text NOT NULL,
@@ -111,7 +111,7 @@ CREATE TABLE "certificates" (
 --> statement-breakpoint
 CREATE TABLE "control_events" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
 	"actor_subject" text NOT NULL,
 	"actor_username" text,
 	"realm_id" uuid NOT NULL,
@@ -183,7 +183,8 @@ CREATE TABLE "inventory_flows" (
 CREATE TABLE "node_renewals" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"node_id" uuid NOT NULL,
-	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"realm_id" uuid NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
 	"outcome" text NOT NULL,
 	"reason" text,
 	"source_addr" text,
@@ -226,7 +227,7 @@ CREATE TABLE "nodes" (
 --> statement-breakpoint
 CREATE TABLE "pki_events" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"at" timestamp (3) with time zone DEFAULT now() NOT NULL,
 	"actor_subject" text,
 	"actor_username" text,
 	"action" text NOT NULL,
@@ -271,25 +272,27 @@ ALTER TABLE "control_events" ADD CONSTRAINT "control_events_realm_id_realms_id_f
 ALTER TABLE "control_events" ADD CONSTRAINT "control_events_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inventory_flows" ADD CONSTRAINT "inventory_flows_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "nodes" ADD CONSTRAINT "nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_authority_id_cert_authorities_id_fk" FOREIGN KEY ("authority_id") REFERENCES "public"."cert_authorities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pki_events" ADD CONSTRAINT "pki_events_serial_certificates_serial_fk" FOREIGN KEY ("serial") REFERENCES "public"."certificates"("serial") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIGN KEY ("parent_realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
 CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint
-CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint
 CREATE INDEX "inventory_flows_node_last_seen" ON "inventory_flows" USING btree ("node_id","last_seen" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "inventory_flows_last_seen" ON "inventory_flows" USING btree ("last_seen");--> statement-breakpoint
-CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "node_renewals_realm_at" ON "node_renewals" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_name" ON "nodes" USING btree ("realm_id",lower("name")) WHERE "nodes"."status" = 'active';--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_anchor_id" ON "nodes" USING btree ("anchor_id") WHERE "nodes"."status" = 'active';--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_address" ON "nodes" USING btree ("realm_id","address") WHERE "nodes"."status" = 'active' AND "nodes"."address" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "nodes_realm_issued_at" ON "nodes" USING btree ("realm_id","issued_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "nodes_active_genesis" ON "nodes" USING btree ("issued_at") WHERE "nodes"."role" = 'genesis' AND "nodes"."status" = 'active';--> statement-breakpoint
-CREATE INDEX "pki_events_at" ON "pki_events" USING btree ("at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "pki_events_at" ON "pki_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "pki_events_serial_at" ON "pki_events" USING btree ("serial","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_realm_id" ON "realms" USING btree ("realm_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "realms_single_root" ON "realms" USING btree ((true)) WHERE "realms"."parent_realm_id" IS NULL;--> statement-breakpoint

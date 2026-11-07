@@ -256,6 +256,7 @@ export interface CommissionedNodeView {
  * somebody adds is the one that would have been leaked by a spread.
  */
 export interface RenewalView {
+  id: string;
   at: string;
   outcome: string;
   reason: string | null;
@@ -274,6 +275,7 @@ export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {
 
 export function toRenewalView(row: NodeRenewalRow): RenewalView {
   return {
+    id: row.id,
     at: row.at.toISOString(),
     outcome: row.outcome,
     reason: row.reason,

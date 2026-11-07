@@ -3,13 +3,10 @@ import {
   IsBoolean,
   IsEmail,
   IsIn,
-  IsInt,
   IsOptional,
   IsString,
   Length,
   Matches,
-  Max,
-  Min,
   ValidateIf,
 } from 'class-validator';
 
@@ -79,17 +76,6 @@ export class UpdateAccountDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
-}
-
-export class ListAccountEventsDto {
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? Number(value) : value,
-  )
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  limit?: number;
 }
 
 /**

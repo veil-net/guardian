@@ -135,7 +135,7 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   }
   await expect(admin.getByText("guardian-manager → guardian-auditor")).toBeVisible()
   await evidence(admin, "42-account-activity")
-  const events = (await call(admin, "GET", "/accounts/events")).body as {
+  const events = (await call(admin, "GET", "/accounts/events")).body.items as {
     action: string
     target: string
     actor: string

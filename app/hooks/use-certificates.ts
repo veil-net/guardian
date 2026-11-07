@@ -1,6 +1,6 @@
 "use client"
 
-import { queryOptions, useMutation, useQuery, type QueryClient } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import type {
   ApiAuthority,
@@ -10,11 +10,13 @@ import type {
   ApiCertToolkit,
   ApiEndpoint,
   ApiIssued,
+  ApiPage,
+  ApiPkiEvent,
   CertProfile,
   KeyAlgorithm,
   RevocationReason,
 } from "@/lib/guardian/api-types"
-import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { useRefresh } from "@/hooks/use-refresh"
 
 /**
@@ -27,6 +29,7 @@ import { useRefresh } from "@/hooks/use-refresh"
  *     ["pki", "certificates"]                  every certificate, by serial
  *     ["pki", "certificates", serial]          one, with its chain checked and its record
  *     ["pki", "endpoints"]                     the endpoints probed, by id
+ *     ["pki", "events"]                        the record, newest first, a page at a time
  *
  * A certificate's own key is its serial, as conflux prints it.
  */
@@ -39,6 +42,7 @@ const pkiKeys = {
   certificate: (serial: string) => [...pkiKeys.certificates, serial] as const,
   endpoints: ["pki", "endpoints"] as const,
   endpoint: (id: string) => [...pkiKeys.endpoints, id] as const,
+  events: ["pki", "events"] as const,
 }
 
 const enc = encodeURIComponent
@@ -295,10 +299,31 @@ const authorityFileHref = (id: string, file: "chain" | "root" | "crl" | "root-cr
 /** Every certificate, as CSV. */
 const certificatesCsvHref = `${PKI}/certificates/export.csv`
 
+/**
+ * `GET /pki/events`: every authority's and certificate's record, newest first,
+ * two hundred at a time; the next page is the query's `fetchNextPage`.
+ */
+function usePkiEvents(enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: pkiKeys.events,
+    queryFn: async ({ pageParam }) =>
+      read<ApiPage<ApiPkiEvent>>(await fetch(`${PKI}/events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /pki/events.csv`: the record over a period as a file, whole. */
+const pkiEventsCsvHref = (range: RecordRange = {}) => `${PKI}/events.csv?${new URLSearchParams({ ...range })}`
+
 export {
   authorityFileHref,
   certificateFileHref,
   certificatesCsvHref,
+  pkiEventsCsvHref,
   pkiKeys,
   useAuthorities,
   useCertificate,
@@ -310,6 +335,7 @@ export {
   useIssueCertificate,
   useProbeAll,
   useProbeEndpoint,
+  usePkiEvents,
   usePublishCrl,
   useRefreshCertificates,
   useRefreshEndpoints,

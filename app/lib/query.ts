@@ -67,4 +67,18 @@ function putEntry<T extends { id: string }>(client: QueryClient, collectionKey: 
 const retryUnlessAnswered = (count: number, error: Error) =>
   count < 2 && !(error instanceof ApiError && (error.status < 500 || error.status === 503))
 
-export { ApiError, byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById }
+/**
+ * A paged record's pages as one list, newest first: what a component reads from
+ * an infinite query's `select`. The next page is the query's to fetch.
+ */
+function pageItems<T>(data: { pages: { items: T[] }[] }): T[] {
+  return data.pages.flatMap((p) => p.items)
+}
+
+/** A period a record is read over: ISO instants, `from` inclusive, `to` exclusive. */
+interface RecordRange {
+  from?: string
+  to?: string
+}
+
+export { ApiError, byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange }

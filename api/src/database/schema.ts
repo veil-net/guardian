@@ -688,7 +688,23 @@ export const nodeRenewals = pgTable(
       .notNull()
       .references(() => nodes.id, { onDelete: 'restrict' }),
 
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * The node's realm, written with the row, so a realm's renewals over a
+     * period read through one index rather than a join to every node it ever
+     * had. A node never changes realm, so it never goes stale.
+     */
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+
+    /**
+     * Milliseconds, what a JavaScript `Date` holds: a page of the record names
+     * its last row exactly (`common/paging.ts`), which microseconds it could
+     * not round-trip would not.
+     */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** `renewed`, or `refused`. */
     outcome: text('outcome').notNull(),
@@ -727,8 +743,18 @@ export const nodeRenewals = pgTable(
     ),
 
     // The query this table exists to answer: what has this machine been doing,
-    // most recent first.
-    index('node_renewals_node_at').on(table.nodeId, table.at.desc()),
+    // most recent first -- the id breaking ties, as every paged read does.
+    index('node_renewals_node_at').on(
+      table.nodeId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // A realm's renewals over a period, a page at a time.
+    index('node_renewals_realm_at').on(
+      table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 
@@ -824,7 +850,10 @@ export const accountEvents = pgTable(
   'account_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** The admin: Keycloak `sub`, and the username their token carried. */
     actorSubject: text('actor_subject').notNull(),
@@ -852,7 +881,7 @@ export const accountEvents = pgTable(
     // The history, newest first, and the window TokenRevocations reads back at
     // boot. Nothing asks for one account's alone, so nothing is indexed for it:
     // an index nothing reads is a cost on every write to an append-only table.
-    index('account_events_at').on(table.at.desc()),
+    index('account_events_at').on(table.at.desc(), table.id.desc()),
   ],
 );
 
@@ -891,7 +920,10 @@ export const controlEvents = pgTable(
   'control_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** The operator: Keycloak `sub`, and the username their token carried. */
     actorSubject: text('actor_subject').notNull(),
@@ -932,7 +964,11 @@ export const controlEvents = pgTable(
     ),
     // A realm's history, newest first. Nothing asks for one node's alone, so
     // nothing is indexed for it (see account_events_at).
-    index('control_events_realm_at').on(table.realmId, table.at.desc()),
+    index('control_events_realm_at').on(
+      table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 
@@ -1418,7 +1454,10 @@ export const pkiEvents = pgTable(
   'pki_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     actorSubject: text('actor_subject'),
     actorUsername: text('actor_username'),
@@ -1453,7 +1492,7 @@ export const pkiEvents = pgTable(
       'pki_events_outcome_valid',
       sql`${table.outcome} IN ('done', 'failed')`,
     ),
-    index('pki_events_at').on(table.at.desc()),
+    index('pki_events_at').on(table.at.desc(), table.id.desc()),
     // A certificate's history, as its sheet reads it.
     index('pki_events_serial_at').on(table.serial, table.at.desc()),
   ],

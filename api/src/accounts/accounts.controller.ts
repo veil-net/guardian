@@ -10,14 +10,16 @@ import {
   Post,
   Query,
   Req,
+  StreamableFile,
 } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../auth/decorators';
+import { rangeFilename, streamedAttachment } from '../common/files';
+import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import {
   CreateAccountDto,
-  ListAccountEventsDto,
   UpdateAccountDto,
   type AccountEventView,
   type AccountView,
@@ -49,10 +51,23 @@ export class AccountsController {
     return this.accounts.list(subject);
   }
 
+  /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
   @Roles(GuardianRole.Auditor)
-  events(@Query() query: ListAccountEventsDto): Promise<AccountEventView[]> {
-    return this.accounts.events(query.limit);
+  events(@Query() query: RangeQueryDto): Promise<Page<AccountEventView>> {
+    return this.accounts.events(toRange(query));
+  }
+
+  /** The record over a period as CSV, whole: `?from&to`. */
+  @Get('events.csv')
+  @Roles(GuardianRole.Auditor)
+  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+    const range = toRange(query);
+    return streamedAttachment(
+      this.accounts.eventsCsv(range),
+      'text/csv; charset=utf-8',
+      rangeFilename('account-events', range.from, range.to, 'csv'),
+    );
   }
 
   @Post()

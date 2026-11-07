@@ -144,14 +144,17 @@ test("changes a role, disables, resets and deletes", async ({ page }) => {
 test("the activity says which changes failed or were not confirmed", async ({ page }) => {
   await page.route("**/api/guardian/accounts/events*", async (route) => {
     const response = await route.fetch()
-    const events = (await response.json()) as object[]
+    const page = (await response.json()) as { items: object[]; next: string | null }
     await route.fulfill({
       response,
-      json: [
-        { id: "x1", at: "2026-11-03T06:20:00Z", actor: "r.okafor", action: "signed-out", target: "t.nguyen", outcome: "failed", details: {}, sourceAddr: "10.4.0.12" },
-        { id: "x2", at: "2026-11-03T06:12:00Z", actor: "r.okafor", action: "role-changed", target: "s.ibarra", outcome: "pending", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.12" },
-        ...events,
-      ],
+      json: {
+        ...page,
+        items: [
+          { id: "x1", at: "2026-11-03T06:20:00Z", actor: "r.okafor", action: "signed-out", target: "t.nguyen", outcome: "failed", details: {}, sourceAddr: "10.4.0.12" },
+          { id: "x2", at: "2026-11-03T06:12:00Z", actor: "r.okafor", action: "role-changed", target: "s.ibarra", outcome: "pending", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.12" },
+          ...page.items,
+        ],
+      },
     })
   })
   await page.goto("/accounts")

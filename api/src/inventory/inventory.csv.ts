@@ -1,3 +1,4 @@
+import { field } from '../common/files';
 import type { InventoryQuery } from './inventory.dto';
 import type { Blocker, Risk } from './inventory.risk';
 import { pairId, serviceRows, type Scope } from './inventory.view';
@@ -46,13 +47,6 @@ const BLOCKER_WORDS: Record<Blocker, string> = {
   client: 'Client',
   unclear: 'Unclear',
 };
-
-/** One field, escaped. */
-export function field(value: string | number | null): string {
-  let text = value === null ? '' : String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
 
 /** `GET /realms/:realmId/inventory/csv`. */
 export function csv(scope: Scope, q: InventoryQuery): string {

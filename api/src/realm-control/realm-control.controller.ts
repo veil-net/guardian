@@ -10,10 +10,13 @@ import {
   Put,
   Query,
   Req,
+  StreamableFile,
 } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../auth/decorators';
+import { rangeFilename, slug, streamedAttachment } from '../common/files';
+import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -23,7 +26,6 @@ import {
 import {
   BlockNodeDto,
   IssueControlCredentialDto,
-  ListControlEventsDto,
   MoveTaintsDto,
   SetSubnetsDto,
   type BlockView,
@@ -191,14 +193,36 @@ export class RealmControlController {
   @Roles(GuardianRole.Auditor)
   async controlEvents(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: ListControlEventsDto,
-  ): Promise<ControlEventView[]> {
+    @Query() query: RangeQueryDto,
+  ): Promise<Page<ControlEventView>> {
+    const range = toRange(query);
     const [, events] = await Promise.all([
       this.realms.findOne(realmId),
-      this.events.list(realmId, query.limit),
+      this.events.list(realmId, range),
     ]);
 
     return events;
+  }
+
+  /** The record over a period as CSV, whole: `?from&to`. */
+  @Get('control-events.csv')
+  @Roles(GuardianRole.Auditor)
+  async controlEventsCsv(
+    @Param('realmId', uuid) realmId: string,
+    @Query() query: RangeQueryDto,
+  ): Promise<StreamableFile> {
+    const range = toRange(query);
+    const realm = await this.realms.findOne(realmId);
+    return streamedAttachment(
+      this.events.csv(realmId, range),
+      'text/csv; charset=utf-8',
+      rangeFilename(
+        `control-events-${slug(realm.name)}`,
+        range.from,
+        range.to,
+        'csv',
+      ),
+    );
   }
 }
 

@@ -338,9 +338,12 @@ export interface PkiEventView {
   actor: string | null;
   action: string;
   outcome: 'done' | 'failed';
+  authorityId: string | null;
   serial: string | null;
   details: Record<string, unknown>;
   message: string | null;
+  /** As the API saw it. */
+  sourceAddr: string | null;
 }
 
 export interface CertificateDetail extends CertificateView {

@@ -211,7 +211,18 @@ export interface ApiNode {
   lastRenewedAt: string | null
 }
 
+/**
+ * One page of a record, newest first (`?from&to&limit&cursor`): its rows, and
+ * the cursor for the next page, or null at the end. The cursor goes back as it
+ * came, unread.
+ */
+export interface ApiPage<T> {
+  items: T[]
+  next: string | null
+}
+
 export interface ApiRenewal {
+  id: string
   at: string
   outcome: string
   reason: string | null
@@ -626,9 +637,11 @@ export interface ApiPkiEvent {
   actor: string | null
   action: string
   outcome: "done" | "failed"
+  authorityId: string | null
   serial: string | null
   details: Record<string, unknown>
   message: string | null
+  sourceAddr: string | null
 }
 
 /** What a probe saw. */
