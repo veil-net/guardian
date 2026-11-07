@@ -1,12 +1,13 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, test, toast } from "./fixtures"
+import { asRole, dialog, expect, test, toast } from "./fixtures"
 
 /**
  * Certificate management over the fixture deployment: two authorities
  * (Northern Command, two tiers; Lab, one), 24 certificates — 20 valid, 3 of
  * them expiring, 2 revoked, 2 expired, 21 quantum-safe — and 6 endpoints, 3 of
- * which fail the post-quantum requirement.
+ * which fail the post-quantum requirement. The endpoints are Discover's page
+ * now (endpoints.spec.ts); the figure here leads there.
  */
 
 /** "Showing 1–10 of 24": how many rows the filters leave. */
@@ -36,6 +37,8 @@ test.describe("certificates", () => {
     const status = page.getByRole("tablist", { name: "Status" })
     for (const name of ["All 24", "Valid 20", "Expiring 3", "Revoked 2", "Expired 2"])
       await expect(status.getByRole("tab", { name, exact: true })).toBeVisible()
+    // The tabs are certificates and authorities: the endpoints moved to Discover.
+    await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab")).toHaveText(["Certificates", "Authorities"])
     await status.getByRole("tab", { name: "Expiring 3", exact: true }).click()
     await expect(showing(page, 3)).toBeVisible()
     await expect(opener(page, "nexus.office.example.gov")).toBeVisible()
@@ -211,42 +214,6 @@ test.describe("authorities", () => {
     await d.getByRole("button", { name: "Make the authority" }).click()
     await expect(toast(page, "Southern Command made: Southern Command Issuing CA issues from now.")).toBeVisible()
     await expect(page.getByRole("region", { name: "Southern Command" })).toBeVisible()
-  })
-})
-
-test.describe("endpoints", () => {
-  test("every endpoint against the requirement, and a managed one opens its certificate", async ({ page }) => {
-    await page.goto("/manage/certificates?tab=endpoints")
-    const filter = page.getByRole("tablist", { name: "Filter endpoints" })
-    for (const name of ["All 6", "Failing 3", "Holding 3"]) await expect(filter.getByRole("tab", { name, exact: true })).toBeVisible()
-    if (isMobile(page)) return
-    await expect(page.getByText("Not issued here")).toHaveCount(2)
-    await page.getByRole("button", { name: "pkg.office.example.gov", exact: true }).click()
-    await expect(sheet(page).getByText("Server certificate · Northern Command Issuing CA")).toBeVisible()
-  })
-
-  test("the dashboard's failing figure leads to the failing endpoints", async ({ page }) => {
-    await page.goto("/manage/certificates")
-    await page.getByRole("link", { name: /Endpoints that fail post-quantum/ }).click()
-    await expect(page).toHaveURL(/tab=endpoints&filter=failing/)
-    await expect(page.getByRole("tablist", { name: "Filter endpoints" }).getByRole("tab", { name: "Failing 3" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-  })
-
-  test("a manager watches an endpoint, and it is probed at once", async ({ page }) => {
-    await asRole(page, "manager")
-    await page.goto("/manage/certificates?tab=endpoints")
-    await page.getByRole("button", { name: "Watch an endpoint" }).click()
-    const d = dialog(page, "Watch an endpoint")
-    await d.getByLabel("Host").fill("https://wiki.office.example.gov")
-    await d.getByRole("button", { name: "Watch and probe" }).click()
-    await expect(d.getByText("A host is a name or an address, not a URL.")).toBeVisible()
-    await d.getByLabel("Host").fill("wiki.office.example.gov")
-    await d.getByRole("button", { name: "Watch and probe" }).click()
-    await expect(toast(page, "wiki.office.example.gov:443 probed: unreachable.")).toBeVisible()
-    await expect(page.getByRole("tablist", { name: "Filter endpoints" }).getByRole("tab", { name: "All 7" })).toBeVisible()
   })
 })
 

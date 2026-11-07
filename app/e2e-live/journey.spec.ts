@@ -165,6 +165,14 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Issue certificate" })).toHaveCount(0)
   await shot(page, "14-auditor")
+  // Discover: every realm's inventory summed, and the TLS endpoints, watched by a manager only.
+  await openPage(page, "Discover")
+  await expect(page.getByRole("heading", { level: 1, name: "Discover", exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", /^\/api\/guardian\/(realms\/[^/]+\/)?inventory\/cbom\?/)
+  await openPage(page, "Discover", "TLS endpoints")
+  await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Watch an endpoint" })).toHaveCount(0)
+  await shot(page, "14-auditor-discover")
 })
 
 test("a user sees the fleet but not the renewal record", async ({ page }) => {
@@ -173,6 +181,8 @@ test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
   await page.goto("/manage/certificates")
   await expect(page.getByText("Certificates need guardian-auditor")).toBeVisible()
+  await page.goto("/discover")
+  await expect(page.getByText("Discover needs guardian-auditor")).toBeVisible()
   await shot(page, "15-user")
 })
 

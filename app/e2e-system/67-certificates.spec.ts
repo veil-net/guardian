@@ -100,6 +100,13 @@ test("the endpoint it is served on is probed from the stack", async ({ as }) => 
     60_000
   )
   expect(probed).toBeTruthy()
+
+  // Discover lists it, with what the probe saw.
+  await aud.goto("/discover/endpoints")
+  await aud.getByRole("searchbox", { name: "Search endpoints" }).fill(CN)
+  await expect(aud.locator("table tbody tr").filter({ hasText: `${CN}:443` })).toBeVisible()
+  await expect(aud.getByRole("button", { name: "Watch an endpoint" })).toHaveCount(0)
+  await evidence(aud, "67-certificates-endpoint")
 })
 
 test("an admin revokes it, and the list published says so", async ({ as }) => {

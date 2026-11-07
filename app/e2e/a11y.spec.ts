@@ -1,4 +1,4 @@
-import { accountMenu, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, test } from "./fixtures"
+import { accountMenu, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, isMobile, nodeSheet, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -138,10 +138,16 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
   })
 
-  test("a service pair's sheet, and the exports", async ({ page, expectAccessible }) => {
-    await page.goto("/discover/inventory?tab=services")
+  test("a service pair's sheet, the filters, and the exports", async ({ page, expectAccessible }) => {
+    await page.goto("/discover/inventory?q=10.20.0.12")
+    // A phone's filters open over the table: checked as they are drawn there.
+    if (isMobile(page)) {
+      await page.getByRole("button", { name: /^Filters/ }).click()
+      await expect(page.getByRole("checkbox", { name: /^Critical \d+$/ })).toBeVisible()
+      await expectAccessible("main")
+    }
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
-    await expect(dialog(page, "10.20.0.12:5432")).toContainText("Why this risk")
+    await expect(dialog(page, "10.20.0.12:5432")).toContainText("Seen by")
     await expectAccessible("[data-slot=sheet-content]")
     await page.keyboard.press("Escape")
     await expectNoOverlay(page)
@@ -167,8 +173,9 @@ test("rows that open a node keep their role, and open from their name @a11y", as
     ["/protect/machines", "gateway-1"],
     ["/protect/realms/office", "gateway-1"],
     ["/protect/telemetry", "genesis-1"],
-    ["/discover/inventory?tab=machines", "gateway-1"],
-    ["/discover/inventory?tab=services", "10.20.0.12:5432"],
+    ["/discover/inventory?tab=observers", "gateway-1"],
+    ["/discover/inventory?q=10.20.0.12", "10.20.0.12:5432"],
+    ["/discover?realm=office", "10.20.0.9:6514"],
   ] as const) {
     await page.goto(path)
     if (path === "/protect/telemetry") await page.getByRole("tab", { name: "Nodes" }).click()
