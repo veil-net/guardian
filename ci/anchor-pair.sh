@@ -36,7 +36,7 @@ go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
 kept="${CACHE}/anchor-pair/${commit:0:12}-$(printf '%s' "$pin" | sha256sum | cut -c1-12)"
-mkdir -p "$OUT" "${CACHE}/go"
+mkdir -p "$OUT" "${CACHE}/go" "$(dirname "$kept")"
 
 if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd64" ]; then
   image="guardian-ci/golang:${go}"
