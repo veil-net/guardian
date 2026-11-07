@@ -1,5 +1,5 @@
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
-import type { ApiAccount, ApiKeycloakChange, ApiKeycloakRecords, ApiSignIn } from "@/lib/guardian/api-types"
+import type { ApiAccount, ApiCatalogue, ApiKeycloakChange, ApiKeycloakRecords, ApiSignIn } from "@/lib/guardian/api-types"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
 /** A file the audit routes hand back, as the API sends one. */
@@ -84,6 +84,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
   return (method: string, parts: string[], query: URLSearchParams): unknown => {
     const [, what] = parts
     if (method !== "GET") return undefined
+    if (what === "catalogue") return CATALOGUE
     if (what === "keycloak") return records()
     if (what === "sign-ins") return fixturePage(filtered(query), query)
     if (what === "sign-ins.csv") {
@@ -113,4 +114,52 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     }
     return undefined
   }
+}
+
+/**
+ * A slice of the API's catalogue (`api/src/audit/catalogue/`), enough for the
+ * console to lay out: the API's is the one that counts, and is reviewed there.
+ */
+const CATALOGUE: ApiCatalogue = {
+  version: "2026.11.1",
+  frameworks: [
+    {
+      id: "soc2",
+      name: "SOC 2",
+      edition: "Trust Services Criteria 2017 (points of focus revised 2022)",
+      controls: [
+        { id: "CC6.1", title: "Access is limited to identified and authenticated people and machines", coverage: "evidence", evidence: ["people-roles", "sign-ins", "machine-inventory", "platform-configuration"], tests: ["everyone-has-an-authenticator", "named-commissioner"], gaps: [] },
+        { id: "CC6.3", title: "Access is changed and removed by role, with least privilege", coverage: "evidence", evidence: ["access-changes", "privileged-accounts", "revocations", "access-review"], tests: ["no-self-change", "fewest-admins"], gaps: [] },
+        { id: "CC6.6", title: "The system boundary is protected from outside threats", coverage: "evidence", evidence: ["platform-configuration", "blocks-in-force"], tests: ["blocks-have-reasons"], gaps: [6] },
+        { id: "CC6.7", title: "Data in transit is restricted and protected", coverage: "evidence", evidence: ["cbom", "tls-probes", "certificate-inventory"], tests: ["no-weak-transport", "endpoints-hold-pqc"], gaps: [] },
+        { id: "CC7.3", title: "Security events are evaluated", coverage: "partial", evidence: ["sign-ins", "credential-renewals"], tests: ["no-refused-renewals"], gaps: [], note: "Guardian keeps the events; evaluating them is the entity's process." },
+      ],
+      outside: ["CC1.1", "CC1.2", "CC1.3", "CC1.4", "CC1.5", "CC2.1", "CC2.2", "CC2.3", "CC9.1", "CC9.2"],
+    },
+    {
+      id: "iso27001",
+      name: "ISO/IEC 27001",
+      edition: "ISO/IEC 27001:2022, Annex A",
+      controls: [
+        { id: "5.18", title: "Access rights are granted, reviewed and removed", coverage: "evidence", evidence: ["access-changes", "access-review", "revocations"], tests: ["no-self-change", "changes-settled"], gaps: [] },
+        { id: "8.24", title: "Cryptography is used to rule", coverage: "evidence", evidence: ["cbom", "certificate-inventory", "key-management-record", "tls-probes"], tests: ["no-weak-transport", "authorities-sign-with-ml-dsa"], gaps: [1, 17, 18] },
+      ],
+      outside: ["5.1", "5.2", "5.3", "6.1", "7.1"],
+    },
+  ],
+  evidence: [
+    { id: "people-roles", name: "People and roles", kind: "snapshot", description: "Every account, its role, whether it may sign in, its sign-in setup and last sign-in." },
+    { id: "access-changes", name: "Access changes", kind: "log", description: "Accounts made, re-roled, disabled, enabled, reset, deleted, signed out and unlocked." },
+    { id: "cbom", name: "Cryptographic inventory", kind: "snapshot", description: "A CycloneDX CBOM per realm." },
+    { id: "sign-ins", name: "Sign-ins", kind: "log", description: "Keycloak's record of every sign-in and failed one, as guardian keeps it." },
+  ],
+  tests: [
+    { id: "no-weak-transport", title: "No traffic in the clear or below TLS 1.2", area: "discover" },
+    { id: "everyone-has-an-authenticator", title: "Everyone who can sign in has an authenticator", area: "manage" },
+    { id: "blocks-have-reasons", title: "Every block in force has a reason", area: "protect" },
+  ],
+  gaps: [
+    { number: 1, title: "Hops behind caddy run over plaintext HTTP", status: "open", against: ["nist-800-53:SC-8", "iso27001:8.24"] },
+    { number: 6, title: "The renewal route, the CA distribution point and the collector are reachable from the network", status: "open", against: ["soc2:CC6.6"] },
+  ],
 }

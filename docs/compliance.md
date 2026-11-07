@@ -125,6 +125,8 @@ server log either (`log_parameter_max_length = 0`).
 Recorded deliberately. An accreditation package that hides these is worse than
 one that states them.
 
+The control catalogue (`api/src/audit/catalogue/gaps.ts`, [audit](audit.md#the-control-catalogue)) holds this register too, each gap against the requirements it falls short of in every framework guardian maps; a spec fails when the two differ, so a gap is added, renamed or closed in both.
+
 ### 1. Hops behind caddy run over plaintext HTTP
 
 TLS ends at caddy. Its hops to the app, the API and the collector, the app's

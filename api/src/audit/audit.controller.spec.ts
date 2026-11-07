@@ -59,6 +59,7 @@ describe('the audit routes', () => {
   const user = as([GuardianRole.User]);
 
   const routes = [
+    '/audit/catalogue',
     '/audit/keycloak',
     '/audit/sign-ins',
     '/audit/sign-ins.csv',
@@ -81,6 +82,19 @@ describe('the audit routes', () => {
     );
     await auditor('/audit/sign-ins?type=login;drop').expect(400);
     await auditor('/audit/keycloak-changes?type=LOGIN').expect(400);
+  });
+
+  it('answers the catalogue whole', async () => {
+    const res = await auditor('/audit/catalogue').expect(200);
+    const body = res.body as { frameworks: { id: string }[] };
+    expect(body.frameworks.map((f) => f.id)).toEqual([
+      'soc2',
+      'iso27001',
+      'cps234',
+      'cps230',
+      'ism',
+      'nist-800-53',
+    ]);
   });
 
   it('names each file for what and when', async () => {
