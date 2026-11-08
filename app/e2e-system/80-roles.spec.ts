@@ -111,11 +111,6 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
   const wrong: string[] = []
   for (const who of WHO) {
     const page = await as(who)
-    // The routes are read with the session alone. Left on the console, each
-    // role's would go on polling every realm's machines beside the next ones,
-    // five operators' polls on one address and one handler -- which the
-    // API's throttle, per address and route, is right to refuse.
-    await page.goto("about:blank")
     for (const [method, path, body, lowest, admitted] of ROUTES) {
       const want = RANK[who] >= lowest ? admitted : 403
       const got = (await call(page, method, path, body)).status

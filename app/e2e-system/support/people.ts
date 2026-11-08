@@ -5,7 +5,6 @@ import type { Browser, BrowserContext, Page } from "@playwright/test"
 
 import { BASE, STATE_FILE } from "./env"
 import { signIn } from "./keycloak"
-import { noted, routeOf, track } from "./pace"
 import { person, save } from "./state"
 
 /**
@@ -22,11 +21,9 @@ export async function signedIn(
   const p = person(username)
   const storage = p.storage && existsSync(p.storage) ? p.storage : undefined
   let context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true, storageState: storage })
-  track(context)
   let page = await context.newPage()
 
   if (storage) {
-    noted(routeOf("GET", "/api/guardian/auth/me"))
     const me = await page.request.get("/api/guardian/auth/me")
     if (me.ok()) {
       await page.goto("/overview")
@@ -34,7 +31,6 @@ export async function signedIn(
     }
     await context.close()
     context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
-    track(context)
     page = await context.newPage()
   }
 

@@ -261,7 +261,9 @@ it if it stops pointing at `https://caddy:8443`. What changes behind it:
 - **Every request arrives from the tunnel.** caddy, Keycloak and the API see the
   `cloudflared` container's address rather than the client's, which is in
   Cloudflare's `CF-Connecting-IP` header. Nothing here reads that header yet, so
-  audit records carry the tunnel's address.
+  audit records carry the tunnel's address. Operators do not share a throttle
+  for it: the API counts each operator's requests by their own token, and only
+  a request without one by its address.
 - **443 stays published** on `GUARDIAN_BIND_ADDR`, and has to be reachable at
   `GUARDIAN_HOST_IP` — through a port forward, where the host is behind NAT.
   setup.sh refuses a loopback one.

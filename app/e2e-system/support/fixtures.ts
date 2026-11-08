@@ -16,7 +16,6 @@
  */
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test"
 
-import { CONSOLE_ROOM, room } from "./pace"
 import { signedIn } from "./people"
 
 type As = (username: string, opts?: { shots?: string }) => Promise<Page>
@@ -27,8 +26,6 @@ export const test = base.extend<{ as: As }>({
     const problems: string[] = []
 
     await use(async (username, opts) => {
-      // The room an operator on an address of their own would have (pace.ts).
-      await room(CONSOLE_ROOM)
       const { context, page } = await signedIn(browser, username, opts)
       page.on("pageerror", (e) => problems.push(`${username}: uncaught ${e.message}`))
       page.on("console", (m) => {
