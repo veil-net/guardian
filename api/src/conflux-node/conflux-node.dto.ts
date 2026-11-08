@@ -186,7 +186,7 @@ export class RenewalHistoryQueryDto extends RangeQueryDto {
  */
 export class RenewNodeDto {
   @IsString()
-  @Matches(ANCHOR_ID, { message: 'anchorId must be an AnchorID' })
+  @Matches(ANCHOR_ID, { message: 'anchorId must be a valid anchor ID' })
   anchorId!: string;
 
   /**

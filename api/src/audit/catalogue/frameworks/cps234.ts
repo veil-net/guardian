@@ -20,7 +20,7 @@ export const CPS234: Framework = {
     {
       id: 'controls',
       title:
-        'Controls protect information assets, matched to their criticality',
+        'Controls protect information assets in proportion to their criticality',
       coverage: 'evidence',
       evidence: [
         'people-roles',
@@ -48,11 +48,11 @@ export const CPS234: Framework = {
       evidence: ['sign-ins', 'credential-renewals', 'monitoring-coverage'],
       tests: ['no-refused-renewals'],
       gaps: [5],
-      note: "Guardian keeps what detection needs; the response plan and its testing are the entity's.",
+      note: "Guardian retains the records detection requires; the response plan and its testing are the entity's responsibility.",
     },
     {
       id: 'testing',
-      title: 'Control effectiveness is tested, and weaknesses reported',
+      title: 'Control effectiveness is tested and weaknesses are reported',
       coverage: 'evidence',
       evidence: ['tls-probes', 'known-gaps'],
       tests: [
@@ -82,7 +82,7 @@ export const CPS234: Framework = {
       evidence: ['known-gaps'],
       tests: [],
       gaps: [],
-      note: "Guardian gives internal audit its evidence and its own known gaps; the review is the entity's.",
+      note: "Guardian provides internal audit with its evidence and known gaps; the review is the entity's responsibility.",
     },
   ],
   outside: ['roles', 'capability', 'policy', 'third-parties', 'notification'],

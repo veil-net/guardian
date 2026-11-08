@@ -198,8 +198,8 @@ export function parseGuardianCredential(
     throw new Error(
       `${source} is a ${JSON.stringify(doc.kind)} manifest and this guardian ` +
         `needs a ${JSON.stringify(CREDENTIAL_KIND)} one. An "anchor" manifest ` +
-        `starts a single machine; a "realm" manifest is what mints them. Both ` +
-        `are base64 of JSON holding a private key, so they look identical — ` +
+        `starts a single node; a "realm" manifest issues node credentials. Both ` +
+        `are base64-encoded JSON holding a private key, so they look identical; ` +
         `check which file was downloaded.`,
     );
   }

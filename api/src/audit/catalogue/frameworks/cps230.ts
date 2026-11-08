@@ -21,7 +21,7 @@ export const CPS230: Framework = {
       ],
       tests: ['no-refused-renewals', 'no-expired-machine-credential'],
       gaps: [],
-      note: "Guardian shows its own controls working; the risk profile and appetite are the entity's.",
+      note: "Guardian evidences the operation of its own controls; the risk profile and risk appetite are the entity's responsibility.",
     },
     {
       id: 'continuity',
@@ -34,7 +34,7 @@ export const CPS230: Framework = {
       ],
       tests: ['no-expired-machine-credential'],
       gaps: [10],
-      note: "Which machines carry a critical operation, and whether they are reporting; tolerance levels and the plan are the entity's.",
+      note: "Which nodes support a critical operation and whether they are reporting; tolerance levels and the continuity plan are the entity's responsibility.",
     },
   ],
   outside: ['governance', 'incidents-escalation', 'service-providers'],

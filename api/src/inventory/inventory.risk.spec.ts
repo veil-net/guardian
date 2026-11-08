@@ -293,7 +293,7 @@ describe('assess', () => {
         assess(handshake({ keyExchange: 'resumed', group: null }), 'nist'),
       ).toEqual({
         risk: 'unassessed',
-        reason: 'Resumed session: no key exchange seen',
+        reason: 'Resumed session: no key exchange observed',
       });
       expect(
         assess(handshake({ keyExchange: 'unknown', group: null }), 'nist'),

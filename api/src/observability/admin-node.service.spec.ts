@@ -84,7 +84,10 @@ describe('AdminNodeService.withPower', () => {
         },
         client,
         state: options.state ?? 'running',
-        reason: options.state === 'failed' ? 'its anchor did not start' : null,
+        reason:
+          options.state === 'failed'
+            ? "the admin node's anchor did not start"
+            : null,
         bootstrap: [],
       },
     );
@@ -189,7 +192,7 @@ describe('AdminNodeService.withPower', () => {
     ).rejects.toThrow(ServiceUnavailableException);
     await expect(
       service.withPower('realm-1', 'block', () => Promise.resolve()),
-    ).rejects.toThrow(/its anchor did not start/);
+    ).rejects.toThrow(/the admin node's anchor did not start/);
     await expect(
       service.withPower('nowhere', 'block', () => Promise.resolve()),
     ).rejects.toThrow(/not running/);

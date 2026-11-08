@@ -78,7 +78,7 @@ Each item says how far it reaches:
 | `asOf` | Meaning | Items |
 |---|---|---|
 | `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes |
-| `build` | as at the moment it is made | people and roles, privileged accounts, machine inventory, blocks in force, certificate inventory, monitoring coverage, platform configuration, known gaps |
+| `build` | as at the moment it is made | people and roles, privileged accounts, node inventory, blocks in force, certificate inventory, monitoring coverage, platform configuration, known gaps |
 | `inventory-window` | what the observers reported over the last 90 days | the CBOM |
 | `latest-probe` | each endpoint's latest probe | encryption-in-transit tests |
 
@@ -122,7 +122,7 @@ streaming with it, and the pack is recorded `aborted`; one an API stopped part
 way through is recorded `aborted` when it starts again. The keys a manifest
 names are the ones that signed it, read once for the pack. A period's record
 with no realm named covers every realm, archived ones included; what is as at
-the build (machines, blocks, the CBOM, coverage) is the active realms'.
+the build (nodes, blocks, the CBOM, coverage) is the active realms'.
 
 **The keys** are made at first boot, their private halves sealed. `POST
 /audit/signing-keys/rotate` (admin) retires the keys in use and makes new ones;
@@ -140,7 +140,7 @@ evidence.
 
 An admin starts a review (`POST /audit/reviews`): every account as it stands
 now, with what bears on keeping it -- its role and state, the setup Keycloak
-still asks of it, the machines it commissioned, the certificates it issued and
+still asks of it, the nodes it commissioned, the certificates it issued and
 the changes made to it in the review's period, and its last sign-in. Each row
 is then decided -- keep, change or remove -- with a note, and the review closed.
 Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up.
@@ -165,8 +165,9 @@ goes into every pack whose frameworks call on it.
 ## Tests
 
 Guardian tests its own records against statements that should hold -- no
-traffic in the clear, no machine on a lapsed credential, nobody changing their
-own access, every authority signing with ML-DSA -- each tied in the catalogue to
+connection on a NULL cipher or TLS older than 1.2, no node on an expired
+credential, nobody changing their own access, every certificate authority
+signing with ML-DSA -- each tied in the catalogue to
 the requirements it bears on. They run hourly, and when a manager asks
 (`POST /audit/tests/run`).
 

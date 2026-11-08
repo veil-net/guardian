@@ -19,7 +19,7 @@ export const SOC2: Framework = {
       evidence: ['cbom'],
       tests: ['no-weak-transport', 'endpoints-hold-pqc'],
       gaps: [],
-      note: "The cryptographic part of a risk assessment: which traffic a quantum-capable adversary could read later. The assessment itself is the entity's.",
+      note: "Covers the cryptographic part of a risk assessment: traffic a quantum-capable adversary could decrypt later. The assessment itself is the entity's responsibility.",
     },
     {
       id: 'CC4.1',
@@ -45,12 +45,12 @@ export const SOC2: Framework = {
         'authorities-sign-with-ml-dsa',
       ],
       gaps: [],
-      note: "Guardian's tests run continuously on its own records; evaluations of everything else are the entity's.",
+      note: "Guardian's audit tests run continuously on its own records; evaluation of other controls is the entity's responsibility.",
     },
     {
       id: 'CC6.1',
       title:
-        'Access is limited to identified and authenticated people and machines',
+        'Access is limited to identified and authenticated people and nodes',
       coverage: 'evidence',
       evidence: [
         'people-roles',
@@ -63,7 +63,7 @@ export const SOC2: Framework = {
     },
     {
       id: 'CC6.2',
-      title: 'People are registered and authorised before they get access',
+      title: 'Users are registered and authorised before access is granted',
       coverage: 'evidence',
       evidence: [
         'access-changes',
@@ -101,7 +101,7 @@ export const SOC2: Framework = {
     },
     {
       id: 'CC6.6',
-      title: 'The system boundary is protected from outside threats',
+      title: 'The system boundary is protected from external threats',
       coverage: 'evidence',
       evidence: ['platform-configuration', 'blocks-in-force'],
       tests: ['blocks-have-reasons'],
@@ -128,7 +128,7 @@ export const SOC2: Framework = {
       evidence: ['platform-configuration'],
       tests: [],
       gaps: [],
-      note: "Guardian runs only a conflux release whose checksums and anchor pin it has verified; endpoint protection elsewhere is the entity's.",
+      note: "Guardian runs only a conflux release whose checksums and anchor pin it has verified; endpoint protection elsewhere is the entity's responsibility.",
     },
     {
       id: 'CC7.1',
@@ -153,7 +153,7 @@ export const SOC2: Framework = {
       evidence: ['sign-ins', 'credential-renewals'],
       tests: ['no-refused-renewals'],
       gaps: [],
-      note: "Guardian keeps the events; evaluating them is the entity's process.",
+      note: "Guardian retains the events; evaluating them is the entity's responsibility.",
     },
     {
       id: 'CC8.1',

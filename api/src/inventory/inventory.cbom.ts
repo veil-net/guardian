@@ -142,7 +142,7 @@ function service(s: ServiceRow, systems: string[]): Component {
     'bom-ref': `service/${s.id}`,
     name: `${s.server}:${s.port}`,
     description:
-      `${s.application ?? 'An unidentified application'} reaching ` +
+      `${s.application ?? 'An unidentified application'} connecting to ` +
       `${s.server}:${s.port}/${s.transport}${s.protocol ? ` over ${s.protocol}` : ''}`,
     properties: properties({
       server: s.server,
@@ -158,7 +158,7 @@ function service(s: ServiceRow, systems: string[]): Component {
       serverReady: s.serverReady,
       keyExchange: s.keyExchange,
       group: s.group,
-      machines: systems.join(', '),
+      nodes: systems.join(', '),
       flows: s.flows,
       firstSeen: s.firstSeen,
       lastSeen: s.lastSeen,
@@ -260,7 +260,8 @@ export function cbom(
           {
             type: 'application',
             name: 'guardian',
-            description: "VEILNET guardian's post-quantum inventory",
+            description:
+              'VEILNET guardian post-quantum cryptographic inventory',
           },
         ],
       },
@@ -269,8 +270,7 @@ export function cbom(
         'bom-ref': realmRef,
         name: realm.name,
         description:
-          "What this realm's machines were seen agreeing keys with, " +
-          'from the traffic their observers saw',
+          "Key exchanges observed in traffic from this realm's nodes",
       },
       properties: properties({
         realm: realm.id,
@@ -324,7 +324,7 @@ export function mergeBoms(
       type: 'platform',
       'bom-ref': realmRef,
       name: realm.name,
-      description: "What this realm's machines were seen agreeing keys with",
+      description: "Key exchanges observed in traffic from this realm's nodes",
     });
     for (const c of bom.components) {
       if (c['bom-ref'].startsWith('service/')) {
@@ -361,7 +361,8 @@ export function mergeBoms(
           {
             type: 'application',
             name: 'guardian',
-            description: "VEILNET guardian's post-quantum inventory",
+            description:
+              'VEILNET guardian post-quantum cryptographic inventory',
           },
         ],
       },
@@ -369,7 +370,7 @@ export function mergeBoms(
         type: 'platform',
         'bom-ref': 'guardian',
         name: deployment.name,
-        description: 'Every realm this guardian holds',
+        description: 'Every realm this guardian manages',
       },
       // What was asked, as each realm's own says it, beside how many.
       properties: properties({

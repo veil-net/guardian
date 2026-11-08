@@ -30,12 +30,7 @@
 import { SUITES, type SuiteClass } from './inventory.suites';
 
 export type Risk =
-  | 'critical'
-  | 'high'
-  | 'medium'
-  | 'safe'
-  | 'none'
-  | 'unassessed';
+  'critical' | 'high' | 'medium' | 'safe' | 'none' | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
 export type Blocker = 'server' | 'client' | 'unclear';
 
@@ -106,7 +101,7 @@ export const REASONS = {
   belowCnsa: 'Post-quantum, below CNSA 2.0',
   hybrid: 'Hybrid key exchange with ML-KEM',
   pqc: 'Post-quantum key exchange with ML-KEM',
-  resumed: 'Resumed session: no key exchange seen',
+  resumed: 'Resumed session: no key exchange observed',
   unknown: 'Key exchange not observed',
   none: 'No cryptographic protocol',
 } as const;

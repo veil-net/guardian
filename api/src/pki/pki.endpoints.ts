@@ -111,7 +111,7 @@ export class EndpointsService
       .returning();
     if (!row) {
       throw new ConflictException(
-        `${dto.host}:${dto.port} is watched already.`,
+        `${dto.host}:${dto.port} is already watched.`,
       );
     }
     await this.record('endpoint-added', actor, row, null, {});
@@ -125,7 +125,7 @@ export class EndpointsService
       .delete(certEndpoints)
       .where(eq(certEndpoints.id, id))
       .returning();
-    if (!row) throw new NotFoundException('No such endpoint.');
+    if (!row) throw new NotFoundException('Endpoint not found.');
     await this.record('endpoint-removed', actor, row, null, {});
   }
 
@@ -191,7 +191,7 @@ export class EndpointsService
       .select()
       .from(certEndpoints)
       .where(eq(certEndpoints.id, id));
-    if (!row) throw new NotFoundException('No such endpoint.');
+    if (!row) throw new NotFoundException('Endpoint not found.');
 
     const roots = await this.db
       .select({ rootPem: certAuthorities.rootPem })
@@ -228,7 +228,7 @@ export class EndpointsService
       .set({ probedAt: new Date(), outcome, report, servedSerial: served })
       .where(eq(certEndpoints.id, id))
       .returning();
-    if (!updated) throw new NotFoundException('No such endpoint.');
+    if (!updated) throw new NotFoundException('Endpoint not found.');
 
     // What changed, and only that.
     if (served && served !== row.servedSerial) {
@@ -342,7 +342,7 @@ export function judged(
       outcome: 'fails',
       report: {
         ...report,
-        problem: `the key exchange is classical: ${result.group}`,
+        problem: `classical key exchange: ${result.group}`,
       },
     };
   }

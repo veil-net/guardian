@@ -129,12 +129,12 @@ export class AccountsService {
       user.username.startsWith('service-account-')
     ) {
       throw new BadRequestException(
-        `${user.username} is a service account, which answers for no machine. Name a person.`,
+        `${user.username} is a service account and cannot own a node. Choose a person's account.`,
       );
     }
     if (!user.enabled) {
       throw new ConflictException(
-        `${user.username} is disabled. Enable the account first, or name another.`,
+        `${user.username} is disabled. Enable the account first, or choose another.`,
       );
     }
 
@@ -210,7 +210,7 @@ export class AccountsService {
   ): Promise<AccountView> {
     if (body.role === undefined && body.enabled === undefined) {
       throw new BadRequestException(
-        'Say what to change: role, enabled, or both',
+        'Specify a change: role, enabled, or both.',
       );
     }
 
@@ -218,7 +218,7 @@ export class AccountsService {
       const { user, inspected } = await this.target(id, actor);
 
       if (body.role !== undefined && body.role !== inspected.role) {
-        this.standaloneOnly('re-roled');
+        this.standaloneOnly('assigned roles');
         if (inspected.role === GuardianRole.Admin && user.enabled) {
           await this.assertAnotherAdmin(id);
         }
@@ -235,8 +235,8 @@ export class AccountsService {
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
         if (this.mode === 'brokered' && !inspected.federated) {
           throw new ConflictException(
-            `${user.username} is a local account in a brokered deployment -- the break-glass one, ` +
-              'most likely -- and is changed in Keycloak itself, deliberately, not here',
+            `${user.username} is a local account in a brokered deployment (typically ` +
+              'the break-glass account) and can only be changed in Keycloak.',
           );
         }
         // The role as it now stands: one demoted above needs no second check.
@@ -280,7 +280,7 @@ export class AccountsService {
     id: string,
     actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    this.standaloneOnly('given a new password');
+    this.standaloneOnly('given new passwords');
 
     return this.serial(async () => {
       const { user } = await this.target(id, actor);
@@ -332,8 +332,8 @@ export class AccountsService {
       .where(and(eq(nodes.ownerSubject, id), eq(nodes.status, 'active')));
     if (owned > 0) {
       throw new ConflictException(
-        `${username} still owns ${owned === 1 ? 'a running machine' : `${owned} running machines`}. ` +
-          'Hand them to someone else first (Machines, Owner), then delete the account.',
+        `${username} still owns ${owned === 1 ? 'an active node' : `${owned} active nodes`}. ` +
+          'Transfer ownership first (Nodes, Owner), then delete the account.',
       );
     }
   }
@@ -453,8 +453,8 @@ export class AccountsService {
   ): Promise<{ user: KeycloakUser; inspected: Inspected }> {
     if (id === actor.subject) {
       throw new ConflictException(
-        'That is your own account. Another admin changes it, so nobody can lock themselves ' +
-          'out or promote themselves.',
+        'You cannot change your own account. Another admin must make the change, so ' +
+          'that no one can lock themselves out or grant themselves a role.',
       );
     }
 
@@ -462,7 +462,7 @@ export class AccountsService {
     const inspected = await this.inspect(user);
     if (inspected.protected) {
       throw new ConflictException(
-        `${user.username} ${inspected.protected}, so guardian leaves it alone. Change it in Keycloak.`,
+        `${user.username} ${inspected.protected}, so guardian does not manage it. Change it in Keycloak.`,
       );
     }
 
@@ -529,7 +529,7 @@ export class AccountsService {
     const wanted = available.find((candidate) => candidate.name === name);
     if (!wanted) {
       throw new ConflictException(
-        `Keycloak offers no ${role} role to map. The realm is missing it; see docs/deployment.md#upgrades.`,
+        `Keycloak has no ${role} role to assign. The realm is missing it; see docs/deployment.md#upgrades.`,
       );
     }
     await this.keycloak.addRealmRoles(id, [wanted]);
@@ -549,7 +549,7 @@ export class AccountsService {
 
     if (!found) {
       throw new ConflictException(
-        'That would leave no enabled guardian admin. Make another admin first.',
+        'This would leave no enabled admin. Make another account an admin first.',
       );
     }
   }
@@ -557,8 +557,8 @@ export class AccountsService {
   private standaloneOnly(what: string): void {
     if (this.mode === 'brokered') {
       throw new ConflictException(
-        `Accounts are not ${what} here: in brokered mode the agency identity provider holds them, ` +
-          'and its groups grant the roles at every sign-in. Change them there.',
+        `Accounts cannot be ${what} here. In brokered mode the agency identity provider ` +
+          'manages accounts, and its groups assign roles at each sign-in. Make the change there.',
       );
     }
   }
@@ -614,8 +614,8 @@ export class AccountsService {
         `Could not record that ${what}, so it was not done: ${String(error)}`,
       );
       throw new ServiceUnavailableException(
-        'The change could not be recorded, so it was not made. Try again once ' +
-          "guardian's database answers.",
+        'The change could not be recorded, so it was not made. Try again when ' +
+          "guardian's database is available.",
       );
     }
 

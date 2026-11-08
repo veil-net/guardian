@@ -305,7 +305,7 @@ These are covered properly in the docs, but they surprise people:
   minutes around the operator's action, or, with console control off, an
   operator's conflux holds it on a fixed-term credential of a day at most. A
   stolen node can act on nothing.
-  → [compliance.md](docs/compliance.md#9-revocation-latency-is-a-credential-window)
+  → [compliance.md](docs/compliance.md#9-a-revoked-node-keeps-overlay-access-until-its-credential-expires)
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs
   credentials with ML-DSA, in Go, outside the validated OpenSSL this image links

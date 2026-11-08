@@ -18,7 +18,7 @@ import { pairId, serviceRows, type Scope } from './inventory.view';
  */
 
 export const CSV_HEADER = [
-  'System',
+  'Nodes',
   'Service',
   'Port',
   'Protocol',
@@ -28,7 +28,7 @@ export const CSV_HEADER = [
   'Group',
   'Risk',
   'Reason',
-  'Blocker',
+  'Remediation',
   'First seen',
   'Last seen',
 ] as const;

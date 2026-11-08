@@ -222,9 +222,9 @@ export function createFixturePki() {
   const endpoints: ApiEndpoint[] = [
     { host: "intranet.office.example.gov", port: 443, cn: "intranet.office.example.gov", origin: "issued" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "X25519MLKEM768", groupClass: "hybrid", signature: "ML-DSA-65", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc" }) },
     { host: "pkg.office.example.gov", port: 443, cn: "pkg.office.example.gov", origin: "issued" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_256_GCM_SHA384", group: "SecP384r1MLKEM1024", groupClass: "hybrid", signature: "ML-DSA-87", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc" }) },
-    { host: "nexus.office.example.gov", port: 8443, cn: "nexus.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "P-384", groupClass: "classical", signature: "ML-DSA-65", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc", problem: "the key exchange is classical: P-384" }) },
-    { host: "ldap.office.example.gov", port: 636, cn: "ldap.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", group: "P-256", groupClass: "classical", signature: "ECDSA P-384", signatureClass: "classical", presentedClass: "classical", chainValid: true, authentication: "classical", problem: "the key exchange is classical: P-256" }) },
-    { host: "mail.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", group: "P-256", groupClass: "classical", signature: "RSA 2048", signatureClass: "classical", presentedClass: "classical", chainValid: false, problem: "the key exchange is classical: P-256" }) },
+    { host: "nexus.office.example.gov", port: 8443, cn: "nexus.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "P-384", groupClass: "classical", signature: "ML-DSA-65", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc", problem: "classical key exchange: P-384" }) },
+    { host: "ldap.office.example.gov", port: 636, cn: "ldap.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", group: "P-256", groupClass: "classical", signature: "ECDSA P-384", signatureClass: "classical", presentedClass: "classical", chainValid: true, authentication: "classical", problem: "classical key exchange: P-256" }) },
+    { host: "mail.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", group: "P-256", groupClass: "classical", signature: "RSA 2048", signatureClass: "classical", presentedClass: "classical", chainValid: false, problem: "classical key exchange: P-256" }) },
     { host: "guardian.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "X25519MLKEM768", groupClass: "hybrid", signature: "ECDSA P-256", signatureClass: "classical", presentedClass: "classical", chainValid: false }) },
   ].map((e, i) => {
     const served = e.cn ? certBy(e.cn) : null
@@ -271,18 +271,18 @@ export function createFixturePki() {
 
   const authorityOf = (id: string) => {
     const a = authorities.find((x) => x.id === id)
-    if (!a) throw new PkiRefusal(404, "No such authority.")
+    if (!a) throw new PkiRefusal(404, "Certificate authority not found.")
     return a
   }
   const certOf = (serial: string) => {
     const hex = serial.replace(/:/g, "").toUpperCase()
     const c = certs.find((x) => x.serial.replace(/:/g, "") === hex)
-    if (!c) throw new PkiRefusal(404, "No certificate here has that serial.")
+    if (!c) throw new PkiRefusal(404, "No certificate has that serial number.")
     return c
   }
   const endpointOf = (id: string) => {
     const e = endpoints.find((x) => x.id === id)
-    if (!e) throw new PkiRefusal(404, "No such endpoint.")
+    if (!e) throw new PkiRefusal(404, "Endpoint not found.")
     return e
   }
 
@@ -410,7 +410,7 @@ export function createFixturePki() {
       if (!id && method === "GET") return authorities.map(authorityView)
       if (!id && method === "POST") {
         const ask = body as { name: string; organization?: string; purpose?: string; intermediate: boolean; rootAlgorithm?: KeyAlgorithm; issuingAlgorithm?: KeyAlgorithm; leafDays: number; crlDays: number }
-        if (authorities.some((x) => x.name === ask.name)) throw new PkiRefusal(409, `There is an authority named ${ask.name} already.`)
+        if (authorities.some((x) => x.name === ask.name)) throw new PkiRefusal(409, `A certificate authority named ${ask.name} already exists.`)
         const slug = ask.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "ca"
         const o = ask.organization ? `,O=${ask.organization}` : ""
         const root = ALG[ask.rootAlgorithm ?? "ml-dsa-87"].name
@@ -470,7 +470,7 @@ export function createFixturePki() {
     if (a === "requests" && method === "POST") {
       const text = String((body as { request?: string }).request ?? "")
       if (!text.includes("BEGIN CERTIFICATE REQUEST")) {
-        throw new PkiRefusal(400, "conflux refused: that is a file conflux reads, not a certificate signing request")
+        throw new PkiRefusal(400, "conflux rejected the request: the file is not a certificate signing request")
       }
       const out: ApiCertRequest = {
         subject: "CN=new.office.example.gov",
@@ -494,15 +494,15 @@ export function createFixturePki() {
         const a = authorityOf(ask.authorityId)
         const generated = ask.algorithm !== undefined
         if (generated && (!ask.commonName || !ask.passphrase)) {
-          throw new PkiRefusal(400, "A key made here needs a common name, and a passphrase for the file it is handed over in.")
+          throw new PkiRefusal(400, "A key generated by guardian requires a common name and a passphrase to protect the key file.")
         }
         if (!generated && !String(ask.request ?? "").includes("BEGIN CERTIFICATE REQUEST")) {
-          throw new PkiRefusal(400, "conflux refused: that is a file conflux reads, not a certificate signing request")
+          throw new PkiRefusal(400, "conflux rejected the request: the file is not a certificate signing request")
         }
         const days = ask.days ?? a.leafDays
         const issuing = a.tiers.at(-1)!
         const most = Math.floor((new Date(issuing.notAfter).getTime() - getNow()) / DAY)
-        if (days > most) throw new PkiRefusal(400, `conflux refused: a certificate may not outlive its issuer: it can be valid for at most ${most} days`)
+        if (days > most) throw new PkiRefusal(400, `conflux rejected the request: a certificate may not outlive its issuer: it can be valid for at most ${most} days`)
         const key = generated ? ALG[ask.algorithm!] : { name: "ML-DSA-65", class: "pqc" as const }
         const cert = newCert({
           authorityId: a.id,
@@ -531,9 +531,9 @@ export function createFixturePki() {
       }
       if (cert && b === "renew" && method === "POST") {
         const ask = body as { passphrase?: string; days?: number }
-        if (cert.revokedAt) throw new PkiRefusal(409, `${cert.serial} was revoked: issue a new certificate rather than renew it.`)
+        if (cert.revokedAt) throw new PkiRefusal(409, `${cert.serial} is revoked. Issue a new certificate instead of renewing it.`)
         if (cert.keyOrigin === "generated" && !ask.passphrase) {
-          throw new PkiRefusal(400, "Its key was made here, so its renewal is a new key: give a passphrase for the file it is handed over in.")
+          throw new PkiRefusal(400, "This certificate's key was generated by guardian, so renewal generates a new key. Provide a passphrase to protect the key file.")
         }
         const next = newCert({
           authorityId: cert.authorityId,
@@ -550,7 +550,7 @@ export function createFixturePki() {
         return out
       }
       if (cert && b === "revoke" && method === "POST") {
-        if (cert.revokedAt) throw new PkiRefusal(409, `${cert.serial} was revoked already.`)
+        if (cert.revokedAt) throw new PkiRefusal(409, `${cert.serial} is already revoked.`)
         const reason = (body as { reason: string }).reason
         cert.revokedAt = new Date(getNow()).toISOString()
         cert.revocationReason = reason
@@ -569,9 +569,9 @@ export function createFixturePki() {
       }
       if (!id && method === "POST") {
         const ask = body as { host: string; port: number; serverName?: string }
-        if (!/^[A-Za-z0-9.:-]+$/.test(ask.host ?? "")) throw new PkiRefusal(400, "host is a DNS name or an address, not a URL")
+        if (!/^[A-Za-z0-9.:-]+$/.test(ask.host ?? "")) throw new PkiRefusal(400, "host must be a DNS name or an IP address, not a URL")
         if (endpoints.some((e) => e.host === ask.host.toLowerCase() && e.port === ask.port)) {
-          throw new PkiRefusal(409, `${ask.host}:${ask.port} is watched already.`)
+          throw new PkiRefusal(409, `${ask.host}:${ask.port} is already watched.`)
         }
         const e: ApiEndpoint = {
           id: `e1f2a3b4-c5d6-4e7f-8a9b-${String(endpoints.length + 100).padStart(12, "0")}`,

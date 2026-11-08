@@ -51,12 +51,12 @@ export function controlError(error: unknown): unknown {
       return new ConflictException(error.details);
     case Reason.REASON_ORDER_UNREACHABLE:
       return new ServiceUnavailableException(
-        `The admin node has no path to it, so nothing was sent: ${error.details}`,
+        `The admin node has no route to the node, so the order was not sent: ${error.details}`,
       );
     case Reason.REASON_ORDER_TIMEOUT:
       return new GatewayTimeoutException(
-        'It did not answer in time, so whether it carried this out is not ' +
-          `known: ${error.details}`,
+        'The node did not respond in time; it is unknown whether the order ' +
+          `was carried out: ${error.details}`,
       );
     case Reason.REASON_ORDER_FAILED:
       return new BadGatewayException(error.details);

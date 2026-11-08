@@ -191,7 +191,7 @@ describe('GuardianService.renewDelegation', () => {
       retryable: false,
     });
     expect(updates.at(-1)?.lastRenewalError).toMatch(
-      /^403 from .*Not renewable.* \(tier0: nothing is paying for this guardian/,
+      /^403 from .*Not renewable.* \(tier0: this guardian has no active subscription/,
     );
   });
 
@@ -298,7 +298,7 @@ describe('GuardianService.renewDelegation', () => {
 
     expect(outcome).toMatchObject({ renewed: false, retryable: true });
     expect(updates[0].lastRenewalError).toMatch(
-      /could not be verified just now/,
+      /the renewed delegation could not be verified/,
     );
   });
 

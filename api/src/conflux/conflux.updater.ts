@@ -156,13 +156,14 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     if (!updatesOn(this.config)) {
       throw new ConflictException(
         this.config.confluxChannel === 'local'
-          ? 'This deployment runs the conflux its image was given: nothing ' +
-              'replaces it but another image.'
+          ? 'This deployment runs the conflux release built into its image; ' +
+              'only a new image can replace it.'
           : this.config.confluxChannel
-            ? 'GUARDIAN_CONFLUX_UPDATES is off: this deployment never asks ' +
-              'GitHub for a newer conflux, and runs its image’s.'
-            : 'This deployment runs no conflux (CONFLUX_CHANNEL is unset), so ' +
-              'there is nothing to update.',
+            ? 'GUARDIAN_CONFLUX_UPDATES is off: this deployment does not check ' +
+              'GitHub for newer conflux releases and runs the release built ' +
+              'into its image.'
+            : 'This deployment runs no conflux release (CONFLUX_CHANNEL is ' +
+              'unset), so there is nothing to update.',
       );
     }
     const run = this.tail.then(() => this.check());
@@ -236,7 +237,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     // the rest.
     const failed = (what: string, error: Error): ConfluxCheck => {
       this.etag = null;
-      status.lastError = `${what}; the next check tries again`;
+      status.lastError = `${what}; it will be retried at the next check`;
       this.logger.warn(`${status.lastError}: ${error.message}`);
 
       return outcome(false, false);
@@ -261,7 +262,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       doc = fetched.doc;
     } catch (error) {
       return failed(
-        `GitHub did not answer for conflux ${channel}`,
+        `GitHub did not respond for conflux ${channel}`,
         error as Error,
       );
     }
@@ -293,11 +294,15 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       if (this.stop.signal.aborted) return outcome(false, false);
       if (!(error instanceof ReleaseRefused)) {
         return failed(
-          `conflux ${doc.tag_name} could not be fetched`,
+          `conflux ${doc.tag_name} could not be downloaded`,
           error as Error,
         );
       }
-      this.refuse(doc, `it failed a check: ${error.message}`, error.detail);
+      this.refuse(
+        doc,
+        `it failed verification: ${error.message}`,
+        error.detail,
+      );
 
       return outcome(false, false);
     }
@@ -315,8 +320,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       rmSync(dir, { recursive: true, force: true });
 
       return failed(
-        `conflux ${doc.tag_name} carries a new anchord, and with no realm ` +
-          'credential ingested its pin cannot be proven',
+        `conflux ${doc.tag_name} includes a new anchord, and its pin cannot ` +
+          'be verified until a realm credential is installed',
         new Error('no realm credential'),
       );
     }
@@ -341,8 +346,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         this.trials.set(doc.id, failures);
         this.etag = null;
         status.lastError =
-          `conflux ${doc.tag_name} did not take (${tried.reason}), ` +
-          `trial ${failures} of ${TRIALS_BEFORE_REFUSAL}; the next check tries again`;
+          `conflux ${doc.tag_name} could not be adopted (${tried.reason}), ` +
+          `attempt ${failures} of ${TRIALS_BEFORE_REFUSAL}; it will be retried at the next check`;
         this.logger.warn(
           `${status.lastError}${tried.detail ? `: ${tried.detail}` : ''}`,
         );
@@ -380,7 +385,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     const error = await started;
     if (error) {
       failure = {
-        reason: "this guardian's signer would not start on its anchord",
+        reason: "this guardian's signer did not start with its anchord",
         detail: error.message,
         verdict: false,
       };
@@ -394,7 +399,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
           proof instanceof PinRefused
             ? { reason: proof.message, detail: '', verdict: true }
             : {
-                reason: "this guardian's signer would not sign on its anchord",
+                reason:
+                  "this guardian's signer could not sign with its anchord",
                 detail: (proof as Error).message,
                 verdict: false,
               };

@@ -284,13 +284,13 @@ describe('cbom', () => {
     expect(property(git, 'riskReason')).toBe(
       'Classical key exchange: harvest now, decrypt later',
     );
-    expect(property(git, 'machines')).toBe('alpha');
+    expect(property(git, 'nodes')).toBe('alpha');
     expect(
       bom.dependencies.find((d) => d.ref === git['bom-ref'])?.dependsOn,
     ).toEqual(['crypto/algorithm/curve25519-sha256', 'crypto/protocol/ssh@2']);
 
     const api = refs.get(`service/${pairId(ROWS[0])}`)!;
-    expect(property(api, 'machines')).toBe('alpha, bravo');
+    expect(property(api, 'nodes')).toBe('alpha, bravo');
     expect(property(api, 'risk')).toBe('safe');
     expect(property(api, 'blocker')).toBeUndefined();
 

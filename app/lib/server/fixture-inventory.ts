@@ -45,7 +45,7 @@ const pairId = (p: ObservedPair) => h32(`${p.source}|${p.server}|${p.port}|${p.t
 /** Under CNSA 2.0 a NIST group below ML-KEM-1024 no longer passes. */
 function judged(risk: InventoryRisk, reason: string, group: string | null, policy: InventoryPolicy) {
   if (policy === "cnsa" && risk === "safe" && !group?.includes("1024")) {
-    return { risk: "medium" as const, reason: "ML-KEM-768: CNSA 2.0 wants ML-KEM-1024" }
+    return { risk: "medium" as const, reason: "Post-quantum, below CNSA 2.0" }
   }
   return { risk, reason }
 }
@@ -239,7 +239,7 @@ const csvField = (v: string | number | null) => {
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
 }
 
-const CSV_HEADER = ["System", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Blocker", "First seen", "Last seen"]
+const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen"]
 const RISK_WORDS: Record<InventoryRisk, string> = {
   critical: "Critical risk",
   high: "High risk",
@@ -330,7 +330,7 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
           { name: "guardian:risk", value: r.risk },
           { name: "guardian:risk_reason", value: r.riskReason },
           { name: "guardian:blocker", value: r.blocker ?? "" },
-          { name: "guardian:machines", value: s.by.map((b) => b.node.name).join(", ") },
+          { name: "guardian:nodes", value: s.by.map((b) => b.node.name).join(", ") },
         ],
       },
     }

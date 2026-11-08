@@ -118,7 +118,7 @@ describe('a realm’s renewal record', () => {
                 NODE_B,
                 '2026-11-08 12:29:00.000+00',
                 'refused',
-                'the node is revoked',
+                'node is revoked',
               ),
               renewal('e2', NODE_A, '2026-11-08 09:00:00.000+00', 'renewed'),
             ]
@@ -136,7 +136,7 @@ describe('a realm’s renewal record', () => {
           nodeId: NODE_B,
           at: '2026-11-08T12:29:00.000Z',
           outcome: 'refused',
-          reason: 'the node is revoked',
+          reason: 'node is revoked',
           sourceAddr: '192.0.2.7',
           presentedAnchorId: 'anchor1abc',
         },
@@ -155,7 +155,7 @@ describe('a realm’s renewal record', () => {
                 NODE_B,
                 '2026-11-08 12:00:00.000+00',
                 'refused',
-                'the presented secret did not match',
+                'renewal secret did not match',
               ),
             ]
           : [];
@@ -169,7 +169,7 @@ describe('a realm’s renewal record', () => {
       expect(values).toContain('refused');
       expect(summary.lastRefusal).toMatchObject({
         id: 'e3',
-        reason: 'the presented secret did not match',
+        reason: 'renewal secret did not match',
       });
 
       answers = () => [];

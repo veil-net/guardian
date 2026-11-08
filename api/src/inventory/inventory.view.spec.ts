@@ -195,7 +195,7 @@ describe('inventoryView', () => {
     );
     expect(inventoryView(scope([resumed]), Q).services[0]).toMatchObject({
       risk: 'unassessed',
-      riskReason: 'Resumed session: no key exchange seen',
+      riskReason: 'Resumed session: no key exchange observed',
       blocker: null,
     });
   });

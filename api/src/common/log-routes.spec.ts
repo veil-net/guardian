@@ -231,7 +231,7 @@ describe('the paged records', () => {
     expect(res.headers['content-type']).toMatch(/^application\/json/);
     expect(res.body).toMatchObject({
       statusCode: 503,
-      message: 'The file could not be read just now. Try again shortly.',
+      message: 'The file could not be read. Try again shortly.',
     });
   });
 

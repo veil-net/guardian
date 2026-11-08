@@ -73,12 +73,12 @@ export class RealmControlController {
   ): Promise<BlockedView> {
     const notAfter = body.notAfter ? new Date(body.notAfter) : null;
     if (notAfter && notAfter.getTime() <= Date.now()) {
-      throw new BadRequestException('notAfter has already passed');
+      throw new BadRequestException('notAfter is in the past');
     }
     // anchor carries the end in int64 nanoseconds, which run out in 2262.
     if (notAfter && notAfter.getTime() >= LATEST_BLOCK_END) {
       throw new BadRequestException(
-        'notAfter is further off than a block can end; leave it empty for a block that lasts until it is lifted',
+        'notAfter is later than the latest end a block supports; leave it empty for a block that lasts until it is lifted',
       );
     }
 

@@ -130,7 +130,7 @@ export class AuditTestsService
 
   async detail(id: string): Promise<TestDetail> {
     const test = CATALOGUE.tests.find((t) => t.id === id);
-    if (!test) throw new NotFoundException(`There is no test ${id}`);
+    if (!test) throw new NotFoundException(`Audit test ${id} not found.`);
     const [latest, settings, history] = await Promise.all([
       this.latest(),
       this.settings(),
@@ -167,7 +167,7 @@ export class AuditTestsService
     by: string,
   ): Promise<TestView> {
     if (!CATALOGUE.tests.some((t) => t.id === id))
-      throw new NotFoundException(`There is no test ${id}`);
+      throw new NotFoundException(`Audit test ${id} not found.`);
     let owner: { subject: string; username: string } | null | undefined;
     if (body.owner !== undefined) {
       if (body.owner === null) owner = null;
@@ -226,7 +226,7 @@ export class AuditTestsService
             items: [
               {
                 label: test.title,
-                detail: `Could not run: ${(error as Error).message}`,
+                detail: `The test could not run: ${(error as Error).message}`,
               },
             ],
           };

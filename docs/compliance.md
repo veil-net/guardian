@@ -133,7 +133,7 @@ one that states them.
 
 The control catalogue (`api/src/audit/catalogue/gaps.ts`, [audit](audit.md#the-control-catalogue)) holds this register too, each gap against the requirements it falls short of in every framework guardian maps; a spec fails when the two differ, so a gap is added, renamed or closed in both.
 
-### 1. Hops behind caddy run over plaintext HTTP
+### 1. Internal hops behind caddy use plaintext HTTP
 
 TLS ends at caddy. Its hops to the app, the API and the collector, the app's
 own hop to the API, and the API's and Prometheus's to Prometheus and the
@@ -166,13 +166,13 @@ implements.
 deployment none of those responders are reachable, and a silently-failing
 revocation check is itself a finding. A locally staged CRL is required.
 
-### 5. Audit shipping is not implemented
+### 5. Audit log forwarding is not implemented
 
 Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
-### 6. The renewal route, the CA distribution point and the collector are reachable from the network
+### 6. The renewal endpoint, CA distribution point and collector are reachable from the network
 
 The API is reachable from the network, through caddy, on one route: **renewal and
 telemetry are inbound calls from machines in the field**, and a node whose
@@ -200,7 +200,7 @@ one route of the API and the collector, rather than nothing.
 where the fleet is static enough for that to be maintainable. It usually is not,
 which is why it is not the default.
 
-### 7. `anchord` signs outside the validated provider — accepted
+### 7. anchord signs outside the validated provider — accepted
 
 `anchord` is a Go binary. It signs realm and anchor credentials with ML-DSA, and
 the validated OpenSSL this image links is Node's — a Go binary does not use it.
@@ -260,7 +260,7 @@ immediately, and the collector re-reads the file as it changes.
 **Recorded as a design position rather than a gap**, because it is one. See
 [observability.md](observability.md#per-node-credentials-and-why-they-are-not-hashed).
 
-### 9. Revocation latency is a credential window
+### 9. A revoked node keeps overlay access until its credential expires
 
 Removing a machine is this guardian refusing to renew it. Nothing is pushed and
 there is no list to distribute, so the machine keeps working until its credential
@@ -322,7 +322,7 @@ reached only by the collector, with its own bearer.
 for the inventory, of which process on a machine talks to which outside server — suits
 the deployment, and whether the default should be off. Both are configuration.
 
-### 10. A schema change starts guardian's database over
+### 10. A schema change resets guardian's database
 
 Guardian is in development and keeps one migration, the initial schema,
 regenerated with every schema change. An upgrade that changes the schema starts the
@@ -359,7 +359,7 @@ plus a delete. It is deliberately not automatic: an operator who has not yet
 shipped these records should not have them quietly deleted, which is the wrong
 default for an audit table.
 
-### 12. Source addresses are what caddy saw — closed
+### 12. Source addresses are as observed by caddy — closed
 
 `node_renewals.source_addr` is the node's own address, not caddy's. The API
 trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
@@ -371,7 +371,7 @@ observed, from `CF-Connecting-IP`, which caddy believes only on the tunnel's own
 listener (8444, published nowhere), never on 443. Nothing derives a decision
 from it beyond the throttle; it is read by people.
 
-### 13. Account management runs as service accounts, from one API instance
+### 13. Account management uses service accounts from a single API instance
 
 Three things follow from the API changing accounts, and reading Keycloak's
 records, itself rather than an operator doing it in Keycloak's console.
@@ -470,7 +470,7 @@ is set.
 **To close:** load the previous key beside the current one, open with whichever a
 value names and seal with the current one, and re-seal every row.
 
-### 18. Certificates: no OCSP, lists over HTTPS, ML-DSA outside the validated module
+### 18. Certificates: no OCSP, revocation lists over HTTPS, ML-DSA outside the validated module
 
 Guardian's certificate authorities ([certificates.md](certificates.md)) are made and
 checked by `conflux cert`, and inherit what it does not do.
@@ -495,7 +495,7 @@ checked by `conflux cert`, and inherit what it does not do.
 implementation. **To close:** an OCSP responder in conflux; the module's certificate;
 an HTTP distribution point where a site wants one.
 
-### 19. Keycloak's sign-in records are kept past its expiry, and not for master
+### 19. Keycloak sign-in records are retained past Keycloak's expiry, but not for the master realm
 
 Guardian reads the guardian realm's sign-ins and admin changes into
 `keycloak_events` every five minutes and keeps them for as long as its database

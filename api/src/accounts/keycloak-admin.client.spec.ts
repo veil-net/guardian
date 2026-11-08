@@ -212,7 +212,7 @@ describe('KeycloakAdmin', () => {
 
   it('says Keycloak is unreachable rather than failing with a socket error', async () => {
     await expect(admin('http://127.0.0.1:9/auth').listUsers()).rejects.toThrow(
-      /Keycloak did not answer/,
+      /Keycloak is not responding/,
     );
   });
 

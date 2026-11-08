@@ -133,7 +133,7 @@ export class PkiController {
   ): Promise<StreamableFile> {
     if (!(AUTHORITY_FILES as readonly string[]).includes(file)) {
       throw new BadRequestException(
-        `file is one of ${AUTHORITY_FILES.join(', ')}`,
+        `file must be one of ${AUTHORITY_FILES.join(', ')}`,
       );
     }
     return attachment(await this.pki.authorityFile(id, file as AuthorityFile));
@@ -191,7 +191,9 @@ export class PkiController {
     @Param('form') form: string,
   ): Promise<StreamableFile> {
     if (!(DOWNLOADS as readonly string[]).includes(form)) {
-      throw new BadRequestException(`form is one of ${DOWNLOADS.join(', ')}`);
+      throw new BadRequestException(
+        `form must be one of ${DOWNLOADS.join(', ')}`,
+      );
     }
     return attachment(
       await this.pki.download(serialOf(serial), form as Download),
@@ -300,7 +302,7 @@ function actorOf(user: GuardianPrincipal, request: Request): PkiActor {
 /** A serial from a path, with or without its colons. */
 function serialOf(value: string): string {
   const serial = parseSerial(value);
-  if (!serial) throw new BadRequestException('That is not a serial number.');
+  if (!serial) throw new BadRequestException('Invalid serial number.');
   return serial;
 }
 

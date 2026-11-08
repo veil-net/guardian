@@ -8,7 +8,7 @@ import type { Gap } from './types';
 export const GAPS: Gap[] = [
   {
     number: 1,
-    title: 'Hops behind caddy run over plaintext HTTP',
+    title: 'Internal hops behind caddy use plaintext HTTP',
     status: 'open',
     against: ['nist-800-53:SC-8', 'iso27001:8.24'],
   },
@@ -32,7 +32,7 @@ export const GAPS: Gap[] = [
   },
   {
     number: 5,
-    title: 'Audit shipping is not implemented',
+    title: 'Audit log forwarding is not implemented',
     status: 'open',
     against: [
       'nist-800-53:AU-9',
@@ -44,13 +44,13 @@ export const GAPS: Gap[] = [
   {
     number: 6,
     title:
-      'The renewal route, the CA distribution point and the collector are reachable from the network',
+      'The renewal endpoint, CA distribution point and collector are reachable from the network',
     status: 'open',
     against: ['nist-800-53:SC-7', 'iso27001:8.20', 'soc2:CC6.6'],
   },
   {
     number: 7,
-    title: '`anchord` signs outside the validated provider',
+    title: 'anchord signs outside the validated provider',
     status: 'accepted',
     against: ['nist-800-53:SC-13', 'ism:cryptography'],
   },
@@ -62,13 +62,13 @@ export const GAPS: Gap[] = [
   },
   {
     number: 9,
-    title: 'Revocation latency is a credential window',
+    title: 'A revoked node keeps overlay access until its credential expires',
     status: 'open',
     against: ['nist-800-53:IA-5', 'soc2:CC6.5'],
   },
   {
     number: 10,
-    title: "A schema change starts guardian's database over",
+    title: "A schema change resets guardian's database",
     status: 'open',
     against: ['nist-800-53:CP-10', 'nist-800-53:CM-3', 'cps230:continuity'],
   },
@@ -80,13 +80,14 @@ export const GAPS: Gap[] = [
   },
   {
     number: 12,
-    title: 'Source addresses are what caddy saw',
+    title: 'Source addresses are as observed by caddy',
     status: 'closed',
     against: ['nist-800-53:AU-3'],
   },
   {
     number: 13,
-    title: 'Account management runs as service accounts, from one API instance',
+    title:
+      'Account management uses service accounts from a single API instance',
     status: 'open',
     against: ['nist-800-53:AU-9', 'nist-800-53:AC-2(4)', 'iso27001:8.15'],
   },
@@ -117,14 +118,14 @@ export const GAPS: Gap[] = [
   {
     number: 18,
     title:
-      'Certificates: no OCSP, lists over HTTPS, ML-DSA outside the validated module',
+      'Certificates: no OCSP, revocation lists over HTTPS, ML-DSA outside the validated module',
     status: 'open',
     against: ['nist-800-53:SC-17', 'iso27001:8.24'],
   },
   {
     number: 19,
     title:
-      "Keycloak's sign-in records are kept past its expiry, and not for master",
+      "Keycloak sign-in records are retained past Keycloak's expiry, but not for the master realm",
     status: 'open',
     against: ['nist-800-53:AU-11', 'nist-800-53:AU-2', 'iso27001:8.15'],
   },

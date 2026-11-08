@@ -93,8 +93,21 @@ const result = (
 const unread = (what: string): TestResult => ({
   status: 'attention',
   total: 0,
-  items: [{ label: what, detail: 'Could not be read this run.' }],
+  items: [{ label: what, detail: 'Could not be read during this run.' }],
 });
+
+/** An account change as an item reads it: "Role changed by alice". */
+const ACTION_WORDS: Record<string, string> = {
+  created: 'Created',
+  'role-changed': 'Role changed',
+  disabled: 'Disabled',
+  enabled: 'Enabled',
+  'password-reset': 'Password reset',
+  deleted: 'Deleted',
+  'signed-out': 'Signed out',
+  unlocked: 'Unlocked',
+};
+const actionWords = (action: string) => ACTION_WORDS[action] ?? action;
 
 /**
  * Each test, as a statement that should hold over guardian's records. A
@@ -103,7 +116,7 @@ const unread = (what: string): TestResult => ({
  */
 export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
   'no-weak-transport': (g) => {
-    if (!g.services) return unread('The services the observers saw');
+    if (!g.services) return unread('Observed services');
     return result(
       g.services.length,
       g.services
@@ -122,7 +135,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
   },
 
   'endpoints-hold-pqc': (g) => {
-    if (!g.endpoints) return unread('The watched TLS endpoints');
+    if (!g.endpoints) return unread('Watched TLS endpoints');
     const probed = g.endpoints.filter((e) => e.report?.groupClass);
     return result(
       probed.length,
@@ -130,7 +143,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((e) => !['pqc', 'hybrid'].includes(e.report!.groupClass!))
         .map((e) => ({
           label: `${e.host}:${e.port}`,
-          detail: `key exchange ${e.report!.group ?? 'unknown'} (${e.report!.groupClass})`,
+          detail: `Key exchange ${e.report!.group ?? 'unknown'} (${e.report!.groupClass})`,
         })),
       'attention',
     );
@@ -144,7 +157,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((m) => m.notAfter && m.notAfter.getTime() < g.now.getTime())
         .map((m) => ({
           label: m.name,
-          detail: `${m.realm}: its credential lapsed ${m.notAfter!.toISOString()}`,
+          detail: `${m.realm}: credential expired ${m.notAfter!.toISOString()}`,
         })),
       'failing',
     );
@@ -167,7 +180,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((m) => !UUID.test(m.issuedBy))
         .map((m) => ({
           label: m.name,
-          detail: `${m.realm}: commissioned by ${m.issuedBy || 'nobody named'}`,
+          detail: `${m.realm}: commissioned by ${m.issuedBy || 'no recorded person'}`,
         })),
       'failing',
     ),
@@ -177,7 +190,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
       g.revokedMachines,
       g.renewedAfterRevocation.map((r) => ({
         label: r.machine,
-        detail: `${r.realm}: renewed ${r.at.toISOString()}, after it was revoked`,
+        detail: `${r.realm}: renewed ${r.at.toISOString()}, after revocation`,
       })),
       'failing',
     ),
@@ -190,7 +203,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((b) => !b.block.reason.trim())
         .map((b) => ({
           label: b.block.nodeName ?? b.block.anchorId,
-          detail: `${b.realm}: blocked since ${b.block.since} with no reason`,
+          detail: `${b.realm}: blocked since ${b.block.since} without a reason`,
         })),
       'failing',
     );
@@ -205,14 +218,14 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((a) => a.pending.includes('CONFIGURE_TOTP'))
         .map((a) => ({
           label: a.username,
-          detail: 'Has not set up an authenticator',
+          detail: 'No authenticator configured',
         })),
       'attention',
     );
   },
 
   'certificates-on-quantum-safe-keys': (g) => {
-    if (!g.certificates) return unread('The certificates');
+    if (!g.certificates) return unread('Certificates');
     const live = g.certificates.filter(
       (c) => c.status === 'valid' || c.status === 'expiring',
     );
@@ -238,7 +251,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
       admins.length > 2
         ? admins.map((a) => ({
             label: a.username,
-            detail: a.protected ?? 'guardian admin',
+            detail: a.protected ?? 'Admin',
           }))
         : [],
       'attention',
@@ -252,7 +265,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((e) => e.actorSubject === e.targetSubject)
         .map((e) => ({
           label: e.targetUsername,
-          detail: `${e.action} by themselves ${e.at.toISOString()}`,
+          detail: `${actionWords(e.action)} by the account itself ${e.at.toISOString()}`,
         })),
       'failing',
     ),
@@ -272,7 +285,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
       total: g.accountEvents.length,
       items: unsettled.map((e) => ({
         label: e.targetUsername,
-        detail: `${e.action} by ${e.actorUsername ?? e.actorSubject}: ${e.outcome === 'pending' ? 'never confirmed' : 'Keycloak refused it'}`,
+        detail: `${actionWords(e.action)} by ${e.actorUsername ?? e.actorSubject}: ${e.outcome === 'pending' ? 'not confirmed by Keycloak' : 'refused by Keycloak'}`,
       })),
     };
   },
@@ -288,28 +301,28 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         .filter((e) => !admins.has(e.actorSubject))
         .map((e) => ({
           label: e.targetUsername,
-          detail: `${e.action} by ${e.actorUsername ?? e.actorSubject}, who is not an admin now`,
+          detail: `${actionWords(e.action)} by ${e.actorUsername ?? e.actorSubject}, who is not currently an admin`,
         })),
       'attention',
     );
   },
 
   'revocation-lists-current': (g) => {
-    if (!g.authorities) return unread('The certificate authorities');
+    if (!g.authorities) return unread('Certificate authorities');
     return result(
       g.authorities.length,
       g.authorities
         .filter((a) => new Date(a.crl.nextUpdate).getTime() < g.now.getTime())
         .map((a) => ({
           label: a.name,
-          detail: `Its list was due ${a.crl.nextUpdate}`,
+          detail: `Revocation list overdue since ${a.crl.nextUpdate}`,
         })),
       'failing',
     );
   },
 
   'no-expired-certificate': (g) => {
-    if (!g.certificates) return unread('The certificates');
+    if (!g.certificates) return unread('Certificates');
     return result(
       g.certificates.length,
       g.certificates
@@ -319,14 +332,14 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
         )
         .map((c) => ({
           label: c.commonName,
-          detail: `${c.serial}: expired ${c.notAfter}, still served`,
+          detail: `${c.serial}: expired ${c.notAfter}, still served by an endpoint`,
         })),
       'failing',
     );
   },
 
   'authorities-sign-with-ml-dsa': (g) => {
-    if (!g.authorities) return unread('The certificate authorities');
+    if (!g.authorities) return unread('Certificate authorities');
     return result(
       g.authorities.length,
       g.authorities

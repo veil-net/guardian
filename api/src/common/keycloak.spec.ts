@@ -19,7 +19,7 @@ class OtherClient extends KeycloakServiceClient {
       clientSecret: 'secret',
       purpose: 'Other reading',
       docs: 'docs/other.md#other',
-      grants: 'its service account back to its one role',
+      grants: 'its service account to its one role',
       notFound: 'There is no such thing',
       conflict: 'That thing exists',
       ...spec,
@@ -78,8 +78,8 @@ describe('KeycloakServiceClient', () => {
     );
     await expect(client.read('/forbidden')).rejects.toThrow(
       new ServiceUnavailableException(
-        'Keycloak refused the guardian-other client this call. Run ./setup.sh, ' +
-          'which puts its service account back to its one role.',
+        'Keycloak denied this call to the guardian-other client. Run ./setup.sh ' +
+          'to reset its service account to its one role.',
       ),
     );
   });
@@ -88,13 +88,13 @@ describe('KeycloakServiceClient', () => {
     const unset = new OtherClient({});
     expect(unset.configured).toBe(false);
     await expect(unset.read('/x')).rejects.toThrow(
-      'Other reading needs the guardian-other client and its secret. ' +
-        'Run ./setup.sh, which creates both; see docs/other.md#other.',
+      'Other reading requires the guardian-other client and its secret. ' +
+        'Run ./setup.sh to create both; see docs/other.md#other.',
     );
     await expect(
       new OtherClient({ keycloakUrl: 'http://127.0.0.1:9/auth' }).read('/x'),
     ).rejects.toThrow(
-      /^Keycloak did not answer\. Other reading is unavailable/,
+      /^Keycloak is not responding\. Other reading is unavailable/,
     );
   });
 });

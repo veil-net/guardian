@@ -51,25 +51,26 @@ export function why(
       const offered = offeredPostQuantum(row.evidence);
       if (blocker === 'server') {
         return (
-          `The client offered ${offered ?? 'post-quantum'}; the server chose ` +
-          `${chosen}. The server must change.`
+          `The client offered ${offered ?? 'a post-quantum group'}; the server ` +
+          `chose ${chosen}. The server must change.`
         );
       }
       if (blocker === 'client') {
         return (
-          `The client offered nothing post-quantum, so the server chose ${chosen}. ` +
+          `The client offered no post-quantum group, so the server chose ${chosen}. ` +
           (serverReady
-            ? 'The server already agrees post-quantum with others: upgrade the ' +
-              'client and it becomes quantum-safe.'
+            ? 'The client must change; the server already negotiates ' +
+              'post-quantum key exchange with other clients.'
             : 'The client must change.')
         );
       }
       return row.clientOfferedPq
         ? `The client listed ${offered ?? 'post-quantum groups'} without sending ` +
-            `a key share for it, and the server chose ${chosen}: it may only ` +
-            'have saved a round trip, so the side that must change cannot be determined.'
-        : `Only the server's choice, ${chosen}, was seen, so the side that must ` +
-            'change cannot be determined.';
+            `a key share for it, and the server chose ${chosen}. The server may ` +
+            'have avoided an extra round trip, so the side that must change ' +
+            'cannot be determined.'
+        : `Only the server's choice, ${chosen}, was observed, so the side that ` +
+            'must change cannot be determined.';
     }
 
     case 'medium':
@@ -81,7 +82,7 @@ export function why(
 
     case 'safe':
       return (
-        `The keys were agreed with ${chosen}` +
+        `The key exchange used ${chosen}` +
         (mlkem(chosen) ? ` (${mlkem(chosen)}, FIPS 203)` : '') +
         (policy === 'cnsa' && mlkem1024(row.group)
           ? ', which meets CNSA 2.0.'
@@ -90,8 +91,8 @@ export function why(
 
     default:
       return row.keyExchange === 'resumed'
-        ? 'Every flow resumed an earlier session, so no key exchange was seen.'
-        : 'The handshake was not seen whole, so its key exchange is not known.';
+        ? 'Every flow resumed an earlier session, so no key exchange was observed.'
+        : 'The full handshake was not observed, so the key exchange is unknown.';
   }
 }
 
@@ -101,18 +102,24 @@ function critical(row: Worst['row'], reason: string): string {
       return 'The connection negotiated a NULL cipher suite, so its traffic is not encrypted.';
     case REASONS.rsa:
       return (
-        "The keys travelled under the server's RSA key, so recorded traffic " +
-        'opens to anyone who ever obtains that key: no quantum computer needed.'
+        "The session keys were encrypted with the server's RSA key, so anyone " +
+        'who obtains that key can decrypt recorded traffic without a quantum ' +
+        'computer.'
       );
     case REASONS.noForwardSecrecy:
       return (
-        `${row.cipher ?? 'The cipher suite'} agrees no ephemeral key, so recorded ` +
-        "traffic opens to anyone who ever obtains the server's key."
+        `${row.cipher ?? 'The cipher suite'} uses no ephemeral key, so anyone ` +
+        "who obtains the server's key can decrypt recorded traffic."
+      );
+    case REASONS.anonymous:
+      return (
+        'The key exchange is unauthenticated, so an attacker on the network ' +
+        'path can intercept the connection.'
       );
     case REASONS.sshSha1:
-      return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 retires.`;
+      return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 deprecates.`;
     default:
-      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is broken today, quantum computer or not.`;
+      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and insecure, even without a quantum computer.`;
   }
 }
 

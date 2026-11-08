@@ -57,13 +57,13 @@ export class KeycloakAudit extends KeycloakServiceClient {
       realm: audit.realm,
       clientId: audit.clientId,
       clientSecret: audit.clientSecret,
-      purpose: "Reading Keycloak's sign-in and change records",
+      purpose: "Access to Keycloak's sign-in and change records",
       docs: 'docs/identity.md#keycloaks-own-records',
       grants:
-        'its service account back to view-events alone and its client to ' +
-        'the kc-admin-api scope',
-      notFound: 'Keycloak has no such record',
-      conflict: 'Keycloak refused the read',
+        'its service account to the view-events role only and its client ' +
+        'to the kc-admin-api scope',
+      notFound: 'Keycloak record not found.',
+      conflict: 'Keycloak rejected the read.',
     });
   }
 

@@ -234,9 +234,7 @@ export class AdminNodeService
     if (this.grants && !this.grants.grants.telemetry) {
       return {
         state: 'withheld',
-        reason:
-          "this guardian's own delegation does not grant telemetry, so no " +
-          'credential it issues can carry it',
+        reason: "this guardian's delegation does not grant telemetry",
       };
     }
 
@@ -247,7 +245,7 @@ export class AdminNodeService
     return realm.status === 'active'
       ? {
           state: 'starting',
-          reason: `its admin node is brought up within ${this.tickMs / 1000} s`,
+          reason: `the admin node starts within ${this.tickMs / 1000} s`,
         }
       : { state: 'off', reason: null };
   }
@@ -285,8 +283,8 @@ export class AdminNodeService
   ): Promise<T> {
     if (!this.consoleControl) {
       throw new ConflictException(
-        'Console control is off on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
-          'Do this from conflux, with a control credential guardian issues.',
+        'Console control is disabled on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
+          'Use conflux with a control credential issued by guardian.',
       );
     }
 
@@ -294,14 +292,14 @@ export class AdminNodeService
     if (!grants[power]) {
       throw new ConflictException(
         `This guardian's delegation does not grant ${power}, so no credential ` +
-          'it issues can carry it. A realm credential whose delegation grants ' +
-          'it enables this.',
+          `it issues can include it. A realm credential whose delegation grants ` +
+          `${power} is required.`,
       );
     }
 
     const running = this.running.get(realmId);
     if (running?.state !== 'running') {
-      const reason = running?.reason ?? 'it has not been brought up yet';
+      const reason = running?.reason ?? 'it has not started yet';
       throw new ServiceUnavailableException(
         `The admin node of this realm is not running: ${reason}.`,
       );
@@ -530,7 +528,7 @@ export class AdminNodeService
       running.connected = true;
     } catch (error) {
       running.state = 'failed';
-      running.reason = `its anchord did not start: ${describe(error)}`;
+      running.reason = `anchord did not start: ${describe(error)}`;
       this.logger.error(`Admin node of ${realm.name}: ${running.reason}`);
       return;
     }
@@ -579,7 +577,7 @@ export class AdminNodeService
       running.standingPending = false;
       running.reason = bootstrap.length
         ? null
-        : 'no genesis node is commissioned yet, so it has nothing to dial';
+        : 'no genesis node is commissioned yet, so it has no bootstrap address';
       this.logger.log(
         `Admin node ${started.id.slice(0, 16)}… is up in ${running.realm.name}`,
       );
@@ -595,7 +593,7 @@ export class AdminNodeService
       }
 
       running.state = 'failed';
-      running.reason = `its anchor did not start: ${describe(error)}`;
+      running.reason = `the admin node's anchor did not start: ${describe(error)}`;
       this.logger.error(
         `Admin node of ${running.realm.name}: ${running.reason}`,
       );

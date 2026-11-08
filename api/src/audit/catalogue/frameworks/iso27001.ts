@@ -7,7 +7,7 @@ const range = (prefix: string, from: number, to: number) =>
 const MAPPED = [
   {
     id: '5.9',
-    title: 'Assets are inventoried, with owners',
+    title: 'Assets are inventoried with assigned owners',
     coverage: 'evidence',
     evidence: ['machine-inventory', 'certificate-inventory', 'cbom'],
     tests: ['named-commissioner'],
@@ -15,7 +15,7 @@ const MAPPED = [
   },
   {
     id: '5.15',
-    title: 'Access is controlled by rules',
+    title: 'Access is controlled by defined rules',
     coverage: 'evidence',
     evidence: ['people-roles', 'platform-configuration'],
     tests: [],
@@ -23,7 +23,7 @@ const MAPPED = [
   },
   {
     id: '5.16',
-    title: 'Identities are managed through their life',
+    title: 'Identities are managed throughout their lifecycle',
     coverage: 'evidence',
     evidence: ['people-roles', 'access-changes'],
     tests: ['changes-settled'],
@@ -31,7 +31,7 @@ const MAPPED = [
   },
   {
     id: '5.17',
-    title: 'Authentication secrets are issued and held safely',
+    title: 'Authentication information is issued and stored securely',
     coverage: 'evidence',
     evidence: ['people-roles', 'credential-renewals'],
     tests: ['everyone-has-an-authenticator', 'no-expired-machine-credential'],
@@ -63,16 +63,16 @@ const MAPPED = [
   },
   {
     id: '8.8',
-    title: 'Technical vulnerabilities are known and dealt with',
+    title: 'Technical vulnerabilities are identified and managed',
     coverage: 'partial',
     evidence: ['cbom'],
     tests: ['no-weak-transport', 'endpoints-hold-pqc'],
     gaps: [],
-    note: "Cryptographic weakness in what the overlay carries; patching is the entity's.",
+    note: "Covers cryptographic weaknesses in traffic the overlay carries; patching is the entity's responsibility.",
   },
   {
     id: '8.9',
-    title: 'Configurations are set and kept',
+    title: 'Configurations are defined and maintained',
     coverage: 'evidence',
     evidence: ['platform-configuration'],
     tests: [],
@@ -80,7 +80,7 @@ const MAPPED = [
   },
   {
     id: '8.15',
-    title: 'Activity is logged and the logs protected',
+    title: 'Activity is logged and logs are protected',
     coverage: 'evidence',
     evidence: [
       'access-changes',
@@ -119,7 +119,7 @@ const MAPPED = [
   },
   {
     id: '8.24',
-    title: 'Cryptography is used to rule',
+    title: 'Cryptography is used according to defined rules',
     coverage: 'evidence',
     evidence: [
       'cbom',

@@ -439,7 +439,7 @@ describe('judged', () => {
     expect(judged(report, true)).toMatchObject({
       outcome: 'fails',
       report: {
-        problem: 'the key exchange is classical: P-256',
+        problem: 'classical key exchange: P-256',
         chainValid: false,
       },
     });

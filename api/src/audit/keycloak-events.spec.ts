@@ -208,7 +208,7 @@ describe('KeycloakEventsService', () => {
       configured: false,
       requireConfigured: () => {
         throw new ServiceUnavailableException(
-          'Reading … needs the guardian-audit client and its secret.',
+          'Access to … requires the guardian-audit client and its secret.',
         );
       },
     });
@@ -223,7 +223,7 @@ describe('KeycloakEventsService', () => {
         refuse
           ? Promise.reject(
               new ServiceUnavailableException(
-                'Keycloak refused the guardian-audit client this call.',
+                'Keycloak denied this call to the guardian-audit client.',
               ),
             )
           : Promise.resolve([
@@ -233,7 +233,9 @@ describe('KeycloakEventsService', () => {
     const { db, rows } = fakeDb();
     const service = new KeycloakEventsService(keycloak, db, config);
 
-    await expect(service.fresh()).rejects.toThrow(/refused the guardian-audit/);
+    await expect(service.fresh()).rejects.toThrow(
+      /denied this call to the guardian-audit/,
+    );
 
     refuse = false;
     const synced = await service.sync();
@@ -243,7 +245,7 @@ describe('KeycloakEventsService', () => {
     refuse = true;
     const failed = await service.sync();
     expect(failed.syncedAt).toBe(synced.syncedAt);
-    expect(failed.error).toMatch(/refused/);
+    expect(failed.error).toMatch(/denied/);
     // Stale, and said so, but readable.
     await expect(service.fresh()).resolves.toMatchObject({
       syncedAt: synced.syncedAt,

@@ -166,7 +166,7 @@ export class EvidenceService {
   async produce(id: string, q: EvidenceQuery): Promise<EvidenceOutput> {
     const producer = this.producers[id as EvidenceId];
     if (!producer)
-      throw new NotFoundException(`There is no evidence item ${id}`);
+      throw new NotFoundException(`Evidence item ${id} not found.`);
     return producer(q);
   }
 
@@ -269,7 +269,7 @@ export class EvidenceService {
               'role',
               'enabled',
               'protected',
-              'machines_commissioned',
+              'nodes_commissioned',
               'certificates_issued_in_period',
               'last_sign_in_at',
             ],
@@ -288,7 +288,7 @@ export class EvidenceService {
       asOf: 'build',
       source: 'keycloak',
       notes: [
-        'Machines commissioned are counted over all time; certificates issued over the period.',
+        'Nodes commissioned are counted over all time; certificates issued are counted over the period.',
       ],
     };
   }
@@ -317,7 +317,7 @@ export class EvidenceService {
           body: csv(
             [
               'realm',
-              'machine',
+              'node',
               'role',
               'status',
               'address',
@@ -364,7 +364,7 @@ export class EvidenceService {
       header: [
         'at',
         'realm',
-        'machine',
+        'node',
         'outcome',
         'reason',
         'source_addr',
@@ -440,7 +440,7 @@ export class EvidenceService {
     const rows = [
       ...machines.map((m) => [
         iso(m.at),
-        'machine',
+        'node',
         `${m.realm}/${m.name}`,
         m.by ? (names.get(m.by) ?? m.by) : null,
         null,
@@ -537,7 +537,7 @@ export class EvidenceService {
       const realm = realmRows[i];
       if (answer.status === 'rejected') {
         notes.push(
-          `${realm.name}: its admin node did not answer (${(answer.reason as Error).message}); its blocks are not here.`,
+          `${realm.name}: the admin node did not respond (${(answer.reason as Error).message}); its blocks are not included.`,
         );
         return;
       }
@@ -560,7 +560,7 @@ export class EvidenceService {
           body: csv(
             [
               'realm',
-              'machine',
+              'node',
               'anchor_id',
               'issuer',
               'since',
@@ -597,7 +597,7 @@ export class EvidenceService {
       asOf: 'inventory-window',
       source: 'guardian',
       notes: [
-        "The last 90 days of what each realm's observers reported, under the NIST policy.",
+        "The last 90 days of each realm's observer reports, assessed under the NIST policy.",
       ],
     };
   }
@@ -698,7 +698,7 @@ export class EvidenceService {
           body: csv(
             [
               'realm',
-              'machine',
+              'node',
               'flows_on',
               'state',
               'last_record_at',
@@ -711,7 +711,7 @@ export class EvidenceService {
       asOf: 'build',
       source: 'guardian',
       notes: [
-        'Whether each machine reports flows, and what it reported over the last seven days.',
+        'Whether each node reports flows, and its records over the last 7 days.',
       ],
     };
   }
@@ -720,7 +720,7 @@ export class EvidenceService {
     const guardian = this.config.getOrThrow<GuardianConfig>('guardian');
     const accounts = this.config.getOrThrow<AccountsConfig>('accounts');
     const doc = {
-      note: "As declared by setup.sh and this API's configuration: what the stack was told, not what was observed from outside it.",
+      note: 'As declared by setup.sh and the API configuration; not verified from outside the stack.',
       publishedPorts: [443],
       identityMode: accounts.mode,
       consoleControl: guardian.consoleControl,
@@ -740,7 +740,7 @@ export class EvidenceService {
       asOf: 'build',
       source: 'setup',
       notes: [
-        "Published ports are those docker-compose.yml declares; a scan from outside the stack is the deployer's.",
+        "Published ports are those declared in docker-compose.yml; an external scan is the deployer's responsibility.",
       ],
     });
   }
@@ -758,7 +758,7 @@ export class EvidenceService {
       `${review.title}: started by ${review.startedBy} ${review.startedAt}, closed by ${review.closedBy} ${review.closedAt}.`,
     ];
     if (review.noIndependentReviewer) {
-      notes.push('Closed with no admin independent of the one who started it.');
+      notes.push('Closed without an independent admin reviewer.');
     }
     return {
       files: [
@@ -794,7 +794,7 @@ export class EvidenceService {
       asOf: 'build',
       source: 'guardian',
       notes: [
-        `From guardian's compliance document, catalogue ${CATALOGUE.version}.`,
+        `From guardian's compliance document (catalogue ${CATALOGUE.version}).`,
       ],
     };
   }
