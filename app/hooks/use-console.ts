@@ -32,7 +32,7 @@ import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock } from "@/lib/guardian/api-types"
-import type { ConfluxNode, NodeTelemetry, OverlayRealm, Role } from "@/lib/guardian/types"
+import { EXTERNAL_AUDITOR, type ConfluxNode, type NodeTelemetry, type OverlayRealm, type Role } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
@@ -79,10 +79,34 @@ export interface RealmView extends OverlayRealm {
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
 
+/**
+ * Who the operator is and what they may do, read without the fleet: the
+ * session as signed in, and the roles the API reads off the current token
+ * once it has been asked (an admin may have changed them since). The auditor
+ * workspace reads only this, so an outside auditor -- who may read nothing
+ * else -- is asked nothing else of.
+ */
+export function useOperator() {
+  const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
+  const live = mode === "live"
+  const me = useMe(live, { poll: false })
+  const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
+  const rank = role ? ROLES.indexOf(role) : -1
+  return {
+    live,
+    session,
+    me,
+    role,
+    rank,
+    can: { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 },
+    /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
+    externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
+    flash: (title: string) => toast.add({ title }),
+  }
+}
+
 export function useConsole() {
-  const { mode, session, settings } = useSessionStore(
-    useShallow((s) => ({ mode: s.mode, session: s.session, settings: s.settings }))
-  )
+  const { settings } = useSessionStore(useShallow((s) => ({ settings: s.settings })))
   const ui = useUiStore(
     useShallow((s) => ({
       drawer: s.drawer,
@@ -103,12 +127,9 @@ export function useConsole() {
     }))
   )
 
-  const live = mode === "live"
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const me = useMe(live, { poll: false })
-  const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
-  const rank = role ? ROLES.indexOf(role) : -1
+  const { live, session, me, role, rank } = useOperator()
 
   const guardian = useGuardian({ poll: false })
   const health = useHealth({ poll: false })

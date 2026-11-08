@@ -9,11 +9,11 @@ the code is the reference, and this page says when to reach for which.
 | A page's title, one line, actions, its why | `Page`, `PageHeader` (`info` prop) | `primitives.tsx` |
 | Helper text on demand | `InfoTip`; a field's label with its tip, `LabelWithInfo` | `info-tip.tsx` |
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
-| A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog` | `steps.tsx` |
+| A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack) | `steps.tsx` |
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
-| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines` | `hooks/` |
+| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its state's dot and word, its credential's meter) | `node-list.tsx` |
 | A machine as Protect says it: its state, how it is reached, its credential, its observer, its owner | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`; a link to Machines with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
 | Who answers for a machine, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
@@ -48,7 +48,14 @@ the code is the reference, and this page says when to reach for which.
 | A phone's way to a product's own pages | `ProductPages`, at the top of the product's overview | `components/product-pages.tsx` |
 | The current product on the rail, the current page in the sidebar | `NavMark` (its `layoutId`: one per rail) + `navButton`; `ProductNav`, `HomeNav` | `components/nav-main.tsx`, `components/app-sidebar.tsx` |
 | The account: who, role, idle, theme, sign out | `AccountMenu place="rail"` (wide) or `place="header"` (phone, with Stack & compliance and Settings) | `components/nav-user.tsx` |
-| A page whose view a later redesign brings | `LaterView href`; a product's overview, `ProductHomeView` (Audit until its own) | `views/later.tsx` |
+| Audit's words: a status as its dot and word (`Mark`) for a test (`testSaid`), a requirement (`CONTROL_SAID`), a pack, a request, a gap; a decision; a framework's short name; how far an item reaches; a period; what a pack holds; what a test or item bears on; Audit's links with their address choices | `Mark`, `testSaid`, `testOrder`, `CONTROL_SAID`, `COVERAGE_WORD`, `PACK_SAID`, `REQUEST_SAID`, `GAP_SAID`, `DECISION_WORD`, `frameworkWord`, `reachOf` + `REACH_WORD`, `periodWords`, `dayStart`/`dayAfter`, `packItems`, `requirementsOf`/`requirementsFor`, `testsHref`, `controlsHref`, `evidencePageHref`, `reviewsHref`, `auditHref` | `audit/vocabulary.tsx` |
+| What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place), `Overdue`, `RunTestsButton` (manager), `TestStatusCell` | `audit/test-controls.tsx` |
+| A test, a requirement, opened from its row | `TestSheet`, `ControlSheet` (each in the address: `?test=`, `?control=`) | `audit/test-sheet.tsx`, `audit/control-sheet.tsx` |
+| A signed pack in steps, and rotating its keys | `EvidencePackDialog` (the `evidence-pack` overlay, opened on frameworks, a period and a realm), `RotateKeysDialog` | `audit/pack-dialog.tsx` |
+| An access review's separation of duties, said before anyone acts | `refusalToDecide`, `closing`, `otherAdmins`; `DecisionEdit` (in place, a refused pencil disabled with the API's words), `StartReviewDialog`, `CloseReviewDialog` | `audit/review-controls.tsx` |
+| The auditor workspace | `NewAuditDialog`, `AuditMembers`, `RequestItem`, `RaiseRequestDialog`, `AuditEvidence`, `auditorOf`, `closedReason`, `Blocked` (a forbidden button with its reason) | `audit/workspace.tsx` |
+| Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
+| An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
 ## Button roles
@@ -117,9 +124,18 @@ it, and Cancel, Back and Next, or the action on the last step. It is one
 `form`: Enter is Next, and on the last step it is the action. Pass `check(at)`
 for each step's rules and `blocked` for a state that stops the whole flow.
 `StepsReview` is the last step: every choice with an Edit back to its step,
-and what to know before acting as its children. The four flows are the worked
-examples: `commission-dialog.tsx`, `realm-dialogs.tsx` (new sub-realm),
-`account-dialogs.tsx` (create account), `control-credential.tsx`.
+and what to know before acting as its children. The worked examples:
+`commission-dialog.tsx`, `realm-dialogs.tsx` (new sub-realm),
+`account-dialogs.tsx` (create account), `control-credential.tsx`, and Audit's
+`pack-dialog.tsx` (an evidence pack) and `workspace.tsx` (open an audit).
+
+- a last action that is a file the browser saves (a pack, built as it
+  downloads) is a link, never a fetch: `submitHref`, its `onSubmit` run as the
+  link is followed (`false` stops it), and the dialog closed only after, or the
+  link goes from under the click;
+- dates and numbers are checked by the step, with the problem under it: no
+  `min`/`max` on an input inside a step's form, which the browser would refuse
+  to submit with a bubble of its own instead;
 
 - each step checks itself before Next, with the API's rules, and shows the
   problem under its fields;
@@ -240,6 +256,42 @@ line names (a person, a certificate) is the link or button in it. A table inside
   no toolbar; one with more rows than a page gets the search, refresh and
   pager (rule 9).
 
+## Audit
+
+- Guardian is the tool, not the auditor. No page says a deployment, a
+  framework or a requirement is compliant or met: the overview says guardian
+  supplies evidence and certifies nothing; Controls says the catalogue is
+  guardian's mapping, for the customer and their auditor to check, with its
+  version. A requirement "passing" passes guardian's tests of its own records.
+- Every status is the API's and reads as its dot and word (`Mark`): a test
+  failing, needing attention or passing, since exactly when; a requirement's,
+  the worst of its tests' or untested, as `GET /audit/catalogue` gives it; a
+  pack building, complete or aborted; a request open, answered, accepted or
+  rejected. Nothing is worked out in the browser that the API decides.
+- Choices a link opens are in the address: Tests' `?status=&framework=&test=`,
+  Controls' `?framework=&status=&control=`, Evidence's
+  `?from=&to=&realm=&kind=&framework=` (the period as the picker's days; the
+  API's `to` is the instant after the last), Reviews' `?review=`.
+- Every download is a link: an item (`evidenceHref`, for the period and realm
+  on screen), a pack (`packHref`), a manifest and each signature, a review's
+  CSV, an audit's item and pack. A pack's link followed, the list is read again
+  a moment later and polled while one is building (`useFollowPack`, `usePacks`).
+- An item's reach: a log, every record in the period; a snapshot, as at the
+  download; the CBOM, the last 90 days observed; the endpoint tests, each one's
+  latest probe; the access review, the latest one closed in the period.
+- Access reviews say their separation of duties before anyone acts, exactly as
+  the API enforces it: one's own row is shown as theirs, its pencil disabled
+  with the API's words; the starter, with another admin enabled, decides no
+  admin's row and does not close; with none, the close says the review records
+  no independent reviewer. A decision changes nothing: People does that.
+- The auditor workspace (Auditors, `/audit/audits`) reads only `useOperator`,
+  never the fleet: an outside auditor (`guardian-external-auditor` alone) gets
+  it as its whole console (`OutsideShell`: its audits and each one's page, any
+  other address leading there). Its own auditors raise requests and accept or
+  reject answers; managers answer, pointing at evidence; both comment; an admin
+  opens audits and admits and removes members. A closed audit is read, not
+  written: its writes stay, disabled with the reason.
+
 ## Discover's scope
 
 Every Discover page reads one realm or every realm the role can read, over a
@@ -296,9 +348,12 @@ The print button calls the browser's own print, which needs no route.
   sidebar, the tab bar, the jump palette and the breadcrumb all read it, so they
   agree on names, icons, counts and who sees what. A product the role may not
   use is absent: Discover, Manage and Audit need `g.can.audit`; Overview and
-  Protect are every role's. A page a later redesign brings is in `later`: its
-  route shows `LaterView` and nothing links to it. Discover, Protect and
-  Manage have none left.
+  Protect are every role's. Every product is whole: no page is a placeholder.
+- An outside auditor's account (`guardian-external-auditor` and no role of the
+  ladder) gets none of this shell: `consoleInit` marks its session
+  `externalAuditor`, and the layout draws `OutsideShell` instead -- the logo,
+  the breadcrumb and its own account menu over its audits, nothing that reads
+  the fleet, and live, a ladder role granted redraws the whole console.
 - The sidebar is `variant="inset"`: the page is a raised panel beside it. Its
   left edge is the rail: the logo (home), the products, then Stack &
   compliance, Settings and the account (`AccountMenu`) at its foot, each an
@@ -313,9 +368,10 @@ The print button calls the browser's own print, which needs no route.
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath
   People) and the jump palette's
   button; the theme and the role are in the account menu.
-- `CommandPalette` lists the products, their pages, the realms, the nodes and
-  the people (once something is typed; people for an auditor and up) and the
-  actions the role may take, from `useNavPages` and the console's data. A node
+- `CommandPalette` lists the products, their pages, the realms, the nodes,
+  the people and the audits (once something is typed; people and audits for an
+  auditor and up) and the actions the role may take (Build evidence pack for an
+  auditor and up; Start access review and Open an audit for an admin), from `useNavPages` and the console's data. A node
   opens its sheet where the operator is, a person their page; an action opens
   the flow its page opens. It calls no route of its own.
 - The account menu leads to the operator's own page in Manage (Your page) for

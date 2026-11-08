@@ -74,6 +74,20 @@ export const SESSION: Session = {
   idleSeconds: 900,
 }
 
+/**
+ * An auditor from outside, as the fixture console signs one in (the
+ * `guardian_fixture_role` cookie set to `external-auditor`): an account
+ * holding guardian-external-auditor alone, a member of the open audit.
+ */
+export const OUTSIDE_AUDITOR: Session = {
+  role: null,
+  externalAuditor: true,
+  name: "Eve Marsh",
+  username: "e.marsh",
+  initials: "EM",
+  idleSeconds: 900,
+}
+
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */
 export const GUARDIAN_REALM_ID = "g"

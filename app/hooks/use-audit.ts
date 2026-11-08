@@ -1,6 +1,6 @@
 "use client"
 
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
   ApiAudit,
@@ -20,6 +20,7 @@ import type {
   ApiSignIn,
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
+import { useRefresh } from "@/hooks/use-refresh"
 import { jsonBody, pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 
 /**
@@ -155,14 +156,43 @@ const packHref = (q: EvidenceQuery = {}) => `/api/guardian/audit/packs/new?${evi
 /** `GET /audit/packs/:id/manifest.json`: the manifest exactly as signed. */
 const packManifestHref = (id: string) => `/api/guardian/audit/packs/${encodeURIComponent(id)}/manifest.json`
 
-/** `GET /audit/packs`: every pack built, newest first. */
+/** A signature's algorithm as the route names it: `ES384` is `es384`, `ML-DSA-87` is `ml-dsa-87`. */
+const SIGNATURE_PATH: Record<string, string> = { ES384: "es384", "ML-DSA-87": "ml-dsa-87" }
+
+/** `GET /audit/packs/:id/signatures/:algorithm`: a signature over that manifest, DER, as the pack holds it. */
+const packSignatureHref = (id: string, algorithm: string) =>
+  `/api/guardian/audit/packs/${encodeURIComponent(id)}/signatures/${SIGNATURE_PATH[algorithm] ?? encodeURIComponent(algorithm.toLowerCase())}`
+
+/**
+ * `GET /audit/packs`: every pack built, newest first. Read again every few
+ * seconds while one is building, so it settles on screen as it settles on the
+ * record; never otherwise.
+ */
 function usePacks(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.packs,
     queryFn: async () => read<ApiPack[]>(await fetch("/api/guardian/audit/packs")),
     enabled,
     retry: retryUnlessAnswered,
+    refetchInterval: (query) => (query.state.data?.some((p) => p.status === "building") ? 3_000 : false),
   })
+}
+
+/**
+ * A pack's link followed: the browser saves the pack as it is built, and the
+ * record holds it as building from before its first byte, so the list is read
+ * again a moment later, and then while it builds.
+ */
+function useFollowPack() {
+  const client = useQueryClient()
+  return () => {
+    setTimeout(() => void client.invalidateQueries({ queryKey: auditKeys.packs, exact: true }), 1_500)
+  }
+}
+
+/** The packs and the keys that sign them, read again on the operator's ask. */
+function useRefreshPacks() {
+  return useRefresh([auditKeys.packs, auditKeys.signingKeys])
 }
 
 /** `GET /audit/signing-keys`: every key, retired ones included. */
@@ -203,6 +233,11 @@ function useReview(id: string, enabled: boolean) {
     enabled,
     retry: retryUnlessAnswered,
   })
+}
+
+/** The reviews, and the one on screen, read again on the operator's ask. */
+function useRefreshReviews(id?: string) {
+  return useRefresh(id ? [auditKeys.reviews, auditKeys.review(id)] : [auditKeys.reviews])
 }
 
 /** `GET /audit/reviews/:id/review.csv`: the review as a file. */
@@ -264,6 +299,16 @@ function useAuditTests(enabled: boolean) {
   })
 }
 
+/** The tests as they last ran, read again on the operator's ask: the record, not a run. */
+function useRefreshAuditTests() {
+  return useRefresh([auditKeys.tests])
+}
+
+/** The catalogue and its requirements' statuses, read again on the operator's ask. */
+function useRefreshCatalogue() {
+  return useRefresh([auditKeys.catalogue])
+}
+
 /** `GET /audit/tests/:id`: what it found, and every change of status. */
 function useAuditTest(id: string, enabled: boolean) {
   return useQuery({
@@ -312,13 +357,33 @@ function useAudits(enabled: boolean) {
 }
 
 /** `GET /audit/audits/:id`: members, requests and their conversations. */
-function useAudit(id: string, enabled: boolean) {
-  return useQuery({
+const auditQuery = (id: string) =>
+  queryOptions({
     queryKey: auditKeys.auditOf(id),
     queryFn: async () => read<ApiAuditDetail>(await fetch(auditPath(id))),
-    enabled,
     retry: retryUnlessAnswered,
   })
+
+function useAudit(id: string, enabled: boolean) {
+  return useQuery({ ...auditQuery(id), enabled })
+}
+
+function combineAudits(results: UseQueryResult<ApiAuditDetail>[]) {
+  return {
+    data: results.flatMap((r) => (r.data ? [r.data] : [])),
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
+}
+
+/** Each of these audits with its requests, one read each under the audit's own key: what the overview counts open. */
+function useAuditDetails(ids: string[], enabled: boolean) {
+  return useQueries({ queries: enabled ? ids.map(auditQuery) : [], combine: combineAudits })
+}
+
+/** The audits, read again on the operator's ask: the list, and the one on screen. */
+function useRefreshAudits(id?: string) {
+  return useRefresh(id ? [auditKeys.audits, auditKeys.auditOf(id)] : [auditKeys.audits])
 }
 
 /** Every write in an audit answers it, or a request in it: either way the audit is read again. */
@@ -377,25 +442,33 @@ export {
   auditEvidenceHref,
   auditPackHref,
   useAudit,
+  useAuditDetails,
   useAuditMember,
   useAuditRequest,
   useAudits,
   useCreateAudit,
+  useRefreshAudits,
   useAuditTest,
   useAuditTests,
   useConfigureAuditTest,
+  useRefreshAuditTests,
+  useRefreshCatalogue,
   useRunAuditTests,
   reviewCsvHref,
   useCloseReview,
   useDecideReviewItem,
+  useRefreshReviews,
   useReview,
   useReviews,
   useStartReview,
   evidenceHref,
   packHref,
   packManifestHref,
+  packSignatureHref,
   useEvidenceItems,
+  useFollowPack,
   usePacks,
+  useRefreshPacks,
   useRotateSigningKeys,
   useSigningKeys,
   keycloakChangesCsvHref,

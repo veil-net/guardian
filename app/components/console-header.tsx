@@ -21,6 +21,7 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { useAccounts } from "@/hooks/use-accounts"
+import { useAudit } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -33,13 +34,23 @@ export function ConsoleHeader() {
   const { name } = useNavPages()
   const { product, page } = name(pathname)
 
-  // An overlay realm's own page sits beneath Realms, and a person's beneath People.
+  // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Auditors.
   const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
   const realm = realmId ? g.realmById(realmId) : undefined
   const personId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]
   const accounts = useAccounts(g.can.audit && !!personId)
   const person = personId ? accounts.data?.[personId] : undefined
-  const beneath = realm ? g.realmView(realm).title : person ? personName(person) : personId ? "Person" : null
+  const auditId = pathname.match(/^\/audit\/audits\/([^/]+)$/)?.[1]
+  const audit = useAudit(auditId ?? "", g.can.audit && !!auditId)
+  const beneath = realm
+    ? g.realmView(realm).title
+    : person
+      ? personName(person)
+      : personId
+        ? "Person"
+        : auditId
+          ? (audit.data?.name ?? "Audit")
+          : null
   // The suite's home and the deployment's pages stand alone; a product's pages sit beneath it.
   const grouped = product && product.id !== "overview" && product.id !== "deployment"
 

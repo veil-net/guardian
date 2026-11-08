@@ -13,7 +13,11 @@ Five rules, and nothing else talks to the API:
    order is the record, and nothing looks an entry up by id. The API hands a log
    out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
    whose `select: pageItems` flattens the pages into that array, and its
-   `.csv` is a link (`…CsvHref`), never a fetch. Two logs shown as one
+   `.csv` is a link (`…CsvHref`), never a fetch. So is every file Audit hands
+   out -- an evidence item, a pack, a manifest, a signature, a review's CSV:
+   a pack is built as it downloads, so after its link is followed the pack list
+   is read again a moment later, and polled while one is building
+   (`useFollowPack`). Two logs shown as one
    (Manage's Activity) are merged only down to the oldest entry read of a log
    that has more; the next page is that log's `fetchNextPage`.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
@@ -39,7 +43,10 @@ its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
 `hooks/use-console.ts` composes them for the pages and only reads (and holds
-the refreshes that span resources, such as `useRefreshManageRecords`).
+the refreshes that span resources, such as `useRefreshManageRecords`), and
+`useOperator`, who the operator is and what they may do without reading the
+fleet: the auditor workspace reads only that, since an outside auditor may
+read nothing else.
 
 The request is written where it is used, in full: path, method, body.
 
@@ -207,6 +214,14 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   [`connection()`](https://nextjs.org/docs/app/api-reference/functions/connection)
   before it asks `dataMode()` or `liveConfig()` — otherwise `next build`, which
   runs with no `API_INTERNAL_URL`, prerenders the fixture answer for good.
+- **An outside auditor's console is its audits alone.** An account holding
+  `guardian-external-auditor` and no role of the ladder is not sent to the
+  no-role page: `consoleInit` marks its session `externalAuditor`, and the
+  `(console)` layout draws `OutsideShell` in place of the shell -- the audits
+  it is a member of at `/audit/audits` and `/audit/audits/[id]`, any other
+  address leading there, and no read of the fleet. With fixtures it is the
+  `guardian_fixture_role=external-auditor` cookie, which the fixture audit area
+  answers as the API answers such an account.
 - **Roles follow the token, not the sign-in.** Every refresh re-reads the
   operator through the API's `/auth/me`, one refresh per session at a time —
   the refresh token is single-use, and a page fires a dozen queries at once.

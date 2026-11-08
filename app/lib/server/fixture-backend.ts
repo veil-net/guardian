@@ -54,7 +54,7 @@ import {
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
-import { AuditFile, AuditRefusal, createFixtureAudit } from "@/lib/server/fixture-audit"
+import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
@@ -209,7 +209,9 @@ export type FixtureBackend = (
   method: string,
   path: string,
   query: URLSearchParams,
-  body: unknown
+  body: unknown,
+  /** Who asks, as the fixture console was signed in: the audit area answers by it. */
+  caller?: FixtureCaller
 ) => { status: number; body: unknown; headers?: Record<string, string> }
 
 /** `length` lower-case hex characters, stable for a seed: what the API prints a key or a taint as. */
@@ -308,13 +310,20 @@ function createFixtureBackend(): FixtureBackend {
   // Keycloak's own records, as guardian keeps them.
   const audit = createFixtureAudit(() => accounts)
 
-  function route(method: string, path: string, query: URLSearchParams, body: unknown): unknown {
+  function route(method: string, path: string, query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
+
+    // An outside auditor reaches who it is and the audits it is in, and nothing else.
+    if (caller.role === "external-auditor") {
+      if (method === "GET" && a === "auth" && id === "me")
+        return { subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007", username: "e.marsh", roles: ["guardian-external-auditor"] }
+      if (a !== "audit") throw new Refusal(403, "Forbidden resource")
+    }
 
     if (a === "audit") {
       let answer: unknown
       try {
-        answer = audit(method, path.split("/").filter(Boolean), query)
+        answer = audit(method, path.split("/").filter(Boolean), query, body, caller)
       } catch (e) {
         if (e instanceof AuditRefusal) throw new Refusal(e.status, e.message)
         throw e
@@ -368,7 +377,7 @@ function createFixtureBackend(): FixtureBackend {
       return {
         subject: me.id,
         username: SESSION.username,
-        roles: ladder.slice(ladder.indexOf(SESSION.role)).map((r) => `guardian-${r}`),
+        roles: ladder.slice(ladder.indexOf(caller.role && ladder.includes(caller.role) ? caller.role : (SESSION.role ?? "user"))).map((r) => `guardian-${r}`),
       }
     }
 
@@ -897,9 +906,9 @@ function createFixtureBackend(): FixtureBackend {
     throw new Refusal(404, `No fixture for ${method} /accounts.`)
   }
 
-  return (method, path, query, body) => {
+  return (method, path, query, body, caller) => {
     try {
-      const answer = route(method, path, query, body)
+      const answer = route(method, path, query, body, caller)
       if (answer instanceof Download) {
         const { type, filename, text } = answer.file
         return { status: 200, body: text, headers: { "Content-Type": type, "Content-Disposition": `attachment; filename="${filename}"` } }

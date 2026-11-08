@@ -8,6 +8,7 @@ import { ConsoleMotion } from "@/components/console/motion"
 import { NoRole } from "@/components/console/no-role"
 import { ConsoleOverlays } from "@/components/console/overlays"
 import { SessionHydrator } from "@/components/console/session-hydrator"
+import { OutsideShell } from "@/components/outside-shell"
 import { TabBar } from "@/components/tab-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { consoleInit } from "@/lib/server/console"
@@ -15,6 +16,16 @@ import { consoleInit } from "@/lib/server/console"
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
   const init = await consoleInit()
   if ("noRole" in init) return <NoRole username={init.noRole.username} />
+  // An outside auditor's console is its audits alone: nothing of the fleet, which it may not read.
+  if (init.session.externalAuditor)
+    return (
+      <SessionHydrator init={init}>
+        <ConsoleMotion>
+          <IdleSignOut />
+          <OutsideShell>{children}</OutsideShell>
+        </ConsoleMotion>
+      </SessionHydrator>
+    )
 
   return (
     <SessionHydrator init={init}>

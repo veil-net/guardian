@@ -12,7 +12,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { CheckIcon, TriangleAlertIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { FieldError } from "@/components/ui/field"
 import { Meter, Note } from "@/components/console/primitives"
@@ -113,6 +113,7 @@ export function StepsForm({
   flow,
   check,
   onSubmit,
+  submitHref,
   submitLabel,
   pendingLabel,
   pending,
@@ -127,7 +128,13 @@ export function StepsForm({
   flow: Flow
   /** What is wrong with the step being left, in words, or null to move on. */
   check?: (at: number) => string | null
-  onSubmit: () => void
+  /** The last step's action; with `submitHref`, run as its link is followed, and `false` stops the link. */
+  onSubmit: () => void | false
+  /**
+   * The last step's action is a link the browser follows (a file it saves, as
+   * a pack is built): its button is that link, and Enter follows it too.
+   */
+  submitHref?: string
   submitLabel: string
   pendingLabel: string
   pending: boolean
@@ -138,6 +145,7 @@ export function StepsForm({
   /** The step at `flow.at`. */
   children: React.ReactNode
 }) {
+  const link = React.useRef<HTMLAnchorElement>(null)
   const go = (i: number) => {
     setError("")
     flow.go(i)
@@ -153,7 +161,8 @@ export function StepsForm({
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        if (flow.last) onSubmit()
+        if (flow.last && submitHref) link.current?.click()
+        else if (flow.last) onSubmit()
         else next()
       }}
       className="contents"
@@ -185,7 +194,20 @@ export function StepsForm({
             Back
           </Button>
         )}
-        {flow.last ? (
+        {flow.last && submitHref ? (
+          <a
+            ref={link}
+            href={submitHref}
+            download
+            aria-disabled={blocked ? true : undefined}
+            onClick={(e) => {
+              if (blocked || onSubmit() === false) e.preventDefault()
+            }}
+            className={cn(buttonVariants(), blocked && "opacity-50")}
+          >
+            {submitLabel}
+          </a>
+        ) : flow.last ? (
           <Button type="submit" disabled={!!blocked || pending} focusableWhenDisabled className="data-disabled:opacity-50">
             {pending ? pendingLabel : submitLabel}
           </Button>
