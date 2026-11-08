@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test"
 
 import { call } from "./support/bff"
-import { expect, openPage, test } from "./support/fixtures"
+import { evidence, expect, openPage, test } from "./support/fixtures"
 
 /**
  * Keycloak's own records, read into guardian by the guardian-audit client: the
@@ -99,6 +99,7 @@ test("a change made in Keycloak is on the record, by the account that made it", 
     "href",
     "/api/guardian/audit/evidence/keycloak-changes?"
   )
+  await evidence(auditor, "97-evidence-library")
 })
 
 test("accounts show each person's last sign-in, and an admin can let a locked-out one in", async ({ as }) => {
@@ -128,8 +129,11 @@ test("accounts show each person's last sign-in, and an admin can let a locked-ou
   // The console says the same: the last sign-in in People and on the person's page, the unlock on the record.
   await admin.goto("/manage/people")
   await expect(admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("cell").nth(3)).toHaveText(/^\d{1,2} \w{3} \d{4}/)
+  await evidence(admin, "97-people-last-sign-in")
   await admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("link").first().click()
   await expect(admin.getByRole("region", { name: "Profile", exact: true })).toContainText(/Last sign-in\s*\d{1,2} \w{3} \d{2}:\d{2} UTC/)
+  await evidence(admin, "97-person")
   await admin.goto("/manage/activity?record=accounts")
   await expect(admin.getByRole("main").getByRole("row").filter({ hasText: "Unlocked Avery Auditor" }).first()).toContainText("Done")
+  await evidence(admin, "97-activity-unlocked")
 })

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 import { unzip } from "./support/zip"
 
 /**
@@ -104,4 +104,5 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   const signer = auditor.getByRole("list", { name: "Signing keys" }).getByRole("listitem").filter({ hasText: es384.id })
   await expect(signer.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
   await expect(signer).toContainText("In use")
+  await evidence(auditor, "98-pack-verified")
 })

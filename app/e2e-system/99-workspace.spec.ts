@@ -1,7 +1,7 @@
 import { call } from "./support/bff"
 import { docker } from "./support/docker"
 import { secret, service } from "./support/env"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 import { person, save } from "./support/state"
 
 /**
@@ -56,6 +56,7 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
   await expect(outsider).toHaveURL(/\/audit\/audits$/)
   await expect(outsider.getByText("You are in no audit yet: an admin admits your account to one.")).toBeVisible()
   await expect(outsider.locator("[data-slot=sidebar-container]")).toHaveCount(0)
+  await evidence(outsider, "99-workspace-empty")
 })
 
 test("admitted, it reads its audit for the audit's period, asks, and is answered; removed, it reads nothing", async ({ as }) => {
@@ -68,6 +69,7 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   await admin.getByLabel("Admit an auditor").selectOption({ label: NAME })
   await admin.getByRole("button", { name: "Admit", exact: true }).click()
   await expect(admin.getByRole("list", { name: "Members" })).toContainText(NAME)
+  await evidence(admin, "99-workspace-admitted")
   const detailAfterAdmit = (await call(admin, "GET", `/audit/audits/${audit.id}`)).body as { members: { subject: string; removedAt: string | null }[] }
   expect(detailAfterAdmit.members).toEqual([expect.objectContaining({ subject: person(NAME).id, removedAt: null })])
 
@@ -92,6 +94,7 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   await outsider.goto(`/audit/audits/${audit.id}`)
   await expect(outsider.getByRole("heading", { level: 1, name: "SOC 2 Type II" })).toBeVisible()
   await expect(outsider.getByRole("list", { name: "Requests" })).toContainText(`Accepted by ${NAME}`)
+  await evidence(outsider, "99-workspace-audit")
   await outsider.goto(`/audit/audits/${other.id}`)
   await expect(outsider.getByRole("heading", { level: 1, name: "Audit not found" })).toBeVisible()
 

@@ -1,5 +1,5 @@
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 
 /**
  * Guardian's tests of its own records, run on the stack the suite built: every
@@ -42,6 +42,17 @@ test("every test runs and says how it stands; the catalogue's requirements follo
   await admin.goto("/audit/tests")
   await expect(admin.getByRole("tab", { name: `All ${tests.length}` })).toHaveAttribute("aria-selected", "true")
   await expect(admin.getByRole("row", { name: "No one changes their own access", exact: true })).toContainText("Passing")
+  await evidence(admin, "99-tests")
+
+  // And what the run makes of each framework: Audit's overview, then its requirements.
+  await admin.goto("/audit")
+  await expect(admin.getByRole("heading", { level: 1, name: "Audit", exact: true })).toBeVisible()
+  await expect(admin.getByRole("region", { name: "Frameworks" })).toContainText("SOC 2")
+  await evidence(admin, "99-audit-overview")
+  await admin.goto("/audit/controls")
+  await expect(admin.getByRole("tablist", { name: "Framework" }).getByRole("tab", { name: "SOC 2" })).toHaveAttribute("aria-selected", "true")
+  await expect(admin.getByText(/^Mapping \d{4}\./)).toBeVisible()
+  await evidence(admin, "99-controls")
 })
 
 test("an admin names who answers for a test and how long it may stay wrong; an auditor runs none", async ({ as }) => {
@@ -61,4 +72,5 @@ test("an admin names who answers for a test and how long it may stay wrong; an a
   await expect(row).toContainText("sysadmin")
   await expect(row).toContainText("7 days")
   await expect(auditor.getByRole("button", { name: /^(Run now|Edit )/ })).toHaveCount(0)
+  await evidence(auditor, "99-tests-owner")
 })

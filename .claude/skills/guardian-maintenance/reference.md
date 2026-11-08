@@ -199,7 +199,11 @@ the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
 CI's `system` job on the pull request is the run. One run per host (a lock in
 `/tmp/guardian-system-lock`). The report, its test results and the logs land
 in `system-report/` (`--artifacts`), all redacted (`ci/system/redact.py`,
-inside the report's zipped attachments too). Wall time: record it with the baseline.
+inside the report's zipped attachments too). `--evidence` adds `evidence/`, a
+screenshot of each key page with every `[data-sensitive]` field masked
+(`app/e2e-system/support/evidence.ts`); CI's run passes it, so a pull request's
+`system-report` artifact shows what the stack and its machines looked like.
+Wall time: record it with the baseline.
 
 ## Deployment checks (local)
 
