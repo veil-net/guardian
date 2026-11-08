@@ -2,7 +2,7 @@
 
 import * as React from "react"
 
-import { Eyebrow, Meter } from "@/components/console/primitives"
+import { Eyebrow } from "@/components/console/primitives"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import type { ApiInBandSample, ApiNodeInBand } from "@/lib/guardian/api-types"
 import { uptime } from "@/lib/guardian/format"
@@ -19,8 +19,11 @@ interface Part {
 }
 
 /**
- * A gauge tile: one metric as it stands now. A meter only where anchor gives
- * the metric a real limit; nothing here invents a maximum.
+ * A gauge tile: one metric as it stands now. None is drawn as a fraction of
+ * another: anchor gives no metric a limit, and the one pair that reads like
+ * one, punch successes and attempts, is counted at different ends — a success
+ * at both ends of a punch, an attempt only where it started — so successes can
+ * outrun attempts on one anchor.
  */
 interface Gauge {
   key: string
@@ -29,18 +32,8 @@ interface Gauge {
   value?: string
   zero: boolean
   note?: string
-  meter?: { value: number; label: string }
   /** A labelled metric's values, one per label. */
   parts?: Part[]
-}
-
-/**
- * The metrics a meter can honestly fill: the counter, and the one it is counted
- * out of. anchor documents punch successes against attempts as "the health of
- * NAT traversal".
- */
-const OUT_OF: Record<string, { of: string; noun: string }> = {
-  anchor_punch_successes_total: { of: "anchor_punch_attempts_total", noun: "attempts" },
 }
 
 /** Sizes read exactly, never rounded to KiB: 1420 is an MTU, 1.39 KiB is not. */
@@ -53,7 +46,7 @@ const partLabel = (labels: Record<string, string>) =>
     .join(" · ")
 
 /** The tiles for one group's samples, one per metric name, in the order anchor sent them. */
-function gaugesOf(samples: ApiInBandSample[], all: ApiInBandSample[]): { now: Gauge[]; since: Gauge[] } {
+function gaugesOf(samples: ApiInBandSample[]): { now: Gauge[]; since: Gauge[] } {
   const byName = new Map<string, ApiInBandSample[]>()
   for (const s of samples) byName.set(s.name, [...(byName.get(s.name) ?? []), s])
 
@@ -90,12 +83,6 @@ function gaugesOf(samples: ApiInBandSample[], all: ApiInBandSample[]): { now: Ga
         label,
         value: EXACT_BYTES.has(name) ? `${v} B` : formatMetric(unit, v),
         zero: v === 0,
-      }
-      const out = OUT_OF[name]
-      const total = out && all.find((x) => x.name === out.of && Object.keys(x.labels).length === 0)?.value
-      if (out && total) {
-        g.meter = { value: Math.min(100, (v / total) * 100), label: `${label} of ${out.noun}` }
-        g.note = `of ${formatMetric(unit, total)} ${out.noun}`
       }
       target.push(g)
       continue
@@ -144,7 +131,7 @@ export function NowGauges({ answer }: { answer: Answer }) {
       {METRIC_GROUPS.map((group) => {
         const here = samples.filter((s) => groupOfMetric(s.name) === group)
         if (!here.length) return null
-        const { now, since } = gaugesOf(here, samples)
+        const { now, since } = gaugesOf(here)
         return <GaugeGroup key={group} title={group} now={now} since={since} />
       })}
 
@@ -210,7 +197,6 @@ function Tile({ g }: { g: Gauge }) {
             {g.value}
           </span>
         )}
-        {g.meter && <Meter value={g.meter.value} label={g.meter.label} className="bg-border" />}
         {g.note && <span className="text-xs text-foreground/60">{g.note}</span>}
         {g.parts && (
           <ul className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">

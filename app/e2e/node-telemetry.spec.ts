@@ -28,9 +28,10 @@ test("shows the machine's facts, then its telemetry as gauges", async ({ page })
   // Latency as a mean with its spread, and a labelled counter with its reasons.
   await expect(sheet.getByText(/^mean of \d+ · /).first()).toBeVisible()
   await expect(sheet.getByRole("region", { name: "Drops & errors" }).getByRole("listitem").first()).toBeVisible()
-  // A meter only where anchor gives a limit: punch successes, out of attempts.
-  await expect(sheet.getByRole("progressbar", { name: "Punch successes of attempts" })).toBeVisible()
-  await expect(sheet.getByRole("region", { name: "Connectivity" }).getByRole("progressbar")).toHaveCount(0)
+  // No tile is a fraction of another: anchor counts a punch success at both
+  // ends and an attempt only where it started, so one is not out of the other.
+  await expect(sheet.getByText("Punch successes", { exact: true })).toBeVisible()
+  await expect(sheet.getByRole("progressbar")).toHaveCount(0)
 })
 
 test("follows the gauges with the OTLP history, one measure per chart, over a chosen range", async ({ page }) => {
