@@ -124,7 +124,10 @@ $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on tha
 
 The deployment path is checked beside the tree, not under it: `image-api` builds the API image
 from the channel's real conflux release, verified by its digests and its lockdown `anchorctl`,
-which is what a deployment builds.
+which is what a deployment builds. It reads the release first, as setup does (the SHA-256 of
+its `SHA256SUMS`, `curl --retry` asking again on a 5xx), and passes it as `CONFLUX_RELEASE`;
+the image's own fetches are tried again too, so a bad minute at GitHub's release downloads
+does not fail the job.
 
 ## The self-hosted runner
 

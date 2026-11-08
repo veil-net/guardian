@@ -59,20 +59,23 @@ ARG CONFLUX_CHANNEL=unset
 
 # A channel's newest release, from GitHub.
 #
-# The ADD is the cache key. Docker fetches a URL source on every build and
-# reuses the layers below it only while its bytes are the same, so this stage is
-# built again exactly when the channel's release moves, and never answered from
-# a stale layer. The stage then refuses a release whose SHA256SUMS is not the
-# one added, so a tag republished in between fails the build instead of mixing
-# two.
+# CONFLUX_RELEASE is the cache key: the SHA-256 of the release's SHA256SUMS
+# (`sha256:<hex>`), the digest GitHub lists for it, which setup.sh and CI read
+# before they build. As a build argument it decides whether the stage below is
+# run again: a new release of the channel is a new value, staged afresh, and the
+# same release reuses what was staged, so this stage is never answered from a
+# stale layer and never fetches what it already has. The stage refuses a release
+# whose SHA256SUMS is no longer that one, so a tag republished in between fails
+# the build instead of mixing two. Every fetch here is tried again on a 5xx or
+# no answer, which GitHub's release downloads give often enough
+# (src/conflux/conflux.release.ts, RetryPolicy).
 FROM ${NODE_BASE} AS conflux-github
 ARG CONFLUX_CHANNEL
+ARG CONFLUX_RELEASE=
 
 # root for the build stages, whatever the base ends on: the FIPS base ends on
 # `USER node`, which cannot create /opt/conflux.
 USER root
-
-ADD https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS /tmp/conflux.sums
 
 # The two files staging is, and nothing else of the source: a change anywhere
 # else must not fetch the release again.
@@ -87,8 +90,12 @@ RUN set -eu; \
       latest|dev-latest) ;; \
       *) echo "CONFLUX_CHANNEL must be latest or dev-latest here, not '${CONFLUX_CHANNEL}'" >&2; exit 1 ;; \
     esac; \
+    case "${CONFLUX_RELEASE}" in \
+      sha256:????????????????????????????????????????????????????????????????) ;; \
+      *) echo "CONFLUX_RELEASE is '${CONFLUX_RELEASE}', and wants the release of ${CONFLUX_CHANNEL} to stage: sha256: and the SHA-256 of its SHA256SUMS. ./setup.sh reads it before it builds; by hand, --build-arg CONFLUX_RELEASE=sha256:\$(curl -fsSL --retry 5 https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS | sha256sum | cut -c1-64)" >&2; exit 1 ;; \
+    esac; \
     NODE_USE_ENV_PROXY=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
-      stage --channel "$CONFLUX_CHANNEL" --out /opt/conflux --sums /tmp/conflux.sums
+      stage --channel "$CONFLUX_CHANNEL" --out /opt/conflux --release "$CONFLUX_RELEASE"
 
 FROM conflux-github AS conflux-latest
 FROM conflux-github AS conflux-dev-latest

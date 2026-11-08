@@ -266,6 +266,50 @@ fi
 # For compose, which would otherwise read the last run's from secrets/.env.
 [ -z "$CONFLUX_CHANNEL" ] || export CONFLUX_CHANNEL
 
+# Which release of the channel the API image stages: the SHA-256 of the
+# release's SHA256SUMS, the digest GitHub lists for it. The image takes it as a
+# build argument (CONFLUX_RELEASE, api/Dockerfile's conflux-github stage), which
+# is the stage's cache key -- a new release stages afresh, the same one reuses
+# what was staged -- and refuses a release whose SHA256SUMS is no longer this
+# one. GitHub's release downloads answer a 5xx often enough that one is tried
+# again, as the image's own fetches are; a 404 or a 403 is an answer.
+conflux_release() {
+  python3 - "$1" <<'PY'
+import hashlib, sys, time, urllib.error, urllib.request
+
+url = f"https://github.com/veil-net/conflux/releases/download/{sys.argv[1]}/SHA256SUMS"
+why = ""
+for attempt in range(5):
+    if attempt:
+        time.sleep(2 ** attempt)
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "veilnet-guardian-setup"})
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            print("sha256:" + hashlib.sha256(answer.read()).hexdigest())
+            sys.exit(0)
+    except urllib.error.HTTPError as error:
+        why = f"{url} answered {error.code}"
+        if error.code not in (408, 429) and error.code < 500:
+            break
+    except (urllib.error.URLError, OSError) as error:
+        why = f"{url}: {error}"
+print(why, file=sys.stderr)
+sys.exit(1)
+PY
+}
+CONFLUX_RELEASE=""
+if [ "$SKIP_BUILD" -eq 0 ] && { [ "$CONFLUX_CHANNEL" = latest ] || [ "$CONFLUX_CHANNEL" = dev-latest ]; }; then
+  if CONFLUX_RELEASE="$(conflux_release "$CONFLUX_CHANNEL")"; then
+    info "conflux      ${CONFLUX_CHANNEL} is the release whose SHA256SUMS is ${CONFLUX_RELEASE#sha256:}"
+  elif [ "$START" -eq 1 ]; then
+    die "could not read conflux's ${CONFLUX_CHANNEL} release from GitHub, which the API image is built from. Check this host reaches github.com and run ./setup.sh again, or hand a conflux over with --conflux."
+  else
+    CONFLUX_RELEASE=""
+    warn "could not read conflux's ${CONFLUX_CHANNEL} release from GitHub. Nothing is built now (--no-start); run ./setup.sh again once this host reaches github.com, before the stack is built."
+  fi
+fi
+[ -z "$CONFLUX_RELEASE" ] || export CONFLUX_RELEASE
+
 # --------------------------------------------------------------------------
 # settings
 # --------------------------------------------------------------------------
@@ -328,7 +372,7 @@ load_conf "$SOURCE" CONF
 # render, re-point and start everything at the old address. Recomputed, never
 # read: the block's writer checks it names nothing outside this list.
 DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
-  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL NODE_UID)
+  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL CONFLUX_RELEASE NODE_UID)
 for key in "${DERIVED_KEYS[@]}"; do
   unset "CONF[$key]"
 done
@@ -362,7 +406,9 @@ if [ -n "$PROFILE" ]; then
     *[!a-z0-9-]*) PROFILE_FILE="" ;;
   esac
   if [ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ]; then
-    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: $(cd "${ROOT}/profiles" && ls -1 -- *.env | sed 's/\.env$//' | paste -sd ' ' -)"
+    profiles=("${ROOT}"/profiles/*.env)
+    profiles=("${profiles[@]##*/}")
+    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: ${profiles[*]%.env}"
   fi
 fi
 
@@ -1054,6 +1100,7 @@ DERIVED=(
   "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
+[ -z "$CONFLUX_RELEASE" ] || DERIVED+=("CONFLUX_RELEASE=${CONFLUX_RELEASE}")
 for pair in "${DERIVED[@]}"; do
   [[ " ${DERIVED_KEYS[*]} " == *" ${pair%%=*} "* ]] ||
     die "setup.sh derives ${pair%%=*} but DERIVED_KEYS does not name it, so a re-run would read the last run's value as a setting"

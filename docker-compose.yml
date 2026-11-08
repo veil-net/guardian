@@ -214,6 +214,10 @@ services:
         # channel off the branch and writes it into secrets/.env; without one the
         # build stops and says so, and nothing else here needs it.
         CONFLUX_CHANNEL: "${CONFLUX_CHANNEL:-unset}"
+        # Which release of the channel: the SHA-256 of its SHA256SUMS, which
+        # setup.sh reads and writes into secrets/.env beside the channel. The
+        # build's cache key: a new release stages afresh (api/Dockerfile).
+        CONFLUX_RELEASE: "${CONFLUX_RELEASE:-}"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
     <<: *hardening
     logging: *logging

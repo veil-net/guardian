@@ -129,6 +129,7 @@ export class AnchorBinary implements AnchordSource {
       const fetched = await fetchReleaseDocument({
         channel,
         api: config.confluxApi,
+        retry: config.confluxRetry,
         signal: AbortSignal.timeout(VOUCH_TIMEOUT_MS),
       });
       if (

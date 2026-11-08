@@ -378,7 +378,12 @@ release for the branch this checkout is on:
 | `dev` | `dev-latest`, conflux's dev build, with anchor's | the dev genesis |
 
 Every conflux build carries the pinned `anchord` and the lockdown `anchorctl`.
-The image fetches the channel's newest release, holds every file to its digest and
+Setup reads which release the channel names -- the SHA-256 of its `SHA256SUMS`,
+written into `secrets/.env` as `CONFLUX_RELEASE` -- and the image stages that
+release and no other: a tag that moved since is refused, so run `./setup.sh`
+again. GitHub's release downloads answer a 5xx often enough that every fetch,
+setup's and the image's, is tried again for about half a minute before it gives
+up. The image holds every file to its digest and
 to the release's `SHA256SUMS`, refuses one that carries an `anchoradmin` or whose
 `anchorctl` answers `root`, and keeps the release in `/opt/conflux`; the API runs
 its `anchord` as the signer and as each realm's admin node, and hands each

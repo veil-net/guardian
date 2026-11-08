@@ -6,7 +6,7 @@
  * stripped.
  *
  *   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
- *     stage --channel dev-latest --out DIR [--only conflux-linux-amd64] [--sums FILE]
+ *     stage --channel dev-latest --out DIR [--only conflux-linux-amd64] [--release sha256:HEX]
  *
  *   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
  *     stage-local --from FILE|DIR --out DIR
@@ -14,9 +14,10 @@
  * stage        the newest release of a channel, from GitHub.
  *   --channel  `latest` or `dev-latest`.
  *   --only     comma-separated asset names; the linux build is always fetched.
- *   --sums     a SHA256SUMS fetched beforehand (the image build's cache key): refused
- *              unless it is byte for byte the one this release lists, so a tag
- *              republished in between fails the build rather than mixing two releases.
+ *   --release  the release read beforehand (the image build's cache key): the SHA-256
+ *              of its SHA256SUMS, `sha256:<hex>`. Refused unless it is the digest GitHub
+ *              lists for this release's SHA256SUMS, before anything is fetched, so a
+ *              tag republished in between fails the build rather than mixing two.
  *
  * stage-local  a conflux handed over (setup.sh --conflux), for CI and for an install
  *              with no way out to GitHub. Nothing is fetched.
@@ -27,10 +28,9 @@
  *              pair the linux build carries, and release.json, written last.
  *
  * CONFLUX_API and CONFLUX_DOWNLOADS point stage at a stand-in, and GITHUB_TOKEN, when
- * set, is sent to the API alone (against its rate limit).
+ * set, is sent to the API alone (against its rate limit). Every fetch is tried again
+ * on a 5xx or no answer (RetryPolicy in conflux.release.ts).
  */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import {
@@ -47,7 +47,7 @@ const { positionals, values } = parseArgs({
     from: { type: 'string' },
     out: { type: 'string' },
     only: { type: 'string' },
-    sums: { type: 'string' },
+    release: { type: 'string' },
   },
 });
 
@@ -94,6 +94,16 @@ const fetched = await fetchReleaseDocument({
 if (fetched.status !== 'found')
   fail('the release document came back unchanged with no etag sent');
 
+if (values.release) {
+  const listed = fetched.doc.assets.find((a) => a.name === 'SHA256SUMS')?.digest;
+  if (listed !== values.release) {
+    fail(
+      `conflux ${fetched.doc.tag_name} ${fetched.doc.id} is not the release read before the build: ` +
+        `its SHA256SUMS is ${listed ?? 'not listed'}, not ${values.release}. The tag moved: build again.`,
+    );
+  }
+}
+
 const release = await stageRelease({
   doc: fetched.doc,
   channel: values.channel,
@@ -101,15 +111,6 @@ const release = await stageRelease({
   downloads: process.env.CONFLUX_DOWNLOADS || undefined,
   only: values.only ? values.only.split(',').filter(Boolean) : undefined,
 }).catch(refused);
-
-if (values.sums) {
-  const staged = readFileSync(join(values.out, 'SHA256SUMS'));
-  if (!staged.equals(readFileSync(values.sums))) {
-    fail(
-      `${values.sums} is not the SHA256SUMS of conflux ${release.tag} ${release.id}: the tag moved, build again`,
-    );
-  }
-}
 
 console.log(
   `conflux ${release.tag} (${release.commit.slice(0, 12)}, release ${release.id}): ` +

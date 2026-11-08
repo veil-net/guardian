@@ -4,7 +4,9 @@ import {
   CONFLUX_API,
   CONFLUX_DOWNLOADS,
   isChannel,
+  RETRY,
   type Channel,
+  type RetryPolicy,
 } from '../conflux/conflux.release';
 
 /**
@@ -86,6 +88,8 @@ export interface AnchorConfig {
   /** GitHub's API and download bases for conflux; a stand-in in the specs. */
   confluxApi: string;
   confluxDownloads: string;
+  /** How a fetch from GitHub is tried again (`RetryPolicy`); quicker in the specs. */
+  confluxRetry: RetryPolicy;
 
   /**
    * What its log lines are prefixed with. `anchord` for the signer; an
@@ -190,6 +194,7 @@ export function loadAnchorConfig(
     confluxDir: env.CONFLUX_STATE_DIR ?? '/var/lib/conflux',
     confluxApi: env.CONFLUX_API ?? CONFLUX_API,
     confluxDownloads: env.CONFLUX_DOWNLOADS ?? CONFLUX_DOWNLOADS,
+    confluxRetry: RETRY,
     runtimeDir,
     credentialsDir: env.ANCHOR_CREDENTIALS_DIR ?? join(runtimeDir, 'creds'),
     socketPath: env.ANCHOR_SOCKET ?? join(runtimeDir, 'anchord.sock'),
