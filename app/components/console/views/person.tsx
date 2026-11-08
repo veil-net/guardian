@@ -91,7 +91,7 @@ export function PersonView({ id }: { id: string }) {
       <NeedsAuditor
         header={<PageHeader title="Person" />}
         title="Auditor role required"
-        text="People and their activity are available to Auditor, Manager and Admin accounts. To manage your own account, open Keycloak account from the account menu."
+        text="People and their activity are available to the Auditor, Manager and Admin roles. To manage your own account, open Keycloak account from the account menu."
       />
     )
   return <Person id={id} />

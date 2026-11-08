@@ -37,7 +37,7 @@ const PAGES = [
   { product: "Audit", page: "Controls", url: /\/audit\/controls$/, heading: "Controls" },
   { product: "Audit", page: "Evidence", url: /\/audit\/evidence$/, heading: "Evidence" },
   { product: "Audit", page: "Reviews", url: /\/audit\/reviews$/, heading: "Access reviews" },
-  { product: "Audit", page: "Auditors", url: /\/audit\/audits$/, heading: "Audits" },
+  { product: "Audit", page: "Audits", url: /\/audit\/audits$/, heading: "Audits" },
 ]
 
 test("the rail switches product, the sidebar lists its pages, and both mark the current one @desktop", async ({ page }) => {
@@ -81,7 +81,7 @@ test("every product is whole: each page it lists is its own, and no placeholder 
     ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/]],
     ["/manage", "Manage", ["People", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
-    ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Auditors"]],
+    ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
   ] as const
   for (const [path, product, pages] of products) {
     await page.goto(path)
@@ -126,7 +126,7 @@ test("the breadcrumb leads back from an audit", async ({ page }) => {
   await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")
   const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
   await expect(crumbs.getByText("SOC 2 Type II · FY2026", { exact: true })).toHaveAttribute("aria-current", "page")
-  await crumbs.getByRole("link", { name: "Auditors", exact: true }).click()
+  await crumbs.getByRole("link", { name: "Audits", exact: true }).click()
   await expect(page).toHaveURL(/\/audit\/audits$/)
   await crumbs.getByRole("link", { name: "Audit", exact: true }).click()
   await expect(page).toHaveURL(/\/audit$/)
@@ -253,7 +253,7 @@ test("the jump list offers only what the role may do, and every product's pages 
   await page.reload()
   await page.getByRole("button", { name: "Search or jump to" }).click()
   await expect(palette.getByRole("option", { name: "Build evidence pack", exact: true })).toBeVisible()
-  for (const name of ["Start access review", "Open an audit", "Create account"])
+  for (const name of ["Start access review", "Create audit", "Create account"])
     await expect(palette.getByRole("option", { name, exact: true })).toHaveCount(0)
 })
 

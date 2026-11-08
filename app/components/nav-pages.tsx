@@ -40,7 +40,7 @@ export interface Located {
   page: NavItem | undefined
 }
 
-/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Auditors. */
+/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Audits. */
 function locateIn(products: NavProduct[], pathname: string): Located {
   for (const product of products) {
     const page =
@@ -139,7 +139,7 @@ export function useNavPages(): {
       { title: "Controls", href: "/audit/controls" },
       { title: "Evidence", href: "/audit/evidence" },
       { title: "Reviews", href: "/audit/reviews" },
-      { title: "Auditors", href: "/audit/audits" },
+      { title: "Audits", href: "/audit/audits" },
     ],
   }
   const deployment: NavProduct = {

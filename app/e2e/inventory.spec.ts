@@ -231,12 +231,6 @@ test.describe("observers", () => {
     await expect(nodeSheet(page, "gateway-1")).toBeVisible()
   })
 
-  test("the addresses from before the products redesign open their tabs", async ({ page }) => {
-    await page.goto("/discover/inventory?tab=machines")
-    await expect(page.getByRole("tablist", { name: "Filter by coverage" })).toBeVisible()
-    await page.goto("/discover/inventory?tab=services&realm=office&risk=critical")
-    await expect(showing(page, 4)).toBeVisible()
-  })
 })
 
 test("a realm nothing has been seen in says how to start, and never 0 at risk", async ({ page }) => {

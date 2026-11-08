@@ -16,7 +16,7 @@ test("every endpoint against the requirement, and a managed one opens its certif
   await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
   await expect(page.getByRole("region", { name: "Endpoint summary" })).toContainText("of 6 probed negotiate post-quantum key exchange")
   await expect(page.getByRole("img", { name: "3 holds, 3 fails, 0 unreachable" })).toBeVisible()
-  for (const name of ["All 6", "Failing 3", "Holding 3"]) await expect(filter(page).getByRole("tab", { name, exact: true })).toBeVisible()
+  for (const name of ["All 6", "Failing 3", "Passing 3"]) await expect(filter(page).getByRole("tab", { name, exact: true })).toBeVisible()
   await filter(page).getByRole("tab", { name: "Failing 3", exact: true }).click()
   await expect(page.getByText(/^Showing \d+–\d+ of 3$/)).toBeVisible()
   if (isMobile(page)) return

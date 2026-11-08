@@ -29,7 +29,7 @@ test("the audits, open first, each leading to its page", async ({ page }) => {
   await expect(page.getByText("SOC 2 · 1 Jul 2025 to 30 Jun 2026", { exact: true })).toBeVisible()
   if (!isMobile(page)) {
     const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
-    await expect(crumbs.getByRole("link", { name: "Auditors" })).toHaveAttribute("href", "/audit/audits")
+    await expect(crumbs.getByRole("link", { name: "Audits" })).toHaveAttribute("href", "/audit/audits")
     await expect(crumbs).toContainText(SOC2)
   }
 })

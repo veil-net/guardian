@@ -102,7 +102,7 @@ export function PeopleView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="People and their roles are available to Auditor, Manager and Admin accounts. To manage your own account, open Keycloak account from the account menu."
+        text="People and their roles are available to the Auditor, Manager and Admin roles. To manage your own account, open Keycloak account from the account menu."
       />
     )
   return (

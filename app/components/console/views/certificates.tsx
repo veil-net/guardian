@@ -37,7 +37,7 @@ export function CertificatesView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Certificates and the endpoints that serve them are available to Auditor, Manager and Admin accounts."
+        text="Certificates and the endpoints that serve them are available to the Auditor, Manager and Admin roles."
       />
     )
   return <Certificates header={header} />

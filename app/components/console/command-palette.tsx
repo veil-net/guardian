@@ -152,7 +152,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       ? [{ id: "new-authority", title: "New authority", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-authority" })) }]
       : []),
     ...(g.can.commission
-      ? [{ id: "watch-endpoint", title: "Watch an endpoint", group: "Actions" as const, run: then(() => g.openModal({ kind: "watch-endpoint" })) }]
+      ? [{ id: "watch-endpoint", title: "Watch endpoint", group: "Actions" as const, run: then(() => g.openModal({ kind: "watch-endpoint" })) }]
       : []),
     ...(g.can.realm && g.deployment.identityMode !== "brokered"
       ? [{ id: "new-account", title: "Create account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-account" })) }]
@@ -163,7 +163,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.realm
       ? [
           { id: "start-review", title: "Start access review", group: "Actions" as const, run: then(() => g.openModal({ kind: "start-review" })) },
-          { id: "new-audit", title: "Open an audit", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-audit" })) },
+          { id: "new-audit", title: "Create audit", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-audit" })) },
         ]
       : []),
   ]

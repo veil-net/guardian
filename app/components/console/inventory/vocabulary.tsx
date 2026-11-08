@@ -226,12 +226,11 @@ export function scopeFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm
   }
 }
 
-/** The inventory page's choices as the address holds them. Tabs before the products redesign still open. */
+/** The inventory page's choices as the address holds them. */
 export function inventoryParamsFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm: string): InventoryParams {
-  const tab = ({ services: "connections", machines: "observers", overview: "connections" } as Record<string, string>)[sp.get("tab") ?? ""] ?? sp.get("tab")
   return {
     ...scopeFrom(sp, realmIds, fallbackRealm),
-    tab: pick(tab, ["connections", "algorithms", "observers"] as const, "connections"),
+    tab: pick(sp.get("tab"), ["connections", "algorithms", "observers"] as const, "connections"),
     risk: list(sp.get("risk"), RISKS),
     blocker: list(sp.get("blocker"), ["server", "client", "unclear", "ready"] as const),
     protocol: list(sp.get("protocol")),

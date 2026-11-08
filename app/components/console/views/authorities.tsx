@@ -37,7 +37,7 @@ export function AuthoritiesView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Certificate authorities are available to Auditor, Manager and Admin accounts."
+        text="Certificate authorities are available to the Auditor, Manager and Admin roles."
       />
     )
   return <Authorities header={header} />

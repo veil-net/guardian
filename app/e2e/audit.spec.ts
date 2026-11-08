@@ -118,7 +118,7 @@ test("the packs built, and what evidence can be made", async ({ page }) => {
 test("its main actions, and a phone's list of Audit's pages", async ({ page }) => {
   await page.goto("/audit")
   if (isMobile(page))
-    await expect(productPages(page, "Audit").getByRole("link")).toHaveText(["Tests", "Controls", "Evidence", "Reviews", "Auditors"])
+    await expect(productPages(page, "Audit").getByRole("link")).toHaveText(["Tests", "Controls", "Evidence", "Reviews", "Audits"])
   await page.getByRole("button", { name: "Build evidence pack" }).click()
   await expect(dialog(page, "Build evidence pack")).toBeVisible()
   await page.keyboard.press("Escape")

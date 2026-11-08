@@ -85,7 +85,7 @@ export function ManageOverviewView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Accounts and certificates are available to Auditor, Manager and Admin accounts."
+        text="Accounts and certificates are available to the Auditor, Manager and Admin roles."
       />
     )
   return <ManageOverview header={header} />

@@ -37,7 +37,7 @@ const head = tableHead
 const cell = tableCell
 
 /** Why a role below auditor reads no audit. */
-const NEEDS_ROLE = "Audits are available to Auditor, Manager and Admin accounts, and to admitted external auditors."
+const NEEDS_ROLE = "Audits are available to the Auditor, Manager and Admin roles, and to admitted external auditors."
 
 const auditSaid = (a: Pick<ApiAudit, "status">) => (a.status === "open" ? { tone: "ok" as const, word: "Open" } : { tone: "muted" as const, word: "Closed" })
 

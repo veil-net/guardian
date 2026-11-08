@@ -19,6 +19,7 @@ import {
   ClassTag,
   endpointName,
   OUTCOME_LABEL,
+  PROBE_RESULT,
   OUTCOME_TONE,
   requirementText,
 } from "@/components/console/certificates/vocabulary"
@@ -67,7 +68,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
           items={[
             { value: "all", label: "All", count: pool.length },
             { value: "failing", label: "Failing", count: pool.filter((e) => passes("failing", e)).length },
-            { value: "holding", label: "Holding", count: pool.filter((e) => passes("holding", e)).length },
+            { value: "holding", label: "Passing", count: pool.filter((e) => passes("holding", e)).length },
           ]}
         />
         <TableRefresh refresh={refresh} label="Refresh endpoints" />
@@ -239,7 +240,7 @@ function EndpointActions({ e }: { e: ApiEndpoint }) {
               onClick={() =>
                 probe.mutate(e.id, {
                   onSuccess: (x) =>
-                    g.flash(`${endpointName(x)} probed: ${x.outcome ? OUTCOME_LABEL[x.outcome].toLowerCase() : "no result"}.`),
+                    g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`),
                   onError: (err) => g.flash(err.message),
                 })
               }
