@@ -33,11 +33,11 @@ const echoesFrom = (from: Machine, to: string) =>
 const echoes = () => echoesFrom(client, `${node("db").address!}:5432`)
 
 /** A set of compartments as the console says it. */
-const described = (taints: string[]) => (taints.length ? taints.join(", ") : "the realm’s default compartment")
+const described = (taints: string[]) => (taints.length ? taints.join(", ") : "Default compartment")
 
 /** A machine's sheet, on its Overview, or on the tab named: Access holds the block. */
 const openNode = async (page: Page, name: string, tab?: "Access") => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: `Open ${name}` }).click()
   const opened = sheet(page, name)
   if (tab) await opened.getByRole("tab", { name: tab }).click()
@@ -153,7 +153,7 @@ test("moving db back puts it where it was commissioned, and client reaches it ag
   const db = await openNode(admin, "db")
   await db.getByRole("button", { name: "Edit compartments" }).click()
   const form = db.getByRole("form", { name: "Edit compartments" })
-  await form.getByRole("button", { name: "Use the commissioned set" }).click()
+  await form.getByRole("button", { name: "Use commissioned set" }).click()
   await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue(commissioned.join(", "))
   await form.getByRole("button", { name: "Move" }).click()
   await expect(form).toHaveCount(0)
@@ -195,7 +195,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     // Asking db what it serves is an order to it, made only when the networks are edited.
     await db.getByRole("button", { name: "Edit networks" }).click()
     const form = db.getByRole("form", { name: "Edit networks" })
-    await expect(form).toContainText("its own configuration")
+    await expect(form).toContainText("Node configuration")
 
     // A network db is not on: anchor refuses the list, and says why.
     await form.getByLabel("Serve").fill("10.99.0.0/24")
@@ -228,7 +228,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
 
     // Serving nothing takes the LAN away again.
     await db.getByRole("button", { name: "Edit networks" }).click()
-    await expect(form).toContainText("this console")
+    await expect(form).toContainText("This console")
     await form.getByLabel("Serve").fill("")
     await form.getByRole("button", { name: "Serve nothing" }).click()
     await expect(form).toHaveCount(0)

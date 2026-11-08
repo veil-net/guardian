@@ -155,7 +155,7 @@ export class RealmControlService {
       const { reason } = this.adminNodes.stateOf(realm);
       throw new ServiceUnavailableException(
         `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
-          'so the blocks it holds cannot be read.',
+          'so its blocks cannot be read.',
       );
     }
 
@@ -261,7 +261,7 @@ export class RealmControlService {
    */
   async subnets(realmId: string, nodeId: string): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
-    this.assertInService(node, 'asked what it serves');
+    this.assertInService(node, 'queried for its served networks');
 
     try {
       const { subnets } = await this.adminNodes.withPower(
@@ -299,7 +299,7 @@ export class RealmControlService {
         actor,
       },
       () => {
-        this.assertInService(node, 'given networks to serve');
+        this.assertInService(node, 'assigned networks to serve');
         return this.adminNodes.withPower(realmId, 'subnets', (client) =>
           client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
         );
@@ -348,21 +348,21 @@ export class RealmControlService {
         }
         if (this.adminNodes.consoleActs) {
           throw new ConflictException(
-            'Console control is on on this guardian: do this in the console. ' +
-              'Control credentials are issued only with GUARDIAN_CONSOLE_CONTROL=off.',
+            'Console control is enabled on this guardian; use the console instead. ' +
+              'Control credentials are issued only when GUARDIAN_CONSOLE_CONTROL=off.',
           );
         }
         const adminOnly = powers.filter((p) => p !== 'subnets');
         if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
           throw new ForbiddenException(
-            `${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'are' : 'is'} guardian-admin's to hand out.`,
+            `Only an admin can grant the ${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
         const grants = await this.realms.grants();
         const withheld = powers.filter((p) => !grants[p]);
         if (withheld.length) {
           throw new ConflictException(
-            `The delegation this guardian holds does not grant ${withheld.join(' or ')}.`,
+            `This guardian's delegation does not grant ${withheld.join(' or ')}.`,
           );
         }
 
@@ -409,7 +409,7 @@ export class RealmControlService {
   private assertInService(node: NodeRow, what: string): void {
     if (node.status === 'revoked') {
       throw new ConflictException(
-        `${node.name} is revoked and is not ${what}; block it to shut it out now.`,
+        `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`,
       );
     }
   }

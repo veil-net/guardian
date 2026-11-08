@@ -23,10 +23,10 @@ export function AuthoritiesView() {
   const header = (
     <PageHeader
       title="Authorities"
-      description="The authorities that sign the certificates issued here, and their lists."
+      description="Certificate authorities that sign the certificates issued here, and their revocation lists."
       info={{
-        label: "About authorities",
-        text: "Each authority's keys are sealed in guardian's database, as a realm's root is, and never leave it.",
+        label: "About certificate authorities",
+        text: "CA private keys are sealed in guardian's database, like a realm's root key, and are never exported.",
       }}
     >
       {g.can.audit && <NewAuthorityButton />}
@@ -36,8 +36,8 @@ export function AuthoritiesView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Authorities need guardian-auditor"
-        text="What signs this guardian's certificates is an auditor's record to read."
+        title="Auditor role required"
+        text="Certificate authorities are available to the Auditor, Manager and Admin roles."
       />
     )
   return <Authorities header={header} />
@@ -53,35 +53,35 @@ function Authorities({ header }: { header: React.ReactNode }) {
   const pqc = list.filter((a) => a.pqcThroughout).length
 
   const figures: StripFigure[] = [
-    { key: "authorities", label: "Authorities", value: list.length, note: `${pqc} post-quantum throughout` },
-    { key: "issued", label: "Issued", value: sum("issued"), note: `${sum("valid")} still valid`, href: "/manage/certificates" },
+    { key: "authorities", label: "Authorities", value: list.length, note: `${pqc} fully post-quantum` },
+    { key: "issued", label: "Issued", value: sum("issued"), note: `${sum("valid")} valid`, href: "/manage/certificates" },
     {
       key: "revoked",
       label: "Revoked",
       value: sum("revoked"),
-      note: `${plural(sum("expired"), "expired", "expired")} besides`,
+      note: `${plural(sum("expired"), "expired", "expired")}`,
       href: certificatesHref({ status: "revoked" }),
     },
     {
       key: "lists",
-      label: "Lists next due",
+      label: "Next CRL update",
       value: next ? fdate(next) : "—",
-      note: next ? `in ${plural(Math.max(0, daysLeft(next)), "day")}` : "nothing published yet",
+      note: next ? `In ${plural(Math.max(0, daysLeft(next)), "day")}` : "None published",
     },
   ]
 
   const body = (() => {
-    if (authorities.isPending) return <Loading label="Reading the authorities…" lines={6} />
+    if (authorities.isPending) return <Loading label="Loading certificate authorities…" lines={6} />
     if (authorities.error) return <Note>{authorities.error.message}</Note>
     if (list.length === 0)
       return (
         <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
-            <EmptyTitle className="font-semibold">No authority yet</EmptyTitle>
+            <EmptyTitle className="font-semibold">No certificate authority</EmptyTitle>
             <EmptyDescription>
               {g.can.realm
-                ? "Make one to issue from: a root, and an issuing CA beneath it."
-                : "An admin makes the authority certificates are issued from."}
+                ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
+                : "An admin must create a certificate authority before certificates can be issued."}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

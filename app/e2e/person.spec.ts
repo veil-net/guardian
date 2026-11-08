@@ -4,7 +4,7 @@ import { accountMenu, asRole, dialog, expect, expectRefusal, isMobile, nodeSheet
 
 /**
  * One person's page: their account and every change an admin may make to it,
- * in place; the machines they answer for and those they commissioned, a
+ * in place; the nodes they own and those they commissioned, a
  * manager handing one on from here; the certificates they issued; and their
  * recent sign-ins and what was done by them or to their account.
  */
@@ -13,10 +13,10 @@ const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
 const IBARRA = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003"
 
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
-/** What opens a machine or a certificate: its name in a row, or its whole row on a phone. */
+/** What opens a node or a certificate: its name in a row, or its whole row on a phone. */
 const opener = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^Open ${name.replaceAll(".", "\\.")}(?![\\w.-])`) })
 
-test("a person's account, their machines, their certificates and what they did", async ({ page }) => {
+test("a person's account, their nodes, their certificates and what they did", async ({ page }) => {
   await page.goto(`/manage/people/${HALE}`)
   await expect(page.getByRole("heading", { level: 1, name: "Morgan Hale" })).toBeVisible()
   await expect(page.getByRole("navigation", { name: "breadcrumb" })).toContainText("People")
@@ -24,38 +24,38 @@ test("a person's account, their machines, their certificates and what they did",
 
   const profile = region(page, "Profile")
   await expect(profile).toContainText("Manager")
-  await expect(profile).toContainText("Local, held in Keycloak")
-  await expect(profile).toContainText("A password and a one-time code")
+  await expect(profile).toContainText("Local (Keycloak)")
+  await expect(profile).toContainText("Password and one-time code")
   await expect(profile).toContainText("2 Nov 14:10 UTC")
   await expect(profile).toContainText("Not locked out")
-  await profile.getByRole("button", { name: "What a manager may do" }).click()
-  await expect(page.getByText("Commissions and revokes machines, and issues certificates.")).toBeVisible()
+  await profile.getByRole("button", { name: "About the Manager role" }).click()
+  await expect(page.getByText("Commissions and revokes nodes, and issues certificates.")).toBeVisible()
 
-  // The machines they own, and those they commissioned: gateway-2 was handed to them.
-  const machines = region(page, "Machines")
+  // The nodes they own, and those they commissioned: gateway-2 was transferred to them.
+  const machines = region(page, "Nodes")
   await expect(machines).toContainText("4 owned · 3 commissioned")
   for (const name of ["bench-1", "bench-2", "bench-3", "gateway-2"]) await expect(opener(page, name)).toBeVisible()
-  await expect(machines.getByRole("link", { name: "Open in Protect" })).toHaveAttribute("href", `/protect/machines?owner=${HALE}`)
+  await expect(machines.getByRole("link", { name: "Open in Protect" })).toHaveAttribute("href", `/protect/nodes?owner=${HALE}`)
   await opener(page, "bench-1").click()
   await expect(nodeSheet(page, "bench-1")).toBeVisible()
   await page.keyboard.press("Escape")
 
   const certificates = region(page, "Certificates")
-  await expect(certificates).toContainText("8 issued by Morgan")
+  await expect(certificates).toContainText("8 issued")
   await opener(page, "git.office.example.gov").click()
   await expect(page.locator("[data-slot=sheet-content]")).toContainText("git.office.example.gov")
   await page.keyboard.press("Escape")
 
-  // Their sign-ins as Keycloak keeps them, what they issued, the machine they revoked.
+  // Their sign-ins as Keycloak keeps them, what they issued, the node they revoked.
   const activity = region(page, "Activity")
   await expect(activity.getByRole("listitem").filter({ hasText: "Signed in" }).first()).toContainText("2 Nov 14:10 UTC")
   await expect(activity).toContainText("Revoked rugged-05")
   await expect(activity).toContainText("Issued git.office.example.gov")
 })
 
-test("a certificate for a machine names it, and opens it @desktop", async ({ page }) => {
+test("a certificate for a node names it, and opens it @desktop", async ({ page }) => {
   await page.goto(`/manage/people/${HALE}`)
-  await region(page, "Certificates").getByRole("button", { name: "Open machine ws-ops-01" }).click()
+  await region(page, "Certificates").getByRole("button", { name: "Open node ws-ops-01" }).click()
   await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
 })
 
@@ -66,17 +66,17 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   // Their failed sign-ins locked them out: the lockout, and the way in again.
   await expect(region(page, "Activity")).toContainText("Sign-in refused: locked out")
   await profile.getByRole("button", { name: "Unlock" }).click()
-  await expect(toast(page, "s.ibarra may sign in again.")).toBeVisible()
+  await expect(toast(page, "s.ibarra unlocked. Failed sign-in attempts cleared.")).toBeVisible()
   await expect(profile).toContainText("Not locked out")
 
   await profile.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
   await profile.getByLabel("Role for s.ibarra").selectOption("guardian-manager")
   await profile.getByRole("button", { name: "Save" }).click()
-  await expect(toast(page, "s.ibarra is now a manager, from their next request.")).toBeVisible()
-  await expect(profile.getByRole("button", { name: "What a manager may do" })).toBeVisible()
+  await expect(toast(page, "s.ibarra is now a manager. Takes effect on their next request.")).toBeVisible()
+  await expect(profile.getByRole("button", { name: "About the Manager role" })).toBeVisible()
 
   await profile.getByRole("button", { name: "Sign out everywhere" }).click()
-  await expect(toast(page, "s.ibarra is signed out everywhere.")).toBeVisible()
+  await expect(toast(page, "All sessions for s.ibarra ended.")).toBeVisible()
 
   // Disabling waits beside the state at the top, and asks.
   await page.getByRole("button", { name: "Disable", exact: true }).click()
@@ -85,39 +85,39 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   await expect(page.getByRole("main").getByText("Disabled", { exact: true })).toBeVisible()
 
   // Deleting asks for the name, and leaves for the people.
-  await profile.getByRole("button", { name: "Delete…" }).click()
+  await profile.getByRole("button", { name: "Delete account…" }).click()
   const del = dialog(page, "Delete s.ibarra?")
   await del.getByLabel("Type s.ibarra to confirm").fill("s.ibarra")
   await del.getByRole("button", { name: "Delete account" }).click()
   await expect(page).toHaveURL(/\/manage\/people$/)
-  await expect(toast(page, "s.ibarra is deleted.")).toBeVisible()
+  await expect(toast(page, "s.ibarra deleted.")).toBeVisible()
 })
 
-test("an account that still owns running machines is not deleted, and says why", async ({ page }) => {
+test("an account that still owns active nodes is not deleted, and says why", async ({ page }) => {
   // The API's 409, which the browser logs as a failed request.
   expectRefusal(page, 409)
   await page.goto(`/manage/people/${HALE}`)
-  await region(page, "Profile").getByRole("button", { name: "Delete…" }).click()
+  await region(page, "Profile").getByRole("button", { name: "Delete account…" }).click()
   const del = dialog(page, "Delete m.hale?")
   await del.getByLabel("Type m.hale to confirm").fill("m.hale")
   await del.getByRole("button", { name: "Delete account" }).click()
-  await expect(del).toContainText("m.hale still owns 4 running machines. Hand them to someone else first (Machines, Owner), then delete the account.")
+  await expect(del).toContainText("m.hale still owns 4 active nodes. Transfer ownership first (Nodes, Owner), then delete the account.")
   await expect(page).toHaveURL(new RegExp(`/manage/people/${HALE}$`))
 })
 
-test("a manager hands one of the person's machines on, from their page @desktop", async ({ page }) => {
+test("a manager hands one of the person's nodes on, from their page @desktop", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto(`/manage/people/${HALE}`)
-  const machines = region(page, "Machines")
+  const machines = region(page, "Nodes")
   await machines.getByRole("button", { name: "Edit owner of gateway-2" }).click()
   const form = machines.getByRole("form", { name: "Edit owner of gateway-2" })
   await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Rhea Okafor · r.okafor" })
-  await form.getByRole("button", { name: "Hand over" }).click()
-  await expect(toast(page, "gateway-2 handed to Rhea Okafor.")).toBeVisible()
+  await form.getByRole("button", { name: "Transfer" }).click()
+  await expect(toast(page, "Ownership of gateway-2 transferred to Rhea Okafor.")).toBeVisible()
   // Rhea commissioned it, so it leaves their list altogether.
   await expect(machines).toContainText("3 owned · 3 commissioned")
   await expect(opener(page, "gateway-2")).toHaveCount(0)
-  // A manager changes machines, not people.
+  // A manager changes nodes, not people.
   await expect(region(page, "Profile").getByRole("button", { name: /^(Edit|Reset|Sign out|Delete)/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Disable", exact: true })).toHaveCount(0)
 })
@@ -129,7 +129,7 @@ test("an auditor reads a person and changes nothing", async ({ page }) => {
   await expect(profile).toContainText("Locked out")
   await expect(profile.getByRole("button", { name: /^(Edit|Unlock|Reset|Sign out|Delete)/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Disable", exact: true })).toHaveCount(0)
-  await expect(region(page, "Machines").getByRole("button", { name: /^Edit owner/ })).toHaveCount(0)
+  await expect(region(page, "Nodes").getByRole("button", { name: /^Edit owner/ })).toHaveCount(0)
 })
 
 test("one's own page and a protected one offer no change to the account", async ({ page }) => {
@@ -137,7 +137,7 @@ test("one's own page and a protected one offer no change to the account", async 
   await expect(page.getByRole("heading", { level: 1, name: "Rhea Okafor" })).toBeVisible()
   await expect(region(page, "Profile").getByRole("button", { name: /^(Edit|Unlock|Reset|Sign out|Delete)/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^(Disable|Enable)$/ })).toHaveCount(0)
-  await expect(region(page, "Machines")).toContainText("13 owned · 14 commissioned")
+  await expect(region(page, "Nodes")).toContainText("13 owned · 14 commissioned")
 
   await page.goto("/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0006")
   await expect(region(page, "Profile")).toContainText("Keycloak only")
@@ -146,7 +146,7 @@ test("one's own page and a protected one offer no change to the account", async 
 
 test("the account menu leads to one's own page, and the palette to anyone's", async ({ page }) => {
   await page.goto("/overview")
-  await (await accountMenu(page)).getByRole("menuitem", { name: "Your page" }).click()
+  await (await accountMenu(page)).getByRole("menuitem", { name: "Your profile" }).click()
   await expect(page).toHaveURL(new RegExp(`/manage/people/${RHEA}$`))
   await expect(page.getByRole("heading", { level: 1, name: "Rhea Okafor" })).toBeVisible()
 
@@ -165,7 +165,7 @@ test("the account menu leads to one's own page without reading the people, on a 
   })
   await page.goto("/protect/realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms", exact: true })).toBeVisible()
-  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your page" })
+  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })
   await expect(yours).toHaveAttribute("href", `/manage/people/${RHEA}`)
   expect(asked).toEqual([])
   // Her page shows people, and reads them.
@@ -177,8 +177,8 @@ test("the account menu leads to one's own page without reading the people, on a 
 test("a user has no page of people, and no menu item to one", async ({ page }) => {
   await asRole(page, "user")
   await page.goto(`/manage/people/${HALE}`)
-  await expect(page.getByText("People need guardian-auditor")).toBeVisible()
-  await expect((await accountMenu(page)).getByRole("menuitem", { name: "Your page" })).toHaveCount(0)
+  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect((await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })).toHaveCount(0)
 })
 
 test("an id no account has says so, and leads back", async ({ page }) => {
@@ -188,11 +188,11 @@ test("an id no account has says so, and leads back", async ({ page }) => {
   await expect(page).toHaveURL(/\/manage\/people$/)
 })
 
-test("a long list of machines pages, with its search", async ({ page }) => {
+test("a long list of nodes pages, with its search", async ({ page }) => {
   await page.goto(`/manage/people/${RHEA}`)
-  const machines = region(page, "Machines")
+  const machines = region(page, "Nodes")
   await expect(machines.getByText(/^Showing 1–10 of 14$/)).toBeVisible()
-  await machines.getByRole("searchbox", { name: "Search Rhea’s machines" }).fill("rugged")
+  await machines.getByRole("searchbox", { name: "Search nodes" }).fill("rugged")
   await expect(machines.getByText(/^Showing 1–4 of 4$/)).toBeVisible()
   if (!isMobile(page)) await expect(machines.locator("tbody tr")).toHaveCount(4)
 })

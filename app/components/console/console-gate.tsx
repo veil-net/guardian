@@ -50,9 +50,9 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
             <CircleAlertIcon />
           </EmptyMedia>
           <EmptyTitle role="heading" aria-level={1}>
-            {ended ? "Your session has ended" : "The console could not read the fleet"}
+            {ended ? "Your session has ended" : "Unable to load fleet data"}
           </EmptyTitle>
-          <EmptyDescription>{ended ? "Sign in again to carry on." : error.message}</EmptyDescription>
+          <EmptyDescription>{ended ? "Sign in again to continue." : error.message}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           {ended ? (
@@ -76,7 +76,7 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
     return (
       <>
         <FleetPoller fleet={false} />
-        {outside ? <ConsoleSkeleton label="Opening your audits…" /> : <NoRole username={g.session.username} />}
+        {outside ? <ConsoleSkeleton label="Loading audits…" /> : <NoRole username={g.session.username} />}
       </>
     )
 
@@ -86,7 +86,7 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
 }
 
 /** The console's shape while its first read is in: the sidebar and a page, in placeholders. */
-function ConsoleSkeleton({ label = "Reading the fleet…" }: { label?: string }) {
+function ConsoleSkeleton({ label = "Loading fleet data…" }: { label?: string }) {
   return (
     <div role="status" className="flex min-h-svh flex-1 bg-sidebar">
       <span className="sr-only">{label}</span>

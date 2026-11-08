@@ -31,8 +31,8 @@ import { bytes } from "@/lib/guardian/metric-format"
 
 /**
  * conflux as this guardian serves it: the build for each platform of the
- * release it runs, with its digest, for a machine to install. The Deployment
- * page lists them; the manifest dialog offers the one a machine needs.
+ * release it runs, with its digest, for a node to install. The Deployment
+ * page lists them; the manifest dialog offers the one a node needs.
  */
 
 const OS: Record<string, string> = { linux: "Linux", darwin: "macOS", windows: "Windows", freebsd: "FreeBSD", openbsd: "OpenBSD" }
@@ -40,7 +40,7 @@ const OS: Record<string, string> = { linux: "Linux", darwin: "macOS", windows: "
 /** "Linux amd64" */
 export const platformName = (b: ApiConfluxBuild) => `${OS[b.os] ?? b.os} ${b.arch}`
 
-/** The build this API runs itself, so the one most machines are: what the manifest dialog offers first. */
+/** The build this API runs itself, so the one most nodes are: what the manifest dialog offers first. */
 export const HOST_BUILD = "conflux-linux-amd64"
 
 const SUMS = "SHA256SUMS"
@@ -64,7 +64,7 @@ export function ConfluxPanel() {
   const checkNow = async () => {
     try {
       const done = await check.mutateAsync()
-      g.flash(done.changed ? "A newer conflux went live." : "Checked: this is the newest conflux the channel has.")
+      g.flash(done.changed ? "A newer conflux release is now served." : "Up to date: this is the latest conflux release on the channel.")
     } catch (e) {
       g.flash(e instanceof Error ? e.message : String(e))
     }
@@ -78,12 +78,12 @@ export function ConfluxPanel() {
           <span className="flex items-center gap-1.5">
             conflux
             <InfoTip label="About conflux builds">
-              Guardian checks the channel every hour. It serves a build only when it matches SHA256SUMS and the
-              GitHub digest and is pinned to this tree&apos;s genesis.
+              Guardian checks the channel hourly, and serves a build only if it matches SHA256SUMS and the GitHub
+              digest and is pinned to this tree&apos;s genesis.
             </InfoTip>
           </span>
         }
-        meta={<span className="max-sm:hidden">the release this stack runs and serves to its machines</span>}
+        meta={<span className="max-sm:hidden">The release this stack runs and serves to its nodes</span>}
         action={
           g.can.realm &&
           c &&
@@ -91,8 +91,8 @@ export function ConfluxPanel() {
             <Blocked
               reason={
                 c.status.source === "local"
-                  ? "This stack runs a conflux handed over with setup.sh, so it follows no channel."
-                  : "Updates are off: GUARDIAN_CONFLUX_UPDATES in secrets/.env."
+                  ? "This stack runs a conflux build installed with setup.sh, and follows no channel."
+                  : "Updates are disabled (GUARDIAN_CONFLUX_UPDATES in secrets/.env)."
               }
               className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
@@ -110,9 +110,9 @@ export function ConfluxPanel() {
         }
       />
       {q.isPending ? (
-        <Loading label="Reading the conflux release…" className="p-4" />
+        <Loading label="Loading conflux release…" className="p-4" />
       ) : q.error || !c ? (
-        <Note className="m-4">{q.error?.message ?? "The conflux release could not be read."}</Note>
+        <Note className="m-4">{q.error?.message ?? "The conflux release could not be loaded."}</Note>
       ) : (
         <div className="flex flex-col xl:flex-row xl:items-start">
           <div className="flex flex-col gap-3 border-b px-4 py-3.5 xl:w-100 xl:shrink-0 xl:border-b-0">
@@ -120,20 +120,20 @@ export function ConfluxPanel() {
               <Fact k="Channel">
                 {c.channel ?? "local"}{" "}
                 <span className="text-muted-foreground">
-                  · {c.channel === "latest" ? "follows main" : c.channel === "dev-latest" ? "follows dev" : "handed over with setup.sh"}
+                  · {c.channel === "latest" ? "follows main" : c.channel === "dev-latest" ? "follows dev" : "installed with setup.sh"}
                 </span>
               </Fact>
-              <Fact k="Release">{c.commit ? releaseOf(c) : "none"}</Fact>
+              <Fact k="Release">{c.commit ? releaseOf(c) : "None"}</Fact>
               <Fact k="Genesis pin">
                 {c.pin ? (
                   <span className="flex min-w-0 items-center gap-1">
                     <span className="truncate" title={c.pin}>
                       {short(c.pin)}
                     </span>
-                    <CopyButton value={c.pin} label="Copy the genesis pin" />
+                    <CopyButton value={c.pin} label="Copy genesis pin" />
                   </span>
                 ) : (
-                  <span className="text-muted-foreground">not proven yet</span>
+                  <span className="font-sans text-muted-foreground">Not yet verified</span>
                 )}
               </Fact>
               <Fact k="Checked">
@@ -143,7 +143,7 @@ export function ConfluxPanel() {
                     {ago(c.status.checkedAt)}
                   </>
                 ) : (
-                  "never"
+                  "Never"
                 )}{" "}
                 <span className="text-muted-foreground">· {c.status.updates ? "hourly" : "updates off"}</span>
               </Fact>
@@ -162,14 +162,14 @@ export function ConfluxPanel() {
               <p className="flex items-start gap-2 bg-muted px-3 py-2.5 text-xs">
                 <StatusDot tone="bad" className="mt-1.5" />
                 <span className="flex-1">
-                  <b className="font-semibold">The last check failed</b> · {c.status.lastError}
+                  <b className="font-semibold">Last check failed</b> · {c.status.lastError}
                 </span>
               </p>
             )}
           </div>
           <div className="min-w-0 flex-1 xl:border-l">
             {c.binaries.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">No conflux is served here yet.</p>
+              <p className="px-4 py-6 text-sm text-muted-foreground">No conflux builds are served yet.</p>
             ) : (
               <>
                 <ul aria-label="conflux builds" className="divide-y md:hidden">
@@ -181,7 +181,7 @@ export function ConfluxPanel() {
                           {bytes(b.bytes)} · {shortSum(b.sha256)}
                         </span>
                       </span>
-                      <CopyButton value={b.sha256} label={`Copy the SHA-256 for ${platformName(b)}`} size="icon-lg" />
+                      <CopyButton value={b.sha256} label={`Copy SHA-256 for ${platformName(b)}`} size="icon-lg" />
                       <a
                         href={confluxDownloadHref(b.name)}
                         download={b.name}
@@ -217,7 +217,7 @@ export function ConfluxPanel() {
                             <span className="font-mono text-xs" title={b.sha256}>
                               {shortSum(b.sha256)}
                             </span>
-                            <CopyButton value={b.sha256} label={`Copy the SHA-256 for ${platformName(b)}`} />
+                            <CopyButton value={b.sha256} label={`Copy SHA-256 for ${platformName(b)}`} />
                           </span>
                         </TableCell>
                         <TableCell className={cn(tableCell, "text-right")}>
@@ -263,7 +263,7 @@ function Fact({ k, children }: { k: string; children: React.ReactNode }) {
   )
 }
 
-/** The lines a machine runs, for the build picked: check it, install it, enrol, and come up. */
+/** The lines a node runs, for the build picked: check it, install it, enrol, and come up. */
 export function installLines(build: ApiConfluxBuild | undefined, manifest: string, observe: boolean): string[] {
   // conflux's observer records flows and the PQC inventory, and runs only when asked.
   const up = observe ? "up --observe" : "up"
@@ -279,7 +279,7 @@ export function installLines(build: ApiConfluxBuild | undefined, manifest: strin
   ]
 }
 
-/** The manifest dialog's first step: the build for the machine's platform, its digest, and the sums. */
+/** The manifest dialog's first step: the build for the node's platform, its digest, and the sums. */
 export function GetConflux({
   conflux,
   pending,
@@ -296,13 +296,13 @@ export function GetConflux({
       <span className="flex items-center gap-1.5">
         <Eyebrow>1 · Get conflux</Eyebrow>
         <InfoTip label="About getting conflux">
-          Served by this guardian from the release it runs. Compare the SHA-256 before you install.
+          Served by this guardian from its current release. Verify the SHA-256 before installing.
         </InfoTip>
       </span>
       {pending ? (
-        <Loading label="Reading the conflux release…" lines={2} />
+        <Loading label="Loading conflux release…" lines={2} />
       ) : !conflux || !platform ? (
-        <Note>This guardian serves no conflux build yet. Install it from the conflux release its channel names.</Note>
+        <Note>This guardian does not serve a conflux build yet. Install conflux from the release on its channel.</Note>
       ) : (
         <>
           <div className="flex items-center gap-2">
@@ -331,7 +331,7 @@ export function GetConflux({
               <dt className="w-18 shrink-0 text-foreground/60">SHA-256</dt>
               <dd className="flex min-w-0 flex-1 items-start gap-2.5">
                 <span className="min-w-0 flex-1 font-mono wrap-anywhere">{platform.sha256}</span>
-                <CopyButton value={platform.sha256} label="Copy the SHA-256" className="-mt-1 text-foreground/60" />
+                <CopyButton value={platform.sha256} label="Copy SHA-256" className="-mt-1 text-foreground/60" />
               </dd>
             </div>
             <div className="flex items-baseline gap-2.5">

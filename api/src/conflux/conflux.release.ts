@@ -658,7 +658,7 @@ async function extractPair(
     );
     if (root.status !== 2 || !root.output.includes('unknown command "root"')) {
       throw new ReleaseRefused(
-        `its anchorctl is not the lockdown build: asked for root, it answered exit ${root.status}`,
+        `its anchorctl is not the lockdown build (the root command exited ${root.status})`,
         root.output.slice(-400),
       );
     }
@@ -689,7 +689,7 @@ async function extractPair(
       (await sha256File(join(set, ANCHORCTL_FILE))) !== reported.anchorctl
     ) {
       throw new ReleaseRefused(
-        'it extracted a pair other than the one it names',
+        'it extracted an anchord and anchorctl pair other than the one it declares',
       );
     }
 
@@ -743,7 +743,7 @@ async function embeddedDigests(
     )?.[1];
     if (answer.status !== 0 || !anchord || !anchorctl) {
       throw new ReleaseRefused(
-        `its version did not name its pair (exit ${answer.status})`,
+        `its version output did not name its anchord and anchorctl pair (exit ${answer.status})`,
         answer.output.slice(-400),
       );
     }

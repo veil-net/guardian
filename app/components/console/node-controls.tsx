@@ -26,7 +26,12 @@ import { splitList, taintsProblem } from "@/lib/guardian/taints"
 
 /** A set of compartments as a person reads it. */
 export function describeTaints(taints: string[]) {
-  return taints.length ? taints.join(", ") : "the realm’s default compartment"
+  return taints.length ? taints.join(", ") : "Default compartment"
+}
+
+/** The same, in mono when it names compartments and in words when it is the default. */
+function TaintsMark({ taints }: { taints: string[] }) {
+  return <span className={taints.length ? "font-mono" : undefined}>{describeTaints(taints)}</span>
 }
 
 /** Where a node sits now: where it was moved, or else where it was commissioned. */
@@ -55,7 +60,7 @@ function ControlRow({
   )
 }
 
-/** The value at rest, with its pencil when the operator may change it. */
+/** The value at rest, with its pencil when the operator may change it. Its children set their own font. */
 function AtRest({
   children,
   editLabel,
@@ -70,7 +75,7 @@ function AtRest({
 }) {
   return (
     <motion.div {...swap} className="flex min-h-6 min-w-0 items-center gap-1.5">
-      <span className="min-w-0 font-mono wrap-anywhere">{children}</span>
+      <span className="min-w-0 wrap-anywhere">{children}</span>
       {editLabel && onEdit && <EditButton ref={pencil} label={editLabel} onClick={onEdit} />}
     </motion.div>
   )
@@ -104,8 +109,8 @@ export function NodeControls({ n }: { n: NodeView }) {
       </dl>
       {g.cliControl && g.can.commission && (
         <p className="border-t pt-2.5 text-xs/relaxed text-foreground/60">
-          Console control is off on this guardian: block, move and serve {n.name} from conflux, with a control
-          credential from Access or its realm&apos;s page.
+          Console control is off on this guardian. Block {n.name}, move its compartments and set its networks from
+          the conflux CLI, with a control credential from Access or the realm page.
         </p>
       )}
     </div>
@@ -123,12 +128,12 @@ export function NodeAccess({ n }: { n: NodeView }) {
 
 function CompartmentsRow({ n }: { n: NodeView }) {
   const g = useConsole()
-  // Sealed, and an admin's to read: where it sits says which machines can reach which.
+  // Sealed, and an admin's to read: where it sits says which nodes can reach which.
   const compartments = useNodeCompartments(n, g.can.realm)
   return (
     <ControlRow
       label="Compartments"
-      info="Members exchange data only when one carries every compartment the other does. A move needs no restart."
+      info="Nodes exchange data only when one carries every compartment the other carries. Moving a node requires no restart."
     >
       <CompartmentsEdit n={n} c={compartments.data} />
     </ControlRow>
@@ -137,7 +142,7 @@ function CompartmentsRow({ n }: { n: NodeView }) {
 
 /**
  * Where a node sits, and for an admin with console control the pencil that
- * moves it, in place: the sheet's row, and each machine on Access. `label`
+ * moves it, in place: the sheet's row, and each node on Access. `label`
  * names the edit where more than one is on screen.
  */
 export function CompartmentsEdit({ n, c, label = "compartments" }: { n: NodeView; c: ApiCompartments | undefined; label?: string }) {
@@ -145,11 +150,16 @@ export function CompartmentsEdit({ n, c, label = "compartments" }: { n: NodeView
   const canMove = g.can.realm && !n.revoked && !g.cliControl && !!c
   const { editing, pencil, open, close } = useEditing()
 
-  const atRest = c
-    ? `${describeTaints(currentTaints(c))}${c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}`
-    : n.taints === null
-      ? "sealed · set at commissioning"
-      : n.taints.join(", ") || "—"
+  const atRest = c ? (
+    <>
+      <TaintsMark taints={currentTaints(c)} />
+      <span className="text-muted-foreground">{c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}</span>
+    </>
+  ) : n.taints === null ? (
+    "Sealed · set at commissioning"
+  ) : (
+    <span className="font-mono">{n.taints.join(", ") || "—"}</span>
+  )
 
   return (
     <AnimatePresence mode="wait" initial={false}>
@@ -181,7 +191,7 @@ function MoveForm({ n, c, onDone, label }: { n: NodeView; c: ApiCompartments; on
     if (problem) return setError(problem)
     try {
       await move.mutateAsync({ node: n, taints })
-      g.flash(`${n.name} moved to ${describeTaints(taints)} · every member of ${n.realmName} holds it there as the move spreads.`)
+      g.flash(`${n.name} moved to ${taints.length ? taints.join(", ") : "the default compartment"}. The change propagates to every member of ${n.realmName}.`)
       onDone()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -204,7 +214,7 @@ function MoveForm({ n, c, onDone, label }: { n: NodeView; c: ApiCompartments; on
             className="underline underline-offset-2 hover:text-foreground"
             onClick={() => setTyped(c.commissioned.join(", "))}
           >
-            Use the commissioned set
+            Use commissioned set
           </button>
         )
       }
@@ -226,19 +236,19 @@ function MoveForm({ n, c, onDone, label }: { n: NodeView; c: ApiCompartments; on
           setTyped(e.target.value)
           setError("")
         }}
-        placeholder="empty: the realm’s default compartment"
+        placeholder="Empty for the default compartment"
         autoComplete="off"
         autoFocus
       />
-      <span className="text-muted-foreground">Comma-separated, the whole set.</span>
+      <span className="text-muted-foreground">Comma-separated; replaces the whole set.</span>
     </EditForm>
   )
 }
 
 const SOURCE: Record<ApiSubnets["source"], string> = {
-  machine: "its own configuration",
-  console: "this console",
-  cli: "an operator’s CLI",
+  machine: "Node configuration",
+  console: "This console",
+  cli: "Operator CLI",
 }
 
 /** Whose list a node serves, and since when. */
@@ -248,10 +258,10 @@ function sourceOf(s: ApiSubnets) {
 }
 
 /**
- * What a node serves to its realm. Asking is an order to the machine through
+ * What a node serves to its realm. Asking is an order to the node through
  * its realm's admin node, so it is asked only when the operator edits it, and
- * overwritten whole on Save. `conflux up --subnet` on the machine has the last
- * word.
+ * overwritten whole on Save. `conflux up --subnet` on the node takes
+ * precedence.
  */
 function NetworksRow({ n }: { n: NodeView }) {
   const { editing, pencil, open, close } = useEditing()
@@ -262,12 +272,12 @@ function NetworksRow({ n }: { n: NodeView }) {
   return (
     <ControlRow
       label="Networks"
-      info={`Members of ${n.realmName} reach these networks through ${n.name}, which forwards for them.`}
+      info={`Members of ${n.realmName} reach these networks through ${n.name}, which forwards their traffic.`}
     >
       <AnimatePresence mode="wait" initial={false}>
         {!editing ? (
           <AtRest key="view" editLabel="networks" onEdit={open} pencil={pencil}>
-            {served ?? <span className="font-sans text-muted-foreground">asked of {n.name} when you edit</span>}
+            {served !== null ? <span className="font-mono">{served}</span> : <span className="text-muted-foreground">Queried from {n.name} when edited</span>}
           </AtRest>
         ) : subnets.data ? (
           <ServeForm
@@ -288,7 +298,7 @@ function NetworksRow({ n }: { n: NodeView }) {
             ) : (
               <span className="flex items-center gap-1.5 text-muted-foreground">
                 <Spinner aria-hidden className="size-3.5" />
-                Asking {n.name} through {n.realmName}’s admin node…
+                Querying {n.name} through the {n.realmName} admin node…
               </span>
             )}
             <Button type="button" size="sm" variant="ghost" onClick={close}>
@@ -309,8 +319,8 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
 
   async function save() {
     const subnets = splitList(typed)
-    if (subnets.length > 64) return setError("A machine serves at most 64 entries.")
-    if (new Set(subnets).size !== subnets.length) return setError("An entry is named twice.")
+    if (subnets.length > 64) return setError("A node can serve at most 64 entries.")
+    if (new Set(subnets).size !== subnets.length) return setError("An entry is listed twice.")
     try {
       const done = await set.mutateAsync({ node: n, subnets })
       const offered = done.offered.length ? done.offered.join(", ") : "nothing"
@@ -335,9 +345,9 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
         facts={[
           ["Serving now", s.offered.length ? s.offered.join(", ") : "nothing"],
           ...(s.withheld.length
-            ? ([["Withheld", `${s.withheld.join(", ")} · not on the machine when it started`]] as [string, string][])
+            ? ([["Withheld", `${s.withheld.join(", ")} · not present on the node at startup`]] as [string, string][])
             : []),
-          ["List from", sourceOf(s)],
+          ["Set by", sourceOf(s)],
         ]}
       />
       <Input
@@ -349,15 +359,15 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
           setTyped(e.target.value)
           setError("")
         }}
-        placeholder="empty: serve nothing"
+        placeholder="Empty to serve no networks"
         autoComplete="off"
         autoFocus
       />
       <span className="flex items-center gap-1.5 text-muted-foreground">
-        Comma-separated. Replaces the whole list.
-        <InfoTip label="What a network can be">
-          An interface name, a private network the machine is on, or * for every one. Bind one to compartments as
-          lan0@finance.
+        Comma-separated; replaces the whole list.
+        <InfoTip label="Accepted network formats">
+          An interface name, a private network the node is on, or * for all of them. Bind a network to compartments
+          as lan0@finance.
         </InfoTip>
       </span>
     </EditForm>

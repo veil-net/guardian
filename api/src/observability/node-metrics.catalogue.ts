@@ -288,7 +288,7 @@ export const CATALOGUE: ChartSpec[] = [
   one(
     'circuits-torn',
     'Relay',
-    'Circuits torn',
+    'Circuits torn down',
     'per_second',
     rate('anchor_circuits_torn_total'),
   ),
@@ -448,7 +448,7 @@ export const CATALOGUE: ChartSpec[] = [
   byRate(
     'gate-dropped',
     'Handshakes & admission',
-    'Dropped at the gate',
+    'Dropped at admission',
     'anchor_gate_dropped_total',
     'reason',
   ),
@@ -670,7 +670,7 @@ export const CATALOGUE: ChartSpec[] = [
   byRate(
     'orders',
     'Orders & knowledge',
-    'Orders carried out',
+    'Orders executed',
     'anchor_orders_carried_out_total',
     'kind',
   ),

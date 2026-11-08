@@ -11,53 +11,56 @@ export const EVIDENCE: EvidenceItem[] = [
     name: 'People and roles',
     kind: 'snapshot',
     description:
-      'Every account, its role, whether it may sign in, its sign-in setup and last sign-in.',
+      'Every account with its role, sign-in status, authenticator setup and last sign-in.',
   },
   {
     id: 'access-changes',
     name: 'Access changes',
     kind: 'log',
     description:
-      'Accounts made, re-roled, disabled, enabled, reset, deleted, signed out and unlocked: by whom, from where, and how Keycloak answered.',
+      'Account changes (created, role changed, disabled, enabled, password reset, deleted, signed out, unlocked), with the actor, source address and Keycloak outcome.',
   },
   {
     id: 'privileged-accounts',
     name: 'Privileged accounts',
     kind: 'snapshot',
-    description: 'Admins and managers, and what each commissioned and issued.',
+    description:
+      'Admin and manager accounts, with the nodes each commissioned and the certificates each issued.',
   },
   {
     id: 'machine-inventory',
-    name: 'Machine inventory',
+    name: 'Node inventory',
     kind: 'snapshot',
     description:
-      'Every commissioned machine: realm, address, who owns it, who commissioned it, its credential and when it lapses.',
+      'Every commissioned node with its realm, address, owner, commissioner, credential and expiry.',
   },
   {
     id: 'credential-renewals',
     name: 'Credential renewals',
     kind: 'log',
     description:
-      "Every machine's renewal attempts, the refused ones with the reason and where they came from.",
+      "Every node's renewal attempts, with the reason and source address of each refusal.",
   },
   {
     id: 'revocations',
     name: 'Revocations',
     kind: 'log',
-    description: 'Machines and certificates revoked: by whom, when and why.',
+    description:
+      'Revoked nodes and certificates, with the actor, time and reason.',
   },
   {
     id: 'network-control-changes',
     name: 'Network control changes',
     kind: 'log',
     description:
-      'Blocks, compartments, networks served and control credentials issued: by whom, and with what outcome.',
+      'Blocks, compartment changes, served networks and control credentials issued, with the actor and outcome.',
   },
   {
     id: 'blocks-in-force',
     name: 'Blocks in force',
     kind: 'snapshot',
-    description: 'Who is cut off the overlay now, since when and why.',
+    description:
+      'Nodes currently blocked from the overlay, with the start time and reason.',
   },
   {
     id: 'cbom',
@@ -71,61 +74,61 @@ export const EVIDENCE: EvidenceItem[] = [
     name: 'Certificate inventory',
     kind: 'snapshot',
     description:
-      'Every certificate issued here: its key, validity and revocation.',
+      'Every certificate guardian issued, with its key, validity period and revocation status.',
   },
   {
     id: 'key-management-record',
     name: 'Key management record',
     kind: 'log',
     description:
-      'Authorities made and changed, certificates issued, renewed and revoked, lists published.',
+      'Certificate authorities created and changed; certificates issued, renewed and revoked; revocation lists published.',
   },
   {
     id: 'tls-probes',
     name: 'Encryption-in-transit tests',
     kind: 'snapshot',
     description:
-      "Each watched TLS endpoint's latest probe: protocol, key exchange, certificate.",
+      'The latest probe of each watched TLS endpoint: protocol version, key exchange and certificate.',
   },
   {
     id: 'monitoring-coverage',
     name: 'Monitoring coverage',
     kind: 'snapshot',
-    description: 'Which machines report telemetry, and which observe flows.',
+    description: 'Which nodes report telemetry and which observe flows.',
   },
   {
     id: 'platform-configuration',
     name: 'Platform configuration',
     kind: 'document',
     description:
-      'Published ports, the conflux release, control mode and the stack, as declared by setup.sh.',
+      'Published ports, conflux release, control mode and stack components, as declared by setup.sh.',
   },
   {
     id: 'sign-ins',
     name: 'Sign-ins',
     kind: 'log',
     description:
-      "Keycloak's record of every sign-in and failed one, as guardian keeps it.",
+      'Every successful and failed sign-in recorded by Keycloak, as retained by guardian.',
   },
   {
     id: 'keycloak-changes',
     name: 'Identity provider changes',
     kind: 'log',
     description:
-      "Every change made through Keycloak's admin API, here or in Keycloak's own console.",
+      "Every change made through Keycloak's admin API, from guardian or from the Keycloak admin console.",
   },
   {
     id: 'access-review',
     name: 'Access review',
     kind: 'document',
     description:
-      "A recorded periodic review: each person, their role and access, and the reviewer's decision.",
+      "Each recorded periodic access review: every account, its role and access, and the reviewer's decision.",
   },
   {
     id: 'known-gaps',
     name: 'Known gaps',
     kind: 'document',
     description:
-      'What guardian itself does not do, from its own compliance document, each with the requirement it is against.',
+      "Limitations documented in guardian's compliance document, each mapped to the requirements it affects.",
   },
 ];

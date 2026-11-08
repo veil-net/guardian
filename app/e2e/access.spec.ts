@@ -10,19 +10,19 @@ import { asRole, cliMode, dialog, expect, test, toast } from "./fixtures"
  */
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: new RegExp(`^${title}( About| How|$)`) }) })
-const grid = (page: Page, realm: string) => page.getByRole("table", { name: `Which machines in ${realm} can exchange data` })
+const grid = (page: Page, realm: string) => page.getByRole("table", { name: `Nodes in ${realm} that can exchange data` })
 
 test("opens on the first sub-realm, with every active machine's compartments and the grid", async ({ page }) => {
   await page.goto("/protect/access")
   await expect(page.getByRole("combobox", { name: /^Realm/ })).toHaveValue("office")
   await expect(page.getByText("Control from this console")).toBeVisible()
   const compartments = card(page, "Compartments")
-  await expect(compartments).toContainText("6 machines in 1 compartment")
+  await expect(compartments).toContainText("6 nodes in 1 compartment")
   await expect(compartments.locator("tbody tr")).toHaveCount(6)
   // Six machines, all in office: every one reaches every other.
   await expect(grid(page, "office").getByRole("row")).toHaveCount(7)
   await expect(grid(page, "office").getByText("cannot exchange data")).toHaveCount(0)
-  await expect(card(page, "Who can reach whom")).toContainText("every machine reaches every other")
+  await expect(card(page, "Reachability matrix")).toContainText("All nodes can reach each other")
 })
 
 test("an admin moves a machine in place, and the grid follows", async ({ page }) => {
@@ -40,8 +40,8 @@ test("an admin moves a machine in place, and the grid follows", async ({ page })
   const row = grid(page, "office").getByRole("row", { name: /^ws-ops-02/ })
   await expect(row.getByText("cannot exchange data")).toHaveCount(5)
   await expect(grid(page, "office").getByText("cannot exchange data")).toHaveCount(10)
-  await expect(card(page, "Who can reach whom")).toContainText("some machines are kept apart")
-  await expect(compartments).toContainText("6 machines in 2 compartments")
+  await expect(card(page, "Reachability matrix")).toContainText("Some nodes are isolated")
+  await expect(compartments).toContainText("6 nodes in 2 compartments")
 
   // On record, as any move is.
   await expect(card(page, "Control activity").locator("tbody tr").first()).toContainText("r.okafor moved the compartments of ws-ops-02")
@@ -55,7 +55,7 @@ test("the blocks in force, lifted from here by an admin", async ({ page }) => {
   await blocks.getByRole("button", { name: "Unblock" }).click()
   await dialog(page, "Unblock rugged-05?").getByRole("button", { name: "Unblock rugged-05" }).click()
   await expect(toast(page, /rugged-05 unblocked/)).toBeVisible()
-  await expect(blocks).toContainText("No machine is shut out of this realm.")
+  await expect(blocks).toContainText("No nodes are blocked in this realm.")
 })
 
 test("the control record narrows by kind, searches, and exports whole as the API's CSV", async ({ page }) => {
@@ -73,7 +73,7 @@ test("the control record narrows by kind, searches, and exports whole as the API
 })
 
 test("what a machine was last told to serve from here, from the record", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -93,7 +93,7 @@ test("a manager sees no compartments: they are an admin's to read", async ({ pag
   await page.goto("/protect/access?realm=office")
   await expect(page.getByRole("heading", { level: 1, name: "Access" })).toBeVisible()
   await expect(card(page, "Compartments")).toHaveCount(0)
-  await expect(card(page, "Who can reach whom")).toHaveCount(0)
+  await expect(card(page, "Reachability matrix")).toHaveCount(0)
   await expect(card(page, "Control activity")).toBeVisible()
 })
 
@@ -117,7 +117,7 @@ test.describe("with console control off", () => {
     await page.goto("/protect/access?realm=office")
     await expect(page.getByText("Control from the CLI", { exact: true }).first()).toBeVisible()
     await expect(page.getByRole("button", { name: /^Edit compartments of/ })).toHaveCount(0)
-    await page.getByRole("button", { name: "Issue a control credential" }).click()
+    await page.getByRole("button", { name: "Issue control credential" }).click()
     await expect(dialog(page, "Control credential for office")).toBeVisible()
   })
 })

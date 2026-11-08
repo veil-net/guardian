@@ -86,12 +86,12 @@ export function mapGrpcError(error: ServiceError): HttpException {
       return new InternalServerErrorException('The anchord token was refused');
 
     case status.DEADLINE_EXCEEDED:
-      return new GatewayTimeoutException('The anchor did not answer in time');
+      return new GatewayTimeoutException('The anchor did not respond in time');
 
     /** grpc-js's own among them (`CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`), whose words are not the daemon's. */
     default:
       return new InternalServerErrorException(
-        daemonSaid(error, 'The anchor failed the call'),
+        daemonSaid(error, 'The anchor call failed'),
       );
   }
 }
@@ -114,9 +114,9 @@ function ourFault(error: ServiceError): HttpException | null {
     case Reason.REASON_REALM_ROOT_PINNED:
       return new InternalServerErrorException(
         `${error.details}. The anchord this API runs is pinned to a different ` +
-          'genesis than the realm credential descends from: deploy from the ' +
-          "branch whose conflux channel is pinned to it (the credential's " +
-          'release pin), or give setup.sh --conflux one that is.',
+          'genesis than the realm credential: deploy from the branch whose ' +
+          "conflux channel matches the credential's release pin, or pass " +
+          'setup.sh --conflux a release pinned to it.',
         { cause: error },
       );
     case Reason.REASON_CRED_TAINTS:

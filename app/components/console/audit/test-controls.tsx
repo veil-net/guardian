@@ -48,7 +48,7 @@ export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; classNa
     if (owner === current) return cancel()
     try {
       const saved = await configure.mutateAsync({ id: test.id, owner: owner || null })
-      op.flash(saved.owner ? `${saved.owner} answers for “${test.title}”.` : `Nobody answers for “${test.title}” now.`)
+      op.flash(saved.owner ? `Owner of “${test.title}” set to ${saved.owner}.` : `Owner of “${test.title}” cleared.`)
       cancel()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -69,7 +69,7 @@ export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; classNa
               setError("")
             }}
           >
-            <NativeSelectOption value="">Nobody</NativeSelectOption>
+            <NativeSelectOption value="">Unassigned</NativeSelectOption>
             {people.map((a) => (
               <NativeSelectOption key={a.id} value={a.id}>
                 {personName(a)} ({a.username})
@@ -79,7 +79,7 @@ export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; classNa
         </EditForm>
       ) : (
         <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 items-center gap-1.5", className)}>
-          <span className={cn("truncate", test.owner ? "font-mono text-xs" : "text-xs text-muted-foreground")}>{test.owner ?? "Nobody"}</span>
+          <span className={cn("truncate", test.owner ? "font-mono text-xs" : "text-xs text-muted-foreground")}>{test.owner ?? "Unassigned"}</span>
           {op.can.realm && (
             <EditButton
               ref={pencil}
@@ -114,10 +114,10 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
     const next = days.trim()
     if (next === current) return cancel()
     const n = Number(next)
-    if (next && (!Number.isInteger(n) || n < 1 || n > 365)) return setError("A whole number of days, 1 to 365, or none.")
+    if (next && (!Number.isInteger(n) || n < 1 || n > 365)) return setError("Enter a whole number of days from 1 to 365, or leave empty.")
     try {
       await configure.mutateAsync({ id: test.id, deadlineDays: next ? n : null })
-      op.flash(next ? `“${test.title}” may stay wrong for ${n} day${n === 1 ? "" : "s"}.` : `“${test.title}” has no deadline now.`)
+      op.flash(next ? `Deadline of “${test.title}” set to ${n} day${n === 1 ? "" : "s"}.` : `Deadline of “${test.title}” cleared.`)
       cancel()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -134,14 +134,14 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
           onCancel={cancel}
           pending={configure.isPending}
           error={error}
-          aside="Empty for none"
+          aside="Leave empty for none"
           className={className}
         >
           <div className="flex items-center gap-2">
             <Input
               type="number"
               inputMode="numeric"
-              aria-label={`Days ${test.title} may stay wrong`}
+              aria-label={`Deadline in days for ${test.title}`}
               aria-invalid={error ? true : undefined}
               value={days}
               autoFocus
@@ -202,14 +202,14 @@ export function RunTestsButton({ size = "default" }: { size?: "default" | "sm" }
           onSuccess: (tests) => {
             const failing = tests.filter((t) => t.status === "failing").length
             const attention = tests.filter((t) => t.status === "attention").length
-            op.flash(`Every test ran: ${failing} failing, ${attention} ${attention === 1 ? "needs" : "need"} attention.`)
+            op.flash(`Tests complete: ${failing} failing, ${attention} ${attention === 1 ? "needs" : "need"} attention.`)
           },
           onError: (err) => op.flash(err.message),
         })
       }
     >
       {run.isPending ? <Spinner data-icon="inline-start" aria-hidden /> : <PlayIcon data-icon="inline-start" />}
-      {run.isPending ? "Running…" : "Run now"}
+      {run.isPending ? "Running…" : "Run tests"}
     </Button>
   )
 }

@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import {
+  ALL_RECORDS,
   CONTROL_SAID,
   COVERAGE_WORD,
   evidencePageHref,
@@ -87,11 +88,11 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
         </SheetTitle>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">Its tests</span>
+            <span className="text-xs text-muted-foreground">Test status</span>
             <Mark said={CONTROL_SAID[control.status]} />
           </span>
-          <Badge variant={control.coverage === "partial" ? "outline" : "secondary"}>{COVERAGE_WORD[control.coverage]}</Badge>
-          <SheetDescription className="text-xs">In guardian&apos;s words; the framework&apos;s text is its own.</SheetDescription>
+          <Badge variant={control.coverage === "partial" ? "outline" : "secondary"}>{COVERAGE_WORD[control.coverage]} coverage</Badge>
+          <SheetDescription className="text-xs">Summarised by guardian; the framework&apos;s own text is authoritative.</SheetDescription>
         </div>
       </SheetHeader>
 
@@ -104,11 +105,11 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
               Evidence
             </h3>
             <Link href={evidencePageHref({ framework: framework.id })} className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
-              For a period, on Evidence
+              Choose a period in Evidence
             </Link>
           </div>
           {items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Guardian holds no file for it.</p>
+            <p className="text-sm text-muted-foreground">No evidence items are mapped to this requirement.</p>
           ) : (
             <ul aria-label="Evidence" className="divide-y border">
               {items.map((e) => (
@@ -116,7 +117,7 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium">{e.name}</span>
                     {e.description && <span className="block text-xs text-muted-foreground">{e.description}</span>}
-                    <span className="mt-0.5 block text-xs">{reachOf(e) === "period" ? "Every record to now" : REACH_WORD[reachOf(e)]}</span>
+                    <span className="mt-0.5 block text-xs">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
                   </span>
                   <a
                     href={evidenceHref(e.id)}
@@ -135,12 +136,12 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
 
         <section aria-labelledby="control-tests" className="flex flex-col gap-2">
           <h3 id="control-tests" className="text-sm font-semibold">
-            Tests
+            Audit tests
           </h3>
           {testList.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No test of guardian&apos;s bears on it: it is untested.</p>
+            <p className="text-sm text-muted-foreground">No audit test is mapped to this requirement.</p>
           ) : (
-            <ul aria-label="Tests" className="divide-y border">
+            <ul aria-label="Audit tests" className="divide-y border">
               {testList.map((t) => (
                 <li key={t.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
                   <Mark said={testSaid(t.ran?.status ?? null)} className="w-36 shrink-0" />
@@ -163,7 +164,7 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
             Known gaps
           </h3>
           {gaps.length === 0 ? (
-            <p className="text-sm text-muted-foreground">None of guardian&apos;s known gaps is against it.</p>
+            <p className="text-sm text-muted-foreground">No known gaps are recorded against this requirement.</p>
           ) : (
             <ul aria-label="Known gaps" className="divide-y border">
               {gaps.map((x) => (
@@ -179,10 +180,10 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
       </div>
 
       <SheetFooter className="flex-row flex-wrap items-center gap-2 border-t">
-        <span className="mr-auto text-xs text-muted-foreground">A pack holds every file with its SHA-256, signed.</span>
+        <span className="mr-auto text-xs text-muted-foreground">Each pack includes every file with its SHA-256 digest, signed.</span>
         <Button onClick={() => g.openModal({ kind: "evidence-pack", frameworks: [framework.id] })}>
           <PackageIcon data-icon="inline-start" />
-          Build a pack for {frameworkWord(framework.id)}
+          Build evidence pack for {frameworkWord(framework.id)}
         </Button>
       </SheetFooter>
     </>

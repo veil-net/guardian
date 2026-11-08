@@ -7,7 +7,7 @@ import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expec
  */
 test.describe("overlays @a11y", () => {
   test("the node sheet, tab by tab", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines?filter=expiring")
+    await page.goto("/protect/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -19,8 +19,8 @@ test.describe("overlays @a11y", () => {
     }
   })
 
-  test("handing a machine on, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+  test("handing a node on, in the sheet", async ({ page, expectAccessible }) => {
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit owner of gateway-1" }).click()
@@ -29,7 +29,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await expectAccessible("[data-slot=dialog-content]")
@@ -42,12 +42,12 @@ test.describe("overlays @a11y", () => {
     await commissionToReview(form, "gateway-3")
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Commission and sign" }).click()
-    await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
+    await expect(dialog(page, "gateway-3 commissioned")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("revoking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke gateway-1?")).toBeVisible()
@@ -55,7 +55,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("blocking and unblocking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
@@ -72,7 +72,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("moving compartments and setting networks, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -95,7 +95,7 @@ test.describe("overlays @a11y", () => {
   test("issuing a control credential, with console control off", async ({ page, expectAccessible }) => {
     await cliMode(page)
     await page.goto("/protect/realms/office")
-    await page.getByRole("button", { name: "Issue a control credential" }).click()
+    await page.getByRole("button", { name: "Issue control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("button", { name: "Next" }).click()
     await expect(form.getByRole("alert")).toBeVisible()
@@ -106,7 +106,7 @@ test.describe("overlays @a11y", () => {
     await form.getByRole("button", { name: "Next" }).click()
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Issue credential" }).click()
-    await expect(dialog(page, "Your credential for office")).toBeVisible()
+    await expect(dialog(page, "Control credential issued for office")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
@@ -163,7 +163,7 @@ test.describe("overlays @a11y", () => {
       await expectAccessible("main")
     }
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
-    await expect(dialog(page, "10.20.0.12:5432")).toContainText("Seen by")
+    await expect(dialog(page, "10.20.0.12:5432")).toContainText("Observed by")
     await expectAccessible("[data-slot=sheet-content]")
     await page.keyboard.press("Escape")
     await expectNoOverlay(page)
@@ -195,16 +195,16 @@ test.describe("overlays @a11y", () => {
     await page.keyboard.press("Escape")
     await expectNoOverlay(page)
 
-    await profile.getByRole("button", { name: "Delete…" }).click()
+    await profile.getByRole("button", { name: "Delete account…" }).click()
     await expect(dialog(page, "Delete s.ibarra?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("a test's sheet and its owner and deadline in place", async ({ page, expectAccessible }) => {
-    const title = "No traffic in the clear or below TLS 1.2"
+    const title = "No connection uses a NULL cipher or TLS older than 1.2"
     await page.goto("/audit/tests?test=no-weak-transport")
     const sheet = page.locator("[data-slot=sheet-content]")
-    await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
+    await expect(sheet.getByRole("list", { name: "Exceptions" })).toBeVisible()
     await expectAccessible("[data-slot=sheet-content]")
     await sheet.getByRole("button", { name: `Edit owner of ${title}` }).click()
     await expect(sheet.getByRole("form", { name: `Edit owner of ${title}` })).toBeVisible()
@@ -224,7 +224,7 @@ test.describe("overlays @a11y", () => {
   test("an evidence pack, step by step, and rotating the keys", async ({ page, expectAccessible }) => {
     await page.goto("/audit/evidence")
     await page.getByRole("button", { name: "Build evidence pack" }).click()
-    const form = dialog(page, "Build an evidence pack")
+    const form = dialog(page, "Build evidence pack")
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Next" }).click()
     await expectAccessible("[data-slot=dialog-content]")
@@ -235,7 +235,7 @@ test.describe("overlays @a11y", () => {
     await expectNoOverlay(page)
 
     await page.getByRole("button", { name: "Rotate keys" }).click()
-    await expect(dialog(page, "Rotate the signing keys?")).toBeVisible()
+    await expect(dialog(page, "Rotate signing keys?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
@@ -246,15 +246,15 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("main")
     await page.keyboard.press("Escape")
 
-    await page.getByRole("button", { name: "Start review" }).click()
-    await expect(dialog(page, "Start an access review")).toBeVisible()
+    await page.getByRole("button", { name: "Start access review" }).click()
+    await expect(dialog(page, "Start access review")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("an audit: opening one, answering, removing an auditor, raising a request", async ({ page, expectAccessible }) => {
     await page.goto("/audit/audits")
-    await page.getByRole("button", { name: "Open an audit" }).click()
-    await expect(dialog(page, "Open an audit")).toBeVisible()
+    await page.getByRole("button", { name: "Create audit" }).click()
+    await expect(dialog(page, "Create audit")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
     await page.keyboard.press("Escape")
     await expectNoOverlay(page)
@@ -270,8 +270,8 @@ test.describe("overlays @a11y", () => {
 
     await asRole(page, "external-auditor")
     await page.reload()
-    await page.getByRole("button", { name: "Raise a request" }).click()
-    await expect(dialog(page, "Raise a request")).toBeVisible()
+    await page.getByRole("button", { name: "Raise request" }).click()
+    await expect(dialog(page, "Raise request")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
@@ -288,7 +288,7 @@ test.describe("overlays @a11y", () => {
  */
 test("rows that open a node keep their role, and open from their name @a11y", async ({ page }) => {
   for (const [path, node] of [
-    ["/protect/machines", "gateway-1"],
+    ["/protect/nodes", "gateway-1"],
     ["/protect/realms/office", "gateway-1"],
     ["/protect/telemetry", "genesis-1"],
     ["/protect/access?realm=office", "gateway-1"],

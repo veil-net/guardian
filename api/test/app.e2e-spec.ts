@@ -1080,7 +1080,7 @@ describe('Guardian (e2e)', () => {
         .get(`/realms/${realmId}/inventory/csv`)
         .expect(200);
       expect(csv.headers['content-type']).toBe('text/csv; charset=utf-8');
-      expect(csv.text.split('\r\n')[0]).toMatch(/^System,Service,Port,/);
+      expect(csv.text.split('\r\n')[0]).toMatch(/^Nodes,Service,Port,/);
       expect(csv.text).toContain('observer,legacy.example.gov,443,');
     });
 
@@ -1334,7 +1334,7 @@ describe('Guardian (e2e)', () => {
         })
         .expect(400);
       expect((refused.body as { message: string }).message).toMatch(
-        /^conflux refused: /,
+        /^conflux rejected the request: /,
       );
     });
 
@@ -1790,7 +1790,7 @@ describe('Guardian (e2e)', () => {
       expect(
         refused.some((r) => /secret did not match/.test(r.reason ?? '')),
       ).toBe(true);
-      expect(refused.some((r) => /named anchor/.test(r.reason ?? ''))).toBe(
+      expect(refused.some((r) => /names anchor/.test(r.reason ?? ''))).toBe(
         true,
       );
 

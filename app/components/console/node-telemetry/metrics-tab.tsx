@@ -53,8 +53,8 @@ function Now({ n }: { n: NodeView }) {
   const q = useNodeInBand(n.realm, n.id, { enabled: !n.revoked, poll: g.live })
   const t = g.telemetryOf(n)
 
-  if (n.revoked) return <Note>Revoked nodes are not asked.</Note>
-  if (q.isPending) return <Loading label={`Asking ${n.name}…`} lines={4} />
+  if (n.revoked) return <Note>Revoked nodes are not queried.</Note>
+  if (q.isPending) return <Loading label={`Querying ${n.name}…`} lines={4} />
   if (q.error) return <Note>{q.error.message}</Note>
 
   const { inBand, answer, failure, askedAt } = q.data
@@ -64,10 +64,10 @@ function Now({ n }: { n: NodeView }) {
         {inBand.state === "withheld" || inBand.state === "failed"
           ? `No admin node in this realm: ${inBand.reason ?? inBand.state}.`
           : failure
-            ? `Not answered yet — the admin node's last order: ${failure}.`
+            ? `No response yet. The admin node's last request: ${failure}.`
             : t.silent && t.why === "never reported"
-              ? "Nothing received yet. It reports once conflux up is running."
-              : "Not asked yet: the realm's admin node asks every node on a short timer."}
+              ? "No telemetry received yet. The node reports once conflux up is running."
+              : "Not queried yet. The realm's admin node queries every node at a short interval."}
       </Note>
     )
   }
@@ -76,8 +76,8 @@ function Now({ n }: { n: NodeView }) {
     <div className="flex flex-col gap-4">
       <p className="text-xs text-foreground/60">
         In-band · answered {ago(answer.at)} to this guardian&apos;s admin node.
-        {failure && askedAt ? ` The last order, ${ago(askedAt)}: ${failure}.` : ""}
-        {answer.truncated ? " The answer was trimmed to fit one frame; some samples are missing." : ""}
+        {failure && askedAt ? ` Last request ${ago(askedAt)}: ${failure}.` : ""}
+        {answer.truncated ? " The response was truncated to fit one frame; some samples are missing." : ""}
       </p>
       <NowGauges answer={answer} />
     </div>

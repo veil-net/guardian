@@ -50,11 +50,11 @@ import { cn } from "cn"
  * needs: loaded when the Telemetry tab first opens, not with every page.
  */
 const MetricsTab = dynamic(() => import("@/components/console/node-telemetry/metrics-tab").then((m) => m.MetricsTab), {
-  loading: () => <Loading label="Reading its telemetry…" lines={4} />,
+  loading: () => <Loading label="Loading telemetry…" lines={4} />,
 })
 
 /**
- * One machine: its name and state always in view, then its tabs, each
+ * One node: its name and state always in view, then its tabs, each
  * scrolling on its own — what it is and what it serves, its telemetry, its
  * flows, its access and the record of it, and its renewals — and, for a
  * manager, its manifest and revoking it in the footer.
@@ -114,7 +114,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
     <>
       <SheetHeader className="gap-1 border-b pr-12">
         <Eyebrow>
-          {n.genesis ? "Genesis machine" : "Machine"} · {n.realmName}
+          {n.genesis ? "Genesis node" : "Node"} · {n.realmName}
         </Eyebrow>
         <SheetTitle className="font-mono text-xl font-semibold">{n.name}</SheetTitle>
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
@@ -123,7 +123,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           {n.revoked && n.block && <Badge variant="destructive">Blocked</Badge>}
           {!t.silent && (
             <span className="text-muted-foreground">
-              · {REACH_SAID[t.reach]} · heard from {t.last}
+              · {REACH_SAID[t.reach]} · last seen {t.last}
             </span>
           )}
         </div>
@@ -177,12 +177,12 @@ function OverviewTab({ n }: { n: NodeView }) {
   const g = useConsole()
   const d = n.days
   const credNote = n.revoked
-    ? `Revoked ${n.revokedAt ? ftime(n.revokedAt) : ""} by ${n.revokedBy}. Its next renewal will be refused; it stops when this window runs out.`
+    ? `Revoked ${n.revokedAt ? ftime(n.revokedAt) : ""} by ${n.revokedBy}. Its next renewal will be refused; it stops working when its current credential expires.`
     : d < 0
-      ? "It can still renew — renewal works after expiry, and it keeps its AnchorID and address."
+      ? "It can still renew after expiry, and keeps its AnchorID and address."
       : n.genesis
-        ? "Renewed by this guardian from the realm root it holds. Its public address is in the bootstrap list of every manifest."
-        : "Renews itself on a timer against this guardian. Clamped to its sub-realm’s delegation, never to this guardian’s."
+        ? "Renewed by this guardian with the guardian realm's root key. Its public address is in the bootstrap list of every manifest."
+        : "Renews automatically against this guardian. Its validity is capped by its sub-realm's delegation, not by this guardian's credential."
 
   return (
     <section aria-label={`${n.name} details`} className="flex flex-col gap-6">
@@ -207,20 +207,20 @@ function OverviewTab({ n }: { n: NodeView }) {
             v: n.address ? (
               <span className="flex items-center gap-1">
                 {n.address}
-                <CopyButton value={n.address} label="Copy the overlay address" />
+                <CopyButton value={n.address} label="Copy overlay address" />
               </span>
             ) : (
-              "allocated on first renewal"
+              "Allocated on first renewal"
             ),
           },
-          { k: "Public address", v: n.publicAddr ?? "— (refused for members)" },
+          { k: "Public address", v: n.publicAddr ?? "— (not used by members)" },
           {
             k: (
               <span className="flex items-center gap-1.5">
                 Owner
                 <InfoTip label="About the owner">
-                  Who answers for this machine: whoever commissioned it, until a manager hands it on. Owning it grants
-                  nothing.
+                  The person responsible for this node: whoever commissioned it, until a manager transfers ownership.
+                  Ownership grants no permissions.
                 </InfoTip>
               </span>
             ),
@@ -230,7 +230,7 @@ function OverviewTab({ n }: { n: NodeView }) {
           { k: "Last renewed", v: n.renewedAgo },
           {
             k: "Exports",
-            v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "nothing over OTLP",
+            v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "None (no OTLP export)",
           },
           {
             k: "AnchorID",
@@ -238,7 +238,7 @@ function OverviewTab({ n }: { n: NodeView }) {
             v: (
               <span className="flex items-start gap-1">
                 <span className="min-w-0 wrap-anywhere">{n.anchor}</span>
-                <CopyButton value={n.anchor} label="Copy the AnchorID" />
+                <CopyButton value={n.anchor} label="Copy AnchorID" />
               </span>
             ),
           },
@@ -249,7 +249,7 @@ function OverviewTab({ n }: { n: NodeView }) {
 
       <section aria-labelledby={`${n.id}-controls`} className="flex flex-col gap-1">
         <h3 id={`${n.id}-controls`} className="text-sm font-semibold">
-          Where it sits and what it serves
+          Compartments and networks
         </h3>
         <NodeControls n={n} />
       </section>
@@ -271,19 +271,19 @@ function Now({ n }: { n: NodeView }) {
         </h3>
         {!t.silent && (
           <span className="text-xs text-muted-foreground">
-            {t.source === "in-band" ? "From the realm's admin node" : "From its OTLP export"}, {t.last}
+            {t.source === "in-band" ? "From the realm's admin node" : "From its OTLP export"} · {t.last}
           </span>
         )}
       </div>
       {t.silent ? (
         <Note>
           {t.why === "revoked"
-            ? "Revoked machines are not asked."
+            ? "Revoked nodes are not queried."
             : t.why === "never reported"
-              ? "Nothing received yet. It reports once conflux up is running."
+              ? "No telemetry received yet. The node reports once conflux up is running."
               : t.why === "export off"
-                ? "Not heard from in-band, and it exports nothing over OTLP."
-                : `Not heard from${t.detail ? `: ${t.detail}` : ""}.`}
+                ? "No in-band response, and no OTLP export."
+                : `Not reporting${t.detail ? `: ${t.detail}` : ""}.`}
         </Note>
       ) : (
         <FigureList
@@ -294,7 +294,7 @@ function Now({ n }: { n: NodeView }) {
             { label: "Neighbours", value: t.neigh },
             { label: "Relay circuits", value: t.relay },
             { label: "Overlay MTU", value: t.mtu ?? "—" },
-            { label: "Up for", value: t.uptime ?? "—" },
+            { label: "Uptime", value: t.uptime ?? "—" },
           ]}
         />
       )}
@@ -317,7 +317,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
         <h3 id={`${n.id}-certificate`} className="text-sm font-semibold">
           Client certificate
         </h3>
-        <span className="text-xs text-muted-foreground">Its common name is this machine&apos;s</span>
+        <span className="text-xs text-muted-foreground">Common name matches this node</span>
       </div>
       <div className="flex flex-wrap items-center gap-3 border p-3">
         <span className="min-w-0 flex-1">
@@ -327,7 +327,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
           </span>
         </span>
         <ClassTag cls={cert.keyClass} />
-        <span className={cn("font-mono text-xs", days < 0 && toneText.bad)}>{days < 0 ? "expired" : `${days} d`}</span>
+        <span className={cn("font-mono text-xs", days < 0 && toneText.bad)}>{days < 0 ? "Expired" : `${days} d`}</span>
         <Button
           size="sm"
           variant="outline"
@@ -355,16 +355,16 @@ function AccessTab({ n }: { n: NodeView }) {
       <section aria-labelledby={`${n.id}-record`} className="flex flex-col gap-2">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <h3 id={`${n.id}-record`} className="text-sm font-semibold">
-            What was done to it
+            Control activity
           </h3>
-          <span className="text-xs text-muted-foreground">newest first, refusals included</span>
+          <span className="text-xs text-muted-foreground">Newest first, including refusals</span>
         </div>
         {events.isPending ? (
-          <Loading label="Reading the record…" lines={3} />
+          <Loading label="Loading activity…" lines={3} />
         ) : events.error ? (
           <Note>{events.error.message}</Note>
         ) : mine.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Nothing has been done to {n.name} from this guardian.</p>
+          <p className="text-xs text-muted-foreground">No control actions recorded for {n.name}.</p>
         ) : (
           <ul className="flex flex-col border-t text-xs">
             {mine.map((e) => (
@@ -392,7 +392,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
   if (!g.can.audit) {
     return (
       <p className="text-xs text-muted-foreground">
-        Last renewed {n.renewedAgo}. Refusal reasons and source addresses need guardian-auditor.
+        Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Auditor role.
       </p>
     )
   }
@@ -404,12 +404,12 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
   const g = useConsole()
   const record = useRenewalHistory(n.realm, { node: n.id }, g.can.audit)
   const renewals = record.data ?? []
-  const line = (r: RenewalRecord) => (r.outcome === "renewed" ? `renewed · ${g.credDays} days` : `refused · ${r.reason}`)
+  const line = (r: RenewalRecord) => (r.outcome === "renewed" ? `Renewed · ${g.credDays} days` : `Refused · ${r.reason}`)
 
-  if (record.isPending) return <Loading label="Reading its renewals…" lines={4} />
+  if (record.isPending) return <Loading label="Loading renewals…" lines={4} />
   if (record.error) return <Note>{record.error.message}</Note>
   if (!renewals.length) {
-    return <p className="text-xs text-muted-foreground">Not renewed yet. It will come back on its timer after conflux up.</p>
+    return <p className="text-xs text-muted-foreground">No renewals yet. The node renews automatically once conflux up is running.</p>
   }
 
   const [last] = renewals
@@ -417,7 +417,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
     <div className="flex flex-col gap-4">
       <div className="flex min-w-0 items-center gap-2.5 text-xs">
         <span className="w-26 shrink-0 text-muted-foreground">Last renewal</span>
-        <StatusDot tone={last.outcome === "renewed" ? "ok" : "bad"} label={last.outcome} />
+        <StatusDot tone={last.outcome === "renewed" ? "ok" : "bad"} label={last.outcome === "renewed" ? "Renewed" : "Refused"} />
         <span className="min-w-0 flex-1">
           {line(last)} · <span className="font-mono text-muted-foreground">{ftime(last.at)}</span>
         </span>
@@ -447,7 +447,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
       </Table>
       {record.hasNextPage && (
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          Older attempts are on the record, past what has been read.
+          Older renewals are available.
           <Button
             variant="outline"
             size="sm"
@@ -457,7 +457,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
             onClick={() => void record.fetchNextPage()}
           >
             {record.isFetchingNextPage && <Spinner data-icon="inline-start" aria-hidden />}
-            {record.isFetchingNextPage ? "Reading…" : "Read older"}
+            {record.isFetchingNextPage ? "Loading…" : "Load older"}
           </Button>
         </div>
       )}

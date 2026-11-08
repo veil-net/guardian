@@ -82,9 +82,7 @@ export function encodeCursor({ at, id }: Cursor): string {
 }
 
 export function decodeCursor(value: string): Cursor {
-  const refused = new BadRequestException(
-    'That cursor is not one this API gave out.',
-  );
+  const refused = new BadRequestException('The cursor is invalid.');
   const text = Buffer.from(value, 'base64url').toString('utf8');
   const [iso, id, extra] = text.split('|');
   if (extra !== undefined || !iso || !id || !UUID.test(id)) throw refused;
@@ -98,7 +96,9 @@ export function toRange(query: RangeQueryDto): Range {
   const from = query.from ? new Date(query.from) : undefined;
   const to = query.to ? new Date(query.to) : undefined;
   if (from && to && from.getTime() >= to.getTime()) {
-    throw new BadRequestException('`from` must come before `to`.');
+    throw new BadRequestException(
+      'The start of the period must be before its end.',
+    );
   }
   return {
     from,

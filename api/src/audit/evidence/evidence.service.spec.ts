@@ -40,6 +40,6 @@ describe('the evidence registry', () => {
   it('refuses an item there is no such thing as', async () => {
     await expect(
       service.produce('nothing', { realmIds: ['r'] }),
-    ).rejects.toThrow('There is no evidence item nothing');
+    ).rejects.toThrow('Evidence item nothing not found.');
   });
 });

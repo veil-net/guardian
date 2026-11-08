@@ -25,7 +25,7 @@ export const ISM: Framework = {
     },
     {
       id: 'authentication',
-      title: 'People authenticate with more than a password',
+      title: 'Users authenticate with multiple factors',
       coverage: 'evidence',
       evidence: ['people-roles', 'sign-ins'],
       tests: ['everyone-has-an-authenticator'],

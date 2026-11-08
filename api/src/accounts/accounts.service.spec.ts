@@ -67,7 +67,7 @@ class FakeKeycloak {
 
   private entry(id: string) {
     const entry = this.users.get(id);
-    if (!entry) throw new NotFoundException('There is no such account');
+    if (!entry) throw new NotFoundException('Account not found.');
     return entry;
   }
 
@@ -490,7 +490,7 @@ describe('AccountsService', () => {
         ConflictException,
       );
       await expect(service.unlock(odd, actor)).rejects.toThrow(
-        /leaves it alone/,
+        /does not manage it/,
       );
     });
   });
@@ -548,7 +548,7 @@ describe('AccountsService', () => {
       });
 
       await expect(service.resetPassword(id, actor)).rejects.toThrow(
-        /realm-admin in Keycloak, so guardian leaves it alone/,
+        /realm-admin in Keycloak, so guardian does not manage it/,
       );
       expect(keycloak.users.get(id)!.password).toBeUndefined();
     });
@@ -753,14 +753,14 @@ describe('AccountsService', () => {
       expect(keycloak.users.has(adminId)).toBe(true);
     });
 
-    it('refuses to delete an account that still owns a running machine, until it is handed on', async () => {
+    it('refuses to delete an account that still owns an active node, until it is handed on', async () => {
       const { keycloak, service, actor, recorded, machines } = setup();
       const mgr = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
       machines[mgr] = 2;
 
       await expect(service.remove(mgr, actor)).rejects.toThrow(
         new ConflictException(
-          'mgr still owns 2 running machines. Hand them to someone else first (Machines, Owner), then delete the account.',
+          'mgr still owns 2 active nodes. Transfer ownership first (Nodes, Owner), then delete the account.',
         ),
       );
       expect(keycloak.users.has(mgr)).toBe(true);

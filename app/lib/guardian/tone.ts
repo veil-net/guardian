@@ -40,9 +40,10 @@ export const toneForDays = (d: number): Tone => (d < 0 ? "bad" : d <= 7 ? "warn"
  * The PQC inventory's risk tiers, on the same four states: exposed now is
  * failed, quantum-vulnerable needs attention, post-quantum but not NIST's is
  * plain, quantum-safe is healthy, and what could not be seen is muted, never
- * healthy.
+ * healthy. Traffic with no cryptography is muted too: there is nothing in it
+ * to be at risk or safe.
  */
-export type RiskTier = "critical" | "high" | "medium" | "safe" | "unassessed"
+export type RiskTier = "critical" | "high" | "medium" | "safe" | "unassessed" | "none"
 
 export const riskTone: Record<RiskTier, Tone> = {
   critical: "bad",
@@ -50,14 +51,16 @@ export const riskTone: Record<RiskTier, Tone> = {
   medium: "default",
   safe: "ok",
   unassessed: "muted",
+  none: "muted",
 }
 
 /**
  * A risk badge, by tier, over the outline badge's own shape. Critical is the
  * one solid fill: white on the light theme's red, and the page's own dark on
  * the dark theme's brighter red, which white would not reach AA on. High is
- * outlined in red, Medium a plain outline, Quantum-safe the accent's tint and
- * Not assessed muted.
+ * outlined in red, Medium a plain outline, Quantum-safe the accent's tint,
+ * Not assessed muted, and No cryptography muted with a dashed outline, so the
+ * two never read as one.
  */
 export const riskBadge: Record<RiskTier, string> = {
   critical: "border-transparent bg-destructive text-primary-foreground dark:text-background",
@@ -65,6 +68,7 @@ export const riskBadge: Record<RiskTier, string> = {
   medium: "border-border text-foreground",
   safe: "border-transparent bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary",
   unassessed: "border-border text-muted-foreground",
+  none: "border-dashed border-border text-muted-foreground",
 }
 
 /** The dot inside a risk badge: the tier's fill, or the text's colour on the solid one. */
@@ -74,4 +78,5 @@ export const riskDot: Record<RiskTier, string> = {
   medium: toneFill.default,
   safe: toneFill.ok,
   unassessed: toneFill.muted,
+  none: toneFill.muted,
 }

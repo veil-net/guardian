@@ -1,10 +1,10 @@
 "use client"
 
 /**
- * How every Protect page says a machine: its state as the dot and the word,
+ * How every Protect page says a node: its state as the dot and the word,
  * how it is reached, its credential as the meter, whether it observes, and
- * who answers for it. One place, so the overview, Machines, Telemetry, Access
- * and a realm's page agree.
+ * who owns it. One place, so the overview, Nodes, Telemetry, Access and a
+ * realm's page agree.
  */
 import { cn } from "cn"
 
@@ -17,14 +17,14 @@ import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/ty
 import type { ById } from "@/lib/query"
 
 /**
- * Why a machine needs someone, worst first; null when it does not. Protect's
+ * Why a node needs attention, worst first; null when it does not. Protect's
  * overview lists them, and Manage counts each person's.
  */
 export function careOf({ n, t }: { n: NodeView; t: NodeTelemetry }): { tone: Tone; why: string; rank: number } | null {
-  if (n.days < 0) return { tone: "bad", why: `Credential expired ${plural(-n.days, "day")} ago; it renews on its next start`, rank: 0 }
+  if (n.days < 0) return { tone: "bad", why: `Credential expired ${plural(-n.days, "day")} ago · renews on next start`, rank: 0 }
   if (n.block) return { tone: "bad", why: `Blocked: “${n.block.reason}”`, rank: 1 }
-  if (n.days <= 7) return { tone: "warn", why: `Credential runs out in ${plural(n.days, "day")} · last renewed ${n.renewedAgo}`, rank: 2 }
-  if (t.silent && t.why !== "export off") return { tone: "muted", why: t.why === "never reported" ? "Never reported" : "Not heard from", rank: 3 }
+  if (n.days <= 7) return { tone: "warn", why: `Credential expires in ${plural(n.days, "day")} · last renewed ${n.renewedAgo}`, rank: 2 }
+  if (t.silent && t.why !== "export off") return { tone: "muted", why: t.why === "never reported" ? "Never reported" : "Not reporting", rank: 3 }
   if (!n.exports) return { tone: "muted", why: "Commissioned without telemetry export", rank: 4 }
   return null
 }
@@ -34,16 +34,16 @@ export interface MachineState {
   word: string
 }
 
-/** Why a machine is silent, in the words its state shows. */
+/** Why a node is not reporting, in the words its state shows. */
 const SILENT: Record<Extract<NodeTelemetry, { silent: true }>["why"], string> = {
   revoked: "Revoked",
-  "export off": "Not reporting",
+  "export off": "Telemetry off",
   "never reported": "Never reported",
-  "not heard from": "Not heard from",
+  "not heard from": "Not reporting",
 }
 
 /**
- * A machine's state now: revoked, blocked, silent (and why), or connected.
+ * A node's state now: revoked, blocked, not reporting (and why), or connected.
  * Its credential is the meter's to say, beside it.
  */
 export function machineState(n: Pick<NodeView, "revoked" | "block">, t: NodeTelemetry): MachineState {
@@ -53,7 +53,7 @@ export function machineState(n: Pick<NodeView, "revoked" | "block">, t: NodeTele
   return { tone: "ok", word: "Connected" }
 }
 
-/** The dot and the word, as a machine's state always reads. */
+/** The dot and the word, as a node's state always reads. */
 export function StateMark({ state, className }: { state: MachineState; className?: string }) {
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
@@ -68,15 +68,15 @@ export const REACH_WORD: Record<Reachability, string> = {
   public: "Public address",
   "cone NAT": "Cone NAT",
   "symmetric NAT": "Symmetric NAT",
-  unknown: "Not known yet",
+  unknown: "Unknown",
 }
 
-/** The same in running text: "· cone NAT · heard from 20s ago". */
+/** The same in running text: "· cone NAT · last seen 20s ago". */
 export const REACH_SAID: Record<Reachability, string> = {
   public: "public address",
   "cone NAT": "cone NAT",
   "symmetric NAT": "symmetric NAT",
-  unknown: "reach not known yet",
+  unknown: "reachability unknown",
 }
 
 /** The order a breakdown lists them: reached directly first, relayed after, not known last. */
@@ -89,10 +89,10 @@ export function reachedText(t: NodeTelemetry) {
   return t.relay > 0 ? `${reach} · relays ${t.relay}` : reach
 }
 
-/** Its credential, short: "27 d", "expired", "revoked". */
+/** Its credential, short: "27 d", "Expired", "Revoked". */
 export function credShort(n: Pick<NodeView, "revoked" | "days">) {
-  if (n.revoked) return "revoked"
-  return n.days < 0 ? "expired" : `${n.days} d`
+  if (n.revoked) return "Revoked"
+  return n.days < 0 ? "Expired" : `${n.days} d`
 }
 
 /** A credential, as it always reads: the meter, and its days beside it. */
@@ -107,11 +107,11 @@ export function CredentialMeter({ n, className }: { n: NodeView; className?: str
   )
 }
 
-/** Whether its observer reports: on and heard from, on and silent, or off. */
+/** Whether its observer reports: on and reporting, on and not reporting, or off. */
 export function observerOf(n: Pick<ConfluxNode, "flows"> & { revoked: boolean }, t: NodeTelemetry) {
   if (n.revoked) return null
   if (!n.flows) return "Off" as const
-  return t.silent ? ("Silent" as const) : ("Observing" as const)
+  return t.silent ? ("Not reporting" as const) : ("Observing" as const)
 }
 
 /** A person's name as the console shows it: their name, else their username. */
@@ -119,7 +119,7 @@ export const personName = (a: Pick<ApiAccount, "firstName" | "lastName" | "usern
   `${a.firstName} ${a.lastName}`.trim() || a.username
 
 /**
- * Who answers for a machine, by name where the people can be read (an
+ * Who owns a node, by name where the people can be read (an
  * auditor and up), by username otherwise.
  */
 export function ownerName(owner: ConfluxNode["owner"], people?: ById<ApiAccount>) {
@@ -129,19 +129,19 @@ export function ownerName(owner: ConfluxNode["owner"], people?: ById<ApiAccount>
 
 export type MachineFilter = "all" | "connected" | "silent" | "expiring" | "blocked" | "revoked"
 
-/** What the Machines page's address holds: the filter, the realm and the owner, so a link opens any of them. */
+/** What the Nodes page's address holds: the filter, the realm and the owner, so a link opens any of them. */
 export interface MachinesParams {
   filter: MachineFilter
   realm: string
   owner: string
 }
 
-/** The Machines page with these choices: what a link to it says. */
+/** The Nodes page with these choices: what a link to it says. */
 export function machinesHref(p: Partial<MachinesParams>) {
   const q = new URLSearchParams()
   if (p.filter && p.filter !== "all") q.set("filter", p.filter)
   if (p.realm) q.set("realm", p.realm)
   if (p.owner) q.set("owner", p.owner)
   const s = q.toString()
-  return `/protect/machines${s ? `?${s}` : ""}`
+  return `/protect/nodes${s ? `?${s}` : ""}`
 }

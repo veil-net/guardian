@@ -14,6 +14,7 @@ import {
   RiskBadge,
   serviceName,
   SOURCE_WORDS,
+  tlsVersionNumber,
   WHO_LABEL,
 } from "@/components/console/inventory/vocabulary"
 import { FactGrid, FactList, Loading, Note, StatusDot, tableCell, tableHead, tableHeadRow, type Fact } from "@/components/console/primitives"
@@ -32,9 +33,9 @@ export interface OpenPair {
 }
 
 /**
- * One service pair, as a finding: who must change and why, its key facts, the
- * handshake that showed it, and the machines that saw it. 672 wide, from the
- * right; from the bottom on a phone.
+ * One service pair, as a finding: which side must change and why, its key
+ * facts, the handshake that showed it, and the nodes that observed it. 672
+ * wide, from the right; from the bottom on a phone.
  */
 export function ServiceSheet({
   open,
@@ -76,10 +77,10 @@ export function ServiceSheet({
             <>
               <SheetHeader className="border-b pr-12">
                 <SheetTitle className="text-lg font-semibold">Service pair</SheetTitle>
-                <SheetDescription>{q.error ? "It could not be read." : "Reading its evidence…"}</SheetDescription>
+                <SheetDescription>{q.error ? "The service pair could not be loaded." : "Loading evidence…"}</SheetDescription>
               </SheetHeader>
               <div className="p-4">
-                {q.error ? <Note>{q.error.message}</Note> : <Loading label="Reading its evidence…" lines={6} />}
+                {q.error ? <Note>{q.error.message}</Note> : <Loading label="Loading evidence…" lines={6} />}
               </div>
             </>
           )}
@@ -91,39 +92,40 @@ export function ServiceSheet({
 
 /** What each tier means, after the API's own reason for it. */
 const MEANS: Record<InventoryRisk, (policy: InventoryPolicy) => string> = {
-  critical: () => "Exposed now, with no quantum computer needed.",
-  high: () => "Traffic recorded today can be decrypted later, once a quantum computer exists.",
-  medium: (p) => `Post-quantum, but short of what ${POLICY_LABEL[p]} asks for.`,
-  safe: () => "Agreed with ML-KEM (FIPS 203): safe from harvest now, decrypt later.",
-  unassessed: () => "Never counted as safe: the key exchange could not be judged.",
+  critical: () => "Exposed now, without a quantum computer.",
+  high: () => "Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.",
+  medium: (p) => `Post-quantum, but does not meet ${POLICY_LABEL[p]}.`,
+  safe: () => "Negotiated with ML-KEM (FIPS 203): protected against harvest now, decrypt later.",
+  unassessed: () => "The key exchange could not be assessed, so it is not counted as quantum-safe.",
+  none: () => "No cryptographic protocol: neither at risk nor quantum-safe.",
 }
 
 /** The handshake's facts as the sheet names them, in its order; anything else follows by its own name. */
 const EVIDENCE: { keys: string[]; label: string; span?: "full" | "two" }[] = [
   { keys: ["supportedgroups", "offeredgroups"], label: "Offered groups", span: "full" },
   { keys: ["keysharegroups", "keyshares"], label: "Key shares" },
-  { keys: ["curve", "chosengroup"], label: "Chosen group" },
+  { keys: ["curve", "chosengroup"], label: "Negotiated group" },
   { keys: ["helloretry", "helloretryrequest", "hrr"], label: "HelloRetryRequest" },
   { keys: ["protocolversion", "tlsversion"], label: "TLS version" },
-  { keys: ["cipher", "ciphersuite"], label: "Cipher" },
+  { keys: ["cipher", "ciphersuite"], label: "Cipher suite" },
   { keys: ["alpn"], label: "ALPN" },
   { keys: ["ech"], label: "ECH" },
   { keys: ["signatureschemes"], label: "Signature schemes", span: "two" },
   { keys: ["clientservername", "servername", "sni"], label: "Server name" },
-  { keys: ["resumed"], label: "Resumed" },
+  { keys: ["resumed"], label: "Session resumed" },
   { keys: ["version", "quicversion"], label: "QUIC version" },
-  { keys: ["kex"], label: "Chosen method" },
-  { keys: ["clientkex"], label: "Client's methods", span: "full" },
-  { keys: ["serverkex"], label: "Server's methods", span: "full" },
+  { keys: ["kex"], label: "Negotiated method" },
+  { keys: ["clientkex"], label: "Client methods", span: "full" },
+  { keys: ["serverkex"], label: "Server methods", span: "full" },
   { keys: ["hostkey"], label: "Host key" },
-  { keys: ["clientsoftware"], label: "Client" },
-  { keys: ["serversoftware"], label: "Server" },
+  { keys: ["clientsoftware"], label: "Client software" },
+  { keys: ["serversoftware"], label: "Server software" },
   { keys: ["certificatepublickey"], label: "Certificate key" },
   { keys: ["certificatekeybits"], label: "Key bits" },
   { keys: ["certificatesignature"], label: "Certificate signature" },
   { keys: ["payload"], label: "Payload" },
-  { keys: ["joined"], label: "Begun before it was seen" },
-  { keys: ["incomplete"], label: "Handshake cut short" },
+  { keys: ["joined"], label: "Started before capture" },
+  { keys: ["incomplete"], label: "Incomplete handshake" },
 ]
 
 /** Facts the sheet says elsewhere, or that only restate the verdict. */
@@ -148,11 +150,11 @@ const canonical = (key: string) =>
 
 /** A fact as the sheet shows it: lists joined, flags as words. */
 function shown(key: string, v: string | number | boolean | string[]) {
-  if (Array.isArray(v)) return v.length ? v.join(", ") : "none"
+  if (Array.isArray(v)) return v.length ? v.join(", ") : "None"
   if (typeof v === "boolean") {
-    if (key === "ech") return v ? "offered" : "not offered"
-    if (key.startsWith("helloretry") || key === "hrr") return v ? "sent" : "none"
-    return v ? "yes" : "no"
+    if (key === "ech") return v ? "Offered" : "Not offered"
+    if (key.startsWith("helloretry") || key === "hrr") return v ? "Sent" : "None"
+    return v ? "Yes" : "No"
   }
   return String(v)
 }
@@ -167,7 +169,7 @@ const PQ = /mlkem|kyber|sntrup/i
 
 /**
  * How sure the blocker is, for a server that refused: certain for SSH (both
- * sides' lists are in the clear) or a post-quantum key share it was handed;
+ * sides' lists are unencrypted) or a post-quantum key share it was handed;
  * likely when the client only listed a post-quantum group.
  */
 function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number | boolean | string[]>) {
@@ -191,15 +193,16 @@ function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number 
  */
 function splitWhy(text: string, blocker: InventoryBlocker | null) {
   const m = text.match(/^(.*?)\s*((?:Likely the|The) (?:server|client) must change)(?:[.;]\s*(.*))?$/)
-  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "Who must change cannot be told." : `${WHO_LABEL[blocker]} must change.`, more: "" }
+  // The verdict as a label where the API's sentence explains it in full: never the same sentence twice.
+  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "Remediation: undetermined." : `The ${WHO_LABEL[blocker].toLowerCase()} must change.`, more: "" }
   const more = (m[3] ?? "").trim()
   return { said: m[1], who: `${m[2]}.`, more: more && `${more.charAt(0).toUpperCase()}${more.slice(1)}` }
 }
 
 const ACCEPTS: Record<string, { tone: "muted" | "warn" | "ok"; word: string; note: string }> = {
-  unknown: { tone: "muted", word: "Not known", note: "nothing on these flows says" },
-  yes: { tone: "warn", word: "Seen", note: "a classical exchange in the window" },
-  no: { tone: "ok", word: "Not seen", note: "only post-quantum in the window" },
+  unknown: { tone: "muted", word: "Unknown", note: "Not determinable from these flows" },
+  yes: { tone: "warn", word: "Observed", note: "Classical key exchange in the window" },
+  no: { tone: "ok", word: "Not observed", note: "Only post-quantum key exchange in the window" },
 }
 
 function ServiceBody({
@@ -217,9 +220,12 @@ function ServiceBody({
   const facts = new Map(Object.entries(s.evidence).map(([k, v]) => [canonical(k), v] as const))
   const certainty = grade(s, facts)
   // How the server proved itself, where the flow shows it: a certificate's key
-  // is among the facts when it was in the clear; TLS 1.3 and QUIC encrypt it.
+  // is among the facts when it was sent unencrypted; TLS 1.3 and QUIC encrypt it.
+  // anchor names the version as crypto/tls does ("TLS 1.3").
+  const version = facts.get("protocolversion")
   const encrypted =
-    (s.protocol === "quic" || facts.get("protocolversion") === "1.3") && !facts.has("certificatepublickey")
+    (s.protocol === "quic" || (typeof version === "string" && tlsVersionNumber(version) === "1.3")) &&
+    !facts.has("certificatepublickey")
   const authentication = facts.get("authentication") ?? (encrypted ? "unobservable" : undefined)
   const machineCount = s.machines.length
   const peer = s.machines.find((m) => m.peer)?.peer ?? null
@@ -243,12 +249,12 @@ function ServiceBody({
             k: (
               <span className="flex items-center gap-1.5">
                 Authentication
-                <InfoTip label="About authentication">TLS 1.3 encrypts the certificate, so the observer cannot class it.</InfoTip>
+                <InfoTip label="About authentication">TLS 1.3 encrypts the certificate, so the observer cannot classify it.</InfoTip>
               </span>
             ),
             v:
               authentication === "unobservable" ? (
-                <span className="text-muted-foreground">Not visible: TLS 1.3 encrypts the certificate</span>
+                <span className="text-muted-foreground">Not observable: TLS 1.3 encrypts the certificate</span>
               ) : (
                 String(authentication)
               ),
@@ -258,9 +264,9 @@ function ServiceBody({
   ]
 
   const subtitle = [
-    `${s.application ?? "An unnamed application"} on ${machineCount} ${machineCount === 1 ? "machine" : "machines"}`,
+    `${s.application ?? "An unidentified application"} on ${machineCount} ${machineCount === 1 ? "node" : "nodes"}`,
     protocolLabel(s),
-    `seen on ${SOURCE_WORDS[s.source]}${peer ? `, with ${peer}` : ""}`,
+    `observed on ${SOURCE_WORDS[s.source]}${peer ? `, with ${peer}` : ""}`,
   ].join(" · ")
   const why = splitWhy(s.why, s.blocker)
 
@@ -276,13 +282,13 @@ function ServiceBody({
       </SheetHeader>
 
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
-        {/* The finding: who must change, what the handshake said, and what the risk means. */}
+        {/* The finding: which side must change, what the handshake said, and what the risk means. */}
         <section aria-label="Finding" className="flex flex-col gap-1.5 bg-muted px-4 py-3.5 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <b className="font-semibold">{s.blocker ? why.who : `${s.riskReason}.`}</b>
             {certainty && (
               <Badge variant="secondary" className="bg-background">
-                {certainty}
+                {certainty === "certain" ? "Certain" : "Likely"}
               </Badge>
             )}
           </div>
@@ -299,8 +305,8 @@ function ServiceBody({
                 <span className="flex items-center gap-1.5">
                   Accepts classical
                   <InfoTip label="About accepts classical">
-                    One hybrid flow does not prove the server insists on it. This says whether it also took classical
-                    from a client.
+                    A single hybrid flow does not show that the server requires post-quantum. This shows whether it also
+                    accepted a classical key exchange.
                   </InfoTip>
                 </span>
               ),
@@ -316,8 +322,8 @@ function ServiceBody({
             },
             { k: "Protocol", v: <span className="font-sans">{protocolLabel(s)}</span> },
             { k: "Flows", v: s.flows },
-            { k: "To the server", v: bytes(s.bytesToServer) },
-            { k: "To the client", v: bytes(s.bytesToClient) },
+            { k: "Bytes to server", v: bytes(s.bytesToServer) },
+            { k: "Bytes to client", v: bytes(s.bytesToClient) },
             { k: "First seen", v: fdate(s.firstSeen) },
             { k: "Last seen", v: ago(s.lastSeen) },
             { k: "Policy", v: <span className="font-sans">{POLICY_LABEL[policy]}</span> },
@@ -331,8 +337,8 @@ function ServiceBody({
           {evidence.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {s.keyExchange === "unknown" || s.keyExchange === "resumed"
-                ? "No handshake was seen on these flows."
-                : "The observer keeps no more of this protocol's handshake."}
+                ? "No handshake was observed on these flows."
+                : "The observer records no further handshake details for this protocol."}
             </p>
           ) : (
             <FactList ruled wrap keyClassName="w-40" facts={evidence} />
@@ -341,13 +347,13 @@ function ServiceBody({
 
         <section aria-labelledby="pair-seen-by" className="flex flex-col gap-2">
           <h3 id="pair-seen-by" className="text-sm font-semibold">
-            Seen by
+            Observed by
           </h3>
           <div className="border">
             <Table className="text-xs">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
-                  <TableHead className={tableHead}>Machine</TableHead>
+                  <TableHead className={tableHead}>Node</TableHead>
                   <TableHead className={cn(tableHead, "text-right")}>Flows</TableHead>
                   <TableHead className={tableHead}>Last seen</TableHead>
                 </TableRow>

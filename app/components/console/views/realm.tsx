@@ -19,6 +19,8 @@ import { RequireCredential } from "@/components/console/first-run"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
+  dataPanel,
+  dataPanelBody,
   FactList,
   FigureStrip,
   Meter,
@@ -63,10 +65,10 @@ function RealmMissing() {
             <BoxIcon />
           </EmptyMedia>
           <EmptyTitle role="heading" aria-level={1}>
-            Overlay realm not found
+            Realm not found
           </EmptyTitle>
           <EmptyDescription>
-            It may have been archived, or the chain this guardian was given does not allow sub-realms.
+            It may have been archived, or this guardian&apos;s chain does not allow sub-realms.
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
@@ -119,19 +121,19 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
               inputClassName="w-64 max-w-full"
               validate={(nm) =>
                 !DISPLAY_NAME.test(nm)
-                  ? "Letters, numbers, spaces, hyphens and underscores; up to 64."
+                  ? "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)."
                   : g.realms.some((x) => x.id !== r.id && x.name.toLowerCase() === nm.toLowerCase())
-                    ? `An active realm is already called ${nm}.`
+                    ? `An active realm named ${nm} already exists.`
                     : null
               }
               onSave={async (name) => {
                 await rename.mutateAsync({ realmId: r.id, name, description: r.desc })
-                g.flash("Renamed. Its realm ID and range are unchanged.")
+                g.flash("Realm renamed. Its realm ID and range are unchanged.")
               }}
             >
               <h1 className="text-xl font-semibold tracking-tight">{r.title}</h1>
             </InlineEdit>
-            <Badge variant="secondary">{r.isRoot ? "genesis tier · depth 0" : `sub-realm · depth ${r.depth}`}</Badge>
+            <Badge variant="secondary">{r.isRoot ? "Genesis tier · depth 0" : `Sub-realm · depth ${r.depth}`}</Badge>
           </div>
           <div className="font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
           {(r.desc || editable) && (
@@ -144,7 +146,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
               className="mt-1"
               onSave={async (description) => {
                 await rename.mutateAsync({ realmId: r.id, name: r.name, description })
-                g.flash(`${r.name}’s description is saved.`)
+                g.flash("Description saved.")
               }}
             >
               <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>
@@ -177,15 +179,15 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             label: "Connected",
             value: heard,
             of: `of ${active.length}`,
-            note: active.length - heard ? `${active.length - heard} not heard from` : active.length ? "every one heard from" : "nothing commissioned",
+            note: active.length - heard ? `${active.length - heard} not reporting` : active.length ? "All reporting" : "No nodes",
             href: machinesHref({ realm: r.id, filter: active.length - heard ? "silent" : "all" }),
           },
           {
             key: "care",
-            label: "Credentials needing care",
+            label: "Credentials needing attention",
             value: care,
             tone: care ? "warn" : "default",
-            note: "expired, or within 7 days",
+            note: "Expired or expiring within 7 days",
             href: machinesHref({ realm: r.id, filter: "expiring" }),
           },
           {
@@ -201,43 +203,43 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       />
 
       <div className="flex flex-wrap items-stretch gap-4">
-        <Card className="min-h-80 min-w-0 grow-2 basis-140 gap-0 py-0">
+        <Card className={cn("min-h-80 min-w-0 grow-2 basis-140 gap-0 py-0", dataPanel)}>
           <PanelHeader
             title={
               <span className="flex items-center gap-1.5">
-                Machines
-                <InfoTip label="About machines in this realm">
+                Nodes
+                <InfoTip label="About nodes in this realm">
                   {r.isRoot
-                    ? "Nodes here relay for and collect from everything beneath, and every manifest lists them as bootstraps. They carry no user data."
-                    : "Every sub-realm is flat: a gateway and every device that reaches its network must be here together. A lapse above this guardian does not stop this realm."}
+                    ? "Genesis nodes relay for and collect from every sub-realm, and every manifest lists them as bootstrap nodes. They carry no user data."
+                    : "A sub-realm is flat: a gateway and every device that reaches its network must be in the same sub-realm. An expired delegation above this guardian does not stop this realm."}
                 </InfoTip>
               </span>
             }
             meta={`${r.nodeCount} commissioned · all ${r.isRoot ? "genesis" : "members"}`}
             action={
               <Link href={machinesHref({ realm: r.id })} className="text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
-                In Machines
+                View in Nodes
               </Link>
             }
           />
           {all.length === 0 ? (
             <Empty className="py-10">
               <EmptyHeader className="max-w-100">
-                <EmptyTitle className="font-semibold">Nothing commissioned yet</EmptyTitle>
+                <EmptyTitle className="font-semibold">No nodes commissioned</EmptyTitle>
                 <EmptyDescription>
-                  A gateway and every device that reaches its network must share this sub-realm. Decide that before
-                  commissioning.
+                  A gateway and every device that reaches its network must be in the same sub-realm. Plan membership
+                  before commissioning.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
             <>
               <DataToolbar>
-                <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search machines in ${r.label}`} />
-                <TableRefresh refresh={refresh} label="Refresh machines" />
+                <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search nodes in ${r.label}`} />
+                <TableRefresh refresh={refresh} label="Refresh nodes" />
               </DataToolbar>
-              <div className="flex-1">
-                <ul aria-label={`Machines in ${r.label}`} className="divide-y md:hidden">
+              <div className={cn("flex-1", dataPanelBody)}>
+                <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
                   {pageRows.map((n) => (
                     <li key={n.id}>
                       <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
@@ -247,7 +249,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                 <Table className="min-w-175 max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
-                      <TableHead className={tableHead}>Machine</TableHead>
+                      <TableHead className={tableHead}>Node</TableHead>
                       <TableHead className={tableHead}>{r.isRoot ? "Public address" : "Overlay address"}</TableHead>
                       <TableHead className={cn(tableHead, "w-30")}>Status</TableHead>
                       <TableHead className={cn(tableHead, "w-32")}>Credential</TableHead>
@@ -272,7 +274,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                               <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
                                 {n.name}
                               </RowOpenButton>
-                              <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `last renewed ${n.renewedAgo}`}</div>
+                              <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `Last renewed ${n.renewedAgo}`}</div>
                             </div>
                           </TableCell>
                           <TableCell className={cn(cell, "font-mono text-xs")}>{n.addrShown ?? "—"}</TableCell>
@@ -293,7 +295,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                     })}
                   </TableRows>
                 </Table>
-                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No machine matches.</NoMatch>}
+                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
               </div>
               <DataPager pager={pager} />
             </>
@@ -309,7 +311,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                   <InfoTip label="About the delegation">
                     {r.isRoot
                       ? "Renewed automatically with Traveller."
-                      : "Renewed here, from the root key this host holds. Every node credential in it is clamped to it."}
+                      : "Renewed here with the root key held on this guardian. No node credential in this realm can outlast it."}
                   </InfoTip>
                 </span>
               }
@@ -327,7 +329,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                   { k: "Range", v: r.cidr },
                   { k: "Not after", v: r.notAfterLabel },
                   { k: "Created", v: `${fdate(r.createdAt)} · ${r.createdBy}` },
-                  { k: "Root key", v: "sealed · AES-256-GCM" },
+                  { k: "Root key", v: "Sealed · AES-256-GCM" },
                   { k: "Compartment", v: r.isRoot ? "—" : r.name },
                 ]}
               />

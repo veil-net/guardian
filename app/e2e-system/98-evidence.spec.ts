@@ -35,13 +35,13 @@ test("one item downloads on its own, as the record of the fleet", async ({ as })
   expect(file.headers()["content-disposition"]).toMatch(/^attachment; filename="machine-inventory-start-to-\d{4}-\d{2}-\d{2}\.csv"$/)
   const lines = (await file.text()).trim().split("\r\n")
   expect(lines[0]).toBe(
-    "realm,machine,role,status,address,anchor_id,owner,commissioned_by,commissioned_at,credential_not_after,last_renewed_at,revoked_by,revoked_at"
+    "realm,node,role,status,address,anchor_id,owner,commissioned_by,commissioned_at,credential_not_after,last_renewed_at,revoked_by,revoked_at"
   )
   expect(lines.length).toBeGreaterThan(1)
 
   // The console offers it as a link, for the period and realm on screen.
   await auditor.goto("/audit/evidence")
-  await expect(auditor.getByRole("link", { name: "Download Machine inventory" })).toHaveAttribute("href", "/api/guardian/audit/evidence/machine-inventory?")
+  await expect(auditor.getByRole("link", { name: "Download Node inventory" })).toHaveAttribute("href", "/api/guardian/audit/evidence/machine-inventory?")
 })
 
 test("a pack verifies: every file by its hash, the manifest by openssl, the key by guardian", async ({ as }) => {
@@ -93,7 +93,7 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
 
   // The console's record of it: complete, by whom, its manifest and ES384 signature as links, and the key it lists.
   await auditor.goto("/audit/evidence")
-  const packCard = auditor.locator("[data-slot=card]").filter({ has: auditor.getByRole("heading", { name: "Packs", exact: true }) })
+  const packCard = auditor.locator("[data-slot=card]").filter({ has: auditor.getByRole("heading", { name: "Evidence packs", exact: true }) })
   const row = packCard.getByRole("row").filter({ has: auditor.locator(`a[href="/api/guardian/audit/packs/${manifest.pack}/manifest.json"]`) })
   await expect(row).toContainText("Complete")
   await expect(row).toContainText("by mgr")
@@ -102,7 +102,7 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   // The key that signed it is listed, and in use. The role matrix (80-roles) has
   // rotated the keys once by now, so the one it retired is listed beside it.
   const signer = auditor.getByRole("list", { name: "Signing keys" }).getByRole("listitem").filter({ hasText: es384.id })
-  await expect(signer.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
-  await expect(signer).toContainText("In use")
+  await expect(signer.getByLabel("ES384 key fingerprint", { exact: true })).toHaveText(es384.id)
+  await expect(signer).toContainText("Active")
   await evidence(auditor, "98-pack-verified")
 })

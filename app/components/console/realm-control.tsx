@@ -10,7 +10,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { PanelHeader, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, PanelHeader, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
@@ -18,7 +18,7 @@ import { ftime, short } from "@/lib/guardian/format"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 
 /**
- * The blocks in force in a realm, as its admin node holds them: which machine,
+ * The blocks in force in a realm, as its admin node holds them: which node,
  * why, since when and until when — and, for an admin, the way to lift one.
  */
 export function BlocksCard({ r }: { r: RealmView }) {
@@ -32,7 +32,7 @@ export function BlocksCard({ r }: { r: RealmView }) {
         <p className="p-4 text-xs/relaxed text-muted-foreground">{unreadable}</p>
       ) : blocks.length === 0 ? (
         <p className="p-4 text-xs/relaxed text-muted-foreground">
-          {pending ? "Asking the realm's admin node…" : "No machine is shut out of this realm."}
+          {pending ? "Querying the realm's admin node…" : "No nodes are blocked in this realm."}
         </p>
       ) : (
         <ul className="divide-y">
@@ -67,7 +67,7 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "taints-moved": "moved the compartments of",
   "subnets-set": "set the networks served by",
   "credential-issued": "issued a control credential",
-  "owner-changed": "handed on",
+  "owner-changed": "transferred ownership of",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
@@ -105,17 +105,17 @@ export function detailOf(e: ApiControlEvent) {
 
 /** The kinds of action the record can be narrowed to. */
 const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[] }[] = [
-  { value: "all", label: "Every action", actions: [] },
+  { value: "all", label: "All actions", actions: [] },
   { value: "blocks", label: "Blocks", actions: ["blocked", "unblocked"] },
   { value: "moves", label: "Compartment moves", actions: ["taints-moved"] },
   { value: "networks", label: "Networks", actions: ["subnets-set"] },
-  { value: "owners", label: "Owners", actions: ["owner-changed"] },
+  { value: "owners", label: "Ownership", actions: ["owner-changed"] },
   { value: "credentials", label: "Control credentials", actions: ["credential-issued"] },
 ]
 
 /**
  * Every action an operator took in a realm, newest first, refusals included:
- * who, to which machine, from where, and how it went. Narrowed by kind or
+ * who, to which node, from where, and how it went. Narrowed by kind or
  * searched; the whole record is the API's CSV. Auditors and above.
  */
 export function ControlActivity({ r }: { r: RealmView }) {
@@ -138,11 +138,11 @@ export function ControlActivity({ r }: { r: RealmView }) {
   const cell = tableCell
 
   return (
-    <Card className="gap-0 py-0">
-      <PanelHeader title="Control activity" meta="what operators did to machines here · newest first, refusals included" />
+    <Card className={cn("gap-0 py-0", dataPanel)}>
+      <PanelHeader title="Control activity" meta="Operator actions on nodes in this realm · newest first, including refusals" />
       {all.length > 0 && (
         <DataToolbar>
-          <TableSearch value={query} onChange={setQuery} placeholder="Who, which machine or what" label="Search control activity" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Operator, node or action" label="Search control activity" />
           <NativeSelect size="sm" aria-label="Action" value={kind} onChange={(e) => setKind(e.target.value)}>
             {ACTION_FILTERS.map((f) => (
               <NativeSelectOption key={f.value} value={f.value}>
@@ -163,10 +163,10 @@ export function ControlActivity({ r }: { r: RealmView }) {
       {all.length === 0 ? (
         <p className="p-4 text-xs/relaxed text-muted-foreground">
           {events.isPending
-            ? "Reading the record…"
+            ? "Loading activity…"
             : events.error
               ? events.error.message
-              : "Nothing has been done to a machine here yet."}
+              : "No control actions recorded."}
         </p>
       ) : rows.length === 0 ? (
         <NoMatch
@@ -181,42 +181,45 @@ export function ControlActivity({ r }: { r: RealmView }) {
         <>
           {/* As the accounts activity: no minimum width, since nothing in it is
               focusable and a table that scrolled sideways on a phone would be one
-              a keyboard could not scroll. */}
-          <Table className="text-xs">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
-                <TableHead className={head}>Action</TableHead>
-                <TableHead className={head}>Detail</TableHead>
-                <TableHead className={cn(head, "w-28")}>Source</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableRows animateKey={`${r.id}|${kind}|${pager.page}|${pager.size}`}>
-              {pageRows.map((e) => {
-                const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
-                return (
-                  <TableRow key={e.id} className="hover:bg-muted">
-                    <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(e.at)}</TableCell>
-                    <TableCell className={cn(cell, "whitespace-normal")}>
-                      <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
-                      {node && (
-                        <>
-                          {" "}
-                          <span className="font-mono">{node.name}</span>
-                        </>
-                      )}
-                      {" · "}
-                      <span className={cn("font-medium", toneText[OUTCOME[e.outcome]])}>{e.outcome}</span>
-                    </TableCell>
-                    <TableCell className={cn(cell, "whitespace-normal wrap-anywhere text-muted-foreground")}>
-                      {detailOf(e) || "—"}
-                    </TableCell>
-                    <TableCell className={cn(cell, "font-mono")}>{e.sourceAddr ?? "—"}</TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableRows>
-          </Table>
+              a keyboard could not scroll. From md up the rows scroll under the
+              header row inside the panel. */}
+          <div className={cn("flex-1", dataPanelBody)}>
+            <Table className="text-xs">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
+                  <TableHead className={head}>Action</TableHead>
+                  <TableHead className={head}>Detail</TableHead>
+                  <TableHead className={cn(head, "w-28")}>Source</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${r.id}|${kind}|${pager.page}|${pager.size}`}>
+                {pageRows.map((e) => {
+                  const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
+                  return (
+                    <TableRow key={e.id} className="hover:bg-muted">
+                      <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(e.at)}</TableCell>
+                      <TableCell className={cn(cell, "whitespace-normal")}>
+                        <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
+                        {node && (
+                          <>
+                            {" "}
+                            <span className="font-mono">{node.name}</span>
+                          </>
+                        )}
+                        {" · "}
+                        <span className={cn("font-medium", toneText[OUTCOME[e.outcome]])}>{e.outcome}</span>
+                      </TableCell>
+                      <TableCell className={cn(cell, "whitespace-normal wrap-anywhere text-muted-foreground")}>
+                        {detailOf(e) || "—"}
+                      </TableCell>
+                      <TableCell className={cn(cell, "font-mono")}>{e.sourceAddr ?? "—"}</TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableRows>
+            </Table>
+          </div>
           <DataPager pager={pager} />
         </>
       )}

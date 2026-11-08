@@ -195,7 +195,7 @@ describe('inventoryView', () => {
     );
     expect(inventoryView(scope([resumed]), Q).services[0]).toMatchObject({
       risk: 'unassessed',
-      riskReason: 'Resumed session: no key exchange seen',
+      riskReason: 'Resumed session: no key exchange observed',
       blocker: null,
     });
   });
@@ -220,7 +220,7 @@ describe('inventoryView', () => {
       }),
       classical({ server: 'high-new' }),
       row({
-        server: 'clear',
+        server: 'plain',
         keyExchange: 'none',
         protocol: null,
         group: null,
@@ -230,24 +230,26 @@ describe('inventoryView', () => {
     ];
     const view = inventoryView(scope(rows), Q);
 
+    // No cryptography last: there is nothing in it to change.
     expect(view.services.map((s) => s.server)).toEqual([
-      'clear',
       'high-new',
       'high-old',
       'sntrup',
       'resumed',
       'safe-old',
+      'plain',
     ]);
     expect(view.summary).toEqual({
       pairs: 6,
       safe: 1,
-      critical: 1,
+      critical: 0,
       high: 2,
       medium: 1,
       unassessed: 1,
+      none: 1,
       blockedByServer: 0,
       blockedByClient: 2,
-      blockedUnclear: 1,
+      blockedUnclear: 0,
       serverReady: 0,
     });
   });
@@ -429,6 +431,15 @@ describe('inventoryView', () => {
         classical({ firstSeen: day(6), lastSeen: day(2) }),
         row({ firstSeen: day(2), lastSeen: day(0) }),
         row({ server: 'other', firstSeen: day(1), lastSeen: day(1) }),
+        // No cryptography: never in the share, on any day.
+        row({
+          server: 'plain',
+          keyExchange: 'none',
+          protocol: null,
+          group: null,
+          firstSeen: day(6),
+          lastSeen: day(0),
+        }),
       ]),
       Q,
     );

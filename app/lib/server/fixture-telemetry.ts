@@ -45,7 +45,7 @@ export function fixtureInBand(n: ConfluxNode): ApiNodeInBand {
     return {
       inBand: { state: "running", reason: null },
       askedAt,
-      failure: t.why === "revoked" ? null : (t.detail ?? "no path to it from the admin node"),
+      failure: t.why === "revoked" ? null : (t.detail ?? "no route from the admin node"),
       answer: null,
     }
   }

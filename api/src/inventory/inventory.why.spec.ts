@@ -57,13 +57,13 @@ describe('why', () => {
 
   it('puts it on the client that offered nothing, and says when the server is ready', () => {
     expect(say({ lagging: 'client' })).toBe(
-      'The client offered nothing post-quantum, so the server chose x25519. ' +
+      'The client offered no post-quantum group, so the server chose x25519. ' +
         'The client must change.',
     );
     expect(say({ lagging: 'client' }, 'nist', true)).toBe(
-      'The client offered nothing post-quantum, so the server chose x25519. ' +
-        'The server already agrees post-quantum with others: upgrade the ' +
-        'client and it becomes quantum-safe.',
+      'The client offered no post-quantum group, so the server chose x25519. ' +
+        'The client must change; the server already negotiates post-quantum ' +
+        'key exchange with other clients.',
     );
   });
 
@@ -76,20 +76,23 @@ describe('why', () => {
       }),
     ).toBe(
       'The client listed ML-KEM-768 without sending a key share for it, and the ' +
-        'server chose x25519: it may only have saved a round trip, so who must ' +
-        'change is unclear.',
+        'server chose x25519. The server may have avoided an extra round trip, ' +
+        'so the side that must change cannot be determined.',
     );
     expect(say({ lagging: 'unknown' })).toBe(
-      "Only the server's choice, x25519, was seen, so who held it back cannot be told.",
+      "Only the server's choice, x25519, was observed, so the side that must change cannot be determined.",
+    );
+  });
+
+  it('says there is nothing to assess where no cryptographic protocol is used', () => {
+    expect(say({ keyExchange: 'none', protocol: 'dns', group: null })).toBe(
+      'This traffic carries no cryptographic protocol, so there is no key exchange to assess.',
     );
   });
 
   it('says what is broken today', () => {
-    expect(say({ keyExchange: 'none', protocol: null, group: null })).toMatch(
-      /^This traffic is sent in the clear/,
-    );
     expect(say({ tlsVersion: 'TLS 1.1' })).toBe(
-      'TLS 1.1 is broken today, quantum computer or not.',
+      'TLS 1.1 is deprecated and insecure, even without a quantum computer.',
     );
     expect(
       say({
@@ -104,11 +107,19 @@ describe('why', () => {
         group: null,
         cipher: 'TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256',
       }),
-    ).toMatch(
-      /^TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256 agrees no ephemeral key/,
+    ).toMatch(/^TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256 uses no ephemeral key/);
+    expect(
+      say({
+        tlsVersion: 'TLS 1.2',
+        group: null,
+        cipher: 'TLS_ECDH_anon_WITH_AES_128_CBC_SHA',
+      }),
+    ).toBe(
+      'The key exchange is unauthenticated, so an attacker on the network ' +
+        'path can intercept the connection.',
     );
     expect(say({ protocol: 'ssh', group: 'diffie-hellman-group1-sha1' })).toBe(
-      'diffie-hellman-group1-sha1 relies on SHA-1, which RFC 9142 retires.',
+      'diffie-hellman-group1-sha1 relies on SHA-1, which RFC 9142 deprecates.',
     );
   });
 
@@ -130,22 +141,22 @@ describe('why', () => {
       'X25519MLKEM768 is NIST-standard, but CNSA 2.0 requires ML-KEM-1024.',
     );
     expect(say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' })).toBe(
-      'The keys were agreed with X25519MLKEM768 (ML-KEM-768, FIPS 203).',
+      'The key exchange used X25519MLKEM768 (ML-KEM-768, FIPS 203).',
     );
     expect(
       say({ ...pq, group: 'SecP384r1MLKEM1024', standing: 'nist' }, 'cnsa'),
     ).toBe(
-      'The keys were agreed with SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
+      'The key exchange used SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
         'which meets CNSA 2.0.',
     );
   });
 
   it('says why nothing could be assessed', () => {
     expect(say({ keyExchange: 'resumed', group: null })).toBe(
-      'Every flow resumed an earlier session, so no key exchange was seen.',
+      'Every flow resumed an earlier session, so no key exchange was observed.',
     );
     expect(say({ keyExchange: 'unknown', group: null })).toBe(
-      'The handshake was not seen whole, so its key exchange is not known.',
+      'The full handshake was not observed, so the key exchange is unknown.',
     );
   });
 });

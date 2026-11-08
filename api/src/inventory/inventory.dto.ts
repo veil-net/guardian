@@ -111,6 +111,8 @@ export interface InventoryView {
     high: number;
     medium: number;
     unassessed: number;
+    /** Pairs that carry no cryptographic protocol: not at risk, not quantum-safe. */
+    none: number;
     blockedByServer: number;
     blockedByClient: number;
     /** At critical or high risk with neither end shown to be the one behind. */

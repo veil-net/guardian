@@ -169,7 +169,7 @@ it: a signature that authenticates a *session* protects nothing at rest, and the
 transport carrying it is still TLS through the validated provider. That argument
 is not available here.
 
-**These signatures *are* the control.** They are what admits a machine to a
+**These signatures *are* the control.** They are what admits a node to a
 realm, anchor checks them at every handshake, and nothing sits underneath them
 doing the same job validated. The exception is therefore stated at its full size
 rather than bounded.

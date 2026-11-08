@@ -46,7 +46,7 @@ test("a machine is its commissioner's, and a manager hands it on with a record",
   })
 
   // The console lists it under its new owner, from the address.
-  await mgr.goto(`/protect/machines?owner=${aud.id}`)
+  await mgr.goto(`/protect/nodes?owner=${aud.id}`)
   await expect(mgr.getByRole("combobox", { name: "Owner" })).toHaveValue(aud.id!)
   await expect(mgr.locator("table tbody tr")).toHaveCount(1)
   await expect(mgr.locator("table tbody tr")).toContainText("web")
@@ -75,7 +75,7 @@ test("an admin reads where every machine in a realm sits, in one read", async ({
   await admin.goto(`/protect/access?realm=${office}`)
   const compartments = admin.locator("[data-slot=card]").filter({ has: admin.getByRole("heading", { name: /^Compartments/ }) })
   await expect(compartments.locator("tbody tr")).toHaveCount(rows.length)
-  await expect(admin.getByRole("table", { name: "Which machines in office can exchange data" })).toBeVisible()
+  await expect(admin.getByRole("table", { name: "Nodes in office that can exchange data" })).toBeVisible()
   await evidence(admin, "66-access")
 })
 
@@ -106,8 +106,8 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
 
   await aud.goto("/discover?window=24h")
   await expect(aud.getByLabel("Realm")).toHaveValue("all")
-  // office's machines reported in 65: the sum has pairs in it.
-  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* service pairs? quantum-safe/)
+  // office's nodes reported in 65: the sum has pairs in it.
+  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* cryptographic service pairs? (is|are) quantum-safe/)
   await expect(aud.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", href)
   await evidence(aud, "66-discover-overview")
 
@@ -128,6 +128,6 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
   // The plan is worked out in the browser, from the same reads.
   await aud.goto("/discover/plan?window=24h")
   await expect(aud.getByRole("heading", { level: 1, name: "Migration plan" })).toBeVisible()
-  await expect(aud.getByRole("status").filter({ hasText: "Working out the plan" })).toHaveCount(0)
+  await expect(aud.getByRole("status").filter({ hasText: "Loading plan" })).toHaveCount(0)
   await evidence(aud, "66-discover-plan")
 })

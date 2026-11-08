@@ -31,14 +31,14 @@ test.describe("screens @visual", () => {
     ["realms", "/protect/realms"],
     ["realm-office", "/protect/realms/office"],
     ["realm-field", "/protect/realms/field"],
-    ["machines", "/protect/machines"],
+    ["nodes", "/protect/nodes"],
     ["renewals", "/protect/renewals"],
     ["telemetry", "/protect/telemetry"],
     ["telemetry-office", "/protect/telemetry?realm=office"],
     ["access", "/protect/access"],
     ["inventory", "/discover/inventory"],
     ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
-    ["inventory-machines", "/discover/inventory?tab=observers"],
+    ["inventory-observers", "/discover/inventory?tab=observers"],
     ["inventory-empty", "/discover/inventory?realm=lab"],
     ["plan", "/discover/plan?realm=office"],
     ["endpoints", "/discover/endpoints"],
@@ -64,14 +64,14 @@ test.describe("screens @visual", () => {
     test(name, async ({ page }) => {
       await page.goto(path)
       // The Overview and Discover read their records after the fleet: every summary in, before the picture.
-      await expect(page.getByRole("status").filter({ hasText: /^(Reading|Working out) / })).toHaveCount(0)
+      await expect(page.getByRole("status").filter({ hasText: /^(Loading|Querying|Calculating) / })).toHaveCount(0)
       await settle(page)
       await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
     })
   }
 
   test("node sheet", async ({ page }) => {
-    await page.goto("/protect/machines?filter=expiring")
+    await page.goto("/protect/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -101,7 +101,7 @@ test.describe("screens @visual", () => {
     await page.goto("/discover/inventory?q=10.20.0.12")
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     const sheet = dialog(page, "10.20.0.12:5432")
-    await expect(sheet).toContainText("Seen by")
+    await expect(sheet).toContainText("Observed by")
     await settle(page)
     await expect(sheet).toHaveScreenshot("inventory-sheet.png")
     await page.keyboard.press("Escape")
@@ -121,7 +121,7 @@ test.describe("screens @visual", () => {
     await expect(sheet).toHaveScreenshot("certificate-sheet.png")
     await sheet.getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke intranet.office.example.gov?")
-    await expect(revoke).toContainText("Revocation is final.")
+    await expect(revoke).toContainText("Revocation cannot be undone.")
     await settle(page)
     await expect(revoke).toHaveScreenshot("certificate-revoke.png")
   })
@@ -129,8 +129,8 @@ test.describe("screens @visual", () => {
   test("a test's sheet", async ({ page }) => {
     await page.goto("/audit/tests?test=everyone-has-an-authenticator")
     const sheet = page.locator("[data-slot=sheet-content]")
-    await expect(sheet).toContainText("Has not set up an authenticator")
-    await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
+    await expect(sheet).toContainText("No authenticator configured")
+    await expect(sheet.getByRole("list", { name: "Exceptions" })).toBeVisible()
     await settle(page)
     await expect(sheet).toHaveScreenshot("audit-test-sheet.png")
   })
@@ -146,7 +146,7 @@ test.describe("screens @visual", () => {
   test("an evidence pack, reviewed", async ({ page }) => {
     await page.goto("/audit/evidence")
     await page.getByRole("button", { name: "Build evidence pack" }).click()
-    const form = dialog(page, "Build an evidence pack")
+    const form = dialog(page, "Build evidence pack")
     await form.getByRole("button", { name: "Next" }).click()
     await form.getByLabel("From").fill("2026-01-01")
     await form.getByLabel("To", { exact: true }).fill("2026-06-30")
@@ -177,14 +177,14 @@ test.describe("screens @visual", () => {
   test("issue certificate", async ({ page }) => {
     await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
-    const issue = dialog(page, "Issue a certificate")
+    const issue = dialog(page, "Issue certificate")
     await expect(issue).toContainText("Upload a signing request")
     await settle(page)
     await expect(issue).toHaveScreenshot("certificate-issue.png")
   })
 
   test("commission and manifest", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await settle(page)
@@ -201,13 +201,13 @@ test.describe("screens @visual", () => {
     await settle(page)
     await expect(form).toHaveScreenshot("commission-review.png")
     await form.getByRole("button", { name: "Commission and sign" }).click()
-    await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
+    await expect(dialog(page, "gateway-3 commissioned")).toBeVisible()
     await settle(page)
     await expect(page).toHaveScreenshot("manifest.png")
   })
 
   test("block", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
@@ -218,7 +218,7 @@ test.describe("screens @visual", () => {
   })
 
   test("compartments", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -230,7 +230,7 @@ test.describe("screens @visual", () => {
   })
 
   test("networks", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -248,7 +248,7 @@ test.describe("screens @visual", () => {
     const cli = page.locator("[data-slot=card]").filter({ has: page.getByText("Control from the CLI", { exact: true }) })
     await settle(page)
     await expect(cli).toHaveScreenshot("control-from-cli.png")
-    await cli.getByRole("button", { name: "Issue a control credential" }).click()
+    await cli.getByRole("button", { name: "Issue control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("checkbox", { name: "Block" }).check()
     await settle(page)
@@ -258,14 +258,14 @@ test.describe("screens @visual", () => {
     await settle(page)
     await expect(form).toHaveScreenshot("control-credential-review.png")
     await form.getByRole("button", { name: "Issue credential" }).click()
-    const shown = dialog(page, "Your credential for office")
+    const shown = dialog(page, "Control credential issued for office")
     await expect(shown).toBeVisible()
     await settle(page)
     await expect(shown).toHaveScreenshot("control-credential-issued.png")
   })
 
   test("revoke", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()
     await nodeSheet(page, "ws-ops-03").getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke ws-ops-03?")
@@ -291,7 +291,7 @@ test.describe("screens @visual", () => {
 
   test("navigation", async ({ page }) => {
     await page.goto("/overview")
-    await expect(page.getByRole("status").filter({ hasText: /^Reading / })).toHaveCount(0)
+    await expect(page.getByRole("status").filter({ hasText: /^Loading / })).toHaveCount(0)
     await accountMenu(page)
     await settle(page)
     await expect(page).toHaveScreenshot("user-menu.png")

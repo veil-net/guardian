@@ -2,7 +2,7 @@
 
 Guardian runs the operator's own subtree of an [anchor](https://github.com/veil-net/anchor)
 realm tree: a realm root it holds the private half of, the sub-realms it delegates
-beneath that, and the machines it admits to each. It mints their credentials, it
+beneath that, and the nodes it admits to each. It mints their credentials, it
 renews them, and — past the one artifact it is given at deploy time — it does all
 of that without asking anybody.
 
@@ -19,7 +19,7 @@ This deployment has two of them and they have nothing to do with each other.
 | | |
 |---|---|
 | **Keycloak realm** | `guardian`, in the identity provider. Where operators sign in, where the four roles live. Never mentioned in this file again. |
-| **overlay realm** | a root key and the credentials it signs. What separates one set of machines from another. Everything below. |
+| **overlay realm** | a root key and the credentials it signs. What separates one set of nodes from another. Everything below. |
 
 Written out in full, both of them, everywhere in this documentation. "Realm" on its
 own means neither, and the one place the distinction is easy to lose — an operator
@@ -82,7 +82,7 @@ Three consequences run through the whole design:
   must be in the *same* sub-realm, because a gateway that cannot exchange data with
   the devices it routes for is not a gateway. **That, and not guardian policy, is
   what decides how an operator carves sub-realms up** — so decide it before
-  commissioning, because moving a machine between realms is a re-commissioning
+  commissioning, because moving a node between realms is a re-commissioning
   rather than an edit.
 - **Two sub-realms may reuse one address range.** An address is only ever resolved
   among anchors that may exchange data, so the same `10.20.0.5` in two sub-realms is
@@ -136,7 +136,7 @@ the root seed into Postgres, and never returns it.
 | field | what it is |
 |---|---|
 | `formatVersion` | `1`. Compared for **equality**, refused on mismatch — a field change is a coordinated release, not a shape to sniff at |
-| `kind` | `realm`. Also equality. An `anchor` manifest starts one machine; a `realm` manifest mints them, and both are base64 of JSON holding a private key |
+| `kind` | `realm`. Also equality. An `anchor` manifest starts one node; a `realm` manifest mints them, and both are base64 of JSON holding a private key |
 | `pub`, `key` | both halves of this realm's root. `key` is sealed the moment it is read |
 | `genesis` | the root every anchor in the tree pins, and what every chain is verified against |
 | `parent` | the realm this one was delegated from |
@@ -167,8 +167,8 @@ the `link` it re-signed. Guardian adopts the chain and ignores the link, because
 chain already carries it: anchor takes a fresher link from any peer's renewed
 credential, so the moment the chain is adopted the guardian realm's admin node is
 signed again under it, and the fresh link spreads to the overlay from there. Every
-other admin node, sub-realm delegation and machine picks the chain up at its own
-renewal.
+other admin node, sub-realm delegation and commissioned node picks the chain up
+at its own renewal.
 
 **A fresh credential for the same realm** — renewed, or re-issued for an offline
 deployment — replaces the file and is adopted at the API's next start
@@ -214,7 +214,7 @@ guardian's delegation, and at every sub-realm delegation signed here.
 
 ### Commissioned, never enrolled
 
-**Guardian serves no enrolment endpoint.** A machine is commissioned in advance by a
+**Guardian serves no enrolment endpoint.** A node is commissioned in advance by a
 person holding a role in Keycloak; its identity is drawn here, its credential signed
 here, and its operator is handed one file.
 
@@ -223,12 +223,12 @@ anyone may POST and receive an identity nobody records. Both are coherent produc
 and neither is a configuration of the other: anonymous self-service enrolment has
 nobody to hold accountable and nothing to revoke.
 
-**Every machine has an owner**, the account that answers for it: whoever commissioned
+**Every node has an owner**, the account that answers for it: whoever commissioned
 it, until a manager hands it to another enabled person
 (`PATCH /realms/:realmId/nodes/:id {owner}`, an account's Keycloak id, a UUID). The
 hand-off is a control event, from and to; the list takes `?owner=`, and the
-machine-inventory evidence names the owner. Owning a machine grants nothing: what anyone may do to it is
-their role's. A revoked machine keeps the owner it had when it was withdrawn.
+`machine-inventory` evidence names the owner. Owning a node grants nothing: what anyone may do to it is
+their role's. A revoked node keeps the owner it had when it was withdrawn.
 
 ### What a node does follows from where it sits
 
@@ -243,7 +243,7 @@ their role's. A revoked machine keeps the owner it had when it was withdrawn.
 
 Derived rather than accepted, so the combinations that do not exist cannot be asked
 for. A "genesis node" in a sub-realm would be a bootstrap address nothing beneath it
-could use; a "member node" in the guardian realm would be a machine in the tier that
+could use; a "member node" in the guardian realm would be a node in the tier that
 carries everyone's traffic and can read none of it. Both would mint cleanly and fail
 as something else.
 
@@ -261,14 +261,14 @@ Full field list and the refusals on both sides:
 
 A node comes back to `POST /nodes/<id>/credential` with
 `Authorization: Bearer <nodeId>.<secret>` and `{"anchorId": "anchor…", "taints": […]}`. No session,
-no person, and **it works after the credential has expired** — a machine off a shelf
-after a month renews on its next start and keeps its AnchorID and its overlay
+no person, and **it works after the credential has expired** — a node left off for
+a month renews on its next start and keeps its AnchorID and its overlay
 address. There is no window to miss, and that is required rather than convenient:
 the alternative is re-enrolment, which is a new identity, a new address, and every
 peer orphaned with nothing said.
 
 **Revocation is this guardian refusing to renew.** Nothing is pushed and there is no
-list to distribute, so the credential window is the revocation latency and the only
+list to distribute, so revocation takes effect when the current credential expires, and the only
 dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 90 by default and at most 90, a bound
 that is guardian's own: anchor signs any lifetime.
 
@@ -299,7 +299,7 @@ the only holder of any of them:
   when it was signed, so what was done stands after the power is gone.
 - **Nodes are issued no power at all.** Revocation is by expiry and lifetimes are not
   bounded, so a node credential carrying a power that acts on other members would let
-  whoever stole the machine act on every machine in its realm for as long as it was
+  whoever stole the node act on every node in its realm for as long as it was
   signed. A power held by the admin node lapses ten minutes after the action at the
   latest.
 
@@ -309,18 +309,18 @@ with less is re-signed once at boot. The guardian realm grants what its own dele
 from above does: traveller delegates every power, and a credential handed over for an
 offline deployment carries what its minter chose — Settings says which.
 
-**In the console**, each is an action on a machine, taken by the person whose tier
+**In the console**, each is an action on a node, taken by the person whose tier
 reaches it and recorded whatever it came to:
 
 | Action | Where | Who | What happens |
 |---|---|---|---|
-| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out, running or not. anchor takes a block only from a member that has met the machine, so the admin node connects first: it meets every running member as it reads them, and a machine that is off and that it has not met since it last started is refused, in anchor's words, until it is seen |
+| **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the node out, running or not. anchor takes a block only from a member that has met the node, so the admin node connects first: it meets every running member as it reads them, and a node that is off and that it has not met since it last started is refused, in anchor's words, until it is seen |
 | **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
-| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a machine rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is — the move of the newest generation, whichever of two moves at once was written down last — and the record says how many compartments, never which |
-| **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
-| **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
-| **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |
-| **Where every machine sits** | the realm's access grid | guardian-admin | Every active machine's compartments in one read (`GET /realms/:realmId/compartments`): commissioned, and where an admin last moved it. From guardian's record, so no machine is asked |
+| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the node writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a node rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is — the move of the newest generation, whichever of two moves at once was written down last — and the record says how many compartments, never which |
+| **Networks** | the node's sheet | guardian-manager | Asked of the node when opened; then the whole list to serve — interface names, private networks the node is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the node keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the node replaces it |
+| **Blocks in force** | the realm page | any role | What the realm's admin node holds: which node, why, since when, until when |
+| **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which node, from where, and anchor's own words when it did not go through |
+| **Where every node sits** | the realm's access grid | guardian-admin | Every active node's compartments in one read (`GET /realms/:realmId/compartments`): commissioned, and where an admin last moved it. From guardian's record, so no node is asked |
 
 **`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:
 none is ever given a power that acts on members, and an operator does the same things
@@ -333,7 +333,7 @@ telemetry — and acts on nothing: its Block, Compartments and Networks are gone
 node's sheet says where to act from instead. Each realm's page has **Control from the
 CLI**, where a manager or an admin issues a control credential:
 
-- **A conflux manifest for an anchor guardian mints**, as it mints every machine's —
+- **A conflux manifest for an anchor guardian mints**, as it mints every node's —
   conflux installs a whole manifest, identity and all, and nothing else. It is answered
   once and kept nowhere: guardian stores neither the seed nor the credential.
 - **In that realm.** Orders and blocks reach their own realm and no other, so the
@@ -355,14 +355,14 @@ With console control on, the route refuses: powers reach admin nodes only, for o
 
 On a machine of the operator's own — one that holds no conflux credential: conflux keeps
 one per machine and `enrol` refuses a second. Never uninstall one of the realm's own
-machines to make room; that discards its identity. With the file the dialog hands over:
+nodes to make room; that discards its identity. With the file the dialog hands over:
 
 ```console
 $ sudo conflux enrol --manifest <realm>-control.b64 && rm <realm>-control.b64
 $ sudo conflux up --no-ipv4           # --lan-discovery no, if this network should not be searched
 
-# A block needs the realm to have seen the machine: connect first.
-$ sudo conflux connect -to <AnchorID of the machine>
+# A block needs the realm to have seen the node: connect first.
+$ sudo conflux connect -to <AnchorID of the node>
 $ sudo conflux block -target <AnchorID> -reason 'reported lost'
 $ sudo conflux unblock -target <AnchorID>
 $ sudo conflux taints -peer <AnchorID> -set finance      # Compartments
@@ -375,7 +375,7 @@ $ sudo conflux uninstall --yes
 The orders are anchorctl's: conflux passes every word it does not own to the anchorctl
 it embeds, over its own daemon's socket, so they need root as conflux does.
 anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
-A move or a list set from the CLI is the machine's and the realm's: guardian's record of
+A move or a list set from the CLI is the node's and the realm's: guardian's record of
 where a node sits shows only what was done from the console.
 
 ---
@@ -391,25 +391,25 @@ $ $EDITOR .env.example
 $ ./setup.sh
 
 # 3. Commission the genesis tier, in the guardian realm. Publicly reachable,
-#    because every machine below is told to bootstrap from them.
+#    because every node below is told to bootstrap from them.
 POST /realms/<guardian realm>/nodes
      { "name": "genesis-1", "publicAddr": "guardian.example.gov:4700" }
 
 # 4. Create a sub-realm. Needs pathLen >= 1.
 POST /realms  { "name": "office", "cidr": "10.20.0.0/24" }
 
-# 5. Commission machines into it. `taints` puts them in one compartment --
-#    without it every machine mints its own and none can reach the others.
+# 5. Commission nodes into it. `taints` puts them in one compartment --
+#    without it every node mints its own and none can reach the others.
 POST /realms/<office>/nodes
      { "name": "gateway-1", "taints": ["office"] }
 
-#    `address` is there too, for a machine already written into a firewall.
+#    `address` is there too, for a node already written into a firewall.
 #    Omit it and the realm's range allocates the lowest free one.
 POST /realms/<office>/nodes
      { "name": "gateway-2", "taints": ["office"], "address": "10.20.0.50" }
 ```
 
-Then, on each machine, with the conflux build this guardian serves for its
+Then, on each node, with the conflux build this guardian serves for its
 platform (`GET /conflux` lists them; it is the release the API itself runs):
 
 ```console
@@ -426,7 +426,7 @@ It comes up, renews itself against this guardian on a timer, exports telemetry, 
 returns to the same overlay address after a reboot — because the address is derived
 from an identity that does not change.
 
-### What each kind of machine runs
+### What each kind of node runs
 
 | Purpose | conflux |
 |---|---|

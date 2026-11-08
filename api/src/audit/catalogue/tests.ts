@@ -8,32 +8,32 @@ import type { AuditTest } from './types';
 export const AUDIT_TESTS: AuditTest[] = [
   {
     id: 'no-weak-transport',
-    title: 'No traffic in the clear or below TLS 1.2',
+    title: 'No connection uses a NULL cipher or TLS older than 1.2',
     area: 'discover',
   },
   {
     id: 'endpoints-hold-pqc',
-    title: 'Watched TLS endpoints hold post-quantum key exchange',
+    title: 'Watched TLS endpoints use post-quantum key exchange',
     area: 'discover',
   },
   {
     id: 'no-expired-machine-credential',
-    title: 'No commissioned machine runs on an expired credential',
+    title: 'No commissioned node runs on an expired credential',
     area: 'protect',
   },
   {
     id: 'no-refused-renewals',
-    title: 'No renewal refused in the last day',
+    title: 'No renewal refused in the last 24 hours',
     area: 'protect',
   },
   {
     id: 'named-commissioner',
-    title: 'Every machine was commissioned by a named person',
+    title: 'Every node was commissioned by a named person',
     area: 'protect',
   },
   {
     id: 'revoked-refused',
-    title: 'Revoked machines are refused at renewal',
+    title: 'Revoked nodes are refused at renewal',
     area: 'protect',
   },
   {
@@ -53,7 +53,7 @@ export const AUDIT_TESTS: AuditTest[] = [
   },
   {
     id: 'fewest-admins',
-    title: 'Admin accounts kept to the fewest',
+    title: 'Admin accounts are kept to a minimum',
     area: 'manage',
   },
   {
@@ -63,7 +63,7 @@ export const AUDIT_TESTS: AuditTest[] = [
   },
   {
     id: 'changes-settled',
-    title: 'Every access change was settled with Keycloak',
+    title: 'Every access change was confirmed by Keycloak',
     area: 'manage',
   },
   {
@@ -78,12 +78,12 @@ export const AUDIT_TESTS: AuditTest[] = [
   },
   {
     id: 'no-expired-certificate',
-    title: 'No live certificate has expired',
+    title: 'No expired certificate is still in service',
     area: 'manage',
   },
   {
     id: 'authorities-sign-with-ml-dsa',
-    title: 'Every authority signs with ML-DSA',
+    title: 'Every certificate authority signs with ML-DSA',
     area: 'manage',
   },
 ];

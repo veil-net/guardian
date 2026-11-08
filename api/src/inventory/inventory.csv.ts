@@ -18,7 +18,7 @@ import { pairId, serviceRows, type Scope } from './inventory.view';
  */
 
 export const CSV_HEADER = [
-  'System',
+  'Nodes',
   'Service',
   'Port',
   'Protocol',
@@ -28,7 +28,7 @@ export const CSV_HEADER = [
   'Group',
   'Risk',
   'Reason',
-  'Blocker',
+  'Remediation',
   'First seen',
   'Last seen',
 ] as const;
@@ -40,12 +40,13 @@ const RISK_WORDS: Record<Risk, string> = {
   medium: 'Medium risk',
   safe: 'Quantum-safe',
   unassessed: 'Not assessed',
+  none: 'No cryptography',
 };
 
 const BLOCKER_WORDS: Record<Blocker, string> = {
   server: 'Server',
   client: 'Client',
-  unclear: 'Unclear',
+  unclear: 'Undetermined',
 };
 
 /** `GET /realms/:realmId/inventory/csv`. */

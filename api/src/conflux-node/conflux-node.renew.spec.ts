@@ -110,7 +110,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     expect(recorded).toEqual([
       expect.objectContaining({
         outcome: 'refused',
-        reason: 'the node was revoked while it renewed',
+        reason: 'node was revoked during renewal',
       }),
     ]);
   });
@@ -144,7 +144,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     expect(recorded).toEqual([
       expect.objectContaining({
         outcome: 'refused',
-        reason: "the node's compartments could not be read",
+        reason: 'node compartments could not be read',
       }),
     ]);
   });

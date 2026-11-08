@@ -27,7 +27,7 @@ describe('access review separation of duties', () => {
         'admin-a',
       ),
     ).toBe(
-      'm.hale is an admin: an admin other than the one who started the review decides it.',
+      'm.hale is an admin. An admin other than the one who started the review must decide it.',
     );
     expect(
       refusalToDecide(row('user-1', GuardianRole.User), starter, 'admin-a'),
@@ -50,7 +50,7 @@ describe('access review separation of duties', () => {
     expect(
       closing(other, 'admin-a', admins, [row('admin-c', GuardianRole.Admin)])
         .refused,
-    ).toBe('1 account is still to be decided.');
+    ).toBe('1 account is still undecided.');
   });
 
   it("closes with two admins: the other one's row has nobody left to decide it, and the review says so", () => {
@@ -72,7 +72,7 @@ describe('access review separation of duties', () => {
         ['admin-a', 'admin-b'],
         [row('admin-a', GuardianRole.Admin)],
       ).refused,
-    ).toBe('1 account is still to be decided.');
+    ).toBe('1 account is still undecided.');
   });
 
   it('closes by the one who started it when there is no other admin, and says so', () => {
@@ -101,6 +101,6 @@ describe('access review separation of duties', () => {
         ['admin-a'],
         [row('user-1', GuardianRole.User)],
       ).refused,
-    ).toBe('1 account is still to be decided.');
+    ).toBe('1 account is still undecided.');
   });
 });

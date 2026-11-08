@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * Protect's overview, panel by panel: the network map, how machines reach
- * each other, the last hour, what machines run, the machines that need care,
+ * Protect's overview, panel by panel: the network map, node reachability, the
+ * last hour, the fleet's services, the nodes needing attention,
  * the latest control activity, and this guardian's own realm credential,
  * renewals and health. Every figure is a read the console already makes; each
  * panel leads to the page that lists what it counts.
@@ -42,7 +42,7 @@ export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(i
 
 type Reading = { n: NodeView; t: NodeTelemetry }
 
-/** A machine on the map: its tone, from its credential, its block and whether it is heard from. */
+/** A node on the map: its tone, from its credential, its block and whether it is reporting. */
 function chipTone({ n, t }: Reading): Tone {
   if (n.block || n.days < 0) return "bad"
   if (n.days <= 7) return "warn"
@@ -52,18 +52,18 @@ function chipTone({ n, t }: Reading): Tone {
 /** What a chip's tone means, for the legend and a screen reader. */
 const CHIP_WORD: Record<Tone, string> = {
   ok: "connected",
-  muted: "not heard from",
-  warn: "credential within 7 days",
-  bad: "credential expired, or blocked",
+  muted: "not reporting",
+  warn: "credential expires within 7 days",
+  bad: "credential expired or node blocked",
   default: "",
 }
 
-/** How many machines a realm's box names before it says how many more. */
+/** How many nodes a realm's box names before it says how many more. */
 const CHIPS = 18
 
 /**
  * One realm on the map: its name leading to its page, its range, a chip for
- * each active machine (which opens it), and how many are connected.
+ * each active node (which opens it), and how many are connected.
  */
 export function RealmBox({ r, readings, className }: { r: RealmView; readings: Reading[]; className?: string }) {
   const g = useConsole()
@@ -79,13 +79,13 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
         </Link>
         {r.isRoot && (
           <Badge variant="secondary" className={softBadge}>
-            genesis
+            Genesis
           </Badge>
         )}
         <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
       </div>
       {active.length > 0 ? (
-        <ul aria-label={`Machines in ${r.label}`} className="flex flex-wrap gap-1">
+        <ul aria-label={`Nodes in ${r.label}`} className="flex flex-wrap gap-1">
           {active.slice(0, CHIPS).map((x) => (
             <li key={x.n.id}>
               <button
@@ -109,7 +109,7 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
           )}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">Nothing commissioned yet.</p>
+        <p className="text-xs text-muted-foreground">No nodes commissioned.</p>
       )}
       <p className="text-xs text-muted-foreground">
         {connected} of {active.length} connected
@@ -118,7 +118,7 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
       </p>
       {!r.isRoot && r.tone !== "default" && (
         <p className={cn("text-xs", toneText[r.tone])}>
-          Realm credential: {r.days < 0 ? `lapsed ${plural(-r.days, "day")} ago` : plural(r.days, "day")}
+          {r.days < 0 ? `Delegation expired ${plural(-r.days, "day")} ago` : `Delegation: ${plural(r.days, "day")} left`}
         </p>
       )}
     </div>
@@ -128,7 +128,7 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
 /** The map's key: what each chip's dot says. */
 export function MapLegend() {
   return (
-    <ul aria-label="Key" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+    <ul aria-label="Map legend" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
       {(["ok", "muted", "warn", "bad"] as const).map((tone) => (
         <li key={tone} className="flex items-center gap-1.5">
           <StatusDot tone={tone} className="size-2" />
@@ -139,7 +139,7 @@ export function MapLegend() {
   )
 }
 
-/** The guardian realm over its sub-realms, each with its machines. */
+/** The guardian realm over its sub-realms, each with its nodes. */
 export function NetworkMap({ className }: { className?: string }) {
   const g = useConsole()
   const readings = (realmId: string) => g.nodes.filter((n) => n.realm === realmId).map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
@@ -149,7 +149,7 @@ export function NetworkMap({ className }: { className?: string }) {
     <Card className={cn("@container min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title="Network map"
-        meta="Realms and the machines in each"
+        meta="Realms and their nodes"
         action={
           <Link href="/protect/realms" className={linkText}>
             Realms
@@ -178,10 +178,10 @@ export function NetworkMap({ className }: { className?: string }) {
   )
 }
 
-/** How the machines heard from are reached now, the ones relayed by name, and what the overlay carries. */
+/** How the reporting nodes are reached now, the relayed ones by name, and what the overlay carries. */
 export function ReachCard({
   readings,
-  title = "How machines reach each other",
+  title = "Node reachability",
   figures = true,
   className,
 }: {
@@ -209,16 +209,16 @@ export function ReachCard({
           <span className="flex items-center gap-1.5">
             {title}
             <InfoTip label="About reachability">
-              anchor&apos;s own reading of each machine&apos;s network. Behind a symmetric NAT a machine is met through a
-              genesis relay, which carries its traffic without being able to read it.
+              Reachability as each node reports it. A node behind a symmetric NAT is reached through a genesis relay,
+              which forwards its traffic without being able to decrypt it.
             </InfoTip>
           </span>
         }
-        meta={`${live.length} heard from`}
+        meta={`${live.length} reporting`}
       />
       <div className="flex flex-1 flex-col gap-3 p-4">
         <BarList
-          label="Machines by how they are reached"
+          label="Nodes by reachability"
           labelClassName="w-28"
           bars={REACH_ORDER.filter((reach) => reach !== "unknown" || count(reach) > 0).map((reach) => ({
             key: reach,
@@ -241,9 +241,9 @@ export function ReachCard({
         )}
         {relaying.length > 0 && (
           <div className="mt-1 flex flex-col gap-2 border-t pt-3">
-            <span className="text-xs font-medium text-muted-foreground">Carrying relay circuits now</span>
+            <span className="text-xs font-medium text-muted-foreground">Active relay circuits</span>
             <BarList
-              label="Relay circuits each machine carries"
+              label="Relay circuits per node"
               labelClassName="w-28 font-mono"
               bars={relaying.map(({ n, t }) => ({ key: n.id, name: n.name, value: t.relay, of: most, tone: "default" }))}
             />
@@ -258,7 +258,7 @@ export function ReachCard({
             label: "Overlay MTU",
             value: mtus.length ? (Math.min(...mtus) === Math.max(...mtus) ? Math.min(...mtus) : `${Math.min(...mtus)}–${Math.max(...mtus)}`) : "—",
           },
-          { label: "Networks served", value: served, note: served ? `on ${plural(serving.length, "machine")}` : undefined },
+          { label: "Networks served", value: served, note: served ? `on ${plural(serving.length, "node")}` : undefined },
         ]}
       />
       )}
@@ -283,8 +283,8 @@ export function Sparkline({ points, label }: { points: [number, number][]; label
 
 /**
  * The last hour of connections and relay circuits, from Prometheus, summed
- * across the machines it covers. Drawn with the machine panel's chart, so the
- * overlay's line and a machine's read the same way.
+ * across the nodes it covers. Drawn with the node sheet's chart, so the
+ * overlay's line and a node's read the same way.
  */
 export function HourCard({
   hour,
@@ -305,8 +305,8 @@ export function HourCard({
           title: "Last hour",
           unit: "count",
           series: [
-            { key: "connections", label: "connections", points: hour.connections },
-            { key: "relay", label: "relay circuits", points: hour.relay },
+            { key: "connections", label: "Connections", points: hour.connections },
+            { key: "relay", label: "Relay circuits", points: hour.relay },
           ],
           breakdown: null,
         }
@@ -334,12 +334,12 @@ export function HourCard({
         {chart && hour?.start !== undefined && hour.end !== undefined ? (
           <SeriesChart chart={chart} start={hour.start} end={hour.end} className="h-44" />
         ) : pending ? (
-          <Loading label="Reading Prometheus…" lines={3} />
+          <Loading label="Querying Prometheus…" lines={3} />
         ) : (
           <p className="text-xs text-muted-foreground">
             {hour?.prometheus === "none"
               ? "No metrics store is configured on this deployment."
-              : "Prometheus cannot be reached right now."}
+              : "Prometheus is unreachable."}
           </p>
         )}
       </div>
@@ -371,7 +371,7 @@ export function StackCard({ className }: { className?: string }) {
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
-        title="What machines run"
+        title="Fleet services"
         action={
           <Link href="/deployment" className={linkText}>
             Stack
@@ -381,7 +381,7 @@ export function StackCard({ className }: { className?: string }) {
       <ul>
         <StatusRow
           tone={!c ? "muted" : c.status.lastError ? "bad" : c.tag ? "ok" : "muted"}
-          label={!c ? "not read" : c.status.lastError ? "failing" : c.tag ? "served" : "none"}
+          label={!c ? "Unknown" : c.status.lastError ? "Failing" : c.tag ? "Served" : "None"}
           title={
             <>
               conflux <span className="font-mono">{c?.tag ?? "—"}</span>
@@ -390,17 +390,17 @@ export function StackCard({ className }: { className?: string }) {
           }
           note={
             conflux.isPending
-              ? "Reading what this guardian serves…"
+              ? "Loading…"
               : c
                 ? c.status.lastError
-                  ? `The updater failed: ${c.status.lastError}`
+                  ? `Update failed: ${c.status.lastError}`
                   : `${plural(c.binaries.length, "build")} served · updates ${c.status.updates ? "on" : "off"}`
-                : (conflux.error?.message ?? "Not read")
+                : (conflux.error?.message ?? "Unavailable")
           }
         />
         <StatusRow
           tone={running === g.realms.length ? "ok" : running ? "warn" : "muted"}
-          label={running === g.realms.length ? "running" : running ? "partly running" : "off"}
+          label={running === g.realms.length ? "Running" : running ? "Partially running" : "Off"}
           title="In-band telemetry"
           note={
             running === g.realms.length
@@ -410,21 +410,21 @@ export function StackCard({ className }: { className?: string }) {
         />
         <StatusRow
           tone={g.store === "ok" ? "ok" : g.store === "down" ? "bad" : "muted"}
-          label={g.store === "ok" ? "up" : g.store === "down" ? "down" : "none"}
+          label={g.store === "ok" ? "Up" : g.store === "down" ? "Down" : "None"}
           title="Telemetry store"
           note={
             g.store === "ok"
-              ? `${exporting} of ${plural(g.active.length, "machine")} export to it`
+              ? `${exporting} of ${plural(g.active.length, "node")} exporting`
               : g.store === "down"
-                ? "Prometheus cannot be reached: history is unavailable"
-                : "No store configured: in-band only"
+                ? "Prometheus is unreachable; history is unavailable"
+                : "No store configured; in-band telemetry only"
           }
         />
         <StatusRow
           tone={g.cliControl ? "default" : "ok"}
-          label={g.cliControl ? "off" : "on"}
+          label={g.cliControl ? "Off" : "On"}
           title="Control from the console"
-          note={g.cliControl ? "Off: operators act from conflux with a control credential" : "Block, compartments and networks"}
+          note={g.cliControl ? "Off; operators use the conflux CLI with a control credential" : "Block, compartments and networks"}
         />
       </ul>
     </Card>
@@ -434,7 +434,7 @@ export function StackCard({ className }: { className?: string }) {
 /** How many a summary lists before it leads to the rest. */
 const CARE_LISTED = 6
 
-/** The machines that need someone: an expired or soon-expiring credential, a block, silence, no export. */
+/** The nodes needing attention: an expired or soon-expiring credential, a block, no reports, no export. */
 export function CareCard({ className }: { className?: string }) {
   const g = useConsole()
   const rows = g.active
@@ -449,16 +449,16 @@ export function CareCard({ className }: { className?: string }) {
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
-        title="Machines that need care"
+        title="Nodes needing attention"
         meta={rows.length ? rows.length : undefined}
         action={
-          <Link href="/protect/machines" className={linkText}>
-            All machines
+          <Link href="/protect/nodes" className={linkText}>
+            All nodes
           </Link>
         }
       />
       {rows.length ? (
-        <ul aria-label="Machines that need care">
+        <ul aria-label="Nodes needing attention">
           {rows.slice(0, CARE_LISTED).map(({ n, care }) => (
             <li key={n.id} className="border-b last:border-b-0">
               <button
@@ -493,14 +493,14 @@ export function CareCard({ className }: { className?: string }) {
       ) : (
         <p className="flex items-center gap-2.5 px-4 py-3 text-sm text-muted-foreground">
           <StatusDot tone="ok" className="size-2" />
-          Every machine is renewing and heard from.
+          All nodes are renewing and reporting.
         </p>
       )}
     </Card>
   )
 }
 
-/** The latest actions taken on machines, every realm's, newest first. An auditor's and up. */
+/** The latest actions taken on nodes, every realm's, newest first. An auditor's and up. */
 export function LatestControlCard({ className }: { className?: string }) {
   const g = useConsole()
   const events = useLatestControlEvents(
@@ -511,7 +511,7 @@ export function LatestControlCard({ className }: { className?: string }) {
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title="Control activity"
-        meta="newest first"
+        meta="Newest first"
         action={
           <Link href="/protect/access" className={linkText}>
             Access
@@ -519,11 +519,11 @@ export function LatestControlCard({ className }: { className?: string }) {
         }
       />
       {events.pending ? (
-        <Loading label="Reading the record…" lines={3} className="p-4" />
+        <Loading label="Loading activity…" lines={3} className="p-4" />
       ) : events.error ? (
         <p className="p-4 text-xs text-muted-foreground">{events.error.message}</p>
       ) : events.data.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">Nothing has been done to a machine yet.</p>
+        <p className="p-4 text-xs text-muted-foreground">No control actions recorded.</p>
       ) : (
         <ol aria-label="Latest control activity">
           {events.data.map((e) => {
@@ -563,7 +563,7 @@ export function CredentialCard({ className }: { className?: string }) {
           <span className="flex items-center gap-1.5">
             Realm credential
             <InfoTip label="About the realm credential">
-              It renews itself with Traveller. A failed renewal stops nothing inside this tree: its nodes keep renewing
+              Renewed automatically with Traveller. If a renewal fails, nodes in this tree continue to renew
               here.
             </InfoTip>
           </span>
@@ -576,7 +576,7 @@ export function CredentialCard({ className }: { className?: string }) {
           <span className={cn("font-mono text-3xl font-semibold tracking-tight", toneText[c.tone])}>{Math.abs(c.days)}</span>
           <span className="text-sm text-muted-foreground">
             {/* A cut tree's delegation is in the past: "-7 days until" reads as nonsense. */}
-            {c.days < 0 ? `days since it lapsed on ${c.notAfterLabel}` : `days until ${c.notAfterLabel}`}
+            {c.days < 0 ? `days since it expired on ${c.notAfterLabel}` : `days until ${c.notAfterLabel}`}
           </span>
         </div>
         <Meter value={c.pct} tone={c.tone} label="Realm credential remaining" />
@@ -587,15 +587,19 @@ export function CredentialCard({ className }: { className?: string }) {
           facts={[
             { k: "Guardian ID", v: g.deployment.guardianId },
             { k: "Parent", v: g.deployment.parent },
-            { k: "pathLen", v: `${g.pathLen} — read from the verified chain` },
+            { k: "pathLen", v: `${g.pathLen} · from the verified chain` },
             g.upstreamOffline
-              ? { k: "Last renewal", v: "offline — the credential carries no renewal pair" }
+              ? { k: "Last renewal", v: "Offline · the credential has no renewal endpoint" }
               : g.upstreamFailing
-                ? { k: "Last renewal", v: `${g.deployment.lastRenewalAt ? ftime(g.deployment.lastRenewalAt) : "never"} · failing since`, tone: "bad" }
+                ? {
+                    k: "Last renewal",
+                    v: g.deployment.lastRenewalAt ? `Failing · last succeeded ${ftime(g.deployment.lastRenewalAt)}` : "Failing · never succeeded",
+                    tone: "bad",
+                  }
                 : g.deployment.lastRenewalAt
-                  ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · ok`, tone: "ok" }
-                  : { k: "Last renewal", v: "not yet due — renews in its last 14 days" },
-            { k: "Renews with", v: g.upstreamOffline ? "nothing — a fresh credential is handed over" : "Traveller · renewalUrl from the credential" },
+                  ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · OK`, tone: "ok" }
+                  : { k: "Last renewal", v: "Not yet due · renews in its last 14 days" },
+            { k: "Renews with", v: g.upstreamOffline ? "None · replaced manually with a new credential" : "Traveller · renewalUrl from the credential" },
             { k: "Severed at", v: g.deployment.severedAt ? ftime(g.deployment.severedAt) : "—" },
           ]}
         />
@@ -605,15 +609,15 @@ export function CredentialCard({ className }: { className?: string }) {
 }
 
 const renewalsChart = {
-  renewed: { label: "renewed", color: "var(--sidebar-primary)" },
-  refused: { label: "refused", color: "var(--destructive)" },
+  renewed: { label: "Renewed", color: "var(--sidebar-primary)" },
+  refused: { label: "Refused", color: "var(--destructive)" },
 } satisfies ChartConfig
 
 /** The last day of renewals, by hour: renewed and refused stacked. An auditor's and up. */
 export function RenewalsCard({ className }: { className?: string }) {
   const g = useConsole()
   const hours = g.renewalsByHour
-  // Every six hours, and the latest one labelled "now".
+  // Every six hours, and the latest one labelled "Now".
   const ticks = [0, 6, 12, 18, hours.length - 1].map((i) => hours[i].hour)
   // The hour under the pointer stands out; the rest step back while it is read.
   const [hovered, setHovered] = React.useState<number | null>(null)
@@ -624,10 +628,10 @@ export function RenewalsCard({ className }: { className?: string }) {
         title={
           <span className="flex items-center gap-1.5">
             Node renewals
-            <InfoTip label="About node renewals">Revoking a node shows here as its renewals being refused: nothing is pushed to it.</InfoTip>
+            <InfoTip label="About node renewals">A revoked node appears here as refused renewals; nothing is pushed to the node.</InfoTip>
           </span>
         }
-        meta="last 24 hours, by hour"
+        meta="Last 24 hours, hourly"
         stacked
         action={
           <Link href="/protect/renewals" className={linkText}>
@@ -640,7 +644,7 @@ export function RenewalsCard({ className }: { className?: string }) {
           {(["renewed", "refused"] as const).map((k) => (
             <li key={k} className="flex items-center gap-1.5">
               <span className="size-2" style={{ background: renewalsChart[k].color }} />
-              {k} <b className="font-mono font-medium">{k === "renewed" ? g.renewed24 : g.refused24}</b>
+              {renewalsChart[k].label} <b className="font-mono font-medium">{k === "renewed" ? g.renewed24 : g.refused24}</b>
             </li>
           ))}
         </ul>
@@ -660,7 +664,7 @@ export function RenewalsCard({ className }: { className?: string }) {
               tickLine={false}
               axisLine={false}
               tickMargin={6}
-              tickFormatter={(v: string) => (v === ticks[ticks.length - 1] ? "now" : v)}
+              tickFormatter={(v: string) => (v === ticks[ticks.length - 1] ? "Now" : v)}
               className="font-mono"
             />
             <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
@@ -681,8 +685,8 @@ export function RenewalsCard({ className }: { className?: string }) {
 /** One dependency as the readiness probe last reported it: up with how long it took, down, or not reported. */
 function check(c: { status: string; latencyMs?: number } | undefined): { ver: string; tone: Tone } {
   if (!c) return { ver: "—", tone: "muted" }
-  if (c.status !== "up") return { ver: "down", tone: "bad" }
-  return { ver: c.latencyMs === undefined ? "up" : `${c.latencyMs} ms`, tone: "ok" }
+  if (c.status !== "up") return { ver: "Down", tone: "bad" }
+  return { ver: c.latencyMs === undefined ? "Up" : `${c.latencyMs} ms`, tone: "ok" }
 }
 
 /** The stack behind this guardian, as `GET /health/ready` last answered. */
@@ -691,22 +695,22 @@ export function HealthCard({ className }: { className?: string }) {
   const store = g.store
   const checks = g.health?.checks ?? {}
   const services: { name: string; note: string; ver: string; tone: Tone }[] = [
-    { name: "postgres", ...check(checks.database), note: "realms, nodes, renewal records and sealed keys" },
-    { name: "keycloak", ...check(checks.jwks), note: "authentication — sign-in, MFA and the four operator roles" },
+    { name: "postgres", ...check(checks.database), note: "Realms, nodes, renewal records and sealed keys" },
+    { name: "keycloak", ...check(checks.jwks), note: "Authentication: sign-in, MFA and operator roles" },
     {
       name: "anchord",
       ...check(checks.anchord),
-      note: g.signerDown ? "the signer — failing, and being restarted" : "the signer — issues every credential here, hosts no anchor",
+      note: g.signerDown ? "Signer · failing, restarting" : "Signer · issues every credential here; hosts no anchor",
     },
     {
       name: "metrics",
-      ver: store === "ok" ? "up" : store === "down" ? "503" : "—",
-      note: store === "none" ? "no store configured — supported" : "powered by Prometheus — every node's OTLP history",
+      ver: store === "ok" ? "Up" : store === "down" ? "503" : "—",
+      note: store === "none" ? "No store configured (supported)" : "Prometheus · OTLP history for every node",
       tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
     },
   ]
   // What the probe itself answered: 200 only when every check is up.
-  const answered = !g.health ? "no answer" : g.health.status === "up" ? "200" : "503"
+  const answered = !g.health ? "No response" : g.health.status === "up" ? "200" : "503"
 
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
@@ -714,7 +718,7 @@ export function HealthCard({ className }: { className?: string }) {
         title={
           <span className="flex items-center gap-1.5">
             System health
-            <InfoTip label="About system health">The probe reports the shape of an outage, never versions or hostnames.</InfoTip>
+            <InfoTip label="About system health">The readiness probe reports which services are down, never versions or hostnames.</InfoTip>
           </span>
         }
         meta={<span className="font-mono">GET /health/ready · {answered}</span>}

@@ -65,7 +65,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   // Loaded afresh: the page this auditor opened before the renewal still holds the record as it was.
   await aud.goto("/protect/renewals")
   const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })
-  await expect(record.first()).toContainText("renewed")
+  await expect(record.first()).toContainText("Renewed")
   await evidence(aud, "26-renewals")
 
   // The realm's whole record as the API's file: one realm chosen, its link.
@@ -81,7 +81,7 @@ test("a user sees the fleet but not the renewal record", async ({ as }) => {
   const client = node("client")
   const usr = await as("usr")
   await openPage(usr, "Protect", "Renewals")
-  await expect(usr.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await expect(usr.getByText("Auditor role required")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).status).toBe(403)
 })

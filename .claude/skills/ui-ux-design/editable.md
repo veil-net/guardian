@@ -19,13 +19,13 @@ serve are done from conflux, and those edits disappear from the console.
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
 | Realm page header | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
 | Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
-| Node sheet (Overview), Machines and realm tables, a person's Machines, Owner | who answers for the machine | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked machine keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
-| Node sheet (Overview), Compartments; Access, each machine's compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
-| Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the machine |
+| Node sheet (Overview), Nodes and realm tables, a person's Nodes, Owner | who answers for the node | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked node keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
+| Node sheet (Overview), Compartments; Access, each node's compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
+| Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the node |
 | Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
-| Machines, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
+| Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
 | Access and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
 | People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save |
 | People table, Status; a person's page, beside the state | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
@@ -66,11 +66,11 @@ remain, and "unlock" on any account, a lockout being Keycloak's.
   routes; each value names where on the host it is set.
 - Renewals, telemetry, flows, control, account and certificate events, and
   sign-ins: records. Their exports are the API's `.csv` links (control
-  activity, Manage's Activity) or the rows on screen (Machines, Renewals).
+  activity, Manage's Activity) or the rows on screen (Nodes, Renewals).
 - A person's name, username, email, last sign-in and what Keycloak still asks
   of them: Keycloak's. The API changes none of them; a reset makes Keycloak
   ask for a new password.
-- What a machine serves, at rest: asking is an order to it, so Access shows
+- What a node serves, at rest: asking is an order to it, so Access shows
   what was last set from here (the control record), and the sheet asks only
   on edit.
 - A certificate's subject, names, key, validity and authority: certified. A change

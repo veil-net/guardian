@@ -25,7 +25,7 @@ async function act(admin: Page, username: string, item: string) {
 
 test("a demoted manager's open console loses what the new role cannot do, without signing out", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   await expect(mgr.getByRole("button", { name: "Commission node" })).toBeVisible()
 
   // The role is changed in its cell.
@@ -46,7 +46,8 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   const office = load().realms.office
   expect((await call(mgr, "POST", `/realms/${office}/nodes`, {})).status).toBe(403)
   await expect(mgr.getByRole("button", { name: "Commission node" })).toHaveCount(0, { timeout: 45_000 })
-  await expect(mgr.getByText("guardian-auditor").first()).toBeVisible()
+  // The account menu names the new role.
+  await expect(mgr.getByRole("button", { name: "Account menu, mgr (Auditor)" })).toBeVisible()
   await evidence(mgr, "34-demoted-manager-same-session")
   // Still signed in.
   expect((await call(mgr, "GET", "/auth/me")).status).toBe(200)
@@ -91,7 +92,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
   const shown = admin.getByRole("dialog", { name: "Temporary password for usr" })
   const temporary = (await shown.getByRole("status", { name: "Temporary password" }).textContent())!.trim()
   await evidence(admin, "38-reset-password")
-  await shown.getByRole("button", { name: "I have handed it over" }).click()
+  await shown.getByRole("button", { name: "Done" }).click()
   expect(temporary).toMatch(/^\S{20}$/)
 
   expect((await call(usr, "GET", "/realms")).status).toBe(401)
@@ -111,7 +112,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
 
 test("a deleted account cannot sign in, and every change is on the record", async ({ as, browser }) => {
   const admin = await as("sysadmin")
-  await act(admin, "norole", "Delete…")
+  await act(admin, "norole", "Delete account…")
   const dialog = admin.getByRole("dialog", { name: "Delete norole?" })
   await dialog.getByLabel("Type norole to confirm").fill("norole")
   await evidence(admin, "40-delete")

@@ -29,11 +29,11 @@ export function ConsoleBanners() {
         <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
           <CircleAlertIcon />
           <AlertTitle className="font-semibold">
-            The signer keeps failing. Nothing can be commissioned and no node can renew while it is down.
+            Signer unavailable. Node commissioning and renewal are suspended.
           </AlertTitle>
           <AlertDescription>
-            anchord has failed repeatedly, and the API goes on restarting it every half minute. The console stays up
-            so you can read the fleet. The cause is in the api container&apos;s log.
+            anchord has failed repeatedly and the API restarts it every 30 seconds. Fleet status remains available.
+            Check the api container log for the cause.
           </AlertDescription>
         </Alert>
       )}
@@ -42,14 +42,13 @@ export function ConsoleBanners() {
         <Alert>
           <TriangleAlertIcon className="text-destructive" />
           <AlertTitle className="font-semibold">
-            This guardian is on tier0: nothing is paying for it, so Traveller will not renew it.
+            Upstream renewal unavailable on tier0. Traveller renews subscribed guardians only.
           </AlertTitle>
           <AlertDescription>
             <p>
-              Traveller signs a tier0 delegation already expired and renews only a subscribed guardian. Subscribe it in
-              the VeilNet console, on the guardian&apos;s page; the next renewal, within six hours, picks the paid
-              delegation up with nothing re-commissioned. Until then every sub-realm and node here keeps being issued
-              and renewed with the root key this host holds.
+              Traveller issues tier0 delegations already expired. Subscribe this guardian on its page in the VeilNet
+              console; the next renewal, within 6 hours, applies the paid delegation without re-commissioning. Until
+              then, sub-realms and nodes continue to be issued and renewed with this host&apos;s root key.
             </p>
             <p className="font-mono text-xs wrap-anywhere">{g.credential.error}</p>
           </AlertDescription>
@@ -60,12 +59,12 @@ export function ConsoleBanners() {
         <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
           <CircleAlertIcon />
           <AlertTitle className="font-semibold">
-            Renewal with Traveller is failing. Nothing inside this tree has stopped.
+            Upstream renewal with Traveller is failing. Realms and nodes in this tree are unaffected.
           </AlertTitle>
           <AlertDescription>
             <p>
-              If it lapses on {g.credential.notAfterLabel}, the tree is cut at that edge only. Every sub-realm and
-              node here keeps being issued and renewed with the root key this host holds.
+              If the realm credential expires on {g.credential.notAfterLabel}, only the link to the parent tree is
+              lost. Sub-realms and nodes continue to be issued and renewed with this host&apos;s root key.
             </p>
             <p className="font-mono text-xs wrap-anywhere">{g.credential.error}</p>
           </AlertDescription>
@@ -76,13 +75,13 @@ export function ConsoleBanners() {
         <Alert>
           <TriangleAlertIcon className="text-destructive" />
           <AlertTitle className="font-semibold">
-            This tree is cut from the genesis tree. Nothing inside it has stopped.
+            This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.
           </AlertTitle>
           <AlertDescription>
             <p>
-              Its delegation lapsed on {g.credential.notAfterLabel}, or the link above it was severed. Every sub-realm
-              and node here keeps being issued and renewed; what is lost is the tree above and its peers. A fresh
-              credential for this realm rejoins it, with nothing re-commissioned.
+              The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. Sub-realms and
+              nodes continue to be issued and renewed; connectivity to the parent tree and its peers is lost. A new
+              realm credential restores it without re-commissioning.
             </p>
           </AlertDescription>
         </Alert>
@@ -94,11 +93,11 @@ export function ConsoleBanners() {
           <motion.div key="bootstrap-admin" {...collapse}>
             <Alert className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2.5 *:[svg]:translate-y-0">
               <TriangleAlertIcon className="text-destructive" />
-              <AlertTitle className="font-medium">Has bootstrap-admin been disabled?</AlertTitle>
-              <AlertDescription>Create the real break-glass admin in Keycloak, then disable this one.</AlertDescription>
+              <AlertTitle className="font-medium">Confirm bootstrap-admin is disabled</AlertTitle>
+              <AlertDescription>Create a permanent break-glass admin in Keycloak, then disable bootstrap-admin.</AlertDescription>
               <InfoTip label="About bootstrap-admin">
-                It lives in Keycloak&apos;s master realm, which this stack does not read, so it asks. It is a setup
-                artefact with a generated password. The people who use this console are made on the People page.
+                A setup account with a generated password, in Keycloak&apos;s master realm, which this stack cannot read.
+                Console accounts are created on the People page.
               </InfoTip>
               <div className="ml-auto flex gap-1.5">
                 <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>

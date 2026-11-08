@@ -23,14 +23,14 @@ const dayLabel = (t: number) => {
 /** A day's share, in percent; none on a day nothing was seen. */
 export const safePct = (t: { pairs: number; safe: number }) => (t.pairs ? Math.round((t.safe / t.pairs) * 100) : null)
 
-const config = { pct: { label: "quantum-safe", color: "var(--sidebar-primary)" } } satisfies ChartConfig
+const config = { pct: { label: "Quantum-safe", color: "var(--sidebar-primary)" } } satisfies ChartConfig
 
 export function TrendChart({ trend }: { trend: ApiInventory["trend"] }) {
   const data = React.useMemo(
     () => trend.map((t) => ({ t: ms(`${t.day}T00:00:00Z`), pct: safePct(t) })).filter((x) => x.pct !== null),
     [trend]
   )
-  if (data.length === 0) return <p className="text-xs text-muted-foreground">Nothing seen in this window.</p>
+  if (data.length === 0) return <p className="text-xs text-muted-foreground">No traffic observed in this window.</p>
   const first = data[0]
   const last = data.at(-1)!
   const span = Math.max(DAY, last.t - first.t)
@@ -39,7 +39,7 @@ export function TrendChart({ trend }: { trend: ApiInventory["trend"] }) {
   return (
     <div>
       <p className="sr-only">
-        Quantum-safe by day: {first.pct}% on {dayLabel(first.t)}, {last.pct}% on {dayLabel(last.t)}.
+        Quantum-safe share by day: {first.pct}% on {dayLabel(first.t)}, {last.pct}% on {dayLabel(last.t)}.
       </p>
       <ChartContainer config={config} className="aspect-auto h-36 w-full min-w-0">
         <LineChart data={data} margin={{ left: 0, right: 2, top: 12, bottom: 0 }}>
@@ -79,7 +79,7 @@ export function TrendChart({ trend }: { trend: ApiInventory["trend"] }) {
                 <div className="grid min-w-28 gap-1 border bg-background px-2.5 py-1.5 text-xs shadow-xl">
                   <div className="font-mono text-muted-foreground">{dayLabel(row.t)}</div>
                   <div className="flex items-center gap-2">
-                    <span className="flex-1 text-muted-foreground">quantum-safe</span>
+                    <span className="flex-1 text-muted-foreground">Quantum-safe</span>
                     <span className="font-mono tabular-nums">{row.pct}%</span>
                   </div>
                 </div>
@@ -105,8 +105,8 @@ export function TrendChart({ trend }: { trend: ApiInventory["trend"] }) {
 /** The dates the inventory is measured against: US federal, for reference. */
 const DEADLINES = [
   { label: "TLS 1.3 required", at: "2030-01-02", text: "2 Jan 2030" },
-  { label: "PQ key establishment", at: "2030-12-31", text: "31 Dec 2030" },
-  { label: "PQ signatures", at: "2031-12-31", text: "31 Dec 2031" },
+  { label: "Post-quantum key establishment", at: "2030-12-31", text: "31 Dec 2030" },
+  { label: "Post-quantum signatures", at: "2031-12-31", text: "31 Dec 2031" },
 ]
 
 /**
@@ -160,7 +160,7 @@ function DeadlineLine({ x, today, years }: { x: (t: number) => number; today: nu
       })}
       <rect x={x(today) - 3} y="53" width="6" height="6" className="fill-sidebar-primary" />
       <text x={x(today)} y="45" textAnchor="middle" className="fill-muted-foreground">
-        today
+        Today
       </text>
       {years.map((year, i) => (
         <text

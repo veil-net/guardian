@@ -105,7 +105,7 @@ is set, and routes by path:
 | Path | To | Reached by |
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
-| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the machine has no overlay to come over |
+| `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
@@ -141,7 +141,7 @@ built from it:
 
 - An **IP address** works as it is.
 - A **DNS name** needs a record the deployer makes — internal DNS, or a hosts
-  entry on each operator's machine and node.
+  entry on each operator's workstation and on each node.
 - With `GUARDIAN_HOST=localhost` and the port kept off the network, an operator
   elsewhere tunnels in — `sudo ssh -L 443:localhost:443 <host>` — and opens
   `https://localhost`. No node can renew against that; it is for trying the
@@ -151,7 +151,7 @@ built from it:
 
 | | |
 |---|---|
-| `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`, and `GUARDIAN_HOST_IP` when it is set. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' machines and on every node, or browsers warn and nodes refuse to renew. Telemetry needs no install: every manifest's export block carries the CA as `caCert`. The default. |
+| `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`, and `GUARDIAN_HOST_IP` when it is set. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' workstations and on every node, or browsers warn and nodes refuse to renew. Telemetry needs no install: every manifest's export block carries the CA as `caCert`. The default. |
 | `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
 | `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. Names `GUARDIAN_HOST` alone, so setup refuses it with `GUARDIAN_HOST_IP` set. |
 
@@ -247,7 +247,7 @@ keeps cloudflared's address rather than the client's: move the route to 8444.
 What changes behind it:
 
 - **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
-  Cloudflare's certificate, and sees each request in the clear before the
+  Cloudflare's certificate, and sees each request unencrypted before the
   tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
   ends inside its own boundary (SC-8, see [compliance.md](compliance.md)),
   Cloudflare is now inside it.
@@ -256,7 +256,7 @@ What changes behind it:
   to caddy. There nodes meet caddy's own certificate, and with `internal` the
   export block carries the stack's CA as `caCert`, so a node verifies it with
   nothing installed. Behind the tunnel that is the whole of it: renewal and the
-  console present Cloudflare's certificate, so no machine needs
+  console present Cloudflare's certificate, so no node or workstation needs
   `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
   `conflux.json` at enrolment and never reads it again. A node enrolled before
   `GUARDIAN_HOST_IP` changed, or before manifests carried the CA, keeps what it
@@ -388,7 +388,7 @@ every jar and release they fetch against the digests they carry.
 ### conflux and the anchor pair
 
 Nothing anchor-related is built or copied in by hand. The API image takes
-**conflux**, the tool every machine this guardian commissions runs, from conflux's
+**conflux**, the tool every node this guardian commissions runs, from conflux's
 release for the branch this checkout is on:
 
 | Branch | conflux channel | Its `anchord` is pinned to |
@@ -565,7 +565,7 @@ attribute it does not name, guardian's `acr.loa.map` among them.
 ### Realm control: console or CLI
 
 `GUARDIAN_CONSOLE_CONTROL`, `on` unless set, decides where operators block,
-unblock, move and route machines from. Setup accepts `on` or `off` and nothing
+unblock, move and route nodes from. Setup accepts `on` or `off` and nothing
 else.
 
 - **`on`:** from the console. Each realm's admin node is given the one power an
@@ -598,7 +598,7 @@ come back with it.
    so with it disabled a later change of address, account-management secret,
    login banner or profile setting is applied by hand; setup names each one
    and what to set
-4. Point audit shipping at your SIEM
+4. Forward audit logs to your SIEM
 5. Exercise the break-glass path with the IdP unreachable
 
 Smartcard sign-in is not available behind caddy yet; see
@@ -825,7 +825,7 @@ recreates the roles and databases the first start already made, so psql's
 > every sub-realm, node, renewal record, account and control event, the
 > post-quantum inventory's ninety days, every certificate authority with what it
 > issued (relying parties then trust new roots), the audit area's records and its
-> signing keys, and the telemetry secret — so every machine
+> signing keys, and the telemetry secret — so every node
 > in the fleet is commissioned again, and the inventory starts empty and fills as
 > their observers report. The `inventory_flows` table is such a change, and with it
 > comes the `inventory_token` secret, which compose will not start without and

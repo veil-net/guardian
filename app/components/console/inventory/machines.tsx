@@ -12,6 +12,8 @@ import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/co
 import { InfoTip } from "@/components/console/info-tip"
 import { observeCommand, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanel,
+  dataPanelBody,
   Loading,
   Meter,
   Note,
@@ -35,19 +37,19 @@ type Coverage = InventoryParams["coverage"]
 const STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
   observing: { label: "Observing", tone: "ok" },
   "not-observing": { label: "Not observing", tone: "muted" },
-  silent: { label: "Silent", tone: "warn" },
+  silent: { label: "Not reporting", tone: "warn" },
 }
 
-/** Those that need something done first: the observer off, then silent, then the rest by name. */
+/** Those that need something done first: the observer off, then not reporting, then the rest by name. */
 const ORDER: ApiInventoryMachine["state"][] = ["not-observing", "silent", "observing"]
 
 /** 1,284: by hand, like the rest of the console's numbers, so every render agrees. */
 const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 
 /**
- * The observers: which machines observe, which were never asked to, and which
+ * The observers: which nodes observe, which were never asked to, and which
  * were asked and have sent nothing in the window, in one realm or every realm.
- * A machine opens its node sheet.
+ * A row opens its node sheet.
  */
 export function InventoryMachines({
   machines,
@@ -78,9 +80,9 @@ export function InventoryMachines({
   const count = (c: Coverage) => (c === "all" ? searched.length : searched.filter((m) => m.state === c).length)
 
   return (
-    <Card className="min-h-70 flex-1 gap-0 py-0">
+    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Machine name" label="Search observers" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Node name" label="Search observers" />
         <Segmented
           className="max-w-full overflow-x-auto"
           label="Filter by coverage"
@@ -90,20 +92,20 @@ export function InventoryMachines({
             { value: "all", label: "All", count: count("all") },
             { value: "observing", label: "Observing", count: count("observing") },
             { value: "not-observing", label: "Not observing", count: count("not-observing") },
-            { value: "silent", label: "Silent", count: count("silent") },
+            { value: "silent", label: "Not reporting", count: count("silent") },
           ]}
         />
         <TableRefresh refresh={refresh} label="Refresh observers" />
       </DataToolbar>
 
-      <div className="flex-1">
+      <div className={cn("flex-1", dataPanelBody)}>
         {pending ? (
-          <Loading label="Reading who observes…" className="p-4" />
+          <Loading label="Loading observers…" className="p-4" />
         ) : error ? (
           <Note className="m-4">{error.message}</Note>
         ) : (
           <>
-            <ul aria-label="Machines" className="divide-y md:hidden">
+            <ul aria-label="Nodes" className="divide-y md:hidden">
               {pageRows.map((m) => (
                 <li key={`${m.realmId}:${m.nodeId}`}>
                   <MachineListItem m={m} address={g.nodeById(m.nodeId)?.address ?? null} />
@@ -113,7 +115,7 @@ export function InventoryMachines({
             <Table className="min-w-200 max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
-                  <TableHead className={tableHead}>Machine</TableHead>
+                  <TableHead className={tableHead}>Node</TableHead>
                   <TableHead className={cn(tableHead, "w-24")}>Realm</TableHead>
                   <TableHead className={cn(tableHead, "w-40")}>Coverage</TableHead>
                   <TableHead className={cn(tableHead, "w-28 text-right")}>Records</TableHead>
@@ -141,7 +143,7 @@ export function InventoryMachines({
                     : undefined
                 }
               >
-                {all.length ? "No machine matches." : params.realm === "all" ? "No active machine yet." : "No active machine in this realm."}
+                {all.length ? "No node matches." : params.realm === "all" ? "No active nodes yet." : "No active nodes in this realm."}
               </NoMatch>
             )}
           </>
@@ -152,18 +154,18 @@ export function InventoryMachines({
   )
 }
 
-/** How to turn the observer on, on the machine itself. */
+/** How to turn the observer on, on the node itself. */
 function TurnItOn({ className }: { className?: string }) {
   const command = observeCommand(useConsole().deployment.otlpEndpoint)
   return (
     <div className={cn("flex items-center gap-2", className)}>
-      <span className="text-xs text-muted-foreground max-md:hidden">Turn it on:</span>
+      <span className="text-xs text-muted-foreground max-md:hidden">Enable observer:</span>
       <code className="bg-muted px-2 py-0.5 font-mono text-xs max-md:flex-1 max-md:truncate max-md:py-2">{command}</code>
-      <CopyButton value={command} label="Copy the command" />
-      <InfoTip label="About turning the observer on">
-        Run it on the machine. conflux restarts with the observer, and records arrive within a minute. --export
-        sends them to this guardian, which a machine commissioned without Observe traffic does not yet; conflux keeps
-        the rest of its export settings.
+      <CopyButton value={command} label="Copy command" />
+      <InfoTip label="About enabling the observer">
+        Run this on the node: conflux restarts with the observer enabled and records arrive within a minute. --export
+        sends them to this guardian, which a node commissioned without Observe traffic needs; other export settings
+        are kept.
       </InfoTip>
     </div>
   )
@@ -208,7 +210,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
             ) : (
               <div className="flex w-28 flex-col gap-1">
                 <span className="font-mono text-xs">{m.safePct}%</span>
-                <Meter value={m.safePct} tone="ok" label={`${m.name} quantum-safe`} />
+                <Meter value={m.safePct} tone="ok" label={`${m.name} quantum-safe share`} />
               </div>
             )}
           </TableCell>
@@ -224,7 +226,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
   )
 }
 
-/** One machine on a phone: the row opens its sheet; one with the observer off says how to turn it on. */
+/** One node on a phone: the row opens its sheet; one with the observer off says how to turn it on. */
 function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: string | null }) {
   const g = useConsole()
   const state = STATE[m.state]
@@ -232,7 +234,7 @@ function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: stri
     m.state === "observing"
       ? `${thousands(m.records)} records · ${ago(m.lastRecordAt)}`
       : m.state === "silent"
-        ? "no record yet"
+        ? "no records yet"
         : address
   return (
     <>

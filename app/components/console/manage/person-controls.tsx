@@ -48,7 +48,11 @@ export function RoleEdit({ account: a, editable, className }: { account: ApiAcco
     if (role === now) return cancel()
     try {
       await update.mutateAsync({ id: a.id, role: roleOf(role) })
-      g.flash(`${a.username} is now ${roleSaid(role)}, from their next request.`)
+      g.flash(
+        role === NO_ROLE
+          ? `Role removed from ${a.username}. Takes effect on their next request.`
+          : `${a.username} is now ${roleSaid(role)}. Takes effect on their next request.`
+      )
       cancel()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -155,7 +159,7 @@ export function Lockout({ account: a, canUnlock, className }: { account: ApiAcco
             // In a row that opens the person: the button is the row's exception.
             e.stopPropagation()
             unlock.mutate(a.id, {
-              onSuccess: () => g.flash(`${a.username} may sign in again.`),
+              onSuccess: () => g.flash(`${a.username} unlocked. Failed sign-in attempts cleared.`),
               onError: (err) => g.flash(err.message),
             })
           }}
@@ -176,7 +180,7 @@ export function useSignOutEverywhere(a: ApiAccount) {
     pending: signOut.isPending,
     run: () =>
       signOut.mutate(a.id, {
-        onSuccess: () => g.flash(`${a.username} is signed out everywhere.`),
+        onSuccess: () => g.flash(`All sessions for ${a.username} ended.`),
         onError: (err) => g.flash(err.message),
       }),
   }
@@ -202,7 +206,7 @@ export function AccountActions({ account: a, may }: { account: ApiAccount; may: 
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => open("account-delete")}>
-              Delete…
+              Delete account…
             </DropdownMenuItem>
           </>
         )}

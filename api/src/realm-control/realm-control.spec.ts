@@ -102,7 +102,7 @@ describe('RealmControlService', () => {
         options.running === false
           ? Promise.reject(
               new ServiceUnavailableException(
-                'The admin node of this realm is not running: its anchor did not start.',
+                "The admin node of this realm is not running: the admin node's anchor did not start.",
               ),
             )
           : fn(client),
@@ -144,7 +144,7 @@ describe('RealmControlService', () => {
         ),
         stateOf: jest.fn(() => ({
           state: 'failed',
-          reason: 'its anchor did not start',
+          reason: "the admin node's anchor did not start",
         })),
         anchorIdOf: jest.fn(() => 'anchoradmin'),
         consoleActs: options.consoleActs ?? true,
@@ -351,7 +351,7 @@ describe('RealmControlService', () => {
     const { service } = setup({}, { running: false });
 
     await expect(service.blocks('realm-1')).rejects.toThrow(
-      /its anchor did not start/,
+      /the admin node's anchor did not start/,
     );
   });
 
@@ -439,7 +439,7 @@ describe('RealmControlService', () => {
 
     await expect(
       service.moveTaints('realm-1', 'node-1', [], ACTOR),
-    ).rejects.toThrow(/db is revoked and is not moved; block it/);
+    ).rejects.toThrow(/db is revoked and cannot be moved\. Block it/);
     await expect(
       service.setSubnets('realm-1', 'node-1', [], ACTOR),
     ).rejects.toThrow(ConflictException);
@@ -741,7 +741,7 @@ describe('RealmControlService', () => {
 
       await expect(
         service.issueCredential('realm-1', ASK, ACTOR, ADMIN),
-      ).rejects.toThrow(/Console control is on/);
+      ).rejects.toThrow(/Console control is enabled/);
       expect(mintControlAnchor).not.toHaveBeenCalled();
       expect(recorded).toEqual([
         expect.objectContaining({

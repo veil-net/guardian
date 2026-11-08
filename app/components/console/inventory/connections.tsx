@@ -19,6 +19,7 @@ import {
   kexClass,
   keyExchangeLabel,
   protocolGroup,
+  PROTOCOLS,
   protocolLabel,
   RiskBadge,
   RISKS,
@@ -29,7 +30,7 @@ import {
   type WhoFilter,
 } from "@/components/console/inventory/vocabulary"
 import { collapse } from "@/components/console/motion"
-import { Eyebrow, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, Eyebrow, filterRail, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import type { ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { Refresh } from "@/hooks/use-refresh"
@@ -60,7 +61,7 @@ const WHO: { value: WhoFilter; label: string }[] = [
   { value: "server", label: WHO_LABEL.server },
   { value: "client", label: WHO_LABEL.client },
   { value: "unclear", label: WHO_LABEL.unclear },
-  { value: "ready", label: "Server already ready" },
+  { value: "ready", label: "Server ready (update client)" },
 ]
 
 type FacetId = "risk" | "blocker" | "protocol" | "kex" | "source"
@@ -76,16 +77,15 @@ interface Facet {
 
 /**
  * The inventory's connections: every service pair in the window, narrowed by
- * the facets beside it (risk, who must change, protocol, key exchange, where
- * it was seen) and a search, each row opening its finding. Where it was seen
- * and the policy are asked of the API; the rest narrow what came back.
+ * the facets beside it (risk, remediation, protocol, key exchange, network)
+ * and a search, each row opening its finding. The network and the policy are
+ * asked of the API; the rest narrow what came back.
  */
 export function InventoryConnections({
   report,
   everySource,
   params,
   set,
-  scopeName,
   refresh,
   onOpen,
 }: {
@@ -94,7 +94,6 @@ export function InventoryConnections({
   everySource: ScopedInventory | undefined
   params: InventoryParams
   set: (change: Partial<InventoryParams> | ((now: InventoryParams) => Partial<InventoryParams>)) => void
-  scopeName: string
   refresh: Refresh
   onOpen: (s: ScopedService) => void
 }) {
@@ -142,7 +141,7 @@ export function InventoryConnections({
       title: "Risk",
       info: {
         label: "About the risk tiers",
-        text: "Critical is exposed now: TLS 1.1 or older, RSA key transport. High is classical, open to harvest now, decrypt later. Medium is post-quantum but not FIPS 203. Not assessed is never counted as safe.",
+        text: "Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed: never counted as quantum-safe. No cryptography: a protocol without encryption, such as ICMP or DNS.",
       },
       options: RISKS.map((r) => ({
         value: r,
@@ -155,10 +154,10 @@ export function InventoryConnections({
     },
     {
       id: "blocker",
-      title: "Who must change",
+      title: "Remediation",
       info: {
-        label: "About who must change",
-        text: "The server refused post-quantum a client offered, or the client never offered it. Server already ready: that server agrees post-quantum with other clients, so updating the client is enough.",
+        label: "About remediation",
+        text: "Server: the server declined the client's post-quantum offer. Client: the client made no post-quantum offer. Server ready (update client): the server already negotiates post-quantum with other clients, so a client update is sufficient.",
       },
       options: WHO.map((w) => ({ value: w.value, label: w.label, words: w.label, count: pool("blocker").filter((s) => isWho(s, w.value)).length })),
       chosen: blocker,
@@ -167,9 +166,13 @@ export function InventoryConnections({
     {
       id: "protocol",
       title: "Protocol",
+      // The nine anchor identifies, always, then whatever else was seen, by transport.
       options: [
-        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label),
-        ...protocol.filter((p) => !all.some((s) => protocolGroup(s).key === p)).map((p) => [p, { label: p, n: 0 }] as const),
+        ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !PROTOCOLS.some((p) => p.key === key)),
+        ...protocol
+          .filter((p) => !PROTOCOLS.some((x) => x.key === p) && !all.some((s) => protocolGroup(s).key === p))
+          .map((p) => [p, { label: p, n: 0 }] as const),
       ].map(([value, { label }]) => ({ value, label, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
@@ -177,7 +180,7 @@ export function InventoryConnections({
     {
       id: "kex",
       title: "Key exchange",
-      options: present((s) => s.keyExchange, (s) => KEX_WORDS[s.keyExchange] ?? s.keyExchange).map(([value, { label }]) => ({
+      options: present((s) => s.keyExchange, (s) => sentence(KEX_WORDS[s.keyExchange] ?? s.keyExchange)).map(([value, { label }]) => ({
         value,
         label,
         words: label,
@@ -188,12 +191,12 @@ export function InventoryConnections({
     },
     {
       id: "source",
-      title: "Seen on",
-      info: { label: "About where it was seen", text: "On the machine's own network, or on the overlay between managed machines." },
+      title: "Network",
+      info: { label: "About the network", text: "Where the traffic was observed: on a node's host network, or on the overlay between nodes." },
       options: (["interfaces", "overlay"] as const).map((src) => ({
         value: src,
-        label: src === "interfaces" ? "The machine's own network" : "The overlay",
-        words: src === "interfaces" ? "machine's network" : "overlay",
+        label: src === "interfaces" ? "Host network" : "Overlay",
+        words: src === "interfaces" ? "Host network" : "Overlay",
         count: sourceCount(src),
       })),
       chosen: params.source === "all" ? [] : [params.source],
@@ -230,11 +233,11 @@ export function InventoryConnections({
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
-      <aside aria-label="Filters" className="max-lg:hidden">
+      <aside aria-label="Filters" className={cn("max-lg:hidden", filterRail)}>
         <Facets facets={facets} />
       </aside>
 
-      <Card className="min-h-70 gap-0 py-0">
+      <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <Button
             variant="outline"
@@ -272,7 +275,7 @@ export function InventoryConnections({
           )}
         </AnimatePresence>
 
-        <div className="flex-1">
+        <div className={cn("flex-1", dataPanelBody)}>
           <ul aria-label="Connections" className="divide-y md:hidden">
             {pageRows.map((s) => (
               <li key={s.key}>
@@ -280,17 +283,16 @@ export function InventoryConnections({
               </li>
             ))}
           </ul>
-          <div className="overflow-x-auto max-md:hidden">
+          <div className="max-md:hidden">
             <Table className="min-w-200">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
-                  <TableHead className={cn(tableHead, "w-24")}>Application</TableHead>
                   <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
                   <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
                   <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
-                  <TableHead className={cn(tableHead, "w-28")}>Who must change</TableHead>
-                  <SortHead label="Machines" by="machines" sort={sort} onSort={sortBy} className="w-18" end />
+                  <TableHead className={cn(tableHead, "w-28")}>Remediation</TableHead>
+                  <SortHead label="Nodes" by="machines" sort={sort} onSort={sortBy} className="w-16" end />
                   <SortHead label="Last seen" by="seen" sort={sort} onSort={sortBy} className="w-20" />
                 </TableRow>
               </TableHeader>
@@ -303,7 +305,7 @@ export function InventoryConnections({
           </div>
           {rows.length === 0 && (
             <NoMatch onClear={narrowed ? clear : undefined}>
-              {all.length ? "No connection matches." : `Nothing assessed yet in ${scopeName}.`}
+              {all.length ? "No connection matches." : "No connections assessed yet."}
             </NoMatch>
           )}
         </div>
@@ -313,12 +315,16 @@ export function InventoryConnections({
   )
 }
 
+/** A verdict as a filter lists it: "Not observed". */
+const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
+
 const RiskWords: Record<string, string> = {
   critical: "Critical",
   high: "High",
   medium: "Medium",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
 
 const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {
@@ -356,8 +362,9 @@ function Facets({ facets, className }: { facets: Facet[]; className?: string }) 
   )
 }
 
-/** Under a service: where it was seen, and its realm when the page reads every realm. */
-const seenOn = (s: ScopedService, realm: string | null) => [realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
+/** Under a service: its application, its realm when the page reads every realm, and the network it was observed on. */
+const seenOn = (s: ScopedService, realm: string | null) =>
+  [s.application ?? "Unidentified application", realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
 
 /** The key exchange, in mono, and its class beside it. */
 export function KeyExchange({ s }: { s: Pick<ScopedService, "group" | "keyExchange"> }) {
@@ -369,7 +376,7 @@ export function KeyExchange({ s }: { s: Pick<ScopedService, "group" | "keyExchan
   )
 }
 
-/** Who must change, and that the server is ready where it is. */
+/** The side that must change (the remediation), and that the server is ready where it is. */
 export function WhoMustChange({ s }: { s: Pick<ScopedService, "blocker" | "serverReady"> }) {
   if (!s.blocker) return <span className="text-muted-foreground">—</span>
   return (
@@ -391,17 +398,19 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
       <TableCell className={tableCell}>
         <RowOpenButton
-          name={`${serviceName(s)} from ${s.application ?? "an unnamed application"}`}
+          name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
           className="block max-w-72 font-mono"
         >
           {serviceName(s)}
         </RowOpenButton>
-        <span className="text-xs text-muted-foreground">{seenOn(s, realm)}</span>
+        <span className="block max-w-72 truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
+          {seenOn(s, realm)}
+        </span>
       </TableCell>
-      <TableCell className={cn(tableCell, "max-w-24 truncate font-mono text-xs")}>{s.application ?? "—"}</TableCell>
       <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
-      <TableCell className={tableCell}>
+      {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
+      <TableCell className={cn(tableCell, "whitespace-normal")}>
         <KeyExchange s={s} />
       </TableCell>
       <TableCell className={tableCell}>
@@ -416,7 +425,7 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   )
 }
 
-/** One pair on a phone: the row opens it; its key exchange, risk, who must change and when it was last seen. */
+/** One pair on a phone: the row opens it; its key exchange, risk, remediation and when it was last seen. */
 function ConnectionListItem({ s, onOpen }: { s: ScopedService; onOpen: (s: ScopedService) => void }) {
   return (
     <button
@@ -430,7 +439,7 @@ function ConnectionListItem({ s, onOpen }: { s: ScopedService; onOpen: (s: Scope
           {serviceName(s)}
         </span>
         <span className="block truncate font-mono text-xs text-muted-foreground">
-          {s.application ?? "unnamed"} · {keyExchangeLabel(s)}
+          {s.application ?? "unidentified"} · {keyExchangeLabel(s)}
         </span>
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1 text-xs">

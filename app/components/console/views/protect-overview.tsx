@@ -1,6 +1,7 @@
 "use client"
 
 import { PlusIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { RequireCredential } from "@/components/console/first-run"
@@ -24,7 +25,7 @@ import { useRealmHours } from "@/hooks/use-telemetry"
 import { plural } from "@/lib/guardian/format"
 
 /**
- * Protect's overview: the overlay at a glance, its realms and machines on a
+ * Protect's overview: the overlay at a glance, its realms and nodes on a
  * map, how they reach each other, the last hour, what they run, what needs
  * care, what operators did, and this guardian's own credential, renewals and
  * health. Every figure is a read the console already makes.
@@ -62,7 +63,7 @@ function ProtectOverview() {
       label: "Connected",
       value: live.length,
       of: `of ${readings.length}`,
-      note: silent ? `${silent} not heard from` : "every one heard from",
+      note: silent ? `${silent} not reporting` : "All reporting",
       href: machinesHref({ filter: silent ? "silent" : "connected" }),
     },
     {
@@ -77,11 +78,11 @@ function ProtectOverview() {
       key: "relay",
       label: "Relay circuits",
       value: relay,
-      note: relayers.length ? `Through ${relayers.join(", ")}` : "None carried now",
+      note: relayers.length ? `Via ${relayers.join(", ")}` : "None active",
     },
     {
       key: "credentials",
-      label: "Credentials needing care",
+      label: "Credentials needing attention",
       value: expired + soon,
       tone: expired ? "bad" : soon ? "warn" : "default",
       note: `${soon} within 7 days, ${expired} expired`,
@@ -104,7 +105,7 @@ function ProtectOverview() {
       key: "blocks",
       label: "Blocks in force",
       value: blocks,
-      note: blocks ? plural(blocks, "machine") + " shut out" : "No machine shut out",
+      note: blocks ? `${plural(blocks, "node")} blocked` : "No nodes blocked",
       href: "/protect/access",
     },
   ]
@@ -114,7 +115,7 @@ function ProtectOverview() {
 
   return (
     <Page>
-      <PageHeader title="Protect" description="The overlay: its machines, its realms, and what they carry.">
+      <PageHeader title="Protect" description="Nodes, realms and traffic on the overlay.">
         {g.can.commission && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
@@ -125,7 +126,12 @@ function ProtectOverview() {
 
       <ProductPages product="protect" />
 
-      <FigureStrip label="At a glance" figures={figures} className={g.can.audit ? "xl:grid-cols-6" : "xl:grid-cols-5"} />
+      {/* An odd count leaves its last figure the phone's whole row, not half of one beside a gap. */}
+      <FigureStrip
+        label="At a glance"
+        figures={figures}
+        className={cn("max-sm:[&>*:last-child:nth-child(odd)]:col-span-2", g.can.audit ? "xl:grid-cols-6" : "xl:grid-cols-5")}
+      />
 
       <div className="grid items-stretch gap-4 lg:grid-cols-3">
         <NetworkMap className="lg:col-span-2" />
@@ -133,7 +139,7 @@ function ProtectOverview() {
       </div>
 
       <div className="grid items-stretch gap-4 lg:grid-cols-3">
-        <HourCard className="lg:col-span-2" hour={hours.data} pending={hours.pending} meta="summed across every machine" />
+        <HourCard className="lg:col-span-2" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" />
         <StackCard />
       </div>
 

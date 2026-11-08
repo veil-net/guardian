@@ -37,11 +37,11 @@ export function History({ n }: { n: NodeView }) {
   if (!n.exports) {
     return (
       <Body controls={controls}>
-        <Note>This node was commissioned without an export block, so it sends nothing over OTLP.</Note>
+        <Note>This node was commissioned without OTLP export, so it sends no history to Prometheus.</Note>
       </Body>
     )
   }
-  if (q.isPending) return <Body controls={controls}>{<Loading label="Reading Prometheus…" lines={4} />}</Body>
+  if (q.isPending) return <Body controls={controls}>{<Loading label="Querying Prometheus…" lines={4} />}</Body>
   if (q.error) return <Body controls={controls}>{<Note>{q.error.message}</Note>}</Body>
 
   const h = q.data
@@ -51,7 +51,7 @@ export function History({ n }: { n: NodeView }) {
         <Note>
           {h.prometheus === "none"
             ? "No metrics store is configured on this deployment."
-            : "Prometheus cannot be reached right now. The node's in-band telemetry is unaffected."}
+            : "Prometheus is unreachable. In-band telemetry is unaffected."}
         </Note>
       </Body>
     )
@@ -60,7 +60,7 @@ export function History({ n }: { n: NodeView }) {
   const charts = h.charts
   return (
     <Body controls={controls}>
-      {!charts.some(hasData) && <Note>Nothing exported in this range yet. A node reports every 60 seconds.</Note>}
+      {!charts.some(hasData) && <Note>No data exported in this range. Nodes report every 60 seconds.</Note>}
       {METRIC_GROUPS.map((group) => {
         const here = charts.filter((c) => c.group === group)
         if (!here.length) return null
@@ -76,7 +76,7 @@ export function History({ n }: { n: NodeView }) {
             </div>
             {empty.length > 0 && (
               <p className="text-xs text-foreground/60">
-                Nothing in this range: {empty.map((c) => c.title).join(", ")}.
+                No data in this range: {empty.map((c) => c.title).join(", ")}.
               </p>
             )}
           </section>
@@ -90,7 +90,7 @@ function Body({ controls, children }: { controls: React.ReactNode; children: Rea
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-foreground/60">Over OTLP, from Prometheus</span>
+        <span className="text-xs text-foreground/60">OTLP history from Prometheus</span>
         {controls}
       </div>
       {children}

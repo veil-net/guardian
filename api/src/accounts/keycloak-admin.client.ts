@@ -73,10 +73,10 @@ export class KeycloakAdmin extends KeycloakServiceClient {
       purpose: 'Account management',
       docs: 'docs/identity.md#accounts-in-the-console',
       grants:
-        'its service account back to the four roles it needs and its ' +
-        'client to the kc-admin-api scope',
-      notFound: 'There is no such account',
-      conflict: 'That conflicts with an existing account',
+        'its service account to the four roles it requires and its client ' +
+        'to the kc-admin-api scope',
+      notFound: 'Account not found.',
+      conflict: 'This conflicts with an existing account.',
     });
   }
 
@@ -143,7 +143,7 @@ export class KeycloakAdmin extends KeycloakServiceClient {
     const id = location.split('/').pop();
     if (!id) {
       throw new ServiceUnavailableException(
-        'Keycloak created the account and did not say what it is called',
+        'Keycloak created the account but did not return its ID.',
       );
     }
     return id;

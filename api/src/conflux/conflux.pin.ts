@@ -194,8 +194,8 @@ export class ConfluxPin {
     }
     if (!refused) {
       throw new PinRefused(
-        'its anchord is pinned to no genesis: it issued as a genesis for a root ' +
-          'of no tree, so it would sign for any',
+        'its anchord is not pinned to a genesis, so it would sign for any ' +
+          'realm root',
       );
     }
     if (pinnedTo !== null && pinnedTo !== pin) {
@@ -224,8 +224,8 @@ export class ConfluxPin {
     }
     if (head !== pin) {
       throw new Error(
-        `anchord reads ${head} at the head of this guardian's chain, and ` +
-          `${pin} is what its genesis key derives: the two derivations disagree`,
+        `anchord reads ${head} at the head of this guardian's chain, but its ` +
+          `genesis key derives ${pin}`,
       );
     }
 

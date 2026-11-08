@@ -275,6 +275,7 @@ export function inventoryView(
       high: count('high'),
       medium: count('medium'),
       unassessed: count('unassessed'),
+      none: count('none'),
       blockedByServer: services.filter((s) => s.blocker === 'server').length,
       blockedByClient: services.filter((s) => s.blocker === 'client').length,
       blockedUnclear: services.filter((s) => s.blocker === 'unclear').length,
@@ -366,7 +367,8 @@ function trend(pairs: Pair[], scope: Scope): InventoryView['trend'] {
           risk = a.risk;
         }
       }
-      if (risk === null) continue;
+      // A pair with no cryptography is outside the share, as in the summary.
+      if (risk === null || risk === 'none') continue;
       seen += 1;
       if (risk === 'safe') safe += 1;
     }

@@ -291,24 +291,24 @@ export class ConfluxNodeService {
 
     if (role === 'genesis' && !options.publicAddr) {
       throw new BadRequestException(
-        'A node in the guardian realm is a genesis node: it is the bootstrap ' +
-          'address every other machine in this tree is given, so it needs a ' +
-          'publicAddr of host:port as clients dial it.',
+        'A node in the guardian realm is a genesis node and serves as the ' +
+          'bootstrap address for every other node in the tree. It requires ' +
+          'publicAddr as host:port, as clients dial it.',
       );
     }
 
     if (role === 'member' && options.publicAddr) {
       throw new BadRequestException(
-        `Nodes in sub-realm "${options.realm.name}" are member nodes and are not ` +
-          'bootstrap addresses. Only the guardian realm has those, because ' +
-          'reaching a sub-realm from outside it is what the genesis tier is for.',
+        `Nodes in sub-realm "${options.realm.name}" are member nodes and take no ` +
+          'publicAddr. Only genesis nodes in the guardian realm serve as ' +
+          'bootstrap addresses.',
       );
     }
 
     if (options.publicAddr && !dialPort(options.publicAddr)) {
       throw new BadRequestException(
-        `${options.publicAddr} is not host:port as a client would dial it: a ` +
-          'host with no ":", "," or "@", and a port from 1 to 65535.',
+        `${options.publicAddr} is not a valid host:port. The host must not ` +
+          'contain ":", "," or "@", and the port must be from 1 to 65535.',
       );
     }
 
@@ -492,9 +492,9 @@ export class ConfluxNodeService {
 
     const revoked = () =>
       new ConflictException(
-        `Node "${node.name}" is revoked. Its credential is not renewed, so this ` +
-          'manifest would install an identity that stops working at its next ' +
-          'expiry. Commission a replacement instead.',
+        `Node "${node.name}" is revoked. Its credential is no longer renewed, so ` +
+          'this manifest would install an identity that stops working when the ' +
+          'credential expires. Commission a replacement node instead.',
       );
     if (node.status !== 'active') throw revoked();
 
@@ -612,7 +612,7 @@ export class ConfluxNodeService {
         secret,
       )
     ) {
-      throw await refuse('the presented secret did not match');
+      throw await refuse('renewal secret did not match');
     }
 
     // Not constant-time, and does not need to be: an AnchorID is public, it is
@@ -621,11 +621,11 @@ export class ConfluxNodeService {
     // anchor.
     if (row.anchorId !== anchorId) {
       throw await refuse(
-        `the token is this node's but named anchor ${anchorId}`,
+        `token belongs to this node but names anchor ${anchorId}`,
       );
     }
 
-    if (row.status !== 'active') throw await refuse('the node is revoked');
+    if (row.status !== 'active') throw await refuse('node is revoked');
 
     const realm = joined.realm;
     if (realm.status !== 'active') {
@@ -642,7 +642,7 @@ export class ConfluxNodeService {
     try {
       taints = this.taintsOf(row);
     } catch {
-      throw await refuse("the node's compartments could not be read");
+      throw await refuse('node compartments could not be read');
     }
 
     // Signed, and the bootstrap list read, side by side. A window that has
@@ -677,7 +677,7 @@ export class ConfluxNodeService {
       .where(and(eq(nodes.id, row.id), eq(nodes.status, 'active')))
       .returning({ id: nodes.id });
     if (renewed.length === 0) {
-      throw await refuse('the node was revoked while it renewed');
+      throw await refuse('node was revoked during renewal');
     }
 
     // `lastRenewedAt` is kept as well as this, deliberately: a listing wants one
@@ -978,7 +978,7 @@ export class ConfluxNodeService {
       if (!row) throw new NotFoundException('Node not found');
       if (row.status !== 'active') {
         throw new ConflictException(
-          'Node is revoked, and keeps the owner it had when it was withdrawn',
+          'Node is revoked; its owner remains as recorded at revocation.',
         );
       }
       if (row.ownerSubject === owner.subject) return row;
@@ -1146,7 +1146,7 @@ export class ConfluxNodeService {
 
       throw new InternalServerErrorException(
         "This node's compartments could not be read, so nothing is signed or " +
-          'issued for it. The API log says why.',
+          'issued for it. See the API log for details.',
       );
     }
   }
@@ -1184,15 +1184,15 @@ export class ConfluxNodeService {
 
     if (!row?.contained) {
       throw new BadRequestException(
-        `${wanted} is not inside realm "${realm.name}" range ${realm.cidr}. A ` +
-          'node takes its address from the range of the realm it is in.',
+        `${wanted} is outside the range ${realm.cidr} of realm "${realm.name}". ` +
+          "A node's address must be within its realm's range.",
       );
     }
 
     if (row.held_by) {
       throw new ConflictException(
-        `${wanted} is already held by the active node "${row.held_by}" in realm ` +
-          `"${realm.name}". Revoke it first, or omit address and let the range ` +
+        `${wanted} is already assigned to active node "${row.held_by}" in realm ` +
+          `"${realm.name}". Revoke that node first, or omit the address to ` +
           'allocate the lowest free one.',
       );
     }
@@ -1238,7 +1238,7 @@ export class ConfluxNodeService {
     const address = result.rows?.[0]?.address;
     if (!address) {
       throw new ConflictException(
-        `Realm range ${realm.cidr} is full. Every address in it is held by an ` +
+        `Realm range ${realm.cidr} is full: every address is assigned to an ` +
           'active node.',
       );
     }
@@ -1383,9 +1383,8 @@ export class ConfluxNodeService {
 
     if (!row) {
       throw new ConflictException(
-        'This guardian has not been given a realm credential, so it has no ' +
-          'realm to admit a machine to. Put it at secrets/guardian_credential ' +
-          'and run setup.sh.',
+        'No realm credential is installed, so no node can be commissioned. ' +
+          'Save it to secrets/guardian_credential and run setup.sh.',
       );
     }
 

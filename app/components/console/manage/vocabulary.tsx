@@ -49,11 +49,11 @@ export const roleSaid = (role: string | null | undefined) =>
 
 /** What a role may do, beside its name. */
 export const ROLE_WHAT: Record<RoleId | typeof NO_ROLE, string> = {
-  "guardian-admin": "Shapes the realm tree, changes people and makes authorities.",
-  "guardian-manager": "Commissions and revokes machines, and issues certificates.",
-  "guardian-auditor": "Reads everything, acts on nothing.",
-  "guardian-user": "Deploys the machines it is handed.",
-  none: "May sign in, and sees nothing.",
+  "guardian-admin": "Manages realms, accounts and certificate authorities.",
+  "guardian-manager": "Commissions and revokes nodes, and issues certificates.",
+  "guardian-auditor": "Read-only access to all records.",
+  "guardian-user": "Deploys nodes with the credentials issued to them.",
+  none: "Can sign in, with no access.",
 }
 
 /** What Keycloak still asks of someone at their first sign-in. */
@@ -143,12 +143,12 @@ export function changeable(a: Pick<ApiAccount, "self" | "protected" | "federated
 
 export type Changeable = ReturnType<typeof changeable>
 
-/** The machines a person answers for. */
+/** The nodes a person owns. */
 export const ownedBy = <N extends Pick<ConfluxNode, "owner">>(nodes: N[], a: Pick<ApiAccount, "id">) =>
   nodes.filter((n) => n.owner.subject === a.id)
 
 /**
- * The machines a person commissioned. The API names the commissioner by their
+ * The nodes a person commissioned. The API names the commissioner by their
  * Keycloak id; a record may carry the username, so either matches.
  */
 export const commissionedBy = <N extends Pick<ConfluxNode, "issuedBy">>(nodes: N[], a: Pick<ApiAccount, "id" | "username">) =>

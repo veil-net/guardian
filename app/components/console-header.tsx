@@ -34,7 +34,7 @@ export function ConsoleHeader() {
   const { name } = useNavPages()
   const { product, page } = name(pathname)
 
-  // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Auditors.
+  // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
   const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
   const realm = realmId ? g.realmById(realmId) : undefined
   const personId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]

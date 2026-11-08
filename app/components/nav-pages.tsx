@@ -40,7 +40,7 @@ export interface Located {
   page: NavItem | undefined
 }
 
-/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Auditors. */
+/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Audits. */
 function locateIn(products: NavProduct[], pathname: string): Located {
   for (const product of products) {
     const page =
@@ -71,7 +71,7 @@ export function useNavPages(): {
   const overview: NavProduct = {
     id: "overview",
     title: "Overview",
-    tagline: "This guardian at a glance",
+    tagline: "Security posture summary",
     href: "/overview",
     icon: <LayoutDashboardIcon />,
     pages: [{ title: "Overview", href: "/overview" }],
@@ -93,14 +93,14 @@ export function useNavPages(): {
   const protect: NavProduct = {
     id: "protect",
     title: "Protect",
-    tagline: "The overlay and its telemetry",
+    tagline: "Overlay, nodes and telemetry",
     href: "/protect",
     icon: <ShieldIcon />,
     pages: [
       { title: "Overview", href: "/protect" },
       {
-        title: "Machines",
-        href: "/protect/machines",
+        title: "Nodes",
+        href: "/protect/nodes",
         badge: g.expiring.length ? { text: String(g.expiring.length), tone: "warn", label: "expiring" } : undefined,
       },
       { title: "Realms", href: "/protect/realms" },
@@ -116,7 +116,7 @@ export function useNavPages(): {
   const manage: NavProduct = {
     id: "manage",
     title: "Manage",
-    tagline: "People, nodes and certificates",
+    tagline: "Accounts and certificates",
     href: "/manage",
     icon: <UsersIcon />,
     pages: [
@@ -130,7 +130,7 @@ export function useNavPages(): {
   const audit: NavProduct = {
     id: "audit",
     title: "Audit",
-    tagline: "Evidence for your auditors",
+    tagline: "Compliance evidence and testing",
     href: "/audit",
     icon: <ClipboardCheckIcon />,
     pages: [
@@ -139,13 +139,13 @@ export function useNavPages(): {
       { title: "Controls", href: "/audit/controls" },
       { title: "Evidence", href: "/audit/evidence" },
       { title: "Reviews", href: "/audit/reviews" },
-      { title: "Auditors", href: "/audit/audits" },
+      { title: "Audits", href: "/audit/audits" },
     ],
   }
   const deployment: NavProduct = {
     id: "deployment",
     title: "Deployment",
-    tagline: "How this guardian is set up",
+    tagline: "Stack configuration and compliance",
     href: "/deployment",
     icon: <LayersIcon />,
     pages: [

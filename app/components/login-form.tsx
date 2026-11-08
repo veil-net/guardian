@@ -73,8 +73,8 @@ export function LoginForm({
               <span className="-mr-px text-xs font-semibold tracking-widest text-muted-foreground uppercase">
                 VeilNet Guardian
               </span>
-              <h1 className="text-2xl font-bold">Welcome back</h1>
-              <p className="text-balance text-muted-foreground">Sign in to {host}</p>
+              <h1 className="text-2xl font-bold">Sign in</h1>
+              <p className="text-balance text-muted-foreground">{host}</p>
             </div>
 
             {settings.error && <FieldError className="text-center">{settings.error}</FieldError>}
@@ -85,8 +85,8 @@ export function LoginForm({
                   Sign in
                 </a>
                 <p className="text-center text-xs text-muted-foreground">
-                  Keycloak asks for your username, password and one-time code on the next page. This console never
-                  sees your password.
+                  Keycloak prompts for your username, password and one-time code. The console never receives your
+                  password.
                 </p>
               </div>
             )}
@@ -95,15 +95,16 @@ export function LoginForm({
               <div className="flex flex-col gap-3">
                 {live ? (
                   <a href="/api/auth/login" className={buttonVariants({ size: "lg" })}>
-                    Continue with Agency Single Sign-On
+                    Sign in with agency SSO
                   </a>
                 ) : (
                   <Button size="lg" onClick={signIn}>
-                    Continue with Agency Single Sign-On
+                    Sign in with agency SSO
                   </Button>
                 )}
                 <p className="text-center text-xs text-muted-foreground">
-                  Your agency&apos;s identity provider decides who you are. Guardian never sees your password.
+                  Authentication is handled by your agency&apos;s identity provider. The console never receives your
+                  password.
                 </p>
               </div>
             )}
@@ -135,20 +136,20 @@ export function LoginForm({
                       name="otp"
                       inputMode="numeric"
                       autoComplete="one-time-code"
-                      placeholder="6 digits from your authenticator"
+                      placeholder="6-digit code"
                       className="font-mono tracking-widest"
                       required
                     />
-                    <FieldDescription>Required on every sign-in. A password alone never reaches the console.</FieldDescription>
+                    <FieldDescription>From your authenticator app. Required at every sign-in.</FieldDescription>
                   </Field>
-                  <Button type="submit">{standalone ? "Login" : "Sign in with break-glass account"}</Button>
+                  <Button type="submit">{standalone ? "Sign in" : "Sign in with break-glass account"}</Button>
                 </FieldGroup>
               </form>
             )}
 
             {!standalone && live && (
               <p className="text-center text-xs text-muted-foreground">
-                The break-glass account signs in on the same Keycloak page, below the agency option.
+                Break-glass accounts sign in on the Keycloak page, below the agency option.
               </p>
             )}
 
@@ -159,7 +160,7 @@ export function LoginForm({
                 aria-controls={breakGlass ? "password-sign-in" : undefined}
                 onClick={() => setBreakGlass((v) => !v)}
               >
-                {breakGlass ? "Hide break-glass sign-in" : "Break-glass account"}
+                {breakGlass ? "Hide break-glass sign-in" : "Break-glass sign-in"}
               </Button>
             )}
           </div>

@@ -628,7 +628,7 @@ function createFixtureBackend(): FixtureBackend {
       if (!nodeId) return fixtureInventory(nodes, id, q)
       if (nodeId === "services" && c) {
         const detail = fixtureInventoryService(nodes, id, c, q)
-        if (!detail) throw new Refusal(404, "No such service in this realm's inventory")
+        if (!detail) throw new Refusal(404, "Service not found")
         return detail
       }
       if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
@@ -668,7 +668,7 @@ function createFixtureBackend(): FixtureBackend {
           realm.cidr,
           nodes.filter((n) => n.realmId === id && n.status === "active" && n.address).map((n) => n.address!)
         )
-        if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full. Every address in it is held by an active node.`)
+        if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full: every address is assigned to an active node.`)
         const made = {
           ...makeNode(id, input.name, input.address ?? free!, {
             pub: input.publicAddr ?? null,
@@ -720,9 +720,9 @@ function createFixtureBackend(): FixtureBackend {
         const owner = (body as { owner?: unknown }).owner
         if (typeof owner !== "string" || !owner.trim()) throw new Refusal(400, "owner must be a string")
         const account = accounts.find((x) => x.id === owner.trim())
-        if (!account) throw new Refusal(404, "There is no such account")
-        if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or name another.`)
-        if (node.status === "revoked") throw new Refusal(409, "Node is revoked, and keeps the owner it had when it was withdrawn")
+        if (!account) throw new Refusal(404, "Account not found.")
+        if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or choose another.`)
+        if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its owner remains as recorded at revocation.")
         if (node.owner.subject === account.id) return node
         const handed = { ...node, owner: { subject: account.id, username: account.username } }
         nodes = nodes.map((n) => (n.id === nodeId ? handed : n))
@@ -732,7 +732,7 @@ function createFixtureBackend(): FixtureBackend {
       if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {
-        if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and is not ${what}; block it to shut it out now.`)
+        if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`)
       }
       if (c === "taints" && method === "GET") return compartmentsOf(node.id)
       if (c === "taints" && method === "PUT") {
@@ -748,11 +748,11 @@ function createFixtureBackend(): FixtureBackend {
         return compartmentsOf(node.id)
       }
       if (c === "subnets" && method === "GET") {
-        inService("asked what it serves")
+        inService("queried for its served networks")
         return servedBy(node.id)
       }
       if (c === "subnets" && method === "PUT") {
-        inService("given networks to serve")
+        inService("assigned networks to serve")
         const entries = (body as { subnets?: unknown }).subnets
         if (!Array.isArray(entries) || entries.some((e) => typeof e !== "string" || !e || e.length > 256))
           throw new Refusal(400, "each value in subnets must be a string of 1 to 256 characters")
@@ -807,19 +807,19 @@ function createFixtureBackend(): FixtureBackend {
       accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, outcome: "done", details, sourceAddr: "10.4.0.12" })
     const standaloneOnly = () => {
       if (brokered)
-        throw new Refusal(409, "Accounts are not changed here: in brokered mode the agency identity provider holds them.")
+        throw new Refusal(409, "Accounts cannot be changed here. In brokered mode the agency identity provider manages accounts, and its groups assign roles at each sign-in. Make the change there.")
     }
     const target = (accountId: string) => {
       const acct = accounts.find((x) => x.id === accountId)
-      if (!acct) throw new Refusal(404, "There is no such account")
+      if (!acct) throw new Refusal(404, "Account not found.")
       if (acct.self)
-        throw new Refusal(409, "That is your own account. Another admin changes it, so nobody can lock themselves out or promote themselves.")
-      if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian leaves it alone. Change it in Keycloak.`)
+        throw new Refusal(409, "You cannot change your own account. Another admin must make the change, so that no one can lock themselves out or grant themselves a role.")
+      if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian does not manage it. Change it in Keycloak.`)
       return acct
     }
     const keepAnAdmin = (acct: ApiAccount) => {
       if (acct.role === "guardian-admin" && acct.enabled && !accounts.some((x) => x !== acct && x.enabled && x.role === "guardian-admin"))
-        throw new Refusal(409, "That would leave no enabled guardian admin. Make another admin first.")
+        throw new Refusal(409, "This would leave no enabled admin. Make another account an admin first.")
     }
 
     if (!id) {
@@ -827,7 +827,7 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         standaloneOnly()
         const req = body as CreateAccountBody
-        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, "username is not one guardian makes")
+        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
         if (accounts.some((x) => x.username === req.username)) throw new Refusal(409, `An account named ${req.username} already exists`)
         const account: ApiAccount = {
           id: `0b0f1c55-1a51-4d7e-9a0b-${h32(req.username, 12)}`,
@@ -877,7 +877,7 @@ function createFixtureBackend(): FixtureBackend {
           acct.role = change.role
         }
         if (change.enabled !== undefined && change.enabled !== acct.enabled) {
-          if (brokered && !acct.federated) throw new Refusal(409, `${acct.username} is a local account in a brokered deployment`)
+          if (brokered && !acct.federated) throw new Refusal(409, `${acct.username} is a local account in a brokered deployment (typically the break-glass account) and can only be changed in Keycloak.`)
           if (!change.enabled) keepAnAdmin(acct)
           acct.enabled = change.enabled
           record(change.enabled ? "enabled" : "disabled", acct.username)
@@ -892,7 +892,7 @@ function createFixtureBackend(): FixtureBackend {
         if (owned)
           throw new Refusal(
             409,
-            `${acct.username} still owns ${owned === 1 ? "a running machine" : `${owned} running machines`}. Hand them to someone else first (Machines, Owner), then delete the account.`
+            `${acct.username} still owns ${owned === 1 ? "an active node" : `${owned} active nodes`}. Transfer ownership first (Nodes, Owner), then delete the account.`
           )
         accounts.splice(accounts.indexOf(acct), 1)
         record("deleted", acct.username, { role: acct.role })

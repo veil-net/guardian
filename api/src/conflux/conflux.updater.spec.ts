@@ -270,7 +270,7 @@ describe('ConfluxUpdater', () => {
     expect(first).toMatchObject({ changed: false, anchordRestarted: true });
     expect(first.status.refused).toBeNull();
     expect(first.status.lastError).toMatch(
-      /did not take \(this guardian's signer would not sign on its anchord\), trial 1 of 3/,
+      /could not be adopted \(this guardian's signer could not sign with its anchord\), attempt 1 of 3/,
     );
     expect(binary.live?.release.id).toBe(1);
 
@@ -292,7 +292,7 @@ describe('ConfluxUpdater', () => {
 
     expect(third.status.refused).toMatchObject({
       tag: 'dev-latest',
-      reason: "this guardian's signer would not sign on its anchord",
+      reason: "this guardian's signer could not sign with its anchord",
     });
     expect(binary.live?.release.id).toBe(1);
     const asked = github.requests.length;
@@ -326,7 +326,7 @@ describe('ConfluxUpdater', () => {
 
     expect(result.changed).toBe(false);
     expect(result.status.refused?.reason).toBe(
-      'it failed a check: its anchorctl is not the lockdown build: asked for root, it answered exit 1',
+      'it failed verification: its anchorctl is not the lockdown build (the root command exited 1)',
     );
     expect(binary.live?.release.id).toBe(1);
     expect(daemon.recycles).toBe(0);
@@ -343,7 +343,7 @@ describe('ConfluxUpdater', () => {
     expect(failed).toMatchObject({ changed: false, anchordRestarted: false });
     expect(failed.status.refused).toBeNull();
     expect(failed.status.lastError).toBe(
-      'conflux dev-latest could not be fetched; the next check tries again',
+      'conflux dev-latest could not be downloaded; it will be retried at the next check',
     );
     expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(false);
 
@@ -363,7 +363,7 @@ describe('ConfluxUpdater', () => {
 
     expect(result).toMatchObject({ changed: false, anchordRestarted: false });
     expect(result.status.refused).toBeNull();
-    expect(result.status.lastError).toMatch(/its pin cannot be proven/);
+    expect(result.status.lastError).toMatch(/its pin cannot be verified/);
     expect(daemon.recycles).toBe(0);
     expect(readdirSync(config.confluxDir)).toEqual([]);
   });
@@ -390,7 +390,7 @@ describe('ConfluxUpdater', () => {
     const result = await updater.update();
 
     expect(result.changed).toBe(false);
-    expect(result.status.lastError).toMatch(/GitHub did not answer/);
+    expect(result.status.lastError).toMatch(/GitHub did not respond/);
   });
 
   it('refuses a check where updates are off, the conflux is local, or there is none', () => {

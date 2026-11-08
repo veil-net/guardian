@@ -83,6 +83,6 @@ test("an auditor reads reviews and their file, and changes none", async ({ as })
 
   // Its console reads it, with its CSV, and offers no change.
   await auditor.goto(`/audit/reviews?review=${review.id}`)
-  await expect(auditor.getByRole("link", { name: "Review CSV" })).toHaveAttribute("href", `/api/guardian/audit/reviews/${review.id}/review.csv`)
-  await expect(auditor.getByRole("button", { name: /^(Start review|Close review|Edit decision)/ })).toHaveCount(0)
+  await expect(auditor.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", `/api/guardian/audit/reviews/${review.id}/review.csv`)
+  await expect(auditor.getByRole("button", { name: /^(Start access review|Close review|Edit decision)/ })).toHaveCount(0)
 })

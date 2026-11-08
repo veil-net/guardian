@@ -35,6 +35,8 @@ import {
   type PeopleParams,
 } from "@/components/console/manage/vocabulary"
 import {
+  dataPanel,
+  dataPanelBody,
   Loading,
   Note,
   Page,
@@ -81,10 +83,10 @@ export function PeopleView() {
   const header = (
     <PageHeader
       title="People"
-      description="Who can sign in to this console, what each may do, and what each looks after."
+      description="Console accounts, their roles and sign-in status, and what each person owns."
       info={{
         label: "About people",
-        text: "Kept in Keycloak. Auditors read them; admins change them here. Each row opens the person.",
+        text: "Accounts are held in Keycloak. Auditors can view them; admins manage them here.",
       }}
     >
       {g.can.realm && !brokered && (
@@ -99,8 +101,8 @@ export function PeopleView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Accounts need guardian-auditor"
-        text="Who holds which role, and who changed it, is an access review. Your own account is in Keycloak's account page, from the menu under your name."
+        title="Auditor role required"
+        text="People and their roles are available to the Auditor, Manager and Admin roles. To manage your own account, open Keycloak account from the account menu."
       />
     )
   return (
@@ -139,12 +141,13 @@ function People() {
   }
 
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
       {brokered && (
         <Note className="flex items-center gap-1.5 border-b">
-          The agency identity provider holds these accounts and grants their roles at every sign-in.
+          Accounts and roles are managed by the agency identity provider and applied at each sign-in.
           <InfoTip label="About brokered accounts">
-            Create, re-role and remove people there. Disabling a federated account here is a lock the IdP cannot undo.
+            Create accounts, change roles and remove accounts in the identity provider. An account disabled here stays
+            disabled whatever the identity provider grants.
           </InfoTip>
         </Note>
       )}
@@ -168,115 +171,117 @@ function People() {
         <TableRefresh refresh={refresh} label="Refresh people" />
       </DataToolbar>
 
-      {/* A phone gets the people as a list to tap, each opening the person, where every change waits. */}
-      <ul aria-label="People" className="divide-y md:hidden">
-        {pageRows.map((a) => (
-          <li key={a.id}>
-            <PersonListItem a={a} />
-          </li>
-        ))}
-      </ul>
+      <div className={cn("flex-1", dataPanelBody)}>
+        {/* A phone gets the people as a list to tap, each opening the person, where every change waits. */}
+        <ul aria-label="People" className="divide-y md:hidden">
+          {pageRows.map((a) => (
+            <li key={a.id}>
+              <PersonListItem a={a} />
+            </li>
+          ))}
+        </ul>
 
-      <Table className="min-w-250 text-sm max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={head}>Person</TableHead>
-            <TableHead className={cn(head, "w-36")}>Role</TableHead>
-            <TableHead className={cn(head, "w-48")}>Status</TableHead>
-            <TableHead className={cn(head, "w-56")}>Last sign-in</TableHead>
-            <TableHead className={cn(head, "w-20 text-right")}>Machines</TableHead>
-            <TableHead className={cn(head, "w-24 text-right")}>Certificates</TableHead>
-            <TableHead className={cn(head, "w-28")}>Created</TableHead>
-            <TableHead className={cn(head, "w-14")}>
-              <span className="sr-only">Actions</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableRows animateKey={`${filter}|${role}|${pager.page}|${pager.size}`}>
-          {pageRows.map((a) => {
-            const state = personState(a)
-            const may = changeable(a, g.can.realm, brokered)
-            const href = personHref(a.id)
-            const open = rowOpenProps(() => router.push(href))
-            const machines = ownedBy(nodes, a).length
-            const issued = issuedBy(certList, a).length
-            return (
-              <TableRow key={a.id} {...open} className={cn(open.className, "hover:bg-muted")} aria-label={a.username}>
-                <TableCell className={cell}>
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Initials a={a} />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Link
-                          href={href}
-                          onClick={(e) => e.stopPropagation()}
-                          className="font-medium outline-none hover:underline focus-visible:underline underline-offset-4"
-                        >
-                          {personName(a)}
-                        </Link>
-                        {a.self && <Badge variant="outline">you</Badge>}
-                        {a.federated && <Badge variant="secondary">agency IdP</Badge>}
-                        {a.protected && (
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                            <Badge variant="outline">Keycloak only</Badge>
-                            <InfoTip label={`Why ${a.username} is protected`}>
-                              {a.username} {a.protected}, so guardian leaves it alone. Change it in Keycloak.
-                            </InfoTip>
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        <span className="font-mono">{a.username}</span>
-                        {a.email ? ` · ${a.email}` : ""}
+        <Table className="min-w-250 text-sm max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={head}>Person</TableHead>
+              <TableHead className={cn(head, "w-36")}>Role</TableHead>
+              <TableHead className={cn(head, "w-48")}>Status</TableHead>
+              <TableHead className={cn(head, "w-56")}>Last sign-in</TableHead>
+              <TableHead className={cn(head, "w-20 text-right")}>Nodes</TableHead>
+              <TableHead className={cn(head, "w-24 text-right")}>Certificates</TableHead>
+              <TableHead className={cn(head, "w-32 pl-6")}>Created</TableHead>
+              <TableHead className={cn(head, "w-14")}>
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${filter}|${role}|${pager.page}|${pager.size}`}>
+            {pageRows.map((a) => {
+              const state = personState(a)
+              const may = changeable(a, g.can.realm, brokered)
+              const href = personHref(a.id)
+              const open = rowOpenProps(() => router.push(href))
+              const machines = ownedBy(nodes, a).length
+              const issued = issuedBy(certList, a).length
+              return (
+                <TableRow key={a.id} {...open} className={cn(open.className, "hover:bg-muted")} aria-label={a.username}>
+                  <TableCell className={cell}>
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Initials a={a} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={href}
+                            onClick={(e) => e.stopPropagation()}
+                            className="font-medium outline-none hover:underline focus-visible:underline underline-offset-4"
+                          >
+                            {personName(a)}
+                          </Link>
+                          {a.self && <Badge variant="outline">you</Badge>}
+                          {a.federated && <Badge variant="secondary">Agency IdP</Badge>}
+                          {a.protected && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Badge variant="outline">Keycloak only</Badge>
+                              <InfoTip label={`Why ${a.username} is protected`}>
+                                {a.username} {a.protected}. It can be changed only in Keycloak.
+                              </InfoTip>
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          <span className="font-mono">{a.username}</span>
+                          {a.email ? ` · ${a.email}` : ""}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </TableCell>
-                <TableCell className={cell}>
-                  <RoleEdit account={a} editable={may.role} />
-                </TableCell>
-                <TableCell className={cell}>
-                  <span className="flex min-h-7 items-center gap-2">
-                    <PersonStateMark state={state} />
-                    {a.pending.length > 0 && a.enabled && (
-                      <InfoTip label={`What ${a.username} has still to do`}>
-                        At their first sign-in: {a.pending.map(pendingWord).join(", ")}.
-                      </InfoTip>
-                    )}
-                    {may.enabled && <EnableButton account={a} quiet />}
-                  </span>
-                </TableCell>
-                <TableCell className={cell}>
-                  <div className="flex flex-col items-start gap-1">
-                    <span className={cn("font-mono text-xs", !a.lastSignInAt && "text-muted-foreground")}>
-                      {lastSignInDate(a) ?? (a.lockedOut === null ? "Not read" : "None recorded")}
+                  </TableCell>
+                  <TableCell className={cell}>
+                    <RoleEdit account={a} editable={may.role} />
+                  </TableCell>
+                  <TableCell className={cell}>
+                    <span className="flex min-h-7 items-center gap-2">
+                      <PersonStateMark state={state} />
+                      {a.pending.length > 0 && a.enabled && (
+                        <InfoTip label={`Setup required for ${a.username}`}>
+                          Required at next sign-in: {a.pending.map(pendingWord).join(", ")}.
+                        </InfoTip>
+                      )}
+                      {may.enabled && <EnableButton account={a} quiet />}
                     </span>
-                    <Lockout account={a} canUnlock={may.unlock} className="flex-nowrap text-xs" />
-                  </div>
-                </TableCell>
-                <TableCell className={cn(cell, "text-right font-mono text-xs", !machines && "text-muted-foreground")}>{machines}</TableCell>
-                <TableCell className={cn(cell, "text-right font-mono text-xs", !issued && "text-muted-foreground")}>{issued}</TableCell>
-                <TableCell className={cn(cell, "font-mono text-xs text-muted-foreground")}>
-                  {a.createdAt ? fdate(a.createdAt) : "—"}
-                </TableCell>
-                <TableCell className={cell}>
-                  {may.any ? (
-                    <AccountActions account={a} may={may} />
-                  ) : (
-                    <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
-                  )}
-                </TableCell>
-              </TableRow>
-            )
-          })}
-        </TableRows>
-      </Table>
-      {accounts.isPending && <Loading label="Reading Keycloak…" lines={5} className="p-4" />}
-      {!accounts.isPending && rows.length === 0 && (
-        <NoMatch onClear={narrowed ? clear : undefined}>
-          {accounts.error ? accounts.error.message : narrowed ? "No person matches." : "No accounts."}
-        </NoMatch>
-      )}
+                  </TableCell>
+                  <TableCell className={cell}>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className={cn("font-mono text-xs", !a.lastSignInAt && "text-muted-foreground")}>
+                        {lastSignInDate(a) ?? (a.lockedOut === null ? "Unknown" : "None recorded")}
+                      </span>
+                      <Lockout account={a} canUnlock={may.unlock} className="flex-nowrap text-xs" />
+                    </div>
+                  </TableCell>
+                  <TableCell className={cn(cell, "text-right font-mono text-xs", !machines && "text-muted-foreground")}>{machines}</TableCell>
+                  <TableCell className={cn(cell, "text-right font-mono text-xs", !issued && "text-muted-foreground")}>{issued}</TableCell>
+                  <TableCell className={cn(cell, "pl-6 font-mono text-xs text-muted-foreground")}>
+                    {a.createdAt ? fdate(a.createdAt) : "—"}
+                  </TableCell>
+                  <TableCell className={cell}>
+                    {may.any ? (
+                      <AccountActions account={a} may={may} />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+                    )}
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableRows>
+        </Table>
+        {accounts.isPending && <Loading label="Loading accounts…" lines={5} className="p-4" />}
+        {!accounts.isPending && rows.length === 0 && (
+          <NoMatch onClear={narrowed ? clear : undefined}>
+            {accounts.error ? accounts.error.message : narrowed ? "No person matches." : "No accounts."}
+          </NoMatch>
+        )}
+      </div>
       <DataPager pager={pager} />
     </Card>
   )

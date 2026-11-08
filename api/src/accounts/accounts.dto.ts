@@ -37,10 +37,11 @@ export class CreateAccountDto {
   @trimLower()
   @Matches(USERNAME, {
     message:
-      'username wants 2-63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
+      'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
   })
   @Matches(/^(?!service-account-)/, {
-    message: 'service-account- is Keycloak’s prefix for a client’s own user',
+    message:
+      'username must not start with "service-account-", which Keycloak reserves for client service accounts',
   })
   username!: string;
 

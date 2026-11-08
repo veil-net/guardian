@@ -18,18 +18,18 @@ import { riskBadge, riskDot } from "@/lib/guardian/tone"
  */
 
 /**
- * What turns a machine's observer on so its records reach this guardian:
- * `--observe` alone keeps a machine commissioned with Observe traffic unticked
+ * What turns a node's observer on so its records reach this guardian:
+ * `--observe` alone keeps a node commissioned with Observe traffic unticked
  * from sending them (its export block says flows off), and `--export`, naming
  * the collector its export block already names, turns flows on and keeps the
- * block's headers and TLS settings. On a machine that already sends flows it
- * changes nothing, so it is the one command for every machine.
+ * block's headers and TLS settings. On a node that already sends flows it
+ * changes nothing, so it is the one command for every node.
  */
 export const observeCommand = (otlpEndpoint: string) =>
   otlpEndpoint ? `sudo conflux up --observe --export ${otlpEndpoint}` : "sudo conflux up --observe"
 
 /** Worst first: the order every filter reads in. */
-export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed"]
+export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
 export const RISK_LABEL: Record<InventoryRisk, string> = {
   critical: "Critical risk",
@@ -37,6 +37,7 @@ export const RISK_LABEL: Record<InventoryRisk, string> = {
   medium: "Medium risk",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
 
 /** In a filter, where "risk" is already said. */
@@ -46,16 +47,20 @@ export const RISK_SHORT: Record<InventoryRisk, string> = {
   medium: "Medium",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
 
-/** Who must change for a pair at risk, as Discover says it. */
-export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "The server", client: "The client", unclear: "Cannot be told" }
+/** The pairs a quantum-safe share is out of: those that use cryptography. */
+export const cryptographicPairs = (s: { pairs: number; none: number }) => s.pairs - s.none
+
+/** The side that must change for a pair at risk (its remediation), as Discover says it. */
+export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Undetermined" }
 
 export const SOURCE_LABEL: Record<Exclude<InventorySource, "all">, string> = { interfaces: "host network", overlay: "overlay" }
 
-/** Where a pair was seen, in a sentence: "seen on the machine's own network". */
+/** Where a pair was observed, in a sentence: "observed on the host network". */
 export const SOURCE_WORDS: Record<Exclude<InventorySource, "all">, string> = {
-  interfaces: "the machine's own network",
+  interfaces: "the host network",
   overlay: "the overlay",
 }
 
@@ -79,57 +84,86 @@ export function RiskBadge({ risk, short = false, className }: { risk: InventoryR
   )
 }
 
-const PROTOCOL: Record<string, string> = {
-  tls: "TLS",
-  dtls: "DTLS",
-  quic: "QUIC",
-  ssh: "SSH 2",
-  ikev2: "IKEv2",
-  openvpn: "OpenVPN",
-  wireguard: "WireGuard",
-  dns: "DNS",
-  http: "HTTP",
-  esp: "ESP",
+/**
+ * The nine protocols anchor's observer identifies, in the order every list
+ * reads them: the first seven from their handshakes or headers, ESP and ICMP
+ * from the IP protocol alone. Traffic it identifies as none of them is named
+ * by its transport.
+ */
+export const PROTOCOLS = [
+  { key: "tls", label: "TLS" },
+  { key: "dtls", label: "DTLS" },
+  { key: "quic", label: "QUIC" },
+  { key: "ssh", label: "SSH" },
+  { key: "ikev2", label: "IKEv2" },
+  { key: "openvpn", label: "OpenVPN" },
+  { key: "dns", label: "DNS" },
+  { key: "esp", label: "ESP" },
+  { key: "icmp", label: "ICMP" },
+] as const
+
+const PROTOCOL: Record<string, string> = Object.fromEntries(PROTOCOLS.map((p) => [p.key, p.label]))
+
+/** IP protocols by their IANA names, for traffic anchor names only by number (`ip-2`). */
+const IP_PROTOCOL: Record<number, string> = {
+  2: "IGMP",
+  4: "IP-in-IP",
+  41: "IPv6 encapsulation",
+  47: "GRE",
+  51: "AH",
+  89: "OSPF",
+  103: "PIM",
+  112: "VRRP",
+  115: "L2TP",
+  132: "SCTP",
 }
 
-/** The protocol family a filter groups by: "TLS", "SSH 2", or the transport for one anchor could not name. */
-export const protocolFamily = (s: Pick<ApiInventoryService, "protocol" | "transport">) =>
-  s.protocol ? (PROTOCOL[s.protocol] ?? s.protocol.toUpperCase()) : s.transport.toUpperCase()
+/** A transport as anchor names it (`tcp`, `udp`, `icmp`, `icmpv6`, `ip-N`), in its standard name. */
+export function transportLabel(transport: string) {
+  if (transport === "icmpv6") return "ICMPv6"
+  const n = /^ip-(\d+)$/.exec(transport)
+  if (n) return IP_PROTOCOL[Number(n[1])] ?? `IP protocol ${n[1]}`
+  return transport.toUpperCase()
+}
 
-/** "TLS 1.3", "QUIC", "SSH 2". */
+/** "1.3" from "TLS 1.3", "DTLS 1.2" or a bare "1.3": anchor writes crypto/tls's names. */
+export const tlsVersionNumber = (v: string | null) => (v ? v.replace(/^d?tls\s*v?/i, "") : null)
+
+/** The protocol's name: "TLS", "SSH", or the transport's for traffic anchor did not identify. */
+export const protocolFamily = (s: Pick<ApiInventoryService, "protocol" | "transport">) =>
+  s.protocol ? (PROTOCOL[s.protocol] ?? s.protocol.toUpperCase()) : transportLabel(s.transport)
+
+/** "TLS 1.3", "QUIC", "SSH", "UDP". */
 export function protocolLabel(s: Pick<ApiInventoryService, "protocol" | "transport" | "tlsVersion">) {
   const family = protocolFamily(s)
-  return (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion ? `${family} ${s.tlsVersion}` : family
+  const version = tlsVersionNumber(s.tlsVersion)
+  return (s.protocol === "tls" || s.protocol === "dtls") && version ? `${family} ${version}` : family
 }
 
 /**
- * The protocol a pair is counted under in a filter or a summary: TLS by its
- * version, what went in the clear on its own, and the rest by family. `key`
- * is what an address names it by.
+ * The protocol a pair is counted under in a filter or a summary: one of the
+ * nine anchor identifies, or, for traffic it did not, its transport ("Other
+ * TCP", "IGMP"). `key` is what an address names it by.
  */
-export function protocolGroup(s: Pick<ApiInventoryService, "protocol" | "transport" | "tlsVersion" | "keyExchange">) {
-  if (s.keyExchange === "none") return { key: "clear", label: `${protocolFamily(s)}, in the clear` }
-  if (s.protocol === "tls" || s.protocol === "dtls") {
-    if (s.tlsVersion === "1.3") return { key: "tls13", label: `${protocolFamily(s)} 1.3` }
-    if (s.tlsVersion === "1.2") return { key: "tls12", label: `${protocolFamily(s)} 1.2` }
-    if (s.tlsVersion) return { key: "tls-old", label: `${protocolFamily(s)} 1.1 and older` }
-  }
-  const family = protocolFamily(s)
-  return { key: family.toLowerCase().replace(/[^a-z0-9]+/g, ""), label: family }
+export function protocolGroup(s: Pick<ApiInventoryService, "protocol" | "transport">) {
+  if (s.protocol) return { key: s.protocol, label: protocolFamily(s) }
+  if (s.transport === "icmp" || s.transport === "icmpv6") return { key: "icmp", label: "ICMP" }
+  if (s.transport === "tcp" || s.transport === "udp") return { key: s.transport, label: `Other ${s.transport.toUpperCase()}` }
+  return { key: s.transport, label: transportLabel(s.transport) }
 }
 
 /** The class a key exchange is drawn with: post-quantum, hybrid or classical; none for what was not agreed. */
 export const kexClass = (s: Pick<ApiInventoryService, "keyExchange">) =>
   s.keyExchange === "pqc" || s.keyExchange === "hybrid" || s.keyExchange === "classical" ? s.keyExchange : null
 
-/** A key exchange's verdict in a filter: "classical", "in the clear". */
+/** A key exchange's verdict in a filter: "classical", "none". */
 export const KEX_WORDS: Record<string, string> = {
   pqc: "post-quantum",
   hybrid: "hybrid",
   classical: "classical",
-  none: "in the clear",
-  resumed: "resumed",
-  unknown: "not seen",
+  none: "none",
+  resumed: "resumed session",
+  unknown: "not observed",
 }
 
 const GROUP: Record<string, string> = { rsa: "RSA key transport", dhe: "finite-field DHE" }
@@ -192,12 +226,11 @@ export function scopeFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm
   }
 }
 
-/** The inventory page's choices as the address holds them. Tabs before the products redesign still open. */
+/** The inventory page's choices as the address holds them. */
 export function inventoryParamsFrom(sp: URLSearchParams, realmIds: string[], fallbackRealm: string): InventoryParams {
-  const tab = ({ services: "connections", machines: "observers", overview: "connections" } as Record<string, string>)[sp.get("tab") ?? ""] ?? sp.get("tab")
   return {
     ...scopeFrom(sp, realmIds, fallbackRealm),
-    tab: pick(tab, ["connections", "algorithms", "observers"] as const, "connections"),
+    tab: pick(sp.get("tab"), ["connections", "algorithms", "observers"] as const, "connections"),
     risk: list(sp.get("risk"), RISKS),
     blocker: list(sp.get("blocker"), ["server", "client", "unclear", "ready"] as const),
     protocol: list(sp.get("protocol")),

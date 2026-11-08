@@ -18,36 +18,6 @@ const nextConfig: NextConfig = {
   // but under `no-referrer` a form posted to the console itself carries
   // `Origin: null`, and the sign-out, a form POST that refuses any Origin but
   // the console's, refused every one.
-  // The pages as they were before the console became four products: each old
-  // address, and any bookmark of it, lands where that page lives now. Query
-  // strings (a filter, a tab, a realm) pass through.
-  redirects() {
-    return [
-      { source: "/dashboard", destination: "/overview", permanent: true },
-      { source: "/nodes", destination: "/protect/machines", permanent: true },
-      { source: "/realms", destination: "/protect/realms", permanent: true },
-      { source: "/realms/:realmId", destination: "/protect/realms/:realmId", permanent: true },
-      { source: "/telemetry", destination: "/protect/telemetry", permanent: true },
-      { source: "/renewals", destination: "/protect/renewals", permanent: true },
-      { source: "/inventory", destination: "/discover/inventory", permanent: true },
-      { source: "/accounts", destination: "/manage/people", permanent: true },
-      { source: "/certificates", destination: "/manage/certificates", permanent: true },
-      // The TLS endpoints were a tab of Certificates; they are Discover's page now.
-      {
-        source: "/manage/certificates",
-        has: [{ type: "query", key: "tab", value: "endpoints" }],
-        destination: "/discover/endpoints",
-        permanent: true,
-      },
-      // So were the authorities, which are Manage's own page now.
-      {
-        source: "/manage/certificates",
-        has: [{ type: "query", key: "tab", value: "authorities" }],
-        destination: "/manage/authorities",
-        permanent: true,
-      },
-    ];
-  },
   headers() {
     return [
       {

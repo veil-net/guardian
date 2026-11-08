@@ -31,21 +31,29 @@ const tls12 = (cipher: string, group: string | null = 'secp256r1') =>
   handshake({ tlsVersion: 'TLS 1.2', cipher, group, lagging: 'unknown' });
 
 describe('assess', () => {
-  describe('critical: exposed now, no quantum computer needed', () => {
-    it('is a flow in the clear, whatever else it says', () => {
+  describe('none: no cryptography to rate', () => {
+    it('is a flow with no cryptographic protocol, whatever else it says, under either policy', () => {
       expect(
         assess(
           handshake({ keyExchange: 'none', protocol: null, group: null }),
           'nist',
         ),
-      ).toEqual({ risk: 'critical', reason: 'Sent in the clear' });
-      // DNS is "none" to anchor too.
-      expect(
-        assess(handshake({ keyExchange: 'none', protocol: 'dns' }), 'cnsa')
-          .risk,
-      ).toBe('critical');
+      ).toEqual({ risk: 'none', reason: 'No cryptographic protocol' });
+      // DNS is "none" to anchor too, and ICMP, and plain HTTP.
+      for (const protocol of ['dns', 'icmp', 'http']) {
+        expect(
+          assess(handshake({ keyExchange: 'none', protocol }), 'cnsa').risk,
+        ).toBe('none');
+      }
     });
 
+    it('is neither at risk nor quantum-safe, and names nobody to change', () => {
+      expect(atRisk('none')).toBe(false);
+      expect(blockerOf('none', 'client')).toBeNull();
+    });
+  });
+
+  describe('critical: exposed now, no quantum computer needed', () => {
     it.each([
       ['TLS 1.1', 'TLS 1.1'],
       ['TLS 1.0', 'TLS 1.0'],
@@ -103,7 +111,7 @@ describe('assess', () => {
       ['0x00A8', 'No forward secrecy'], // TLS_PSK_WITH_AES_128_GCM_SHA256
       ['0x0031', 'No forward secrecy'], // TLS_DH_RSA_WITH_AES_128_CBC_SHA
       ['0x0034', 'Unauthenticated key exchange'], // TLS_DH_anon_WITH_AES_128_CBC_SHA
-      ['0xc006', 'Sent in the clear'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA, any case
+      ['0xc006', 'NULL cipher suite: traffic not encrypted'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA, any case
     ])(
       'is TLS 1.2 with a suite anchor names by number: %s',
       (suite, reason) => {
@@ -117,7 +125,7 @@ describe('assess', () => {
     it('is TLS 1.2 with a suite named as NULL encryption or anonymous', () => {
       expect(
         assess(tls12('TLS_RSA_WITH_NULL_SHA256', null), 'nist').reason,
-      ).toBe('Sent in the clear');
+      ).toBe('NULL cipher suite: traffic not encrypted');
       expect(
         assess(tls12('TLS_ECDH_anon_WITH_AES_128_CBC_SHA', null), 'nist')
           .reason,
@@ -285,7 +293,7 @@ describe('assess', () => {
         assess(handshake({ keyExchange: 'resumed', group: null }), 'nist'),
       ).toEqual({
         risk: 'unassessed',
-        reason: 'Resumed session: no key exchange seen',
+        reason: 'Resumed session: no key exchange observed',
       });
       expect(
         assess(handshake({ keyExchange: 'unknown', group: null }), 'nist'),
@@ -306,7 +314,7 @@ describe('blockerOf', () => {
     expect(blockerOf('high', 'client')).toBe('client');
     expect(blockerOf('high', 'unknown')).toBe('unclear');
     expect(blockerOf('critical', null)).toBe('unclear');
-    for (const risk of ['medium', 'safe', 'unassessed'] as Risk[]) {
+    for (const risk of ['medium', 'safe', 'none', 'unassessed'] as Risk[]) {
       expect(blockerOf(risk, 'server')).toBeNull();
     }
   });
@@ -320,17 +328,30 @@ describe('ordering', () => {
     // A pair of full hybrid handshakes and resumptions of them is safe.
     expect(worse('safe', 'unassessed')).toBe(true);
     expect(worse('unassessed', 'safe')).toBe(false);
+    // Any cryptography a pair was seen to use outranks none; none outranks
+    // what could not be assessed.
+    expect(worse('safe', 'none')).toBe(true);
+    expect(worse('none', 'unassessed')).toBe(true);
   });
 
-  it('shows at-risk tiers first, then what could not be assessed, then safe', () => {
+  it('shows at-risk tiers first, then what could not be assessed, then safe, then no cryptography', () => {
     const tiers = Object.entries(SEVERITY)
       .sort(([, a], [, b]) => a - b)
       .map(([risk]) => risk);
-    expect(tiers).toEqual(['critical', 'high', 'medium', 'unassessed', 'safe']);
+    expect(tiers).toEqual([
+      'critical',
+      'high',
+      'medium',
+      'unassessed',
+      'safe',
+      'none',
+    ]);
     expect(['critical', 'high', 'medium'].every((r) => atRisk(r as Risk))).toBe(
       true,
     );
-    expect(atRisk('safe') || atRisk('unassessed')).toBe(false);
+    expect(atRisk('safe') || atRisk('unassessed') || atRisk('none')).toBe(
+      false,
+    );
   });
 });
 

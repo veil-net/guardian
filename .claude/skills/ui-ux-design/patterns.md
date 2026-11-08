@@ -15,24 +15,24 @@ the code is the reference, and this page says when to reach for which.
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its state's dot and word, its credential's meter) | `node-list.tsx` |
-| A machine as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`, `careOf`; a link to Machines with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
-| Who answers for a machine, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
-| Where a machine sits, moved in place | `CompartmentsEdit` (the sheet's row, each machine on Access) | `node-controls.tsx` |
+| A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`, `careOf`; a link to Nodes with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
+| Who answers for a node, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
+| Where a node sits, moved in place | `CompartmentsEdit` (the sheet's row, each node on Access) | `node-controls.tsx` |
 | A person as Manage says them: their state, their role in a word, their square, their page; what they own, commissioned and issued; what an admin may change on them | `personState` + `PersonStateMark` (Active, Pending setup, Disabled), `roleWord`, `roleSaid`, `ROLE_WHAT`, `Initials`, `personHref`, `ownedBy`, `commissionedBy`, `issuedBy`, `changeable`, `peopleHref` | `manage/vocabulary.tsx` |
 | What an admin changes on a person, beside the value | `RoleEdit` (the role in place), `EnableButton` (Disable or Enable beside the state; `quiet` in a row), `Lockout` (Locked out and Unlock), `AccountActions` (the row's menu), `useSignOutEverywhere` | `manage/person-controls.tsx` |
-| Manage's record, said one way: accounts, certificates, sign-ins, Keycloak, a person's machines | `accountEntry`, `pkiEntry`, `signInEntry`, `keycloakEntry`, `machineEntries`, `newestFirst`; `ActivityList` (an overview's or a person's run), `OutcomeMark`, `RecordBadge`, `Actor`, `entryMeta`; the lookups, `useActivityContext` | `manage/activity.tsx` |
+| Manage's record, said one way: accounts, certificates, sign-ins, Keycloak, a person's nodes | `accountEntry`, `pkiEntry`, `signInEntry`, `keycloakEntry`, `machineEntries`, `newestFirst`; `ActivityList` (an overview's or a person's run), `OutcomeMark`, `RecordBadge`, `Actor`, `entryMeta`; the lookups, `useActivityContext` | `manage/activity.tsx` |
 | Issue certificate and New authority, by role, disabled with the reason | `IssueCertificateButton`, `NewAuthorityButton`, `useCertBlock` | `certificates/actions.tsx` |
 | A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days), `certShort`; the Certificates page with its filters, `certificatesHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
-| Realms and their machines as a tree | `NetworkMap`, `RealmBox` (the name leads to the realm, each chip opens its machine), `MapLegend` | `protect/overview-panels.tsx` |
+| Realms and their nodes as a tree | `NetworkMap`, `RealmBox` (the name leads to the realm, each chip opens its node), `MapLegend` | `protect/overview-panels.tsx` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
 | A card that opens a page | `LiftLink` | `primitives.tsx` |
 | A link in running text or a panel header ("All nodes") | `linkText` (`text-sm`; a call site adds its weight or size with `cn`) | `primitives.tsx` |
 | A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; none, and the button alone) | `primitives.tsx` |
-| A count and its noun ("3 machines"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
+| A count and its noun ("3 nodes"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
 | What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
@@ -60,6 +60,35 @@ the code is the reference, and this page says when to reach for which.
 | Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
+
+## Wording
+
+The console is a security product read by operators, administrators and
+auditors. Its copy is precise, neutral and the same everywhere:
+
+- **Standard terms, one per concept**, in the title, column, filter, tooltip,
+  toast and aria-label alike. A conflux instance is a **node** (it may run in a
+  container), never a machine; the network it runs on is the **host network**;
+  the other is the **overlay**. Traffic with no cryptographic protocol has **no
+  cryptography**; a TLS NULL suite is a **NULL cipher suite**; never "in the
+  clear". A node that has sent nothing recently is **Not reporting**, its last
+  contact **Last seen**; what is not yet measured is **Unknown**.
+- **Sentence case** for every label, heading, button, tab and toast; capitals
+  only for proper nouns, the products (Overview, Discover, Protect, Manage,
+  Audit), standards and algorithms (TLS, ML-KEM, FIPS 203) and acronyms.
+- **Buttons name the action** ("Revoke node", "Create audit", "Export CSV");
+  labels are nouns. A secret that cannot be fetched again says "Shown once.
+  Copy it now; it cannot be retrieved later." and is acknowledged with
+  **Done**. A secret that can be fetched again (a node's manifest, logged)
+  says so instead.
+- **Facts, not narrative**: no personification ("guardian keeps it nowhere"),
+  idioms, rhetorical turns or first person. A confirmation says what will
+  happen and whether it can be undone; an empty state says what is missing and
+  the action that fills it; an error says what failed and what to do.
+- **A page a role may not read** says "Auditor role required" and that it is
+  available to the Auditor, Manager and Admin roles.
+- **Accessible names are copy**: aria-label, title and sr-only text follow the
+  same rules, and the specs select by them.
 
 ## Button roles
 
@@ -115,7 +144,7 @@ text instead.
   save for what it does when "Save" undersells it ("Move", "Serve these").
 - After a save or cancel, focus returns to the pencil. Toast what happened in a
   few words (`g.flash`).
-- A read that is an order to the machine (a node's networks) is asked only
+- A read that is an order to the node (its networks) is asked only
   when the operator opens the edit, never at rest.
 
 ## Steps
@@ -187,6 +216,13 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   a button that removes it, and Clear filters clears them all. Below `lg` the
   facets open from a Filters button in the toolbar (`collapse`). Every facet
   sits in the address, as a comma-separated list.
+- **A table panel fits the window** from `md` up (`dataPanel` on the card,
+  `dataPanelBody` on what holds the table between the toolbar and the pager):
+  the toolbar, the column header row and the pager stay in place while rows
+  scroll inside, and a facet column beside it (`filterRail`) scrolls on its own,
+  never stretching the panel or the page. Nothing between the body and the
+  table scrolls on its own (no `overflow-x-auto` wrapper), or the header row
+  sticks to that instead. On a phone the page scrolls as a whole.
 
 ## Phone list
 
@@ -197,8 +233,8 @@ row's name is its visible text with a screen-reader-only "Open " ahead of it,
 never an `aria-label` that leaves the visible text out (axe,
 label-content-name-mismatch). Show the name, the state, one or two key facts
 and the figure that needs attention; the rest is in the sheet the row opens.
-Machines, the realm page, Renewals, Telemetry and its largest flows all have
-one, as do People (each row a link to the person), a person's machines and
+Nodes, the realm page, Renewals, Telemetry and its largest flows all have
+one, as do People (each row a link to the person), a person's nodes and
 certificates, the Manage overview's cards and Activity. A list whose rows open
 nothing (a realm's flows, Activity's lines) is plain items, not buttons; what a
 line names (a person, a certificate) is the link or button in it. A table inside a scrolling box is `relative`, so a screen reader's
@@ -206,20 +242,20 @@ line names (a person, a certificate) is the link or button in it. A table inside
 
 ## Protect
 
-- Every Protect page says a machine the same way: its state as the dot and the
+- Every Protect page says a node the same way: its state as the dot and the
   word (`StateMark`: Connected, Not heard from, Never reported, Blocked,
   Revoked), its credential as `CredentialMeter`, how it is reached, its owner
   with `OwnerEdit` where a manager may hand it on.
-- A page's choices that a link can open are in the address: Machines'
+- A page's choices that a link can open are in the address: Nodes'
   `?filter=&realm=&owner=`, Telemetry's `?realm=&window=&top=`, Access's
   `?realm=` (`useAddressParams`).
-- The machine sheet keeps its name and state in view and scrolls its tabs:
+- The node sheet keeps its name and state in view and scrolls its tabs:
   Overview (facts, owner, now, compartments and networks, its client
   certificate), Telemetry, Flows and Access (an auditor's and up: block and
   the record of what was done to it), Renewals. The manifest and Revoke are in
   its footer.
 - Access is one realm: an admin's compartments, each moved in place, and the
-  grid of who reaches whom (two machines exchange data when one carries every
+  grid of who reaches whom (two nodes exchange data when one carries every
   compartment the other does); the blocks in force; what was last served from
   here; the control record with its kinds and the API's CSV; and, with console
   control off, the credential to act from the CLI.
@@ -239,21 +275,20 @@ line names (a person, a certificate) is the link or button in it. A table inside
   delete in the row's menu or the person's Profile. Own and protected accounts
   show none of them; brokered mode keeps only disable and sign out on a
   federated account, and unlock on any.
-- A person's machines are those they own (the node's `owner`) and those they
+- A person's nodes are those they own (the node's `owner`) and those they
   commissioned (`issuedBy`, their id or username), in service; a manager hands
   one on from there with `OwnerEdit`. Their certificates are those whose
-  `issuedBy` names them; a client certificate whose name is a machine's names
-  the machine.
+  `issuedBy` names them; a client certificate whose name is a node's names
+  the node.
 - Choices a link opens are in the address: People's `?filter=&role=`,
-  Certificates' `?status=&key=&authority=`, Activity's `?record=`. The old
-  `?tab=authorities` redirects to Authorities.
+  Certificates' `?status=&key=&authority=`, Activity's `?record=`.
 - Activity is the accounts' and the certificates' logs as one, newest first.
   Two logs paged apart are merged only down to the oldest entry read of a log
   that has more, so nothing reads as missing between them; Read older asks
   each log for its next page. Each log's CSV is a link, the whole record.
 - A person's page reads their recent sign-ins and Keycloak's changes from the
   newest page of each (the API filters neither by person), their account and
-  certificate entries, and their machines' commissioning and revocation, and
+  certificate entries, and their nodes' commissioning and revocation, and
   shows the newest twelve; Activity has the rest.
 - A table on an overview or a person's page keeps to four columns, so it needs
   no toolbar; one with more rows than a page gets the search, refresh and
@@ -347,9 +382,9 @@ The print button calls the browser's own print, which needs no route.
 
 - The console is four products on one guardian (Discover, Protect, Manage,
   Audit) with Overview, at `/overview`, as the suite's home. Every page lives
-  under its product: `/protect/machines`, `/manage/people`. The pages before the
-  products (`/dashboard`, `/nodes`, `/realms/:id`, `/accounts`, …) redirect
-  permanently in `next.config.ts`; `/` and sign-in land on `/overview`.
+  under its product: `/protect/nodes`, `/manage/people`. A page that moves or
+  is renamed leaves no redirect behind: guardian keeps no compatibility shims
+  (the maintenance skill's rules.md); `/` and sign-in land on `/overview`.
 - `useNavPages` is the one list of products and their pages. The rail, the
   sidebar, the tab bar, the jump palette and the breadcrumb all read it, so they
   agree on names, icons, counts and who sees what. A product the role may not
@@ -368,7 +403,7 @@ The print button calls the browser's own print, which needs no route.
   the suite's home, each product with its tagline. Collapsed, the rail alone.
   The current product and page wear `NavMark`, which slides; a page beneath
   another (a realm under Realms) marks its parent. Badges keep their meaning:
-  expiring nodes on Machines, refused renewals on Renewals (auditor and up).
+  expiring nodes on Nodes, refused renewals on Renewals (auditor and up).
 - The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
   with a rule under it once the page scrolls (`useScroll`). It holds the
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath

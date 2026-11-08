@@ -24,9 +24,9 @@ test("shows the machine's facts, then its telemetry as gauges", async ({ page })
   // Grouped, and counters said to run from the anchor's start.
   const traffic = sheet.getByRole("region", { name: "Traffic" })
   await expect(traffic.getByText("Frames sent")).toBeVisible()
-  await expect(sheet.getByText("since this anchor started").first()).toBeVisible()
+  await expect(sheet.getByText("Since the node started").first()).toBeVisible()
   // Latency as a mean with its spread, and a labelled counter with its reasons.
-  await expect(sheet.getByText(/^mean of \d+ · /).first()).toBeVisible()
+  await expect(sheet.getByText(/^Mean of \d+ · /).first()).toBeVisible()
   await expect(sheet.getByRole("region", { name: "Drops & errors" }).getByRole("listitem").first()).toBeVisible()
   // No tile is a fraction of another: anchor counts a punch success at both
   // ends and an attempt only where it started, so one is not out of the other.
@@ -45,7 +45,7 @@ test("follows the gauges with the OTLP history, one measure per chart, over a ch
   await expect(sheet.getByRole("heading", { name: "genesis-1", exact: true })).toBeInViewport()
   await expect(sheet.getByRole("tab", { name: "Telemetry" })).toBeInViewport()
   // A metric with nothing in the range is named, not drawn.
-  await expect(history.getByText(/Nothing in this range: Peers isolated/)).toBeVisible()
+  await expect(history.getByText(/No data in this range: Peers isolated/)).toBeVisible()
 
   await history.getByRole("tab", { name: "24h" }).click()
   await expect(history.getByText("Messages", { exact: true })).toBeVisible()
@@ -86,7 +86,7 @@ test("filters and sorts its flows", async ({ page }) => {
   await received.getByRole("button").click()
   await expect(received).toHaveAttribute("aria-sort", "ascending")
 
-  await expect(sheet.getByText("Relayed for others")).toBeVisible()
+  await expect(sheet.getByText("Relayed traffic")).toBeVisible()
 })
 
 test("its access and the record of it, and its renewals, each on a tab", async ({ page }) => {
@@ -95,10 +95,10 @@ test("its access and the record of it, and its renewals, each on a tab", async (
   const sheet = nodeSheet(page, "rugged-04")
   await sheet.getByRole("tab", { name: "Access" }).click()
   await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
-  await expect(sheet).toContainText("Nothing has been done to rugged-04 from this guardian.")
+  await expect(sheet).toContainText("No control actions recorded for rugged-04.")
   await sheet.getByRole("tab", { name: "Renewals" }).click()
   await expect(sheet).toContainText("Last renewal")
-  await expect(sheet.locator("tbody tr").first()).toContainText("renewed · 90 days")
+  await expect(sheet.locator("tbody tr").first()).toContainText("Renewed · 90 days")
 })
 
 test("its renewals are its own whole record, not its latest attempt alone", async ({ page }) => {
@@ -108,5 +108,5 @@ test("its renewals are its own whole record, not its latest attempt alone", asyn
   await sheet.getByRole("tab", { name: "Renewals" }).click()
   // Renewed every thirty days since it was commissioned in June: four, all on one page.
   await expect(sheet.locator("tbody tr")).toHaveCount(4)
-  await expect(sheet.getByRole("button", { name: "Read older" })).toHaveCount(0)
+  await expect(sheet.getByRole("button", { name: "Load older" })).toHaveCount(0)
 })

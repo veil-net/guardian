@@ -23,7 +23,7 @@ forks, and no paid tier anywhere.
     beneath, and carrying no user data.
   - **Sub-realms:** delegated beneath it. Each is flat, and its nodes are
     members. Sub-realms may reuse address ranges.
-  - **Machines:** commissioned in advance into each realm. A machine is
+  - **Nodes:** commissioned in advance into each realm. A node is
     commissioned, never enrolled: guardian serves no enrolment route. The
     operator hands each node one manifest file to install with `conflux enrol`.
   - What a node does follows from where it sits. It is derived, not accepted.
@@ -122,7 +122,7 @@ forks, and no paid tier anywhere.
     the hourly updater once its `anchord` has proven it signs beneath this
     realm (off with `GUARDIAN_CONFLUX_UPDATES=off`). An air-gapped install hands
     one over (`setup.sh --conflux`), which is never replaced.
-  - Machines get conflux from the console (`GET /conflux/:name`), every platform
+  - Nodes get conflux from the console (`GET /conflux/:name`), every platform
     of the release the API runs.
   - Nothing binary is committed. `anchoradmin` never enters guardian. The suites
     run a pair and a conflux built pinned to the CI tree (`ci/tree/`), which no
@@ -152,8 +152,8 @@ forks, and no paid tier anywhere.
 - Also in scope:
   - operators and their roles (separation of duties across the four roles,
     break-glass, the bootstrap admin)
-  - anyone who can reach Caddy: the console, the API, the machine renewal route
-    with its node bearer, and the OTLP endpoint
+  - anyone who can reach Caddy: the console, the API, the node renewal route
+    with its bearer, and the OTLP endpoint
   - the `anchord` socket and child process
   - secrets at rest (`secrets/`, sealed columns, keystores) and in transit (TLS
     everywhere internally)

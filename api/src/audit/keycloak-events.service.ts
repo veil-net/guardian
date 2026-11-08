@@ -133,7 +133,7 @@ export class KeycloakEventsService
     if (!state.syncedAt) {
       throw new ServiceUnavailableException(
         state.error ??
-          "Keycloak's records have not been read yet. Try again in a moment.",
+          'Keycloak records have not been synchronised yet. Try again shortly.',
       );
     }
     return state;

@@ -126,9 +126,9 @@ export function IdleSignOut() {
       <Dialog open={left !== null} onOpenChange={(open) => !open && stay.current()}>
         <DialogContent role="alertdialog" showCloseButton={false} initialFocus={stayButton}>
           <DialogHeader>
-            <DialogTitle>Still there?</DialogTitle>
+            <DialogTitle>Session about to expire</DialogTitle>
             <DialogDescription>
-              You&apos;ll be signed out in{" "}
+              Due to inactivity, you will be signed out in{" "}
               <span aria-hidden>
                 <span className="font-medium text-foreground tabular-nums">{clock}</span>.
               </span>

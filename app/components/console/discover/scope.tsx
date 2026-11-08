@@ -67,11 +67,11 @@ export function useScopeRealms(realm: string) {
   return realm === ALL_REALMS ? g.realms.map((r) => r.id) : [realm]
 }
 
-/** A realm's name as Discover says it: "every realm", "office". */
+/** A realm's name as Discover says it: "all realms", "office". */
 export function useRealmName() {
   const g = useConsole()
   return (realmId: string) => {
-    if (realmId === ALL_REALMS) return "every realm"
+    if (realmId === ALL_REALMS) return "all realms"
     const realm = g.realmById(realmId)
     return realm ? g.realmLabel(realm) : realmId
   }
@@ -128,8 +128,8 @@ export function PolicyChoice({ value, onChange }: { value: InventoryPolicy; onCh
         ]}
       />
       <InfoTip label="About the policies">
-        Which groups pass. NIST / OMB passes ML-KEM-768 hybrids; CNSA 2.0 wants ML-KEM-1024. sntrup and Kyber drafts are
-        Medium risk: post-quantum, not FIPS 203.
+        The policy sets which groups pass. NIST / OMB accepts ML-KEM-768 hybrids; CNSA 2.0 requires ML-KEM-1024. sntrup
+        and draft Kyber groups are Medium risk: post-quantum, but not FIPS 203.
       </InfoTip>
     </span>
   )
@@ -150,13 +150,13 @@ export function WindowChoice({ value, onChange }: { value: InventoryWindow; onCh
 export function SourceChoice({ value, onChange }: { value: InventorySource; onChange: (source: InventorySource) => void }) {
   return (
     <Segmented
-      label="Seen on"
+      label="Network"
       listClassName="max-sm:w-full"
       value={value}
       onValueChange={onChange}
       items={[
-        { value: "all", label: "Both" },
-        { value: "interfaces", label: "Machine's network" },
+        { value: "all", label: "All" },
+        { value: "interfaces", label: "Host network" },
         { value: "overlay", label: "Overlay" },
       ]}
     />
@@ -198,7 +198,7 @@ export function ExportMenu({ scope, label = "Export" }: { scope: DiscoverScope; 
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{words(scope)}</DropdownMenuLabel>
           {scope.realm === ALL_REALMS ? (
             <DropdownMenuItem render={<a href={allRealmsCbomHref(filters)} download />}>
-              CycloneDX CBOM <span className="text-muted-foreground">(JSON, every realm)</span>
+              CycloneDX CBOM <span className="text-muted-foreground">(JSON, all realms)</span>
             </DropdownMenuItem>
           ) : (
             <>
@@ -215,7 +215,7 @@ export function ExportMenu({ scope, label = "Export" }: { scope: DiscoverScope; 
           <>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Inventory CSV, one per realm</DropdownMenuLabel>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Inventory CSV per realm</DropdownMenuLabel>
               {g.realms.map((r) => (
                 <DropdownMenuItem key={r.id} render={<a href={inventoryExportHref(r.id, "csv", filters)} download />}>
                   {g.realmLabel(r)} <span className="text-muted-foreground">(CSV)</span>

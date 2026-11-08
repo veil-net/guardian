@@ -28,6 +28,8 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useAddressParams } from "@/components/console/discover/scope"
 import {
+  dataPanel,
+  dataPanelBody,
   FigureStrip,
   Meter,
   RowOpenButton,
@@ -41,7 +43,7 @@ import {
 import { certificateFileHref, certificatesCsvHref, useRefreshCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuthority, ApiCertificate, ApiEndpoint, CertStatus } from "@/lib/guardian/api-types"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 
 type StatusFilter = "all" | CertStatus
@@ -105,32 +107,35 @@ export function CertificateStats({
           label: "Issued and valid",
           value: live.length,
           of: `of ${certs.length}`,
-          note: `under ${authorities.length} authorit${authorities.length === 1 ? "y" : "ies"}`,
+          note: `Across ${authorities.length} authorit${authorities.length === 1 ? "y" : "ies"}`,
           href: certificatesHref({ status: "valid" }),
         },
         {
           key: "expiring",
-          label: "Expire within 30 days",
+          label: "Expiring in 30 days",
           value: expiring.length,
           tone: expiring.length ? "warn" : "default",
-          note: soonest ? `soonest ${soonest.commonName.split(".").slice(0, 2).join(".")}, in ${daysLeft(soonest.notAfter)} days` : "none",
+          note: soonest ? `Soonest: ${soonest.commonName.split(".").slice(0, 2).join(".")}, in ${plural(daysLeft(soonest.notAfter), "day")}` : "None",
           href: certificatesHref({ status: "expiring" }),
         },
         {
           key: "safe",
           label: "Quantum-safe authentication",
-          info: { label: "About quantum-safe authentication", text: "ML-DSA from the root to the leaf: nothing in the chain a quantum computer could forge." },
+          info: {
+            label: "About quantum-safe authentication",
+            text: "Signed with ML-DSA from root to leaf, so no certificate in the chain can be forged by a quantum computer.",
+          },
           value: safe,
           of: `of ${certs.length}`,
           children: <Meter value={certs.length ? (safe / certs.length) * 100 : 0} tone="ok" label="Quantum-safe share" className="mt-1" />,
         },
         {
           key: "endpoints",
-          label: "Endpoints that fail post-quantum",
+          label: "Endpoints failing post-quantum",
           value: failing,
           of: `of ${probed.length}`,
           tone: failing ? "bad" : "default",
-          note: "probed · see endpoints",
+          note: "Of the endpoints probed",
           href: onEndpoints,
         },
       ]}
@@ -165,7 +170,7 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
   }
 
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Name, address or serial" label="Search certificates" />
         <Segmented
@@ -202,84 +207,86 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
         </a>
       </DataToolbar>
 
-      <ul aria-label="Certificates" className="divide-y md:hidden">
-        {pageRows.map((c) => (
-          <li key={c.serial}>
-            <CertificateListItem c={c} onOpen={() => g.openCertificate(c.serial)} />
-          </li>
-        ))}
-      </ul>
+      <div className={cn("flex-1", dataPanelBody)}>
+        <ul aria-label="Certificates" className="divide-y md:hidden">
+          {pageRows.map((c) => (
+            <li key={c.serial}>
+              <CertificateListItem c={c} onOpen={() => g.openCertificate(c.serial)} />
+            </li>
+          ))}
+        </ul>
 
-      <Table className="min-w-230 max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={tableHead}>Name</TableHead>
-            <TableHead className={cn(tableHead, "w-18")}>Used by</TableHead>
-            <TableHead className={cn(tableHead, "w-38")}>Key</TableHead>
-            <TableHead className={cn(tableHead, "w-44")}>Authority</TableHead>
-            <TableHead className={cn(tableHead, "w-28")}>Expires</TableHead>
-            <TableHead className={cn(tableHead, "w-24")}>Status</TableHead>
-            <TableHead className={cn(tableHead, "w-44")}>Served on</TableHead>
-            <TableHead className={cn(tableHead, "w-12")}>
-              <span className="sr-only">Actions</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableRows animateKey={`${status}|${key}|${authority}|${pager.page}|${pager.size}`}>
-          {pageRows.map((c) => {
-            const openIt = () => g.openCertificate(c.serial)
-            const open = rowOpenProps(openIt)
-            const quiet = c.status === "revoked" || c.status === "expired"
-            const others = c.names.filter((n) => n !== c.commonName).length
-            return (
-              <TableRow key={c.serial} {...open} className={cn(open.className, quiet && "text-muted-foreground")}>
-                <TableCell className={tableCell}>
-                  <div className="min-w-0">
-                    <RowOpenButton name={c.commonName} onOpen={openIt} className="font-mono text-sm font-medium">
-                      {c.commonName}
-                    </RowOpenButton>
-                    {others > 0 && (
-                      <div className="text-xs text-muted-foreground">
-                        +{others} name{others === 1 ? "" : "s"}
-                      </div>
+        <Table className="min-w-230 max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={tableHead}>Name</TableHead>
+              <TableHead className={cn(tableHead, "w-24")}>Profile</TableHead>
+              <TableHead className={cn(tableHead, "w-38")}>Key</TableHead>
+              <TableHead className={cn(tableHead, "w-44")}>Authority</TableHead>
+              <TableHead className={cn(tableHead, "w-28")}>Expires</TableHead>
+              <TableHead className={cn(tableHead, "w-24")}>Status</TableHead>
+              <TableHead className={cn(tableHead, "w-44")}>Served on</TableHead>
+              <TableHead className={cn(tableHead, "w-12")}>
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${status}|${key}|${authority}|${pager.page}|${pager.size}`}>
+            {pageRows.map((c) => {
+              const openIt = () => g.openCertificate(c.serial)
+              const open = rowOpenProps(openIt)
+              const quiet = c.status === "revoked" || c.status === "expired"
+              const others = c.names.filter((n) => n !== c.commonName).length
+              return (
+                <TableRow key={c.serial} {...open} className={cn(open.className, quiet && "text-muted-foreground")}>
+                  <TableCell className={tableCell}>
+                    <div className="min-w-0">
+                      <RowOpenButton name={c.commonName} onOpen={openIt} className="font-mono text-sm font-medium">
+                        {c.commonName}
+                      </RowOpenButton>
+                      {others > 0 && (
+                        <div className="text-xs text-muted-foreground">
+                          +{others} more name{others === 1 ? "" : "s"}
+                        </div>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "text-xs")}>{PROFILE_LABEL[c.profile]}</TableCell>
+                  <TableCell className={tableCell}>
+                    <span className="inline-flex items-center gap-1.5 text-xs">
+                      <span className="font-mono">{c.keyAlgorithm}</span>
+                      <ClassTag cls={c.keyClass} />
+                    </span>
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "text-xs")}>{c.issuer}</TableCell>
+                  <TableCell className={tableCell}>
+                    <div className="font-mono text-xs">{fdate(c.status === "revoked" ? c.revokedAt! : c.notAfter)}</div>
+                    <div className={cn("text-xs", c.status === "expiring" ? toneText.warn : "text-muted-foreground")}>{expiryNote(c)}</div>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <CertStatusMark c={c} />
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "max-w-44 font-mono text-xs")}>
+                    {c.servedOn.length ? (
+                      c.servedOn.map((e) => (
+                        <div key={e.id} className="truncate" title={endpointName(e)}>
+                          {endpointName(e)}
+                        </div>
+                      ))
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
                     )}
-                  </div>
-                </TableCell>
-                <TableCell className={cn(tableCell, "text-xs")}>{PROFILE_LABEL[c.profile]}</TableCell>
-                <TableCell className={tableCell}>
-                  <span className="inline-flex items-center gap-1.5 text-xs">
-                    <span className="font-mono">{c.keyAlgorithm}</span>
-                    <ClassTag cls={c.keyClass} />
-                  </span>
-                </TableCell>
-                <TableCell className={cn(tableCell, "text-xs")}>{c.issuer}</TableCell>
-                <TableCell className={tableCell}>
-                  <div className="font-mono text-xs">{fdate(c.status === "revoked" ? c.revokedAt! : c.notAfter)}</div>
-                  <div className={cn("text-xs", c.status === "expiring" ? toneText.warn : "text-muted-foreground")}>{expiryNote(c)}</div>
-                </TableCell>
-                <TableCell className={tableCell}>
-                  <CertStatusMark c={c} />
-                </TableCell>
-                <TableCell className={cn(tableCell, "max-w-44 font-mono text-xs")}>
-                  {c.servedOn.length ? (
-                    c.servedOn.map((e) => (
-                      <div key={e.id} className="truncate" title={endpointName(e)}>
-                        {endpointName(e)}
-                      </div>
-                    ))
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </TableCell>
-                <TableCell className={tableCell}>
-                  <CertificateActions c={c} />
-                </TableCell>
-              </TableRow>
-            )
-          })}
-        </TableRows>
-      </Table>
-      {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No certificate matches.</NoMatch>}
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <CertificateActions c={c} />
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableRows>
+        </Table>
+        {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No certificate matches.</NoMatch>}
+      </div>
       <DataPager pager={pager} />
     </Card>
   )
@@ -299,16 +306,16 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
       <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
         <DropdownMenuItem onClick={() => g.openCertificate(c.serial)}>Open</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "pem")} download />}>Download PEM</DropdownMenuItem>
-        <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "chain")} download />}>Download with chain</DropdownMenuItem>
+        <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "chain")} download />}>Download PEM with chain</DropdownMenuItem>
         {g.can.commission && live && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>Renew</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>Renew…</DropdownMenuItem>
           </>
         )}
         {g.can.realm && live && (
           <DropdownMenuItem variant="destructive" onClick={() => g.openModal({ kind: "revoke-certificate", serial: c.serial })}>
-            Revoke
+            Revoke…
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

@@ -179,7 +179,7 @@ export class CertTool {
   async unavailable(): Promise<string | null> {
     const path = this.binary();
     if (!path) {
-      return 'this API runs no conflux: it is built with a conflux channel, or CONFLUX_BIN names one';
+      return 'this API runs no conflux release (build it with a conflux channel, or set CONFLUX_BIN)';
     }
     if (this.checked?.path !== path) {
       this.checked = { path, answer: this.probeToolkit(path) };
@@ -192,12 +192,12 @@ export class CertTool {
       cwd: '/',
       timeoutMs: 10_000,
     }).catch((error: Error) => error);
-    if (ran instanceof Error) return `conflux would not run: ${ran.message}`;
+    if (ran instanceof Error) return `conflux failed to run: ${ran.message}`;
     if (ran.code === EXIT_NOT_FIPS) {
-      return 'this conflux does not run in FIPS 140-3 mode, and makes no certificate';
+      return 'this conflux release does not run in FIPS 140-3 mode and cannot issue certificates';
     }
     if (ran.code !== 0 || !ran.stdout.toString('utf8').includes('cert ca')) {
-      return 'this conflux has no certificate toolkit: conflux cert came in conflux 1.1.0';
+      return 'this conflux release has no certificate toolkit (conflux cert requires conflux 1.1.0 or later)';
     }
     return null;
   }
@@ -276,7 +276,7 @@ export function conflux(stderr: string, cwd: string): string {
   const said =
     [...lines].reverse().find((l) => l.startsWith('conflux: ')) ??
     lines.at(-1) ??
-    'conflux said nothing';
+    'conflux returned no output';
   return said
     .replace(/^conflux: /, '')
     .split(`${cwd}/`)

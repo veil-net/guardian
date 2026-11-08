@@ -20,7 +20,7 @@ import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
 
 const MINUTES: Record<InventoryWindow, number> = { "24h": 1440, "7d": 7 * 1440, "30d": 30 * 1440, "90d": 90 * 1440 }
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe"]
+const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 const AT_RISK = new Set<InventoryRisk>(["critical", "high", "medium"])
 
 export interface InventoryQuery {
@@ -45,7 +45,7 @@ const pairId = (p: ObservedPair) => h32(`${p.source}|${p.server}|${p.port}|${p.t
 /** Under CNSA 2.0 a NIST group below ML-KEM-1024 no longer passes. */
 function judged(risk: InventoryRisk, reason: string, group: string | null, policy: InventoryPolicy) {
   if (policy === "cnsa" && risk === "safe" && !group?.includes("1024")) {
-    return { risk: "medium" as const, reason: "ML-KEM-768: CNSA 2.0 wants ML-KEM-1024" }
+    return { risk: "medium" as const, reason: "Post-quantum, below CNSA 2.0" }
   }
   return { risk, reason }
 }
@@ -130,7 +130,8 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
   const today = Math.floor(now / DAY) * DAY
   const trend = Array.from({ length: days + 1 }, (_, i) => {
     const start = today - (days - i) * DAY
-    const on = seen.filter((s) => ms(s.pair.firstSeen) < start + DAY && s.lastSeen >= start)
+    // Pairs with no cryptography are outside the share, as in the summary.
+    const on = seen.filter((s) => s.risk !== "none" && ms(s.pair.firstSeen) < start + DAY && s.lastSeen >= start)
     const safe = on.filter((s) => (s.pair.was && start + DAY <= ms(s.pair.was.until) ? wasRisk(s) : s.risk) === "safe")
     return { day: iso(start).slice(0, 10), pairs: on.length, safe: safe.length }
   })
@@ -152,6 +153,7 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
       high: count("high"),
       medium: count("medium"),
       unassessed: count("unassessed"),
+      none: count("none"),
       blockedByServer: rows.filter((r) => r.blocker === "server").length,
       blockedByClient: rows.filter((r) => r.blocker === "client").length,
       blockedUnclear: rows.filter((r) => r.blocker === "unclear").length,
@@ -238,15 +240,16 @@ const csvField = (v: string | number | null) => {
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
 }
 
-const CSV_HEADER = ["System", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Blocker", "First seen", "Last seen"]
+const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen"]
 const RISK_WORDS: Record<InventoryRisk, string> = {
   critical: "Critical risk",
   high: "High risk",
   medium: "Medium risk",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
-const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Unclear" } as const
+const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Undetermined" } as const
 
 /** `GET /realms/:id/inventory/csv`: a line per service pair, in the spirit of OMB M-23-02's columns. */
 export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
@@ -328,7 +331,7 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
           { name: "guardian:risk", value: r.risk },
           { name: "guardian:risk_reason", value: r.riskReason },
           { name: "guardian:blocker", value: r.blocker ?? "" },
-          { name: "guardian:machines", value: s.by.map((b) => b.node.name).join(", ") },
+          { name: "guardian:nodes", value: s.by.map((b) => b.node.name).join(", ") },
         ],
       },
     }

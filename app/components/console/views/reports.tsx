@@ -24,6 +24,7 @@ import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import { RequireCredential } from "@/components/console/first-run"
 import {
   ALL_REALMS,
+  cryptographicPairs,
   discoverHref,
   POLICY_LABEL,
   RiskBadge,
@@ -89,22 +90,22 @@ function Reports() {
     <PageHeader
       className="print:hidden"
       title="Reports"
-      description="Evidence to hand over: a CBOM, the raw inventory, and a readiness summary."
+      description="Export the CBOM, the inventory and a readiness summary as evidence."
     />
   )
   if (!g.can.audit)
     return (
       <NeedsAuditor
         header={header}
-        title="Reports need guardian-auditor"
-        text="They export what every machine talks to, and how, which is an auditor's record to read."
+        title="Auditor role required"
+        text="Reports are available to the Auditor, Manager and Admin roles."
       />
     )
 
   return (
     <Page>
       {header}
-      <section aria-label="What the downloads cover" className="print:hidden">
+      <section aria-label="Export filters" className="print:hidden">
         <Card className="gap-3 px-4">
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3 max-sm:flex-col max-sm:items-stretch">
             <RealmChoice stacked value={scope.realm} onChange={(realm) => set({ realm })} />
@@ -114,11 +115,11 @@ function Reports() {
             <Choice label="Window">
               <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
             </Choice>
-            <Choice label="Seen on">
+            <Choice label="Network">
               <SourceChoice value={scope.source} onChange={(source) => set({ source })} />
             </Choice>
           </div>
-          <p className="text-xs text-muted-foreground sm:text-right">Every download below takes these choices.</p>
+          <p className="text-xs text-muted-foreground sm:text-right">These filters apply to every download below.</p>
         </Card>
       </section>
 
@@ -128,12 +129,12 @@ function Reports() {
 
       <section aria-labelledby="summary-preview" className="flex flex-col gap-2">
         <h2 id="summary-preview" className="text-sm font-semibold print:hidden">
-          Readiness summary, as it prints
+          Readiness summary preview
         </h2>
         {inv.pending ? (
-          <Loading label="Reading the inventory…" lines={6} />
+          <Loading label="Loading inventory…" lines={6} />
         ) : inv.error || !inv.data ? (
-          <Note>{inv.error?.message ?? "The inventory could not be read."}</Note>
+          <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
         ) : (
           <Summary inv={inv.data} scope={scope} certs={Object.values(certificates.data ?? {})} />
         )}
@@ -162,7 +163,7 @@ function Downloads({ scope, filters }: { scope: DiscoverScope; filters: Inventor
         icon={<FileJsonIcon />}
         title="CBOM"
         format="CycloneDX 1.6 · JSON"
-        text={all ? "Every realm's service pairs as cryptographic assets, in one file." : "Each service pair as a cryptographic asset, with its protocol, group and risk."}
+        text={all ? "All realms' service pairs as cryptographic assets, in one file." : "Each service pair as a cryptographic asset, with its protocol, group and risk."}
         scope={words(scope)}
       >
         <a href={all ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)} download className={cn(buttonVariants())}>
@@ -174,12 +175,12 @@ function Downloads({ scope, filters }: { scope: DiscoverScope; filters: Inventor
         icon={<FileSpreadsheetIcon />}
         title="Inventory"
         format="CSV · M-23-02 columns"
-        text="One line per service pair, for a spreadsheet or a ticket queue."
+        text="One row per service pair, for spreadsheets and ticketing systems."
         scope={words(scope)}
       >
         {all ? (
           // A CSV covers one realm: the state forbids it here, so it says why.
-          <Blocked reason="A CSV covers one realm: choose one above, or take each realm's below." className="self-start">
+          <Blocked reason="Each CSV covers one realm. Select a realm above, or download each realm's CSV below." className="self-start">
             <Button variant="outline" disabled>
               <DownloadIcon data-icon="inline-start" />
               Download CSV
@@ -195,9 +196,9 @@ function Downloads({ scope, filters }: { scope: DiscoverScope; filters: Inventor
       <Export
         icon={<FileBadgeIcon />}
         title="Certificates"
-        format="CSV · every authority"
-        text="Every certificate issued here: names, key, issuer, validity and revocation."
-        scope="Every authority, whatever the choices"
+        format="CSV · all authorities"
+        text="Every certificate this guardian issued: subject names, key, issuer, validity and revocation status."
+        scope="All authorities; the filters do not apply"
       >
         <a href={certificatesCsvHref} download className={cn(buttonVariants({ variant: "outline" }))}>
           <DownloadIcon data-icon="inline-start" />
@@ -208,7 +209,7 @@ function Downloads({ scope, filters }: { scope: DiscoverScope; filters: Inventor
         icon={<PrinterIcon />}
         title="Readiness summary"
         format="Print or save as PDF"
-        text="One page for a briefing, made in your browser from the same figures."
+        text="A one-page summary for briefings, generated in the browser from the same figures."
         scope="Preview below"
       >
         <Button variant="outline" onClick={() => window.print()}>
@@ -277,14 +278,14 @@ function EachRealm({
   )
   return (
     <Card className="gap-0 py-0 print:hidden">
-      <PanelHeader title="Each realm" meta="A realm's own CBOM and CSV" />
+      <PanelHeader title="By realm" meta="CBOM and CSV per realm" />
       {pending ? (
-        <Loading label="Reading each realm…" lines={4} className="p-4" />
+        <Loading label="Loading realms…" lines={4} className="p-4" />
       ) : error ? (
         <Note className="m-4">{error.message}</Note>
       ) : (
         <>
-          <ul aria-label="Each realm" className="divide-y md:hidden">
+          <ul aria-label="By realm" className="divide-y md:hidden">
             {g.realms.map((r, i) => {
               const rep = reports[i]
               const name = g.realmLabel(r)
@@ -293,7 +294,7 @@ function EachRealm({
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="font-medium">{name}</span>
                     <span className="text-xs text-muted-foreground">
-                      {rep?.summary.pairs ? `${plural(rep.summary.pairs, "pair")} · ${pct(rep.summary.safe, rep.summary.pairs)}% quantum-safe` : "No record yet"}
+                      {rep?.summary.pairs ? `${plural(rep.summary.pairs, "pair")} · ${pct(rep.summary.safe, cryptographicPairs(rep.summary))}% quantum-safe` : "No records yet"}
                     </span>
                   </span>
                   {rep?.summary.pairs ? files(r.id, name) : <span className="text-xs text-muted-foreground">Nothing to export</span>}
@@ -315,17 +316,18 @@ function EachRealm({
                 const rep = reports[i]
                 const name = g.realmLabel(r)
                 const pairs = rep?.summary.pairs ?? 0
+                const cryptographic = rep ? cryptographicPairs(rep.summary) : 0
                 return (
                   <TableRow key={r.id} className="hover:bg-transparent">
                     <TableCell className={tableCell}>
                       <span className="block font-medium">{name}</span>
                       <span className="text-xs text-muted-foreground">
-                        {rep?.coverage.lastRecordAt ? `last record ${ago(rep.coverage.lastRecordAt)}` : "no record yet"}
+                        {rep?.coverage.lastRecordAt ? `Last record ${ago(rep.coverage.lastRecordAt)}` : "No records yet"}
                       </span>
                     </TableCell>
                     <TableCell className={cn(tableCell, "text-right font-mono")}>{pairs}</TableCell>
-                    <TableCell className={cn(tableCell, "text-right font-mono", pairs && rep!.summary.safe === pairs && toneText.ok)}>
-                      {pairs ? `${pct(rep!.summary.safe, pairs)}%` : <span className="text-muted-foreground">—</span>}
+                    <TableCell className={cn(tableCell, "text-right font-mono", cryptographic && rep!.summary.safe === cryptographic && toneText.ok)}>
+                      {cryptographic ? `${pct(rep!.summary.safe, cryptographic)}%` : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className={cn(tableCell, "text-right text-xs")}>
                       {pairs ? files(r.id, name, "text-xs") : <span className="text-muted-foreground">Nothing to export</span>}
@@ -343,7 +345,7 @@ function EachRealm({
 
 const TOP = 4
 
-/** One page for a briefing: the readiness figures, who must change, the worst pairs, and what changed. */
+/** One page for a briefing: the readiness figures, remediation, the worst pairs, and what changed. */
 function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverScope; certs: ApiCertificate[] }) {
   const g = useConsole()
   const name = useRealmName()
@@ -365,14 +367,15 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
       <header className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
           <Eyebrow>{g.deployment.name}</Eyebrow>
-          <h3 className="text-xl font-semibold">Quantum readiness: {scope.realm === ALL_REALMS ? "every realm" : name(scope.realm)}</h3>
+          <h3 className="text-xl font-semibold">Quantum readiness: {name(scope.realm)}</h3>
           <p className="text-xs text-muted-foreground">
             {POLICY_LABEL[scope.policy]} policy · {WINDOW_WORDS[scope.window]} to {today}
-            {g.session.name ? ` · prepared by ${g.session.name}` : ""}
+            {g.session.name ? ` · Prepared by ${g.session.name}` : ""}
           </p>
         </div>
         <div className="text-right">
-          <div className={cn("font-mono text-3xl font-semibold", toneText.ok)}>{pct(s.safe, s.pairs)}%</div>
+          {/* Out of the pairs that use cryptography, as every share on Discover is. */}
+          <div className={cn("font-mono text-3xl font-semibold", toneText.ok)}>{pct(s.safe, cryptographicPairs(s))}%</div>
           <div className="text-xs text-muted-foreground">quantum-safe</div>
         </div>
       </header>
@@ -383,16 +386,16 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
           { label: "Service pairs", value: s.pairs },
           { label: "Critical", value: s.critical, tone: s.critical ? "bad" : "default" },
           { label: "High", value: s.high },
-          { label: "Machines reporting", value: inv.coverage.reporting, note: `of ${inv.coverage.machines}` },
+          { label: "Nodes reporting", value: inv.coverage.reporting, note: `of ${inv.coverage.machines}` },
         ]}
       />
 
       <section className="flex flex-col gap-1">
-        <h4 className="text-sm font-semibold">Who must change</h4>
+        <h4 className="text-sm font-semibold">Remediation</h4>
         <p className="text-sm">
           {s.critical + s.high === 0
-            ? "Nothing is at critical or high risk."
-            : `The server, for ${plural(s.blockedByServer, "pair")}; the client, for ${s.blockedByClient}${ready ? `, of which ${ready} reach a server that is already quantum-safe` : ""}${unclear ? `; ${unclear} cannot be told` : ""}.`}
+            ? "No pairs at critical or high risk."
+            : `Server: ${plural(s.blockedByServer, "pair")}. Client: ${plural(s.blockedByClient, "pair")}${ready ? `, ${ready} with the server already quantum-safe` : ""}.${unclear ? ` Undetermined: ${plural(unclear, "pair")}.` : ""}`}
         </p>
       </section>
 
@@ -406,7 +409,7 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
                 <TableHead className={tableHead}>Service</TableHead>
                 <TableHead className={tableHead}>Application</TableHead>
                 <TableHead className={tableHead}>Risk</TableHead>
-                <TableHead className={tableHead}>Why</TableHead>
+                <TableHead className={tableHead}>Reason</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -427,25 +430,26 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
 
       <div className="grid gap-4 sm:grid-cols-2">
         <section className="flex flex-col gap-1">
-          <h4 className="text-sm font-semibold">In the window</h4>
+          <h4 className="text-sm font-semibold">Changes in the window</h4>
           <p className="text-xs">
-            {plural(becameSafe.length, "pair")} became quantum-safe, {regressed.length} regressed, and {noLongerObserved.length} went
-            unseen. A pair no longer seen is not counted as safe.
+            {plural(becameSafe.length, "pair")} became quantum-safe, {regressed.length} regressed and {noLongerObserved.length}{" "}
+            {noLongerObserved.length === 1 ? "is" : "are"} no longer observed. Pairs no longer observed are not counted as
+            quantum-safe.
           </p>
         </section>
         <section className="flex flex-col gap-1">
-          <h4 className="text-sm font-semibold">Certificates issued here</h4>
+          <h4 className="text-sm font-semibold">Issued certificates</h4>
           <p className="text-xs">
             {live.length
-              ? `${pqc} of ${plural(live.length, "live certificate")} are signed with ML-DSA${live.length - pqc ? `; ${live.length - pqc} are not` : ""}.`
-              : "No live certificate yet."}
+              ? `${pqc} of ${plural(live.length, "valid certificate")} ${pqc === 1 ? "uses" : "use"} ML-DSA keys${live.length - pqc ? `; ${live.length - pqc} ${live.length - pqc === 1 ? "does" : "do"} not` : ""}.`
+              : "No valid certificates yet."}
           </p>
         </section>
       </div>
 
       <p className="border-t pt-4 text-xs text-muted-foreground">
-        Risk is this guardian&apos;s reading of what conflux&apos;s observers recorded on {plural(inv.coverage.reporting, "machine")},
-        under the policy above. It covers the traffic those machines saw, nothing else.
+        Risk is assessed by this guardian from traffic that conflux observers recorded on{" "}
+        {plural(inv.coverage.reporting, "node")}, under the policy above. It covers only the traffic those nodes observed.
       </p>
     </article>
   )

@@ -94,7 +94,7 @@ describe('credentialWindow', () => {
         days: 90,
         resignable: true,
       }),
-    ).toThrow(/already closed/);
+    ).toThrow(/delegation expired at .*, so no credential can be issued/);
   });
 
   it('names the sub-realm date in the refusal, so the fix is in the message', () => {

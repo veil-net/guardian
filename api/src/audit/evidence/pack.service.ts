@@ -359,7 +359,7 @@ export class PackService implements OnApplicationBootstrap {
       .select()
       .from(evidencePacks)
       .where(eq(evidencePacks.id, id));
-    if (!row) throw new NotFoundException('There is no such evidence pack');
+    if (!row) throw new NotFoundException('Evidence pack not found.');
     return row;
   }
 
@@ -389,7 +389,7 @@ export class PackService implements OnApplicationBootstrap {
     }
     if (output.files.length === 0)
       throw new NotFoundException(
-        `There is nothing of ${item} to download: no realm is active.`,
+        `Nothing to download for ${item}: no realm is active.`,
       );
     try {
       await this.db.insert(evidenceDownloads).values({
@@ -444,35 +444,35 @@ function verifyText(manifest: Manifest, signed: PackSignature[]): string {
   const lines = [
     `Evidence pack ${manifest.pack}, built ${manifest.builtAt} by ${manifest.builtBy}.`,
     '',
-    "1. Check that the key is guardian's. Compare its fingerprint with the one",
-    '   guardian shows you under your own account (Audit, signing keys;',
-    "   GET /api/guardian/audit/signing-keys, or an audit's own auditors",
-    '   GET /api/guardian/audit/audits/<audit>/signing-keys) -- never only',
-    '   the copy in this pack:',
+    "1. Verify that the signing key is guardian's. Compare its fingerprint",
+    '   with the one guardian shows under Audit, Signing keys',
+    '   (GET /api/guardian/audit/signing-keys; an external auditor uses',
+    '   GET /api/guardian/audit/audits/<audit>/signing-keys). Do not rely',
+    '   on the copy in this pack alone:',
     '',
     `   openssl pkey -pubin -in ${key('ES384')} -outform DER | sha256sum`,
     '',
-    "2. Check the manifest's signature:",
+    '2. Verify the manifest signature:',
     '',
     `   openssl dgst -sha384 -verify ${key('ES384')} -signature manifest.json.es384.sig manifest.json`,
   ];
   if (signed.some((s) => s.algorithm === 'ML-DSA-87')) {
     lines.push(
       '',
-      '   and, with OpenSSL 3.5 or later, the ML-DSA-87 one:',
+      '   To verify the ML-DSA-87 signature (OpenSSL 3.5 or later):',
       '',
       `   openssl pkeyutl -verify -pubin -inkey ${key('ML-DSA-87')} -rawin -in manifest.json -sigfile manifest.json.mldsa87.sig`,
     );
   }
   lines.push(
     '',
-    '3. Check every file against the manifest. SHA256SUMS lists the same hashes',
-    '   as manifest.json, for sha256sum:',
+    '3. Verify every file against the manifest. SHA256SUMS lists the same',
+    '   hashes as manifest.json, in sha256sum format:',
     '',
     '   sha256sum -c SHA256SUMS',
     '',
-    'manifest.json also says how far each item reaches (asOf), where it came',
-    'from, and which items could not be made, and why.',
+    "manifest.json also records each item's coverage (asOf), its source, and",
+    'any item that could not be produced, with the reason.',
     '',
   );
   return lines.join('\n');

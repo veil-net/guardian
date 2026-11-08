@@ -66,7 +66,7 @@ function publicFieldsOf(manifest: string) {
 test("a manager commissions every machine in the console, and each one comes up", async ({ as }) => {
   test.setTimeout(15 * 60_000)
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   const realms = load().realms
 
   for (const m of FLEET) {
@@ -89,7 +89,7 @@ test("a manager commissions every machine in the console, and each one comes up"
     if (m.name === "lab-2") await evidence(mgr, "14-commission-without-flows")
     await form.getByRole("button", { name: "Commission and sign" }).click()
 
-    const shown = mgr.getByRole("dialog", { name: `${m.name} is commissioned` })
+    const shown = mgr.getByRole("dialog", { name: `${m.name} commissioned` })
     if (m.name === "web") {
       await expect(shown.getByRole("button", { name: "Download web.b64" })).toBeEnabled()
       await evidence(mgr, "15-manifest")
@@ -115,7 +115,7 @@ test("a manager commissions every machine in the console, and each one comes up"
     else await expect(shown).toContainText("sudo conflux up --observe")
     const machine = await new Machine(m.name).start({ forwarding: m.router })
     machine.enrol(manifest, { up: m.flows === false ? [] : ["--observe"] })
-    await shown.getByRole("button", { name: "I have stored it" }).click()
+    await shown.getByRole("button", { name: "Done" }).click()
     await expect(shown).toBeHidden()
   }
 
@@ -138,7 +138,7 @@ test("a manager commissions every machine in the console, and each one comes up"
     if (m.realm !== "root") expect(status.ipv4, m.name).toBe(nodes[m.name].address)
   }
 
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   for (const m of FLEET) await expect(mgr.getByRole("button", { name: `Open ${m.name}` })).toBeVisible()
   await evidence(mgr, "16-fleet")
 })

@@ -194,7 +194,7 @@ export class ReviewsService {
   ): Promise<ReviewItemView> {
     const review = await this.review(id);
     if (review.status !== 'open') {
-      throw new ConflictException('That review is closed.');
+      throw new ConflictException('This access review is closed.');
     }
     const [item] = await this.db
       .select()
@@ -206,7 +206,9 @@ export class ReviewsService {
         ),
       );
     if (!item) {
-      throw new NotFoundException('That account is not in this review.');
+      throw new NotFoundException(
+        'This account is not part of the access review.',
+      );
     }
     const refused = refusalToDecide(item, actor, review.startedBySubject);
     if (refused) throw new ConflictException(refused);
@@ -235,7 +237,7 @@ export class ReviewsService {
         ),
       )
       .returning();
-    if (!updated) throw new ConflictException('That review is closed.');
+    if (!updated) throw new ConflictException('This access review is closed.');
     return toItemView(updated);
   }
 
@@ -246,7 +248,7 @@ export class ReviewsService {
   ): Promise<ReviewDetail> {
     const review = await this.review(id);
     if (review.status !== 'open') {
-      throw new ConflictException('That review is already closed.');
+      throw new ConflictException('This access review is already closed.');
     }
     // The admins there are now, not as the review saw them: one disabled since
     // can decide nothing, and one made since can.
@@ -287,7 +289,8 @@ export class ReviewsService {
       })
       .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')))
       .returning({ id: accessReviews.id });
-    if (!closed) throw new ConflictException('That review is already closed.');
+    if (!closed)
+      throw new ConflictException('This access review is already closed.');
     this.logger.log(
       `Access review ${id} closed by ${actor.username ?? actor.subject}` +
         (noIndependentReviewer ? ', with no independent reviewer' : ''),
@@ -306,7 +309,7 @@ export class ReviewsService {
         'pending',
         'federated',
         'protected',
-        'machines',
+        'nodes',
         'certificates_in_period',
         'access_changes_in_period',
         'last_sign_in_at',
@@ -361,7 +364,7 @@ export class ReviewsService {
       .select()
       .from(accessReviews)
       .where(eq(accessReviews.id, id));
-    if (!row) throw new NotFoundException('There is no such access review.');
+    if (!row) throw new NotFoundException('Access review not found.');
     return row;
   }
 
@@ -410,10 +413,10 @@ export function refusalToDecide(
   startedBy: string,
 ): string | null {
   if (item.accountSubject === actor.subject) {
-    return 'That is your own account: another admin reviews it.';
+    return 'You cannot review your own account. Another admin must decide it.';
   }
   if (item.role === GuardianRole.Admin && actor.subject === startedBy) {
-    return `${item.username} is an admin: an admin other than the one who started the review decides it.`;
+    return `${item.username} is an admin. An admin other than the one who started the review must decide it.`;
   }
   return null;
 }
@@ -434,7 +437,8 @@ export function closing(
 ): { refused: string | null; noIndependentReviewer: boolean } {
   if (actor.subject === startedBy && admins.some((a) => a !== startedBy)) {
     return {
-      refused: 'An admin other than the one who started the review closes it.',
+      refused:
+        'An admin other than the one who started the review must close it.',
       noIndependentReviewer: false,
     };
   }
@@ -447,7 +451,7 @@ export function closing(
   ).length;
   if (decidable > 0) {
     return {
-      refused: `${decidable} account${decidable === 1 ? ' is' : 's are'} still to be decided.`,
+      refused: `${decidable} account${decidable === 1 ? ' is' : 's are'} still undecided.`,
       noIndependentReviewer: false,
     };
   }

@@ -146,8 +146,7 @@ describe('ConfluxPin refusals', () => {
 
     await expect(pin.prove(tree, 'd'.repeat(64))).rejects.toThrow(
       new PinRefused(
-        'its anchord is pinned to no genesis: it issued as a genesis for a ' +
-          'root of no tree, so it would sign for any',
+        'its anchord is not pinned to a genesis, so it would sign for any realm root',
       ),
     );
   });

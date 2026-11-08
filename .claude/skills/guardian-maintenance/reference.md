@@ -152,12 +152,13 @@ ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-m
   `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
   `docker network rm $(docker network ls -qf name=guardian-e2e)`, and the
   `guardian-e2e-collector-credentials` volume.
-- `conflux.e2e-spec.ts`'s machines need a kernel with IPv6: anchor's overlay
+- `conflux.e2e-spec.ts`'s nodes need a kernel with IPv6: anchor's overlay
   addresses are IPv6, so without it (no `/proc/sys/net/ipv6`)
   `conflux.service` exits with "this host will not give this process a TUN
   device: it has no IPv6" and every case fails on reachability, whatever the
-  Debian. Check `journalctl -u conflux` in a kept machine before suspecting the
-  image; where the host has no IPv6, the system suite in CI is the conflux run.
+  Debian. Check `journalctl -u conflux` in a kept node's container before
+  suspecting the image; where the host has no IPv6, the system suite in CI is
+  the conflux run.
 - **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. The
   schema is one migration: a change to `schema.ts` regenerates it with
   `(cd api && rm -rf drizzle && pnpm db:generate initial_schema)` (Rule 4: no
@@ -194,7 +195,7 @@ Run it from a full clone of the branch (`git clone --no-hardlinks . "$S/sys"`,
 then check the branch out there), never a `git worktree`: `inside.sh` runs
 `git ls-files` in a container, which a worktree's `.git` file cannot serve.
 Sealed (`compose.system.yml`), in its own copy of the tree and under its own
-names, so it leaves this host's deployment alone. Its machines run systemd, so
+names, so it leaves this host's deployment alone. Its nodes run systemd, so
 the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
 CI's `system` job on the pull request is the run. One run per host (a lock in
 `/tmp/guardian-system-lock`). The report, its test results and the logs land
@@ -202,7 +203,7 @@ in `system-report/` (`--artifacts`), all redacted (`ci/system/redact.py`,
 inside the report's zipped attachments too). `--evidence` adds `evidence/`, a
 screenshot of each key page with every `[data-sensitive]` field masked
 (`app/e2e-system/support/evidence.ts`); CI's run passes it, so a pull request's
-`system-report` artifact shows what the stack and its machines looked like.
+`system-report` artifact shows what the stack and its nodes looked like.
 Wall time: record it with the baseline.
 
 ## Deployment checks (local)

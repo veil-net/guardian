@@ -97,7 +97,7 @@ export const tierLabel = (tier: string | null) => tier ?? "no tier"
 export const barPct = (value: number, of: number, floor = 0) =>
   Math.max(floor, Math.min(100, (value / of) * 100))
 
-/** A count with its noun: "1 machine", "3 machines", or the plural given ("2 people"). */
+/** A count with its noun: "1 node", "3 nodes", or the plural given ("2 people"). */
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**

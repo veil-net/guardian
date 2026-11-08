@@ -19,6 +19,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { roleWord } from "@/components/console/manage/vocabulary"
 import { useConsole } from "@/hooks/use-console"
 
 /** Someone's initials on a square, as the rail and the phone's header show them. */
@@ -63,13 +64,13 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
           <DropdownMenuTrigger className="mt-1 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-expanded:ring-1 aria-expanded:ring-sidebar-border">
             <Initials text={session.initials} />
             <span className="sr-only">
-              {session.name}, {g.roleId}
+              Account menu, {session.name} ({roleWord(g.noRole ? null : g.roleId)})
             </span>
           </DropdownMenuTrigger>
         ) : (
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon-lg" />}>
             <Initials text={session.initials} className="size-7" />
-            <span className="sr-only">{session.name}: account, settings, stack and compliance</span>
+            <span className="sr-only">Account menu, {session.name}</span>
           </DropdownMenuTrigger>
         )}
         <DropdownMenuContent
@@ -85,13 +86,13 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
                 <div className="grid min-w-0 flex-1 leading-tight">
                   <span className="truncate font-medium text-foreground">{session.name}</span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {session.username} · {g.roleId}
+                    {session.username} · {roleWord(g.noRole ? null : g.roleId)}
                   </span>
                 </div>
               </div>
               <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">
-                Signs out after {Math.round(session.idleSeconds / 60)} min idle ·{" "}
-                {deployment.identityMode === "brokered" ? "agency IdP" : "Keycloak"}
+                Idle timeout {Math.round(session.idleSeconds / 60)} min ·{" "}
+                {deployment.identityMode === "brokered" ? "Agency IdP" : "Keycloak"}
               </p>
             </DropdownMenuLabel>
           </DropdownMenuGroup>
@@ -113,14 +114,14 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
             {self && (
               <DropdownMenuItem render={<Link href={self} />}>
                 <IdCardIcon />
-                Your page
+                Your profile
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
               render={<a href={`${deployment.keycloakUrl}/realms/guardian/account`} target="_blank" rel="noreferrer" />}
             >
               <UserIcon />
-              Account in Keycloak
+              Keycloak account
             </DropdownMenuItem>
             <DropdownMenuItem onClick={toggle}>
               {theme === "dark" ? <SunIcon /> : <MoonIcon />}
@@ -130,7 +131,7 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={signOut}>
             <LogOutIcon />
-            Log out
+            Sign out
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

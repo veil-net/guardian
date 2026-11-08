@@ -16,6 +16,8 @@ import { useAddressParams } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { NodeListItem } from "@/components/console/node-list"
 import {
+  dataPanel,
+  dataPanelBody,
   Page,
   PageHeader,
   RowOpenButton,
@@ -41,7 +43,7 @@ import {
   StateMark,
 } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
-import { getNow } from "@/lib/guardian/format"
+import { getNow, plural } from "@/lib/guardian/format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
@@ -49,7 +51,7 @@ type Row = { n: NodeView; t: NodeTelemetry }
 const FILTERS: { value: MachineFilter; label: string; test: (r: Row) => boolean }[] = [
   { value: "all", label: "All", test: () => true },
   { value: "connected", label: "Connected", test: ({ n, t }) => !n.revoked && !t.silent },
-  { value: "silent", label: "Not heard from", test: ({ n, t }) => !n.revoked && t.silent },
+  { value: "silent", label: "Not reporting", test: ({ n, t }) => !n.revoked && t.silent },
   { value: "expiring", label: "Expiring", test: ({ n }) => !n.revoked && n.days <= 7 },
   { value: "blocked", label: "Blocked", test: ({ n }) => n.block !== null },
   { value: "revoked", label: "Revoked", test: ({ n }) => n.revoked },
@@ -83,7 +85,7 @@ function Machines() {
 
   const all: Row[] = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const inRealm = all.filter(({ n }) => !realm || n.realm === realm)
-  // Every owner in the realm, by how many machines each answers for.
+  // Every owner in the realm, by how many nodes each owns.
   const counted = new Map<string, { owner: NodeView["owner"]; count: number }>()
   for (const { n } of inRealm) {
     const o = counted.get(n.owner.subject)
@@ -114,9 +116,9 @@ function Machines() {
     g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
 
   const exportCsv = () => {
-    const file = `machines-${new Date(getNow()).toISOString().slice(0, 10)}.csv`
+    const file = `nodes-${new Date(getNow()).toISOString().slice(0, 10)}.csv`
     downloadCsv(file, [
-      ["Machine", "Realm", "Overlay address", "Public address", "State", "Reached", "Peers", "Credential", "Not after", "Owner", "Observer", "AnchorID"],
+      ["Node", "Realm", "Overlay address", "Public address", "Status", "Reached", "Peers", "Credential", "Not after", "Owner", "Observer", "AnchorID"],
       ...rows.map(({ n, t }) => [
         n.name,
         n.realmName,
@@ -132,17 +134,17 @@ function Machines() {
         n.anchor,
       ]),
     ])
-    g.flash(`${file} — ${rows.length} rows`)
+    g.flash(`${file} downloaded · ${plural(rows.length, "row")}.`)
   }
 
   return (
     <Page className="flex-1">
       <PageHeader
-        title="Machines"
-        description="Every node this guardian commissioned, and how each is doing now."
+        title="Nodes"
+        description="Every node commissioned by this guardian, with its current status."
         info={{
-          label: "About machines",
-          text: "Each machine is commissioned here by someone with a role, who answers for it until a manager hands it on. Machines never enrol themselves.",
+          label: "About nodes",
+          text: "Each node is commissioned here by an operator, who owns it until a manager transfers ownership. Nodes cannot enrol themselves.",
         }}
       >
         {g.can.commission && (
@@ -153,50 +155,53 @@ function Machines() {
         )}
       </PageHeader>
 
-      <Card className="min-h-70 flex-1 gap-0 py-0">
+      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
         <DataToolbar>
-          <TableSearch value={query} onChange={setQuery} placeholder="Name, address, AnchorID or owner" label="Search machines" className="sm:w-72" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Name, address, AnchorID or owner" label="Search nodes" className="sm:w-72" />
           <Segmented
             className="max-w-full overflow-x-auto"
-            label="Filter machines"
+            label="Filter nodes"
             value={filter}
             onValueChange={(f) => set({ filter: f })}
             items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: scoped.filter(f.test).length }))}
           />
-          {g.realms.length > 1 && (
-            <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => set({ realm: e.target.value })}>
-              <NativeSelectOption value="">All realms</NativeSelectOption>
-              {g.realms.map((r) => (
-                <NativeSelectOption key={r.id} value={r.id}>
-                  {g.realmLabel(r)}
+          {/* The realm and the owner wrap together, so neither is left alone on a line. */}
+          <div className="flex flex-wrap items-center gap-2">
+            {g.realms.length > 1 && (
+              <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => set({ realm: e.target.value })}>
+                <NativeSelectOption value="">All realms</NativeSelectOption>
+                {g.realms.map((r) => (
+                  <NativeSelectOption key={r.id} value={r.id}>
+                    {g.realmLabel(r)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+            <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
+              <NativeSelectOption value="">Any owner</NativeSelectOption>
+              {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
+              {owner && !owners.some((o) => o.owner.subject === owner) && (
+                <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
+              )}
+              {owners.map((o) => (
+                <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
+                  {ownerName(o.owner, people)} · {o.count}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-          )}
-          <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
-            <NativeSelectOption value="">Any owner</NativeSelectOption>
-            {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
-            {owner && !owners.some((o) => o.owner.subject === owner) && (
-              <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
-            )}
-            {owners.map((o) => (
-              <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
-                {ownerName(o.owner, people)} · {o.count}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          </div>
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
               <DownloadIcon data-icon="inline-start" />
               Export CSV
             </Button>
-            <TableRefresh refresh={refresh} label="Refresh machines" className="ml-0" />
+            <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
           </div>
         </DataToolbar>
 
-        <div className="flex-1">
+        <div className={cn("flex-1", dataPanelBody)}>
           {/* A phone gets the rows as a list to tap; the table is for a screen that fits it. */}
-          <ul aria-label="Machines" className="divide-y md:hidden">
+          <ul aria-label="Nodes" className="divide-y md:hidden">
             {pageRows.map(({ n }) => (
               <li key={n.id}>
                 <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
@@ -207,14 +212,14 @@ function Machines() {
           <Table className="min-w-260 max-md:hidden">
             <TableHeader>
               <TableRow className={tableHeadRow}>
-                <TableHead className={head}>Machine</TableHead>
+                <TableHead className={head}>Node</TableHead>
                 <TableHead className={head}>Address</TableHead>
                 <TableHead className={cn(head, "w-32")}>Status</TableHead>
                 <TableHead className={cn(head, "w-36")}>Reached</TableHead>
                 <TableHead className={cn(head, "w-14 text-right")}>Peers</TableHead>
                 <TableHead className={cn(head, "w-36")}>Credential</TableHead>
                 <TableHead className={cn(head, "w-40")}>Owner</TableHead>
-                <TableHead className={cn(head, "w-24")}>Observer</TableHead>
+                <TableHead className={cn(head, "w-28")}>Observer</TableHead>
                 <TableHead className={cn(head, "w-6")}>
                   <span className="sr-only">Open</span>
                 </TableHead>
@@ -258,8 +263,8 @@ function Machines() {
                         <Badge variant="secondary" className={softBadge}>
                           Observing
                         </Badge>
-                      ) : observer === "Silent" ? (
-                        <Badge variant="outline">Silent</Badge>
+                      ) : observer === "Not reporting" ? (
+                        <Badge variant="outline">Not reporting</Badge>
                       ) : (
                         <span className="text-muted-foreground">{observer ?? "—"}</span>
                       )}
@@ -272,7 +277,7 @@ function Machines() {
               })}
             </TableRows>
           </Table>
-          {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No machine matches.</NoMatch>}
+          {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No node matches.</NoMatch>}
         </div>
 
         <DataPager pager={pager} />

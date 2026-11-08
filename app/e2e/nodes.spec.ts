@@ -6,11 +6,11 @@ import { asRole, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, tabl
 const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
 })
 
 test("search matches name, address, AnchorID and owner, and says when nothing does", async ({ page }) => {
-  const search = page.getByRole("searchbox", { name: "Search machines" })
+  const search = page.getByRole("searchbox", { name: "Search nodes" })
   await search.fill("rugged")
   await expect(tableRows(page)).toHaveCount(5)
   await search.fill("10.20.0.50")
@@ -19,7 +19,7 @@ test("search matches name, address, AnchorID and owner, and says when nothing do
   await search.fill("Morgan Hale")
   await expect(tableRows(page)).toHaveCount(4)
   await search.fill("zzz-no-such-node")
-  await expect(page.getByText("No machine matches.")).toBeVisible()
+  await expect(page.getByText("No node matches.")).toBeVisible()
   await page.getByRole("button", { name: "Clear filters" }).click()
   await expect(search).toHaveValue("")
   await expect(tableRows(page)).toHaveCount(10)
@@ -27,7 +27,7 @@ test("search matches name, address, AnchorID and owner, and says when nothing do
 
 test("a realm narrows the list and its counts, and the address keeps it", async ({ page }) => {
   await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
-  await expect(page).toHaveURL(/\/protect\/machines\?realm=field$/)
+  await expect(page).toHaveURL(/\/protect\/nodes\?realm=field$/)
   await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
   await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).first()).toContainText("field")
@@ -36,7 +36,7 @@ test("a realm narrows the list and its counts, and the address keeps it", async 
 })
 
 test("refresh reads the fleet again, and says when", async ({ page }) => {
-  const toolbar = page.getByRole("button", { name: "Refresh machines" })
+  const toolbar = page.getByRole("button", { name: "Refresh nodes" })
   await expect(page.getByText("Updated just now")).toBeVisible()
   const [asked] = await Promise.all([
     page.waitForRequest((r) => r.url().endsWith("/realms/office/nodes") && r.method() === "GET"),
@@ -47,16 +47,16 @@ test("refresh reads the fleet again, and says when", async ({ page }) => {
 })
 
 test("filters carry counts, are reachable by keyboard, and sit in the address", async ({ page }) => {
-  const filters = page.getByRole("tablist", { name: "Filter machines" })
+  const filters = page.getByRole("tablist", { name: "Filter nodes" })
   await expect(filters.getByRole("tab", { name: "All 18" })).toHaveAttribute("aria-selected", "true")
   await filters.getByRole("tab", { name: "Connected 15" }).click()
   await expect(tableRows(page)).toHaveCount(10)
   await expect(page).toHaveURL(/\?filter=connected$/)
   await page.keyboard.press("ArrowRight")
   await page.keyboard.press("Enter")
-  await expect(filters.getByRole("tab", { name: "Not heard from 2" })).toHaveAttribute("aria-selected", "true")
+  await expect(filters.getByRole("tab", { name: "Not reporting 2" })).toHaveAttribute("aria-selected", "true")
   await expect(tableRows(page)).toHaveCount(2)
-  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not heard from")
+  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not reporting")
   await filters.getByRole("tab", { name: "Revoked 1" }).click()
   await expect(tableRows(page)).toHaveCount(1)
   await expect(tableRows(page)).toContainText("Revoked")
@@ -83,19 +83,19 @@ test("pages ten at a time, or more on request", async ({ page }) => {
   // A new search starts from the first page again.
   await page.getByRole("combobox", { name: "Rows" }).selectOption("10")
   await page.getByRole("button", { name: "2", exact: true }).click()
-  await page.getByRole("searchbox", { name: "Search machines" }).fill("o")
+  await page.getByRole("searchbox", { name: "Search nodes" }).fill("o")
   await expect(page.getByText(/Showing 1–/)).toBeVisible()
 })
 
 test("exports the rows on screen as CSV", async ({ page }) => {
   await page.getByRole("combobox", { name: "Realm" }).selectOption("office")
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()])
-  expect(download.suggestedFilename()).toBe("machines-2026-09-23.csv")
+  expect(download.suggestedFilename()).toBe("nodes-2026-09-23.csv")
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
   expect(lines).toHaveLength(7)
-  expect(lines[0]).toBe("Machine,Realm,Overlay address,Public address,State,Reached,Peers,Credential,Not after,Owner,Observer,AnchorID")
+  expect(lines[0]).toBe("Node,Realm,Overlay address,Public address,Status,Reached,Peers,Credential,Not after,Owner,Observer,AnchorID")
   expect(lines.find((l) => l.startsWith("gateway-2,"))).toContain(",Morgan Hale,")
-  await expect(toast(page, "machines-2026-09-23.csv — 6 rows")).toBeVisible()
+  await expect(toast(page, "nodes-2026-09-23.csv downloaded · 6 rows.")).toBeVisible()
 })
 
 test.describe("the owner", () => {
@@ -109,11 +109,11 @@ test.describe("the owner", () => {
     for (const name of ["gateway-2", "bench-1", "bench-2", "bench-3"]) await expect(tableRows(page).filter({ hasText: name })).toHaveCount(1)
 
     // Opened from a link, with a filter beside it.
-    await page.goto(`/protect/machines?owner=${HALE}&realm=lab`)
+    await page.goto(`/protect/nodes?owner=${HALE}&realm=lab`)
     await expect(owner).toHaveValue(HALE)
     await expect(tableRows(page)).toHaveCount(3)
     await owner.selectOption("")
-    await expect(page).toHaveURL(/\/protect\/machines\?realm=lab$/)
+    await expect(page).toHaveURL(/\/protect\/nodes\?realm=lab$/)
   })
 
   // The table's pencil is a wide screen's; a phone hands on in the sheet.
@@ -127,9 +127,9 @@ test.describe("the owner", () => {
     // Only an enabled person can answer for a machine: Jo Wren's account is disabled.
     await expect(select.locator("option", { hasText: "j.wren" })).toHaveCount(0)
     await select.selectOption({ label: "Morgan Hale · m.hale" })
-    await form.getByRole("button", { name: "Hand over" }).click()
+    await form.getByRole("button", { name: "Transfer" }).click()
 
-    await expect(toast(page, "ws-ops-02 handed to Morgan Hale.")).toBeVisible()
+    await expect(toast(page, "Ownership of ws-ops-02 transferred to Morgan Hale.")).toBeVisible()
     await expect(form).toBeHidden()
     await expect(row).toContainText("Morgan Hale")
     await expect(row.getByRole("button", { name: "Edit owner of ws-ops-02" })).toBeFocused()
@@ -138,7 +138,7 @@ test.describe("the owner", () => {
     // Recorded as a control action, from and to.
     await page.goto("/protect/access?realm=office")
     const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
-    await expect(activity.locator("tbody tr").first()).toContainText("r.okafor handed on ws-ops-02")
+    await expect(activity.locator("tbody tr").first()).toContainText("r.okafor transferred ownership of ws-ops-02")
     await expect(activity.locator("tbody tr").first()).toContainText("to m.hale")
   })
 
@@ -156,19 +156,19 @@ test.describe("the owner", () => {
   })
 
   test("a revoked machine keeps its owner: the pencil says why it cannot", async ({ page }) => {
-    await page.getByRole("tablist", { name: "Filter machines" }).getByRole("tab", { name: /^Revoked/ }).click()
+    await page.getByRole("tablist", { name: "Filter nodes" }).getByRole("tab", { name: /^Revoked/ }).click()
     await page.getByRole("button", { name: "Open rugged-05" }).click()
     const pencil = nodeSheet(page, "rugged-05").getByRole("button", { name: "Edit owner of rugged-05" })
     await expect(pencil).toBeDisabled()
     await pencil.locator("xpath=..").hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("A revoked machine keeps the owner it had")
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("A revoked node keeps the owner it had")
   })
 
   test("the API's refusal is shown in the edit, in its words", async ({ page }) => {
     expectRefusal(page, 409)
     await page.route("**/api/guardian/realms/office/nodes/n-ws-ops-01", (route) =>
       route.request().method() === "PATCH"
-        ? route.fulfill({ status: 409, json: { message: "m.hale is disabled. Enable the account first, or name another." } })
+        ? route.fulfill({ status: 409, json: { message: "m.hale is disabled. Enable the account first, or choose another." } })
         : route.fallback()
     )
     await page.getByRole("button", { name: "Open ws-ops-01" }).click()
@@ -176,7 +176,7 @@ test.describe("the owner", () => {
     await sheet.getByRole("button", { name: "Edit owner of ws-ops-01" }).click()
     const form = sheet.getByRole("form", { name: "Edit owner of ws-ops-01" })
     await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Morgan Hale · m.hale" })
-    await form.getByRole("button", { name: "Hand over" }).click()
+    await form.getByRole("button", { name: "Transfer" }).click()
     await expect(form.getByRole("alert")).toContainText("m.hale is disabled.")
   })
 
@@ -213,10 +213,10 @@ test("a row opens its machine by pointer or keyboard, and Escape closes it", asy
 })
 
 test("a machine that exports nothing is still read in-band", async ({ page }) => {
-  await page.getByRole("searchbox", { name: "Search machines" }).fill("bench-3")
+  await page.getByRole("searchbox", { name: "Search nodes" }).fill("bench-3")
   await page.getByRole("button", { name: "Open bench-3" }).click()
   const sheet = nodeSheet(page, "bench-3")
-  await expect(sheet).toContainText("nothing over OTLP")
+  await expect(sheet).toContainText("None (no OTLP export)")
   await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await expect(sheet).toContainText("In-band · answered")
   await expect(sheet.getByText("Uptime")).toBeVisible()
@@ -238,7 +238,7 @@ test.describe("revoking", () => {
     await sheet.getByRole("button", { name: "Revoke" }).click()
 
     const confirm = dialog(page, "Revoke ws-ops-03?")
-    const stop = confirm.getByRole("button", { name: "Stop renewing" })
+    const stop = confirm.getByRole("button", { name: "Revoke node" })
     await expect(confirm).toContainText("keeps its current credential until 27 Sep 2026")
     await expect(stop).toBeDisabled()
     await confirm.getByLabel(/to confirm/).fill("ws-ops-0")
@@ -267,7 +267,7 @@ test("the manifest can be downloaded again for a rebuilt machine", async ({ page
   await page.getByRole("button", { name: "Open gateway-2" }).click()
   await nodeSheet(page, "gateway-2").getByRole("button", { name: "Download manifest again" }).click()
   const manifest = dialog(page, "Manifest for gateway-2")
-  await expect(manifest).toContainText("Every fetch is logged.")
+  await expect(manifest).toContainText("Every download is logged.")
   const [download] = await Promise.all([page.waitForEvent("download"), manifest.getByRole("button", { name: /Download gateway-2\.b64/ }).click()])
   expect(download.suggestedFilename()).toBe("gateway-2.b64")
 })

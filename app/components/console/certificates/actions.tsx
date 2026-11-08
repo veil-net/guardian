@@ -20,9 +20,13 @@ export function useCertBlock() {
   const g = useConsole()
   const toolkit = useCertToolkit({ enabled: g.can.audit })
   const authorities = useAuthorities({ enabled: g.can.audit, poll: false })
-  const unavailable = toolkit.data && !toolkit.data.available ? (toolkit.data.reason ?? "This guardian's conflux makes no certificate.") : null
+  // Without a closing full stop: a banner goes on to say what it stops.
+  const unavailable =
+    toolkit.data && !toolkit.data.available
+      ? (toolkit.data.reason ?? "This guardian's conflux does not support certificate operations").replace(/\.$/, "")
+      : null
   const noAuthority = authorities.data !== undefined && Object.keys(authorities.data).length === 0
-  return { unavailable, issue: unavailable ?? (noAuthority ? "No authority here issues yet." : null) }
+  return { unavailable, issue: unavailable ?? (noAuthority ? "No certificate authority exists yet." : null) }
 }
 
 export function IssueCertificateButton({ variant = "default" }: { variant?: "default" | "outline" }) {

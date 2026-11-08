@@ -24,7 +24,7 @@ test("one realm: each download is a link over the choices", async ({ page }) => 
   await expect(downloads(page).getByRole("link", { name: "Download CSV" }).last()).toHaveAttribute("href", "/api/guardian/pki/certificates/export.csv")
 
   await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "30 days" }).click()
-  await page.getByRole("tablist", { name: "Seen on" }).getByRole("tab", { name: "Overlay" }).click()
+  await page.getByRole("tablist", { name: "Network" }).getByRole("tab", { name: "Overlay" }).click()
   await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
   await expect(page).toHaveURL(/\/discover\/reports\?realm=office&window=30d&source=overlay&policy=cnsa$/)
   await expect(downloads(page).getByRole("link", { name: "Download CBOM" })).toHaveAttribute(
@@ -68,9 +68,11 @@ test("the readiness summary, and it prints alone", async ({ page }) => {
   await page.goto("/discover/reports?realm=office")
   const summary = page.getByRole("article", { name: "Readiness summary" })
   await expect(summary).toContainText("Quantum readiness: office")
-  await expect(summary).toContainText("39%")
-  await expect(summary).toContainText("NIST / OMB policy · 7 days to 23 Sep 2026 · prepared by Rhea Okafor")
-  await expect(summary).toContainText("The server, for 9 pairs; the client, for 6, of which 2 reach a server that is already quantum-safe; 1 cannot be told.")
+  // Out of the 30 pairs that use cryptography, as on the overview.
+  await expect(summary).toContainText("40%")
+  await expect(summary).toContainText("NIST / OMB policy · 7 days to 23 Sep 2026 · Prepared by Rhea Okafor")
+  await expect(summary).toContainText("Server: 9 pairs. Client: 6 pairs, 2 with the server already quantum-safe.")
+  await expect(summary).not.toContainText("Undetermined")
   await expect(summary.getByText(/fixed/i)).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Print summary" })).toBeVisible()
 
@@ -86,6 +88,7 @@ test("the readiness summary, and it prints alone", async ({ page }) => {
 test("a user is told they are not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/discover/reports")
-  await expect(page.getByText("Reports need guardian-auditor")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Reports are available to the Auditor, Manager and Admin roles.")).toBeVisible()
   await expect(page.getByRole("link", { name: "Download CBOM" })).toHaveCount(0)
 })

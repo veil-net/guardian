@@ -12,7 +12,7 @@ const attention = (page: Page) =>
 /** A product's summary: its card on a wide screen, its row on a phone. */
 const area = (page: Page, product: string) =>
   isMobile(page)
-    ? page.getByRole("region", { name: "Areas" }).getByRole("link", { name: new RegExp(`^${product} ·`) })
+    ? page.getByRole("region", { name: "Product summaries" }).getByRole("link", { name: new RegExp(`^${product} ·`) })
     : page.locator("[data-slot=card]").filter({ has: page.getByRole("link", { name: `Open ${product}` }) })
 
 test("each product the role may use is summed up, and leads to its product", async ({ page }) => {
@@ -21,7 +21,7 @@ test("each product the role may use is summed up, and leads to its product", asy
 
   const protect = area(page, "Protect")
   if (isMobile(page)) {
-    await expect(protect).toContainText("credentials need care")
+    await expect(protect).toContainText("credentials need attention")
     await protect.click()
   } else {
     for (const figure of ["Expiring in 7 days", "Expired", "Blocks in force"]) await expect(protect).toContainText(figure)
@@ -33,13 +33,13 @@ test("each product the role may use is summed up, and leads to its product", asy
 test("Discover sums every realm's inventory, its mix has words, and it leads to Discover's overview", async ({ page }) => {
   await page.goto("/overview")
   const discover = area(page, "Discover")
-  await expect(discover.getByRole("img", { name: /^Risk mix: \d+ quantum-safe, \d+ medium, \d+ high, \d+ critical, \d+ not assessed$/ })).toBeVisible()
+  await expect(discover.getByRole("img", { name: /^Risk mix: \d+ quantum-safe, \d+ medium, \d+ high, \d+ critical, \d+ not assessed, \d+ no cryptography$/ })).toBeVisible()
   await expect(discover).toContainText(/\d+%/)
   if (isMobile(page)) await discover.click()
   else await discover.getByRole("link", { name: "Open Discover" }).click()
   await expect(page).toHaveURL(/\/discover$/)
   // The same sum, every realm's, on Discover's own overview.
-  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("of 41 service pairs quantum-safe")
+  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("of 39 cryptographic service pairs are quantum-safe")
 })
 
 test("needs attention lists the worst first, and each row leads to where it is dealt with", async ({ page }) => {
@@ -56,16 +56,16 @@ test("needs attention lists the worst first, and each row leads to where it is d
   // Critical pairs lead to that realm's, filtered.
   await rows.filter({ hasText: "at critical risk in office" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/discover\/inventory\?realm=office&risk=critical$/)
-  await expect(page.getByText(/^Showing \d+–\d+ of 5$/)).toBeVisible()
+  await expect(page.getByText(/^Showing \d+–\d+ of 4$/)).toBeVisible()
   await page.goBack()
 
   // The quickest fixes lead to the client-blocked pairs whose server is ready.
-  await rows.filter({ hasText: "reach servers that are already ready, in office" }).getByRole("link").click()
+  await rows.filter({ hasText: "in office require only a client update" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/discover\/inventory\?realm=office&blocker=ready$/)
   await expect(page.getByText(/^Showing \d+–\d+ of 2$/)).toBeVisible()
   await page.goBack()
 
-  await rows.filter({ hasText: "refused in the last day" }).getByRole("link").click()
+  await rows.filter({ hasText: "refused in the last 24 h" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/protect\/renewals$/)
 })
 
@@ -100,7 +100,7 @@ test("a user sees Protect alone, and nothing is asked that a user may not read",
 
 test("the bootstrap-admin question can be dismissed or followed", async ({ page }) => {
   await page.goto("/overview")
-  const banner = page.getByRole("alert").filter({ hasText: "Has bootstrap-admin been disabled?" })
+  const banner = page.getByRole("alert").filter({ hasText: "Confirm bootstrap-admin is disabled" })
   await expect(banner).toBeVisible()
   await banner.getByRole("button", { name: "Dismiss" }).click()
   await expect(banner).toBeHidden()

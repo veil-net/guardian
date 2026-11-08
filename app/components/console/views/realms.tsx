@@ -45,10 +45,10 @@ function Realms() {
     <Page>
       <PageHeader
         title="Realms"
-        description="A root key and the credentials it signs."
+        description="The guardian realm and its sub-realms."
         info={{
           label: "About realms",
-          text: "Overlay realms, not the Keycloak realm people sign in to. Every sub-realm is delegated from the guardian realm, and its nodes exchange data only with each other.",
+          text: "Overlay realms, separate from the Keycloak realm used for sign-in. Each sub-realm is delegated from the guardian realm, and its nodes exchange data only with each other.",
         }}
       >
         {g.can.realm && (
@@ -63,34 +63,34 @@ function Realms() {
 
       <FigureStrip
         label="Delegation"
-        className="lg:grid-cols-5"
+        className="max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 lg:grid-cols-5"
         figures={[
           {
             key: "realms",
             label: "Realms",
             value: g.realms.length,
-            note: g.pathLen || subs.length ? `1 guardian · ${plural(subs.length, "sub-realm")}` : "guardian realm only",
+            note: g.pathLen || subs.length ? `1 guardian realm · ${plural(subs.length, "sub-realm")}` : "Guardian realm only",
           },
           {
             key: "machines",
-            label: "Machines",
+            label: "Nodes",
             value: g.active.length,
-            note: `active in ${plural(g.realms.length, "realm")}`,
-            href: "/protect/machines",
+            note: `Active in ${plural(g.realms.length, "realm")}`,
+            href: "/protect/nodes",
           },
-          { key: "tier", label: "Tier", value: tierLabel(g.deployment.tier), note: "display only — not enforced" },
-          { key: "pathlen", label: "pathLen", value: g.pathLen, note: "read from the verified chain" },
+          { key: "tier", label: "Tier", value: tierLabel(g.deployment.tier), note: "Display only; not enforced" },
+          { key: "pathlen", label: "pathLen", value: g.pathLen, note: "From the verified chain" },
           {
             key: "levels",
             label: "Levels left",
             value: Math.max(0, g.pathLen - levelsUsed),
             note: noDelegation
               ? subs.length > 0
-                ? "no new sub-realms"
-                : "no sub-realms at all"
+                ? "No new sub-realms"
+                : "No sub-realms"
               : levelsUsed >= g.pathLen
-                ? "more sub-realms, but none beneath them"
-                : "sub-realms may have sub-realms",
+                ? "Sub-realms allowed, without nesting"
+                : "Nested sub-realms allowed",
           },
         ]}
       />
@@ -102,10 +102,10 @@ function Realms() {
           <b className="font-semibold">
             {subs.length === 1 ? "This sub-realm" : `These ${subs.length} sub-realms`} can no longer be renewed.
           </b>
-          <InfoTip label="What happens when they lapse">
-            This guardian&apos;s delegation now carries pathLen 0, so it cannot re-sign them. Each keeps its delegation
-            until the date on its card; past it, the sub-realm is cut from the guardian realm and its nodes go on
-            working with each other. A credential that buys a level of delegation again renews them.
+          <InfoTip label="What happens when they expire">
+            This guardian&apos;s delegation now has pathLen 0, so it cannot re-sign them. Each remains valid until the
+            date on its card; after that, the sub-realm is cut from the guardian realm and its nodes continue to work
+            with each other. A credential that grants a delegation level renews them again.
           </InfoTip>
         </Note>
       )}
@@ -114,8 +114,8 @@ function Realms() {
         <Note className="flex items-center gap-2 text-sm/relaxed text-foreground">
           <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b>
           <InfoTip label="Why there are no sub-realms">
-            The chain this guardian was given has a pathLen of 0, so every node lives in the guardian realm and can
-            exchange data with every other. Separating machines is what a level of delegation buys.
+            This guardian&apos;s chain has pathLen 0, so every node is in the guardian realm and can exchange data
+            with every other. Separating nodes requires a delegation level.
           </InfoTip>
         </Note>
       )}
@@ -167,7 +167,7 @@ const cardLink = "group/card-link block outline-none"
 const cardHover =
   "cursor-pointer transition-shadow group-hover/card-link:shadow-md group-hover/card-link:ring-primary/40 group-focus-visible/card-link:ring-2 group-focus-visible/card-link:ring-ring dark:group-hover/card-link:ring-sidebar-primary/40"
 
-/** How many of a realm's active machines are heard from now, as a dot and words. */
+/** How many of a realm's active nodes are reporting now, as a dot and words. */
 function Connected({ r }: { r: RealmView }) {
   const g = useConsole()
   const active = g.active.filter((n) => n.realm === r.id)
@@ -176,7 +176,7 @@ function Connected({ r }: { r: RealmView }) {
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <StatusDot tone={tone} className="size-2" />
-      {active.length ? `${heard} of ${active.length} connected` : "nothing commissioned"}
+      {active.length ? `${heard} of ${active.length} connected` : "No nodes"}
     </span>
   )
 }
@@ -189,12 +189,12 @@ function GuardianRealmCard({ r }: { r: RealmView }) {
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{r.title}</h2>
             <Badge variant="secondary" className={softBadge}>
-              root key held here
+              Root key held here
             </Badge>
             <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
           </div>
           <p className="text-sm text-muted-foreground">
-            Genesis tier: publicly reachable, relays for everything beneath, carries no user data.
+            Genesis nodes: publicly reachable, relay for every sub-realm, carry no user data.
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <Connected r={r} />
@@ -203,7 +203,7 @@ function GuardianRealmCard({ r }: { r: RealmView }) {
         </div>
         <div className="flex flex-col items-end gap-1">
           <span className="font-mono text-2xl font-semibold">{r.nodeCount}</span>
-          <span className="text-xs text-muted-foreground">genesis nodes</span>
+          <span className="text-xs text-muted-foreground">Genesis nodes</span>
         </div>
       </Card>
     </LiftLink>
@@ -221,10 +221,10 @@ function SubRealmCard({ r }: { r: RealmView }) {
         <p className="min-h-9 text-sm text-muted-foreground">{r.desc}</p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <Connected r={r} />
-          <span className="font-mono text-xs text-muted-foreground">{plural(r.nodeCount, "node")}</span>
+          <span className="text-xs text-muted-foreground">{plural(r.nodeCount, "node")}</span>
           {r.sharesRangeWith.length > 0 && (
             <Badge variant="secondary" className="font-normal">
-              range shared with {r.sharesRangeWith.join(", ")}
+              Range shared with {r.sharesRangeWith.join(", ")}
             </Badge>
           )}
         </div>

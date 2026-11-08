@@ -77,7 +77,7 @@ export class CreateAuthorityDto {
   @IsString()
   @Length(1, 48)
   @Matches(/^[^\p{Cc}\p{Cf}/\\]+$/u, {
-    message: 'name may hold no control characters, slash or backslash',
+    message: 'name must not contain control characters, slashes or backslashes',
   })
   name!: string;
 
@@ -86,7 +86,8 @@ export class CreateAuthorityDto {
   @IsString()
   @Length(1, 64)
   @Matches(/^[^\p{Cc}\p{Cf}/\\]+$/u, {
-    message: 'organization may hold no control characters, slash or backslash',
+    message:
+      'organization must not contain control characters, slashes or backslashes',
   })
   organization?: string;
 
@@ -177,7 +178,7 @@ export class IssueDto {
   @Transform(trim)
   @IsString()
   @Matches(COMMON_NAME, {
-    message: 'commonName is 1 to 64 printable characters',
+    message: 'commonName must be 1 to 64 printable characters',
   })
   commonName?: string;
 
@@ -189,7 +190,7 @@ export class IssueDto {
   @IsString({ each: true })
   @Matches(NAME, {
     each: true,
-    message: 'each name is a DNS name or an address',
+    message: 'each name must be a DNS name or an IP address',
   })
   names?: string[];
 
@@ -227,7 +228,9 @@ export class WatchEndpointDto {
   @Transform(trim)
   @IsString()
   @Length(1, 253)
-  @Matches(HOST, { message: 'host is a DNS name or an address, not a URL' })
+  @Matches(HOST, {
+    message: 'host must be a DNS name or an IP address, not a URL',
+  })
   host!: string;
 
   @IsInt()
@@ -240,7 +243,7 @@ export class WatchEndpointDto {
   @Transform(trim)
   @IsString()
   @Length(1, 253)
-  @Matches(HOST, { message: 'serverName is a DNS name or an address' })
+  @Matches(HOST, { message: 'serverName must be a DNS name or an IP address' })
   serverName?: string;
 }
 

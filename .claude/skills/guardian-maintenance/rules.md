@@ -81,7 +81,7 @@ only when the user says so.
       contract.
     - The system suite (`ci/system/`, CI job `system`) runs the real stack on
       that credential (refused if it carries a renewal pair), with the conflux
-      built around the CI pair in the API image and on its machines. It is
+      built around the CI pair in the API image and on its nodes. It is
       sealed: every network is internal and no container can reach anything
       outside its host. It issues one-day node credentials, and its artifacts
       carry no trace, manifest, seed or password (logs redacted by
@@ -95,7 +95,7 @@ only when the user says so.
 ## Performance rules
 
 - **Performance over resource usage**, except where a baseline or profile
-  requires a limit: rate limits, throttling on auth and machine routes, session
+  requires a limit: rate limits, throttling on auth and node renewal routes, session
   and token lifetimes, and audit settings. Those stay, documented against the
   control they serve. Never add other caps that trade performance for resources,
   and remove existing ones that do.

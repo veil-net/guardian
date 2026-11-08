@@ -8,7 +8,7 @@ import { credShort, machineState } from "@/components/console/protect/vocabulary
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
 
-/** One machine on a phone: the whole row opens it, and it carries its state and what needs attention. */
+/** One node on a phone: the whole row opens it, and it carries its state and what needs attention. */
 export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void }) {
   const g = useConsole()
   const state = machineState(n, g.telemetryOf(n))

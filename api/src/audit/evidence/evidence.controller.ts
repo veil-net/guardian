@@ -116,7 +116,7 @@ export class EvidenceController {
     const pack = await this.packs.one(id);
     if (!pack.manifest)
       throw new NotFoundException(
-        'That pack has no manifest: it did not complete',
+        'This pack has no manifest because it did not complete.',
       );
     return attachment({
       body: pack.manifest,
@@ -137,7 +137,7 @@ export class EvidenceController {
       (x) => x.algorithm === ALGORITHMS[algorithm],
     );
     if (!s)
-      throw new NotFoundException(`That pack has no ${algorithm} signature`);
+      throw new NotFoundException(`This pack has no ${algorithm} signature.`);
     return attachment({
       body: Buffer.from(s.signature, 'base64'),
       type: 'application/octet-stream',

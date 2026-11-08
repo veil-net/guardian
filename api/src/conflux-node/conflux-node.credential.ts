@@ -159,10 +159,10 @@ export function credentialWindow(options: {
 
   if (until <= now) {
     throw new ConflictException(
-      "the window for this credential has already closed — the sub-realm's " +
-        'delegation expired at ' +
+      "The sub-realm's delegation expired at " +
         realm.notAfter.toISOString() +
-        '. Renew the sub-realm before commissioning into it.',
+        ', so no credential can be issued in it. Renew the sub-realm before ' +
+        'commissioning nodes into it.',
     );
   }
 

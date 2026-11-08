@@ -1,10 +1,10 @@
 "use client"
 
 /**
- * Who answers for a machine: its commissioner, until a manager hands it to
- * another enabled person. Shown wherever the machine is listed, and edited in
- * place beside it (rule 11): choosing the person and pressing Hand over is the
- * confirmation. Owning a machine grants nothing.
+ * Who owns a node: its commissioner, until a manager transfers it to another
+ * enabled person. Shown wherever the node is listed, and edited in place
+ * beside it (rule 11): choosing the person and pressing Transfer is the
+ * confirmation. Owning a node grants nothing.
  */
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
@@ -25,7 +25,7 @@ export function usePeople() {
   return useAccounts(g.can.audit).data
 }
 
-/** A machine's owner at rest, and for a manager the pencil that hands it on. */
+/** A node's owner at rest, and for a manager the pencil that transfers it. */
 export function OwnerEdit({ n, className }: { n: NodeView; className?: string }) {
   const g = useConsole()
   const people = usePeople()
@@ -44,7 +44,7 @@ export function OwnerEdit({ n, className }: { n: NodeView; className?: string })
               ref={pencil}
               label={`owner of ${n.name}`}
               onClick={open}
-              disabled={n.revoked ? "A revoked machine keeps the owner it had when it was withdrawn." : undefined}
+              disabled={n.revoked ? "A revoked node keeps the owner it had when it was revoked." : undefined}
             />
           )}
         </motion.span>
@@ -60,7 +60,7 @@ function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; 
   const [picked, setPicked] = React.useState(n.owner.subject)
   const [error, setError] = React.useState("")
 
-  // Only an enabled person can answer for a machine; the one who does now is listed whatever their state.
+  // Only an enabled person can own a node; the current owner is listed whatever their state.
   const people = Object.values(accounts.data ?? {})
     .filter((a) => a.enabled || a.id === n.owner.subject)
     .sort((a, b) => personName(a).localeCompare(personName(b)))
@@ -71,7 +71,7 @@ function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; 
     const to = people.find((a) => a.id === picked)
     try {
       await hand.mutateAsync({ node: n, owner: picked })
-      g.flash(`${n.name} handed to ${to ? personName(to) : "its new owner"}.`)
+      g.flash(`Ownership of ${n.name} transferred to ${to ? personName(to) : "the new owner"}.`)
       onDone()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -85,8 +85,8 @@ function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; 
       onCancel={onDone}
       pending={hand.isPending}
       error={error || accounts.error?.message || ""}
-      saveLabel="Hand over"
-      pendingLabel="Handing over…"
+      saveLabel="Transfer"
+      pendingLabel="Transferring…"
       disabled={!accounts.data}
       // Clear of the tip beside its name above it, so neither crowds the other's target.
       className={cn("min-w-48 pt-1.5", className)}
@@ -113,7 +113,7 @@ function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; 
       ) : (
         <span className="flex min-h-8 items-center gap-1.5 text-xs text-muted-foreground">
           <Spinner aria-hidden className="size-3.5" />
-          Reading the people who may sign in…
+          Loading accounts…
         </span>
       )}
     </EditForm>

@@ -35,8 +35,8 @@ export function AuthorityCards({ authorities }: { authorities: ApiAuthority[] })
         <AuthorityCard key={a.id} a={a} />
       ))}
       <Note>
-        Each authority&apos;s keys are sealed in guardian&apos;s database, as a realm&apos;s root is, and never leave it. Made,
-        signed and checked by conflux cert in FIPS 140-3 mode.
+        CA private keys are sealed in guardian&apos;s database, like a realm&apos;s root key, and are never exported. Keys are
+        generated, and certificates signed and verified, by conflux cert in FIPS 140-3 mode.
       </Note>
     </div>
   )
@@ -46,7 +46,7 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
   const g = useConsole()
   const update = useUpdateAuthority()
   const publish = usePublishCrl()
-  const made = `${a.intermediate ? "A root and an issuing CA under it" : "One tier: the root signs certificates itself"} · made ${fdate(a.createdAt)} by ${a.createdBy}`
+  const made = `${a.intermediate ? "Root CA and issuing CA" : "Root CA only, signing certificates directly"} · created ${fdate(a.createdAt)} by ${a.createdBy}`
   const next = daysLeft(a.crl.nextUpdate)
 
   return (
@@ -58,21 +58,21 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
             <h2 className="text-base font-semibold">{a.name}</h2>
             {a.pqcThroughout && (
               <Badge variant="secondary" className={softBadge}>
-                pqc throughout
+                Fully post-quantum
               </Badge>
             )}
           </div>
           <p className="text-xs text-muted-foreground">{made}</p>
           {(a.purpose || g.can.realm) && (
           <InlineEdit
-            label="what it is for"
+            label="purpose"
             value={a.purpose ?? ""}
             canEdit={g.can.realm}
             maxLength={120}
             onSave={(purpose) => update.mutateAsync({ id: a.id, purpose: purpose.trim() || null })}
             className="mt-1 text-xs"
           >
-            <span className={a.purpose ? "" : "text-muted-foreground"}>{a.purpose ?? "No purpose written"}</span>
+            <span className={a.purpose ? "" : "text-muted-foreground"}>{a.purpose ?? "No purpose set"}</span>
           </InlineEdit>
           )}
         </div>
@@ -85,11 +85,11 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem render={<a href={authorityFileHref(a.id, "chain")} download />}>CA chain PEM</DropdownMenuItem>
-              <DropdownMenuItem render={<a href={authorityFileHref(a.id, "root")} download />}>Root PEM</DropdownMenuItem>
+              <DropdownMenuItem render={<a href={authorityFileHref(a.id, "root")} download />}>Root CA PEM</DropdownMenuItem>
               <DropdownMenuItem render={<a href={authorityFileHref(a.id, "crl")} download />}>Revocation list</DropdownMenuItem>
               {a.intermediate && (
                 <DropdownMenuItem render={<a href={authorityFileHref(a.id, "root-crl")} download />}>
-                  Root&apos;s revocation list
+                  Root CA revocation list
                 </DropdownMenuItem>
               )}
             </DropdownMenuContent>
@@ -102,7 +102,7 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
               className="data-disabled:opacity-50"
               onClick={() =>
                 publish.mutate(a.id, {
-                  onSuccess: (x) => g.flash(`${x.name}: list ${x.crl.number} published.`),
+                  onSuccess: (x) => g.flash(`${x.name}: revocation list ${x.crl.number} published.`),
                   onError: (e) => g.flash(e.message),
                 })
               }
@@ -138,18 +138,18 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
               <li key={t.serial} className="flex flex-wrap items-start gap-2 text-xs">
                 <div className="min-w-0 flex-1">
                   <div className="font-mono text-sm font-medium">{cnOf(t.subject)}</div>
-                  <div className="text-muted-foreground">expires {fdate(t.notAfter)}</div>
+                  <div className="text-muted-foreground">Expires {fdate(t.notAfter)}</div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono">{t.algorithm}</span>
                     <ClassTag cls={t.keyClass} />
                     <span className="text-muted-foreground">
                       · path length {t.pathLen ?? 0} ·{" "}
-                      {t.role === "root" && a.intermediate ? "signs the issuing CA and its own list" : "signs every certificate here"}
+                      {t.role === "root" && a.intermediate ? "signs the issuing CA and its own CRL" : "signs end-entity certificates"}
                     </span>
                   </div>
                 </div>
                 <Badge variant="outline" className="font-normal">
-                  key sealed
+                  Key sealed
                 </Badge>
               </li>
             ))}
@@ -159,9 +159,9 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
         <section className="flex flex-col gap-3">
           <Eyebrow>Revocation list</Eyebrow>
           <dl className="flex flex-col gap-2 text-xs">
-            <Row k="Number">
+            <Row k="CRL number">
               <span className="font-mono">{a.crl.number}</span>{" "}
-              <span className="text-muted-foreground">· {a.crl.revoked ? `${a.crl.revoked} revoked` : "none revoked"}</span>
+              <span className="text-muted-foreground">· {a.crl.revoked} revoked</span>
             </Row>
             <Row k="Published">
               <span className="font-mono">{ftime(a.crl.publishedAt)} UTC</span>
@@ -169,16 +169,16 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
             <Row k="Next update">
               <span className="font-mono">{ftime(a.crl.nextUpdate)}</span>{" "}
               <span className="text-muted-foreground">
-                · in {next} day{next === 1 ? "" : "s"} · published again daily
+                · in {next} day{next === 1 ? "" : "s"} · reissued daily
               </span>
             </Row>
-            <Row k="Published at">
+            <Row k="Distribution point">
               <span className="inline-flex max-w-full items-center gap-1 font-mono">
                 <span className="min-w-0 wrap-anywhere">{a.crl.url}</span>
-                <CopyButton value={a.crl.url} label="Copy the list's address" />
+                <CopyButton value={a.crl.url} label="Copy CRL URL" />
               </span>
             </Row>
-            <Row k="Lifetimes">
+            <Row k="Validity">
               <Lifetimes a={a} />
             </Row>
           </dl>
@@ -191,7 +191,7 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
     <div className="flex items-baseline gap-2.5">
-      <dt className="w-24 shrink-0 text-muted-foreground">{k}</dt>
+      <dt className="w-32 shrink-0 text-muted-foreground">{k}</dt>
       <dd className="min-w-0 flex-1">{children}</dd>
     </div>
   )
@@ -213,7 +213,7 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
       {editing ? (
         <EditForm
           key="edit"
-          label="lifetimes"
+          label="validity"
           pending={update.isPending}
           error={error}
           onCancel={close}
@@ -221,7 +221,7 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
             try {
               await update.mutateAsync({ id: a.id, leafDays: leaf, crlDays: crl })
               close()
-              g.flash(`${a.name} issues for ${leaf} days; lists last ${crl}.`)
+              g.flash(`${a.name}: certificates valid ${leaf} days by default, CRLs ${crl} day${crl === 1 ? "" : "s"}.`)
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e))
             }
@@ -229,7 +229,7 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
         >
           <div className="flex flex-wrap gap-2">
             <label className="flex items-center gap-1.5">
-              Issues for
+              Certificates
               <NativeSelect size="sm" value={leaf} onChange={(e) => setLeaf(Number(e.target.value))}>
                 {leafChoices.map((d) => (
                   <NativeSelectOption key={d} value={d}>
@@ -239,7 +239,7 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
               </NativeSelect>
             </label>
             <label className="flex items-center gap-1.5">
-              Lists valid
+              CRLs
               <NativeSelect size="sm" value={crl} onChange={(e) => setCrl(Number(e.target.value))}>
                 {crlChoices.map((d) => (
                   <NativeSelectOption key={d} value={d}>
@@ -252,11 +252,11 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
         </EditForm>
       ) : (
         <span key="view" className="inline-flex items-center gap-1">
-          Issues for {a.leafDays} days by default · lists valid {a.crlDays} day{a.crlDays === 1 ? "" : "s"}
+          Certificates {a.leafDays} days by default · CRLs {a.crlDays} day{a.crlDays === 1 ? "" : "s"}
           {g.can.realm && (
             <EditButton
               ref={pencil}
-              label="lifetimes"
+              label="validity"
               onClick={() => {
                 setLeaf(a.leafDays)
                 setCrl(a.crlDays)

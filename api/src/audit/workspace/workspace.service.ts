@@ -106,7 +106,9 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<AuditView> {
     if (body.from.getTime() >= body.to.getTime()) {
-      throw new BadRequestException('`from` must come before `to`.');
+      throw new BadRequestException(
+        'The start of the period must be before its end.',
+      );
     }
     const [row] = await this.db
       .insert(audits)
@@ -184,19 +186,19 @@ export class WorkspaceService {
     const audit = await this.writable(id, user);
     const { accounts } = await this.accounts.list(user.subject);
     const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new NotFoundException('There is no such account.');
+    if (!account) throw new NotFoundException('Account not found.');
     if (!account.enabled)
       throw new BadRequestException(`${account.username} is disabled.`);
     if (!account.externalAuditor) {
       throw new BadRequestException(
-        `${account.username} holds no ${EXTERNAL_AUDITOR} role: grant it in Keycloak first.`,
+        `${account.username} does not hold the ${EXTERNAL_AUDITOR} role. Grant it in Keycloak first.`,
       );
     }
     // An audit's own auditors are outside it: one who also holds a role of the
     // ladder could answer a request and accept the answer.
     if (account.role !== null) {
       throw new BadRequestException(
-        `${account.username} also holds ${account.role}: an audit's auditors hold no role of the ladder.`,
+        `${account.username} also holds ${account.role}. An external auditor cannot hold a guardian role.`,
       );
     }
     const inserted = await this.db
@@ -212,7 +214,7 @@ export class WorkspaceService {
       .returning({ id: auditMembers.id });
     if (!inserted.length)
       throw new ConflictException(
-        `${account.username} is already in this audit.`,
+        `${account.username} is already a member of this audit.`,
       );
     this.logger.log(
       `${account.username} admitted to audit ${id} by ${who(user)}`,
@@ -242,7 +244,7 @@ export class WorkspaceService {
       )
       .returning({ id: auditMembers.id });
     if (!removed.length)
-      throw new NotFoundException('That account is not in this audit.');
+      throw new NotFoundException('This account is not a member of the audit.');
     return this.detail(id, user);
   }
 
@@ -307,11 +309,13 @@ export class WorkspaceService {
     const outside = body.evidence.filter((e) => !allowed.has(e));
     if (outside.length)
       throw new BadRequestException(
-        `This audit's frameworks call on no evidence item ${outside.join(', ')}.`,
+        `This audit's frameworks do not include the evidence item ${outside.join(', ')}.`,
       );
     const request = await this.request(id, requestId);
     if (request.status === 'accepted')
-      throw new ConflictException('That request was accepted: it is settled.');
+      throw new ConflictException(
+        'This request has been accepted and can no longer be answered.',
+      );
     // The request as it was read, and nothing since: a second answer, or a
     // decision, landing between the read and this write refuses this one.
     // What it replaces is kept in the request's comments, which only grow.
@@ -352,7 +356,7 @@ export class WorkspaceService {
     });
     if (!replaced)
       throw new ConflictException(
-        'That request changed since it was read: read it again.',
+        'This request has changed since it was loaded. Reload it and try again.',
       );
     return this.oneRequest(id, requestId);
   }
@@ -367,11 +371,11 @@ export class WorkspaceService {
     const request = await this.request(id, requestId);
     if (request.status !== 'answered')
       throw new ConflictException(
-        'Only an answered request is accepted or rejected.',
+        'Only an answered request can be accepted or rejected.',
       );
     if (request.answeredBySubject === user.subject)
       throw new ConflictException(
-        'You answered that request: another of its auditors accepts or rejects it.',
+        'You answered this request. Another auditor on the audit must accept or reject it.',
       );
     // The answer that was read, not one that replaced it since.
     const [row] = await this.db
@@ -392,7 +396,7 @@ export class WorkspaceService {
       .returning({ id: auditRequests.id });
     if (!row)
       throw new ConflictException(
-        'That answer changed since it was read: read it again.',
+        'This answer has changed since it was loaded. Reload it and try again.',
       );
     return this.oneRequest(id, requestId);
   }
@@ -411,7 +415,7 @@ export class WorkspaceService {
     const audit = await this.access(id, user);
     if (!itemsOf(audit).has(item))
       throw new NotFoundException(
-        `This audit's frameworks call on no evidence item ${item}.`,
+        `This audit's frameworks do not include the evidence item ${item}.`,
       );
     const q = { from: audit.periodFrom, to: audit.periodTo, realmIds: [] };
     return {
@@ -445,7 +449,7 @@ export class WorkspaceService {
       .where(eq(audits.id, id));
     if (audit && (internal(user) || (await this.isMember(id, user))))
       return audit;
-    throw new NotFoundException('There is no such audit.');
+    throw new NotFoundException('Audit not found.');
   }
 
   /** The audit, open, for a write; `memberOnly` for what only its auditors do. */
@@ -456,10 +460,12 @@ export class WorkspaceService {
   ): Promise<AuditRow> {
     const audit = await this.access(id, user);
     if (memberOnly && !(await this.isMember(id, user))) {
-      throw new ConflictException("That is for the audit's own auditors.");
+      throw new ConflictException(
+        "Only the audit's external auditors can do this.",
+      );
     }
     if (audit.status !== 'open')
-      throw new ConflictException('That audit is closed.');
+      throw new ConflictException('This audit is closed.');
     return audit;
   }
 
@@ -494,8 +500,7 @@ export class WorkspaceService {
           eq(auditRequests.auditId, auditId),
         ),
       );
-    if (!row)
-      throw new NotFoundException('There is no such request in this audit.');
+    if (!row) throw new NotFoundException('Request not found in this audit.');
     return row;
   }
 
@@ -539,13 +544,14 @@ function itemsOf(audit: AuditRow): Set<string> {
 
 /** What an answer replaced, for the request's comments: said, by whom, citing what, and how it was decided. */
 function superseded(r: AuditRequestRow): string {
-  const by = r.answeredByUsername ?? r.answeredBySubject ?? 'someone';
+  const by =
+    r.answeredByUsername ?? r.answeredBySubject ?? 'an unknown account';
   const cited = r.evidence.length ? r.evidence.join(', ') : 'no evidence';
   const decided =
     r.decidedAt && (r.status === 'rejected' || r.status === 'accepted')
       ? ` It was ${r.status} by ${r.decidedByUsername ?? r.decidedBySubject} on ${r.decidedAt.toISOString()}.`
       : '';
-  return `Answer replaced. The one before, by ${by} on ${r.answeredAt?.toISOString() ?? 'an unknown date'}, citing ${cited}: ${r.answer}${decided}`;
+  return `Answer replaced. Previous answer by ${by} on ${r.answeredAt?.toISOString() ?? 'an unknown date'}, citing ${cited}: ${r.answer}${decided}`;
 }
 
 function actorOf(

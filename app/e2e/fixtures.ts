@@ -101,7 +101,7 @@ export { expect }
 export async function settle(page: Page) {
   // The console's first read, if it is still in flight: its spinner animates
   // forever, so waiting on animations alone would not wait for it.
-  await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
+  await expect(page.getByRole("status").filter({ hasText: "Loading fleet data" })).toHaveCount(0)
   await page.mouse.move(0, 0)
   await page.evaluate(() =>
     Promise.all(

@@ -58,6 +58,9 @@ import type { Overlay } from "@/stores/ui"
 
 type PackOverlay = Extract<Overlay, { kind: "evidence-pack" }>
 
+/** The first step's problem, which sends the review back to that step. */
+const SELECT_FRAMEWORK = "Select at least one framework."
+
 const PACK_STEPS: Step[] = [
   { id: "frameworks", label: "Frameworks" },
   { id: "scope", label: "Period and realms" },
@@ -114,15 +117,15 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
   const signers = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
 
   function problem(at: number): string | null {
-    if (at === 0 && !frameworks.length) return "Choose at least one framework."
-    if (at === 1 && from && to && from > to) return "The period ends before it starts."
+    if (at === 0 && !frameworks.length) return SELECT_FRAMEWORK
+    if (at === 1 && from && to && from > to) return "The end date is before the start date."
     return null
   }
 
   return (
     <StepsForm
-      title="Build an evidence pack"
-      description="One signed zip for your auditor: every file, its SHA-256 and where it came from."
+      title="Build evidence pack"
+      description="A signed archive of evidence files, each with its SHA-256 digest and source."
       steps={PACK_STEPS}
       flow={steps}
       check={problem}
@@ -130,12 +133,12 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
         const wrong = problem(0) ?? problem(1)
         if (wrong) {
           setError(wrong)
-          steps.go(wrong.startsWith("Choose") ? 0 : 1)
+          steps.go(wrong === SELECT_FRAMEWORK ? 0 : 1)
           return false
         }
         const asked = g.state.modal
         follow()
-        g.flash("Building the pack: your browser saves it as it arrives, and Packs lists it.")
+        g.flash("Building evidence pack. The download starts automatically and the pack is listed under Evidence packs.")
         // After the browser has followed the link: closing first would take the link away under it.
         setTimeout(() => g.closeModalIf(asked), 0)
       }}
@@ -149,10 +152,10 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
       {steps.at === 0 && (
         <FieldSet>
           <FieldLegend variant="label" className="flex items-center gap-1.5">
-            For which frameworks
+            Frameworks
             <InfoTip label="About frameworks">
-              The pack holds every item their requirements call on, the known gaps always, and guardian&apos;s mapping
-              for those frameworks.
+              The pack includes every evidence item mapped to the selected frameworks, the known gaps, and guardian&apos;s
+              mapping for those frameworks.
             </InfoTip>
           </FieldLegend>
           <FieldGroup className="gap-3">
@@ -184,7 +187,7 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
             <LabelWithInfo
               htmlFor="pack-from"
               infoLabel="About the period"
-              info="Logs hold every record in it. Snapshots are as at the build; the cryptographic inventory, the last 90 days observed."
+              info="Logs include every record in the period. Snapshots reflect the state at build time; the cryptographic inventory covers the last 90 days observed."
             >
               From
             </LabelWithInfo>
@@ -192,7 +195,7 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
                 setFrom(e.target.value)
                 setError("")
               }} />
-            <FieldDescription>Empty for the start of the record</FieldDescription>
+            <FieldDescription>Leave empty to start from the first record</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="pack-to">To</FieldLabel>
@@ -200,26 +203,26 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
                 setTo(e.target.value)
                 setError("")
               }} />
-            <FieldDescription>The last day it covers; empty for now</FieldDescription>
+            <FieldDescription>Last day included; leave empty for up to now</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="pack-realm">Realms</FieldLabel>
             <NativeSelect id="pack-realm" className="w-full" value={realm} onChange={(e) => setRealm(e.target.value)}>
-              <NativeSelectOption value={ALL_REALMS}>Every realm</NativeSelectOption>
+              <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
               {g.realms.map((r) => (
                 <NativeSelectOption key={r.id} value={r.id}>
                   {g.realmLabel(r)}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <FieldDescription>For the items made per realm: machines, blocks, the CBOM</FieldDescription>
+            <FieldDescription>Applies to per-realm items: nodes, blocks and the CBOM</FieldDescription>
           </Field>
         </FieldGroup>
       )}
 
       {steps.at === 2 && (
         <StepsReview
-          label="What the pack is for"
+          label="Pack scope"
           onEdit={(i) => {
             setError("")
             steps.go(i)
@@ -227,14 +230,14 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
           rows={[
             ["Frameworks", frameworksWords(frameworks), 0],
             ["Period", periodWords(period), 1],
-            ["Realms", realm === ALL_REALMS ? "Every realm" : realmName(realm), 1],
+            ["Realms", realm === ALL_REALMS ? "All realms" : realmName(realm), 1],
           ]}
         >
           <section aria-labelledby="pack-in" className="flex flex-col gap-1.5">
             <h3 id="pack-in" className="text-xs font-medium text-muted-foreground">
-              What goes in · {goingIn.length} items
+              Contents · {goingIn.length} items
             </h3>
-            <ul aria-label="What goes in" className="flex flex-col divide-y border text-xs">
+            <ul aria-label="Pack contents" className="flex flex-col divide-y border text-xs">
               {goingIn.map((e) => (
                 <li key={e.id} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-1.5">
                   <span className="font-medium">{e.name}</span>
@@ -242,26 +245,26 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
                 </li>
               ))}
               <li className="px-3 py-1.5 text-muted-foreground">
-                With guardian&apos;s mapping, a manifest of every file&apos;s SHA-256, and its signatures:{" "}
-                {signers.length ? signers.map((k) => k.algorithm).join(" and ") : "the keys in use"}.
+                Also included: guardian&apos;s mapping, a manifest of every file&apos;s SHA-256 digest, and its signatures:{" "}
+                {signers.length ? signers.map((k) => k.algorithm).join(" and ") : "the active keys"}.
               </li>
             </ul>
           </section>
           {(unmade.length > 0 || noReview) && (
-            <Note role="note" aria-label="What cannot be made" className="flex gap-2 text-foreground">
+            <Note role="note" aria-label="Unavailable items" className="flex gap-2 text-foreground">
               <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
               <span className="flex flex-col gap-1">
-                <b className="font-semibold">What cannot be made</b>
+                <b className="font-semibold">Unavailable items</b>
                 {unmade.map((e) => (
-                  <span key={e.id}>{e.name}: this guardian does not make it.</span>
+                  <span key={e.id}>{e.name}: not available in this version of guardian.</span>
                 ))}
-                {noReview && <span>Access review: none was closed in the period. The manifest says so.</span>}
+                {noReview && <span>Access review: no review was closed in the period. The manifest records this.</span>}
               </span>
             </Note>
           )}
           <p className="text-xs text-muted-foreground">
-            Packs hold personal information: people, roles, where they signed in from. Keep it as you keep the rest of your
-            audit evidence.
+            Evidence packs contain personal information, including accounts, roles and sign-in locations. Handle them as you
+            handle other audit evidence.
           </p>
         </StepsReview>
       )}
@@ -292,7 +295,7 @@ function RotateForm() {
     try {
       const made = await rotate.mutateAsync()
       g.closeModalIf(asked)
-      g.flash(`New keys made: ${made.map((k) => k.algorithm).join(" and ")}. The old ones are retired and stay listed.`)
+      g.flash(`Signing keys rotated: new ${made.map((k) => k.algorithm).join(" and ")} keys created. Previous keys are retired and remain listed.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -301,11 +304,10 @@ function RotateForm() {
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle>Rotate the signing keys?</DialogTitle>
+        <DialogTitle>Rotate signing keys?</DialogTitle>
         <DialogDescription>
-          The keys in use are retired and new ones made. Every pack from now on is signed with the new keys; a retired key
-          stays listed, so packs already handed over still check. An auditor holding the old fingerprints needs the new
-          ones before they check a new pack.
+          The active keys are retired and new keys are created. New packs are signed with the new keys. Retired keys remain
+          listed, so existing packs can still be verified. Auditors need the new fingerprints to verify new packs.
         </DialogDescription>
       </DialogHeader>
       {error && <FieldError>{error}</FieldError>}

@@ -9,7 +9,7 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@
 import { Input } from "@/components/ui/input"
 import { ChoiceList } from "@/components/console/choice-list"
 import { LabelWithInfo } from "@/components/console/info-tip"
-import { Note } from "@/components/console/primitives"
+import { Note, softBadge } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
@@ -22,6 +22,8 @@ import type { Overlay } from "@/stores/ui"
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
 
 const NAME = /^[A-Za-z0-9 _-]{1,64}$/
+
+const SIGNER_DOWN = "The signer is down, so nothing can be signed. Restart the api container."
 
 const toInt = (ip: string) => ip.split(".").reduce((a, o) => a * 256 + Number(o), 0)
 
@@ -108,21 +110,21 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   function identityProblem(): string | null {
     const name = f.name.trim()
     const sameRealm = g.nodes.filter((n) => n.realm === cr.id && n.status === "active")
-    if (!name) return "Give the node a name."
-    if (!NAME.test(name)) return "Names take letters, numbers, spaces, hyphens and underscores — up to 64."
-    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return `An active node in this realm is already called ${name}.`
-    if (genesis && !f.pub.trim()) return "A genesis node needs the public address it will listen on."
+    if (!name) return "Enter a name for the node."
+    if (!NAME.test(name)) return "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)."
+    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return `An active node named ${name} already exists in this realm.`
+    if (genesis && !f.pub.trim()) return "Enter the public address the genesis node will listen on."
     if (!genesis) {
       const bad = taintsProblem(splitList(f.taints))
       if (bad) return bad
-      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return `${f.addr.trim()} is not inside ${cr.name}’s range ${cr.cidr}.`
-      if (sameRealm.some((n) => n.address === addr)) return `${addr} is taken in ${cr.name}. The same address in another sub-realm would be fine.`
+      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return `${f.addr.trim()} is outside the ${cr.name} range ${cr.cidr}.`
+      if (sameRealm.some((n) => n.address === addr)) return `${addr} is already in use in ${cr.name}. It can be reused in another sub-realm.`
     }
     return null
   }
 
   async function submit() {
-    if (g.signerDown) return setError("The signer has stopped, so nothing can be signed. Restart the api container first.")
+    if (g.signerDown) return setError(SIGNER_DOWN)
     const problem = identityProblem()
     if (problem) {
       steps.go(1)
@@ -147,7 +149,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       // Otherwise it is dropped unseen: the node is commissioned all the same,
       // and its sheet fetches the manifest again, on the record.
       if (g.replaceModalIf(asked, { kind: "manifest", nodeId: res.node.id, reissue: false, manifest: res.manifest })) g.closeNode()
-      else g.flash(`${res.node.name} is commissioned — download its manifest from its sheet.`)
+      else g.flash(`${res.node.name} commissioned. Download its manifest from the node details.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -156,7 +158,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   return (
     <StepsForm
       title="Commission a node"
-      description="Its identity is drawn and signed here. You get one file to hand over."
+      description="The node's identity is generated and signed here, and delivered as one manifest file."
       steps={STEPS}
       flow={steps}
       check={(at) => (at === 1 ? identityProblem() : null)}
@@ -164,7 +166,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       submitLabel="Commission and sign"
       pendingLabel="Signing…"
       pending={commission.isPending}
-      blocked={g.signerDown ? "The signer has stopped, so nothing can be signed. Restart the api container first." : undefined}
+      blocked={g.signerDown ? SIGNER_DOWN : undefined}
       error={error}
       setError={setError}
     >
@@ -182,7 +184,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <LabelWithInfo
                 htmlFor="c-pub"
                 infoLabel="About the public address"
-                info="Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your machine; this stack opens no port for it."
+                info="Every manifest from this guardian lists it as a bootstrap node. The UDP listener runs on the node; this stack opens no port for it."
               >
                 Public address
               </LabelWithInfo>
@@ -195,7 +197,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                 <LabelWithInfo
                   htmlFor="c-taints"
                   infoLabel="About compartments"
-                  info="Machines exchange data only if one carries every compartment the other does. Leave it empty and conflux mints its own: fine for one machine, wrong for a fleet."
+                  info="Nodes exchange data only when one carries every compartment the other carries. Left empty, conflux generates its own, which suits a single node but not a fleet."
                 >
                   Compartments
                 </LabelWithInfo>
@@ -206,11 +208,11 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                 <LabelWithInfo
                   htmlFor="c-addr"
                   infoLabel="About the overlay address"
-                  info="Set one for a machine already written into a firewall."
+                  info="Set one for a node already referenced in firewall rules."
                 >
                   Overlay address <span className="font-normal text-muted-foreground">optional</span>
                 </LabelWithInfo>
-                <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`lowest free: ${nextAddr}`} />
+                <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`Lowest free: ${nextAddr}`} />
                 <FieldDescription>Leave empty for the lowest free address.</FieldDescription>
               </Field>
             </>
@@ -224,7 +226,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             <FieldLabel htmlFor="c-desc">
               Description <span className="font-normal text-muted-foreground">optional</span>
             </FieldLabel>
-            <Input id="c-desc" {...field("desc")} placeholder="Where it lives, who looks after it" autoFocus />
+            <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
           <Field orientation="horizontal">
             <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
@@ -232,11 +234,11 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <LabelWithInfo
                 htmlFor="c-flows"
                 infoLabel="About observing traffic"
-                info="The machine comes up with conflux up --observe. It records which services and applications the machine reaches, on its own network and the overlay, never what they carry: its flow records and the PQC inventory. Turning it off later is conflux up --no-observe, on the machine; turning it on later, the command the PQC inventory gives."
+                info="The node starts with conflux up --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux up --no-observe on the node; to turn it on later, use the command the PQC inventory shows."
               >
                 Observe traffic
               </LabelWithInfo>
-              <FieldDescription>Auditors see who it talks to, how much, and its quantum risk.</FieldDescription>
+              <FieldDescription>Auditors can see its connections, traffic volume and quantum risk.</FieldDescription>
             </FieldContent>
           </Field>
         </FieldGroup>
@@ -250,19 +252,19 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             steps.go(i)
           }}
           rows={[
-            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "genesis" : "member"}`, 0],
+            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "Genesis" : "Member"}`, 0],
             ["Name", f.name.trim(), 1],
             ...(genesis
               ? ([["Public address", f.pub.trim(), 1]] as [string, string, number][])
               : ([
-                  ["Compartments", splitList(f.taints).join(", ") || "minted by conflux", 1],
+                  ["Compartments", splitList(f.taints).join(", ") || "Generated by conflux", 1],
                   ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", 2],
-            ["Observe traffic", flows ? "on · flows and the PQC inventory" : "off", 2],
+            ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", 2],
           ]}
         >
-          <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>
+          <Note className="text-xs">The manifest contains the node’s secret. It is shown after signing; later downloads are logged.</Note>
         </StepsReview>
       )}
     </StepsForm>
@@ -285,10 +287,10 @@ function RealmStep({
   return (
     <ChoiceList
       name="c-realm"
-      legend="Which realm does it join?"
+      legend="Choose a realm"
       info={{
         label: "About realms and roles",
-        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for everything beneath, carrying no user data. A sub-realm holds members, which exchange data only within it.",
+        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for every sub-realm, carrying no user data. A sub-realm holds member nodes, which exchange data only within it.",
       }}
       value={value}
       onChange={onChange}
@@ -302,10 +304,17 @@ function RealmStep({
               {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
             </span>
           ),
-          aside: r.depth === 0 ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>,
+          aside:
+            r.depth === 0 ? (
+              <Badge variant="secondary" className={softBadge}>
+                Genesis
+              </Badge>
+            ) : (
+              <Badge variant="outline">Member</Badge>
+            ),
         }
       })}
-      note="Moving a node to another realm later means commissioning it again."
+      note="Moving a node to another realm later requires commissioning it again."
     />
   )
 }

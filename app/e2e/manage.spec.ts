@@ -20,11 +20,11 @@ test("the strip's figures, each leading to its list", async ({ page }) => {
   const strip = page.getByRole("region", { name: "At a glance" })
   for (const [name, value, note] of [
     ["People", "6", "4 can sign in"],
-    ["Pending setup", "1", "To set up TOTP, choose a password"],
-    ["Admins", "2", "1 changed in Keycloak only"],
-    ["Certificates", "24", "20 live, 2 revoked"],
+    ["Pending setup", "1", "Set up TOTP, choose a password"],
+    ["Admins", "2", "1 managed in Keycloak only"],
+    ["Certificates", "24", "20 valid, 2 revoked"],
     ["Expiring in 30 days", "3", "Soonest in 9 days"],
-    ["Authorities", "2", "Lists next due 29 Sep 2026"],
+    ["Authorities", "2", "Next CRL update 29 Sep 2026"],
   ] as const) {
     const figure = strip.locator("div").filter({ has: page.getByRole("link", { name, exact: true }) })
     await expect(figure).toContainText(value)
@@ -41,23 +41,23 @@ test("the strip's figures, each leading to its list", async ({ page }) => {
   await expect(page.getByText(/^Showing \d+–\d+ of 3$/)).toBeVisible()
 })
 
-test("who looks after what: each person's machines, those needing care, and what they issued", async ({ page }) => {
+test("ownership: each person's nodes, those needing attention, and what they issued", async ({ page }) => {
   await page.goto("/manage")
-  const who = card(page, "Who looks after what")
+  const who = card(page, "Ownership")
   await expect(rows(who)).toHaveCount(6)
-  // The most machines first.
+  // The most nodes first.
   await expect(rows(who).first()).toContainText("Rhea Okafor")
   if (isMobile(page)) {
-    await expect(rows(who).filter({ hasText: "Morgan Hale" })).toContainText("Manager · 4 machines · 1 need care · 8 certificates")
+    await expect(rows(who).filter({ hasText: "Morgan Hale" })).toContainText("Manager · 4 nodes · 1 needs attention · 8 certificates")
     await who.getByRole("link", { name: /^Open Morgan Hale/ }).click()
   } else {
     const hale = rows(who).filter({ hasText: "Morgan Hale" })
-    // A meter beside the machines, the share of every machine they answer for.
+    // A meter beside the nodes, the share of every node they own.
     await expect(hale.getByRole("cell")).toHaveText([/Morgan Hale\s*Manager/, /4$/, /^1/, "8"])
-    await expect(hale.getByRole("progressbar", { name: "Morgan Hale's share of the machines" })).toBeVisible()
-    // What needs care leads to their machines in Protect.
-    await hale.getByRole("link", { name: /^1 of Morgan Hale's machines need care/ }).click()
-    await expect(page).toHaveURL(/\/protect\/machines\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
+    await expect(hale.getByRole("progressbar", { name: "Morgan Hale's share of nodes" })).toBeVisible()
+    // What needs attention leads to their nodes in Protect.
+    await hale.getByRole("link", { name: /^1 of Morgan Hale's nodes needs attention/ }).click()
+    await expect(page).toHaveURL(/\/protect\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
     await page.goBack()
     await who.getByRole("link", { name: "Morgan Hale", exact: true }).click()
   }
@@ -69,9 +69,9 @@ test("the roles held, how people sign in, and who is locked out", async ({ page 
   const roles = card(page, "Roles")
   const bars = roles.getByRole("list", { name: "People by role" })
   await expect(bars.getByRole("listitem")).toHaveText([/^Admin.*2$/, /^Manager.*2$/, /^Auditor.*1$/, /^User.*1$/])
-  await expect(roles).toContainText("A password and a one-time code")
-  await expect(roles).toContainText("15 min, warned a minute before")
-  await expect(roles).toContainText(/Locked out now\s*Sol Ibarra/)
+  await expect(roles).toContainText("Password and one-time code")
+  await expect(roles).toContainText("15 min, with a 1 min warning")
+  await expect(roles).toContainText(/Locked out\s*Sol Ibarra/)
   await bars.getByRole("link", { name: "Admin" }).click()
   await expect(page).toHaveURL(/\/manage\/people\?role=guardian-admin$/)
 })
@@ -85,7 +85,7 @@ test("certificates to renew: their time left, then what ends soonest or rests on
   await expect(renew).toContainText(/Over 30 days\s*17/)
   await expect(rows(renew)).toHaveCount(5)
   await expect(rows(renew).first()).toContainText("staging.office.example.gov")
-  await expect(rows(renew).filter({ hasText: "ldap.office.example.gov" })).toContainText("classical")
+  await expect(rows(renew).filter({ hasText: "ldap.office.example.gov" })).toContainText("Classical")
   await expect(renew.getByRole("link", { name: "1 more" })).toBeVisible()
 })
 
@@ -106,7 +106,7 @@ test("the authorities, and the latest of what people did", async ({ page }) => {
   await expect(authorities.getByRole("list", { name: "Authorities" }).getByRole("listitem").first()).toContainText(
     "Northern CommandML-DSA-87 root, ML-DSA-65 issuing · 22 issued"
   )
-  await expect(authorities).toContainText("next due 29 Sep 2026")
+  await expect(authorities).toContainText("Next update 29 Sep 2026")
 
   const activity = page.getByRole("list", { name: "Latest activity" })
   await expect(activity.getByRole("listitem").first()).toContainText("Created Thi Nguyen as a user")
@@ -140,5 +140,5 @@ test("a phone lists Manage's pages at the top of its overview", async ({ page })
 test("a user is told Manage is not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/manage")
-  await expect(page.getByText("Manage needs guardian-auditor")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
 })

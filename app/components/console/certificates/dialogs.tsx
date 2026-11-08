@@ -26,7 +26,7 @@ import {
   fileBase,
   isPqcKey,
   KEY_CHOICES,
-  OUTCOME_LABEL,
+  PROBE_RESULT,
   PROFILE_LABEL,
   REASON_LABEL,
   REASONS,
@@ -65,6 +65,11 @@ const DAYS_CHOICES = [30, 90, 180, 365]
 /** How long an authority's issuing CA has left: the most a certificate from it may last. */
 const mostDays = (a: ApiAuthority) => Math.floor((ms(a.tiers.at(-1)!.notAfter) - getNow()) / DAY)
 
+const PASSPHRASE_SHORT = "The passphrase must be at least 8 characters."
+const PASSPHRASE_DIFFERS = "The passphrases do not match."
+const notAName = (n: string) => `${n} is not a valid DNS name or IP address.`
+const outlives = (a: ApiAuthority, most: number) => `${a.issuer} expires in ${most} days; a certificate cannot outlive its issuer.`
+
 // --- issuing ----------------------------------------------------------------
 
 const ISSUE_STEPS: Step[] = [
@@ -84,14 +89,16 @@ export function IssueCertificateDialog() {
       <DialogContent className={once.done ? "max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" : stepsDialog}>
         {once.shown &&
           (once.done ? (
-            <Issued issued={once.done} title="Issued" />
+            <Issued issued={once.done} title="Certificate issued" />
           ) : list.length ? (
             <IssueForm authorities={list} preferred={once.shown.authorityId} onIssued={once.hold} />
           ) : (
             <>
               <DialogHeader>
-                <DialogTitle>Issue a certificate</DialogTitle>
-                <DialogDescription>{authorities.isPending ? "Reading the authorities…" : "No authority here issues yet."}</DialogDescription>
+                <DialogTitle>Issue certificate</DialogTitle>
+                <DialogDescription>
+                  {authorities.isPending ? "Loading certificate authorities…" : "No certificate authority exists yet."}
+                </DialogDescription>
               </DialogHeader>
               <DialogFooter>
                 <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
@@ -162,20 +169,20 @@ function IssueForm({
     if (at === 0) {
       if (source === "request") {
         if (!inspected) return inspectError || "Upload or paste a certificate signing request."
-        if (!inspected.verifies) return `Its signature does not verify${inspected.problem ? `: ${inspected.problem}` : ""}.`
+        if (!inspected.verifies) return `The request signature does not verify${inspected.problem ? `: ${inspected.problem}` : ""}.`
       } else {
-        if (passphrase.length < 8) return "The file's passphrase is 8 characters or more."
-        if (passphrase !== again) return "The two passphrases differ."
+        if (passphrase.length < 8) return PASSPHRASE_SHORT
+        if (passphrase !== again) return PASSPHRASE_DIFFERS
       }
     }
     if (at === 1) {
-      if (!cn.trim() || cn.trim().length > 64) return "Give it a common name, 64 characters at most."
+      if (!cn.trim() || cn.trim().length > 64) return "Enter a common name of up to 64 characters."
       const bad = names.find((n) => !NAME.test(n))
-      if (bad) return `${bad} is not a DNS name or an address.`
+      if (bad) return notAName(bad)
     }
     if (at === 2) {
       const most = mostDays(authority)
-      if (days > most) return `${authority.issuer} lasts ${most} more days, and a certificate cannot outlive its issuer.`
+      if (days > most) return outlives(authority, most)
     }
     return null
   }
@@ -207,7 +214,7 @@ function IssueForm({
   const addName = () => {
     const n = adding.trim().toLowerCase()
     if (!n) return
-    if (!NAME.test(n)) return setError(`${n} is not a DNS name or an address.`)
+    if (!NAME.test(n)) return setError(notAName(n))
     setError("")
     if (!names.includes(n)) setNames([...names, n])
     setAdding("")
@@ -215,8 +222,8 @@ function IssueForm({
 
   return (
     <StepsForm
-      title="Issue a certificate"
-      description="Signed by an authority here, with conflux cert in FIPS 140-3 mode."
+      title="Issue certificate"
+      description="Signed by a certificate authority on this guardian, using conflux cert in FIPS 140-3 mode."
       steps={ISSUE_STEPS}
       flow={steps}
       check={check}
@@ -231,15 +238,15 @@ function IssueForm({
         <div className="flex flex-col gap-4">
           <ChoiceList
             name="issue-source"
-            legend="The key"
+            legend="Key source"
             value={source}
             onChange={(v) => {
               setSource(v as "request" | "make")
               setError("")
             }}
             choices={[
-              { value: "request", title: "Upload a signing request", detail: "recommended: the key stays on the machine that made it" },
-              { value: "make", title: "Make the key here", detail: "handed over once, encrypted; guardian keeps no copy" },
+              { value: "request", title: "Upload a signing request", detail: "Recommended. The private key never leaves the system that generated it." },
+              { value: "make", title: "Generate a key pair", detail: "Delivered once in an encrypted PKCS#12 file. No copy is kept." },
             ]}
           />
           {source === "request" ? (
@@ -264,8 +271,8 @@ function IssueForm({
                     }}
                   />
                   <Textarea
-                    aria-label="Or paste it"
-                    placeholder="Or paste it: -----BEGIN CERTIFICATE REQUEST-----"
+                    aria-label="Or paste the request"
+                    placeholder="Or paste the request: -----BEGIN CERTIFICATE REQUEST-----"
                     className="font-mono text-xs"
                     rows={3}
                     value={request}
@@ -273,10 +280,10 @@ function IssueForm({
                   />
                 </>
               )}
-              {inspect.isPending && <FieldDescription>Reading it…</FieldDescription>}
+              {inspect.isPending && <FieldDescription>Verifying…</FieldDescription>}
               {inspected && (
                 <FieldDescription className={inspected.verifies ? "" : "text-destructive"}>
-                  {inspected.verifies ? "Its signature verifies." : "Its signature does not verify."}{" "}
+                  {inspected.verifies ? "Signature verified." : "Signature does not verify."}{" "}
                   <span className="font-mono">{inspected.subject}</span> · {inspected.key.algorithm} key · {inspected.names.length} name
                   {inspected.names.length === 1 ? "" : "s"}
                 </FieldDescription>
@@ -286,7 +293,7 @@ function IssueForm({
           ) : (
             <>
               <Field>
-                <FieldLabel htmlFor="issue-alg">Key</FieldLabel>
+                <FieldLabel htmlFor="issue-alg">Key algorithm</FieldLabel>
                 <NativeSelect id="issue-alg" value={algorithm} onChange={(e) => setAlgorithm(e.target.value as KeyAlgorithm)}>
                   {KEY_CHOICES.map((k) => (
                     <NativeSelectOption key={k.value} value={k.value}>
@@ -299,15 +306,15 @@ function IssueForm({
                 <LabelWithInfo
                   htmlFor="issue-pass"
                   infoLabel="About the passphrase"
-                  info="The key comes back once, in a PKCS#12 file encrypted under it. Guardian keeps neither."
+                  info="The private key is returned once, in a PKCS#12 file encrypted with this passphrase. Neither is stored."
                 >
-                  Passphrase for the file
+                  PKCS#12 passphrase
                 </LabelWithInfo>
                 <Input id="issue-pass" type="password" autoComplete="new-password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
-                <FieldDescription>8 characters or more</FieldDescription>
+                <FieldDescription>At least 8 characters</FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="issue-pass-again">Again</FieldLabel>
+                <FieldLabel htmlFor="issue-pass-again">Confirm passphrase</FieldLabel>
                 <Input id="issue-pass-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
               </Field>
             </>
@@ -324,13 +331,13 @@ function IssueForm({
           <Field>
             <LabelWithInfo
               htmlFor="issue-name"
-              infoLabel="About alternative names"
-              info="What TLS clients check. A server's certificate with none takes its common name, if that is a name or an address."
+              infoLabel="About subject alternative names"
+              info="The names TLS clients verify. With none, a server certificate uses its common name, if that is a DNS name or IP address."
             >
-              Alternative names
+              Subject alternative names
             </LabelWithInfo>
             {names.length > 0 && (
-              <ul aria-label="Alternative names" className="flex flex-wrap gap-1.5">
+              <ul aria-label="Subject alternative names" className="flex flex-wrap gap-1.5">
                 {names.map((n) => (
                   <li key={n}>
                     <Badge variant="outline" className="gap-1 font-mono font-normal">
@@ -347,7 +354,7 @@ function IssueForm({
               <Input
                 id="issue-name"
                 className="font-mono"
-                placeholder="A name or address to add"
+                placeholder="DNS name or IP address"
                 value={adding}
                 onChange={(e) => setAdding(e.target.value)}
                 onKeyDown={(e) => {
@@ -361,12 +368,12 @@ function IssueForm({
                 Add
               </Button>
             </div>
-            {source === "request" && <FieldDescription>From the request. What you change here is what is certified.</FieldDescription>}
+            {source === "request" && <FieldDescription>Prefilled from the request. The names here are what is certified.</FieldDescription>}
           </Field>
           <div className="flex flex-col gap-2">
-            <span className="text-sm font-medium">Used by</span>
+            <span className="text-sm font-medium">Profile</span>
             <Segmented
-              label="Used by"
+              label="Profile"
               value={profile}
               onValueChange={setProfile}
               items={(["server", "client", "server+client"] as const).map((p) => ({ value: p, label: PROFILE_LABEL[p] }))}
@@ -379,7 +386,7 @@ function IssueForm({
         <div className="flex flex-col gap-4">
           <ChoiceList
             name="issue-authority"
-            legend="Authority"
+            legend="Certificate authority"
             value={authorityId}
             onChange={(v) => {
               setAuthorityId(v)
@@ -388,8 +395,8 @@ function IssueForm({
             choices={authorities.map((a) => ({
               value: a.id,
               title: a.issuer,
-              detail: `${a.intermediate ? "two tiers" : "one tier"} · issues for ${a.leafDays} days by default`,
-              aside: a.pqcThroughout ? <Badge variant="secondary">pqc throughout</Badge> : undefined,
+              detail: `${a.intermediate ? "Root and issuing CA" : "Root CA only"} · ${a.leafDays}-day default validity`,
+              aside: a.pqcThroughout ? <Badge variant="secondary">Fully post-quantum</Badge> : undefined,
             }))}
           />
           <div className="flex flex-col gap-2">
@@ -401,7 +408,7 @@ function IssueForm({
               items={dayChoices.map((d) => ({ value: String(d), label: `${d} days` }))}
             />
             <p className="text-xs text-muted-foreground">
-              Until {fdate(new Date(getNow() + days * DAY).toISOString())}. A certificate cannot outlive its issuer.
+              Expires {fdate(new Date(getNow() + days * DAY).toISOString())}. A certificate cannot outlive its issuer.
             </p>
           </div>
         </div>
@@ -415,18 +422,20 @@ function IssueForm({
             steps.go(i)
           }}
           rows={[
-            ["From", source === "request" ? (requestFile ?? "a pasted signing request") : "a key made here, handed over once", 0],
+            ["Key source", source === "request" ? (requestFile ?? "Pasted signing request") : "Generated key pair, delivered once", 0],
             ["Key", keyName, 0],
-            ["Name", cn, 1],
-            ["Alternative names", names.length ? names.join(", ") : "none", 1],
-            ["Used by", PROFILE_LABEL[profile], 1],
-            ["Authority", authority.issuer, 2],
+            ["Common name", cn, 1],
+            ["Subject alternative names", names.length ? names.join(", ") : "None", 1],
+            ["Profile", PROFILE_LABEL[profile], 1],
+            ["Certificate authority", authority.issuer, 2],
             ["Valid until", fdate(new Date(getNow() + days * DAY).toISOString()), 2],
-            ["Authentication", pqcKey && authority.pqcThroughout ? "pqc" : "classical", 2],
+            ["Authentication", pqcKey && authority.pqcThroughout ? "Post-quantum" : "Classical", 2],
           ]}
         >
           {!(pqcKey && authority.pqcThroughout) && (
-            <Note className="text-xs">A classical link in its chain: a quantum computer could forge it. Widely accepted, though.</Note>
+            <Note className="text-xs">
+              The chain includes a classical signature, which a quantum computer could forge. Classical certificates remain widely supported.
+            </Note>
           )}
         </StepsReview>
       )}
@@ -456,7 +465,7 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
-          Serial <span className="font-mono">{c.serial}</span>, recorded before it was handed out.
+          Serial <span className="font-mono">{c.serial}</span>. Recorded in the certificate log.
         </DialogDescription>
       </DialogHeader>
       <div className="-mx-4 flex min-w-0 flex-col gap-4 overflow-y-auto px-4">
@@ -465,8 +474,8 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
             <Alert className="bg-muted">
               <KeyRoundIcon className="text-destructive" />
               <AlertDescription className="text-foreground">
-                <b className="font-semibold">The key, once.</b> PKCS#12 in the profile FIPS 140-3 approves, under the passphrase you
-                gave. Guardian kept no copy, and this page forgets it when the dialog closes.
+                <b className="font-semibold">Shown once. Download it now; it cannot be retrieved later.</b> The private key, as a
+                PKCS#12 file in a FIPS 140-3 approved profile, encrypted with your passphrase. No copy is kept.
               </AlertDescription>
             </Alert>
             <div>
@@ -478,7 +487,7 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
           </section>
         )}
         <section className="flex flex-col gap-2">
-          <Eyebrow>The certificate</Eyebrow>
+          <Eyebrow>Certificate</Eyebrow>
           <div className="flex flex-wrap gap-2">
             <a href={certificateFileHref(c.serial, "chain")} download className={buttonVariants({ variant: "outline", size: "sm" })}>
               <DownloadIcon data-icon="inline-start" />
@@ -492,12 +501,12 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
         </section>
         {issued.watching && (
           <p className="text-xs text-muted-foreground">
-            Guardian starts probing <span className="font-mono">{endpointName(issued.watching)}</span> for it, every 6 hours.
+            <span className="font-mono">{endpointName(issued.watching)}</span> is now probed for it every 6 hours.
           </p>
         )}
       </div>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
+        <DialogClose render={<Button variant="outline" />}>{issued.pkcs12 ? "Done" : "Close"}</DialogClose>
         <Button
           type="button"
           onClick={() => {
@@ -505,7 +514,7 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
             g.openCertificate(c.serial)
           }}
         >
-          Open the certificate
+          Open certificate
         </Button>
       </DialogFooter>
     </>
@@ -523,7 +532,7 @@ export function RenewCertificateDialog() {
   return (
     <Dialog {...once.dialog}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg">
-        {c && a && (once.done ? <Issued issued={once.done} title="Renewed" /> : <RenewForm key={c.serial} c={c} a={a} onRenewed={once.hold} />)}
+        {c && a && (once.done ? <Issued issued={once.done} title="Certificate renewed" /> : <RenewForm key={c.serial} c={c} a={a} onRenewed={once.hold} />)}
       </DialogContent>
     </Dialog>
   )
@@ -540,9 +549,9 @@ function RenewForm({ c, a, onRenewed }: { c: ApiCertificate; a: ApiAuthority; on
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (generated && passphrase.length < 8) return setError("The file's passphrase is 8 characters or more.")
-    if (generated && passphrase !== again) return setError("The two passphrases differ.")
-    if (days > mostDays(a)) return setError(`${a.issuer} lasts ${mostDays(a)} more days, and a certificate cannot outlive its issuer.`)
+    if (generated && passphrase.length < 8) return setError(PASSPHRASE_SHORT)
+    if (generated && passphrase !== again) return setError(PASSPHRASE_DIFFERS)
+    if (days > mostDays(a)) return setError(outlives(a, mostDays(a)))
     try {
       onRenewed(await renew.mutateAsync({ serial: c.serial, days, ...(generated ? { passphrase } : {}) }))
     } catch (err) {
@@ -557,8 +566,8 @@ function RenewForm({ c, a, onRenewed }: { c: ApiCertificate; a: ApiAuthority; on
           Renew <span className="font-mono">{c.commonName}</span>?
         </DialogTitle>
         <DialogDescription>
-          A new certificate for the same {generated ? "" : "key, "}names and use, from {a.issuer}. This one stays valid until it lapses
-          or is revoked.
+          Issues a new certificate from {a.issuer} with the same {generated ? "" : "key, "}names and profile. The current certificate
+          remains valid until it expires or is revoked.
         </DialogDescription>
       </DialogHeader>
       <div className="-mx-4 flex flex-col gap-4 overflow-y-auto px-4">
@@ -573,13 +582,15 @@ function RenewForm({ c, a, onRenewed }: { c: ApiCertificate; a: ApiAuthority; on
         </div>
         {generated && (
           <>
-            <p className="text-xs text-muted-foreground">Its key was made here, so its renewal is a new key, handed over once.</p>
+            <p className="text-xs text-muted-foreground">
+              The current key was generated by guardian, so renewal generates a new key pair, delivered once.
+            </p>
             <Field>
-              <FieldLabel htmlFor="renew-pass">Passphrase for the file</FieldLabel>
+              <FieldLabel htmlFor="renew-pass">PKCS#12 passphrase</FieldLabel>
               <Input id="renew-pass" type="password" autoComplete="new-password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoFocus />
             </Field>
             <Field>
-              <FieldLabel htmlFor="renew-pass-again">Again</FieldLabel>
+              <FieldLabel htmlFor="renew-pass-again">Confirm passphrase</FieldLabel>
               <Input id="renew-pass-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
             </Field>
           </>
@@ -589,7 +600,7 @@ function RenewForm({ c, a, onRenewed }: { c: ApiCertificate; a: ApiAuthority; on
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" disabled={renew.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
-          {renew.isPending ? "Renewing…" : "Renew"}
+          {renew.isPending ? "Renewing…" : "Renew certificate"}
         </Button>
       </DialogFooter>
     </form>
@@ -638,8 +649,8 @@ function RevokeForm({ c, onRevoked }: { c: ApiCertificate; onRevoked: (x: ApiCer
           Revoke <span className="font-mono">{c.commonName}</span>?
         </DialogTitle>
         <DialogDescription>
-          The authority publishes its revocation list again at once, and a client that checks it refuses this certificate. Revocation is
-          final.
+          The certificate authority publishes an updated revocation list immediately, and clients that check it reject this
+          certificate. Revocation cannot be undone.
         </DialogDescription>
       </DialogHeader>
       <Field>
@@ -660,8 +671,8 @@ function RevokeForm({ c, onRevoked }: { c: ApiCertificate; onRevoked: (x: ApiCer
       </Field>
       {c.servedOn.length > 0 && (
         <p className="bg-destructive/10 p-3 text-xs/relaxed">
-          Still served on <span className="font-mono">{c.servedOn.map(endpointName).join(", ")}</span>: issue its replacement first, or
-          clients that check the list refuse that endpoint.
+          Still served on <span className="font-mono">{c.servedOn.map(endpointName).join(", ")}</span>. Deploy a replacement first,
+          or clients that check the revocation list will reject that endpoint.
         </p>
       )}
       {error && <FieldError>{error}</FieldError>}
@@ -679,10 +690,10 @@ function Revoked({ c, a }: { c: ApiCertificate; a: ApiAuthority }) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Revoked</DialogTitle>
+        <DialogTitle>Certificate revoked</DialogTitle>
         <DialogDescription>
-          Serial <span className="font-mono">{c.serial}</span>, {REASON_LABEL[c.revocationReason ?? ""] ?? c.revocationReason}. List{" "}
-          {a.crl.number} published {ftime(a.crl.publishedAt)} UTC; its next update is {fdate(a.crl.nextUpdate)}.
+          Serial <span className="font-mono">{c.serial}</span>, {REASON_LABEL[c.revocationReason ?? ""] ?? c.revocationReason}. Revocation
+          list {a.crl.number} published {ftime(a.crl.publishedAt)} UTC; next update {fdate(a.crl.nextUpdate)}.
         </DialogDescription>
       </DialogHeader>
       <DialogFooter>
@@ -697,7 +708,7 @@ function Revoked({ c, a }: { c: ApiCertificate; a: ApiAuthority }) {
 const AUTHORITY_STEPS: Step[] = [
   { id: "name", label: "Name" },
   { id: "hierarchy", label: "Hierarchy" },
-  { id: "lifetimes", label: "Lifetimes" },
+  { id: "validity", label: "Validity" },
   { id: "review", label: "Review" },
 ]
 
@@ -729,8 +740,8 @@ function NewAuthorityForm() {
 
   const check = (at: number) => {
     if (at === 0) {
-      if (!name.trim() || name.trim().length > 48) return "Give it a name, 48 characters at most."
-      if (/[/\\]/.test(name) || /[/\\]/.test(organization)) return "A name holds no slash or backslash."
+      if (!name.trim() || name.trim().length > 48) return "Enter a name of up to 48 characters."
+      if (/[/\\]/.test(name) || /[/\\]/.test(organization)) return "Names cannot contain a slash or backslash."
     }
     return null
   }
@@ -753,7 +764,7 @@ function NewAuthorityForm() {
         crlDays,
       })
       g.closeModal()
-      g.flash(`${a.name} made: ${a.issuer} issues from now.`)
+      g.flash(`${a.name} created. ${a.issuer} can now issue certificates.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -762,13 +773,13 @@ function NewAuthorityForm() {
   return (
     <StepsForm
       title="New authority"
-      description="A certificate authority conflux cert makes and this guardian keeps."
+      description="A certificate authority generated by conflux cert and held by this guardian."
       steps={AUTHORITY_STEPS}
       flow={steps}
       check={check}
       onSubmit={() => void submit()}
-      submitLabel="Make the authority"
-      pendingLabel="Making…"
+      submitLabel="Create authority"
+      pendingLabel="Creating…"
       pending={create.isPending}
       error={error}
       setError={setError}
@@ -778,7 +789,7 @@ function NewAuthorityForm() {
           <Field>
             <FieldLabel htmlFor="ca-name">Name</FieldLabel>
             <Input id="ca-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={48} autoFocus />
-            <FieldDescription>Its root is named {name.trim() || "NAME"} Root CA.</FieldDescription>
+            <FieldDescription>Root CA name: {name.trim() || "NAME"} Root CA</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="ca-org">Organisation</FieldLabel>
@@ -786,9 +797,9 @@ function NewAuthorityForm() {
             <FieldDescription>Optional</FieldDescription>
           </Field>
           <Field>
-            <FieldLabel htmlFor="ca-purpose">What it is for</FieldLabel>
+            <FieldLabel htmlFor="ca-purpose">Purpose</FieldLabel>
             <Input id="ca-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} maxLength={120} />
-            <FieldDescription>Optional; shown, never certified</FieldDescription>
+            <FieldDescription>Optional. Displayed only; not included in certificates</FieldDescription>
           </Field>
         </div>
       )}
@@ -796,16 +807,16 @@ function NewAuthorityForm() {
         <div className="flex flex-col gap-4">
           <ChoiceList
             name="ca-tiers"
-            legend="Tiers"
+            legend="Hierarchy"
             value={tiers}
             onChange={(v) => setTiers(v as "two" | "one")}
             choices={[
-              { value: "two", title: "A root and an issuing CA", detail: "recommended: the root signs only the issuing CA and its own list" },
-              { value: "one", title: "One tier", detail: "the root signs certificates itself" },
+              { value: "two", title: "Root CA and issuing CA", detail: "Recommended. The root CA signs only the issuing CA and its own CRL." },
+              { value: "one", title: "Root CA only", detail: "The root CA signs certificates directly." },
             ]}
           />
           <Field>
-            <FieldLabel htmlFor="ca-root-alg">Root key</FieldLabel>
+            <FieldLabel htmlFor="ca-root-alg">Root CA key</FieldLabel>
             <NativeSelect id="ca-root-alg" value={rootAlg} onChange={(e) => setRootAlg(e.target.value as KeyAlgorithm)}>
               {CA_KEY_CHOICES.map((k) => (
                 <NativeSelectOption key={k.value} value={k.value}>
@@ -831,8 +842,12 @@ function NewAuthorityForm() {
       {steps.at === 2 && (
         <div className="flex flex-col gap-4">
           <Field>
-            <LabelWithInfo htmlFor="ca-leaf" infoLabel="About the default" info="What a certificate lasts unless the one issuing it says otherwise.">
-              Issues for
+            <LabelWithInfo
+              htmlFor="ca-leaf"
+              infoLabel="About default certificate validity"
+              info="Applies when no validity period is chosen at issue."
+            >
+              Default certificate validity
             </LabelWithInfo>
             <NativeSelect id="ca-leaf" value={leafDays} onChange={(e) => setLeafDays(Number(e.target.value))}>
               {LEAF_DAYS.map((d) => (
@@ -843,8 +858,12 @@ function NewAuthorityForm() {
             </NativeSelect>
           </Field>
           <Field>
-            <LabelWithInfo htmlFor="ca-crl" infoLabel="About the lists" info="Each list is published again daily, so a list this long gives clients days of grace if the guardian is down.">
-              Lists valid
+            <LabelWithInfo
+              htmlFor="ca-crl"
+              infoLabel="About CRL validity"
+              info="CRLs are reissued daily. A longer validity lets clients keep checking revocation while guardian is unavailable."
+            >
+              CRL validity
             </LabelWithInfo>
             <NativeSelect id="ca-crl" value={crlDays} onChange={(e) => setCrlDays(Number(e.target.value))}>
               {CRL_DAYS.map((d) => (
@@ -858,23 +877,23 @@ function NewAuthorityForm() {
       )}
       {steps.at === 3 && (
         <StepsReview
-          label="What will be made"
+          label="What will be created"
           onEdit={(i) => {
             setError("")
             steps.go(i)
           }}
           rows={[
             ["Name", name.trim(), 0],
-            ["Organisation", organization.trim() || "none", 0],
-            ["Tiers", tiers === "two" ? `${name.trim()} Root CA, then ${name.trim()} Issuing CA` : `${name.trim()} Root CA alone`, 1],
+            ["Organisation", organization.trim() || "None", 0],
+            ["Hierarchy", tiers === "two" ? `${name.trim()} Root CA, then ${name.trim()} Issuing CA` : `${name.trim()} Root CA only`, 1],
             ["Keys", tiers === "two" ? `${label(rootAlg)}, then ${label(issuingAlg)}` : label(rootAlg), 1],
-            ["Issues for", `${leafDays} days`, 2],
-            ["Lists valid", `${crlDays} day${crlDays === 1 ? "" : "s"}`, 2],
+            ["Default certificate validity", `${leafDays} days`, 2],
+            ["CRL validity", `${crlDays} day${crlDays === 1 ? "" : "s"}`, 2],
           ]}
         >
           <Note className="text-xs">
-            Its keys are made by conflux cert and sealed in guardian&apos;s database. The root lasts 10 years
-            {tiers === "two" ? ", the issuing CA 5" : ""}.
+            Keys are generated by conflux cert and sealed in guardian&apos;s database. The root CA is valid for 10 years
+            {tiers === "two" ? ", the issuing CA for 5" : ""}.
           </Note>
         </StepsReview>
       )}
@@ -907,13 +926,13 @@ function WatchForm() {
     e.preventDefault()
     const h = host.trim()
     const p = Number(port)
-    if (!h || h.includes("/")) return setError("A host is a name or an address, not a URL.")
-    if (!Number.isInteger(p) || p < 1 || p > 65535) return setError("A port is a whole number from 1 to 65535.")
+    if (!h || h.includes("/")) return setError("Enter a host name or IP address, not a URL.")
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return setError("Enter a port from 1 to 65535.")
     try {
       const asked = g.state.modal
       const x = await watch.mutateAsync({ host: h, port: p, ...(serverName.trim() ? { serverName: serverName.trim() } : {}) })
       g.closeModalIf(asked)
-      g.flash(`${endpointName(x)} probed: ${x.outcome ? OUTCOME_LABEL[x.outcome].toLowerCase() : "not yet"}.`)
+      g.flash(x.outcome ? `${endpointName(x)} probed: ${PROBE_RESULT[x.outcome]}.` : `${endpointName(x)} watched. Not probed yet.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -922,7 +941,7 @@ function WatchForm() {
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle>Watch an endpoint</DialogTitle>
+        <DialogTitle>Watch endpoint</DialogTitle>
         <DialogDescription>Probed from this guardian now, then every 6 hours.</DialogDescription>
       </DialogHeader>
       <Field>
@@ -934,7 +953,11 @@ function WatchForm() {
         <Input id="watch-port" className="font-mono" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} />
       </Field>
       <Field>
-        <LabelWithInfo htmlFor="watch-sni" infoLabel="About the server name" info="The name sent and checked, where it is not the host: a server reached by its address, say.">
+        <LabelWithInfo
+          htmlFor="watch-sni"
+          infoLabel="About the server name"
+          info="The SNI name to send and verify when it differs from the host, for example when connecting by IP address."
+        >
           Server name
         </LabelWithInfo>
         <Input id="watch-sni" className="font-mono" value={serverName} onChange={(e) => setServerName(e.target.value)} />

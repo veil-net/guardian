@@ -193,7 +193,7 @@ describe('cbom', () => {
     );
   });
 
-  it('has a protocol asset for each protocol and version seen, none for the clear', () => {
+  it('has a protocol asset for each protocol and version seen, none for traffic with no cryptography', () => {
     const refs = byRef(cbom(scope(ROWS), Q, REALM));
 
     expect(refs.get('crypto/protocol/tls@1.3')).toMatchObject({
@@ -284,20 +284,20 @@ describe('cbom', () => {
     expect(property(git, 'riskReason')).toBe(
       'Classical key exchange: harvest now, decrypt later',
     );
-    expect(property(git, 'machines')).toBe('alpha');
+    expect(property(git, 'nodes')).toBe('alpha');
     expect(
       bom.dependencies.find((d) => d.ref === git['bom-ref'])?.dependsOn,
     ).toEqual(['crypto/algorithm/curve25519-sha256', 'crypto/protocol/ssh@2']);
 
     const api = refs.get(`service/${pairId(ROWS[0])}`)!;
-    expect(property(api, 'machines')).toBe('alpha, bravo');
+    expect(property(api, 'nodes')).toBe('alpha, bravo');
     expect(property(api, 'risk')).toBe('safe');
     expect(property(api, 'blocker')).toBeUndefined();
 
-    // In the clear: a service with no crypto to depend on.
-    const clear = `service/${pairId(ROWS[7])}`;
-    expect(property(refs.get(clear)!, 'risk')).toBe('critical');
-    expect(bom.dependencies.find((d) => d.ref === clear)?.dependsOn).toEqual(
+    // No cryptographic protocol: a service with no crypto to depend on.
+    const plain = `service/${pairId(ROWS[7])}`;
+    expect(property(refs.get(plain)!, 'risk')).toBe('none');
+    expect(bom.dependencies.find((d) => d.ref === plain)?.dependsOn).toEqual(
       [],
     );
   });

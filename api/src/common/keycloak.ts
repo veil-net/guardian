@@ -139,8 +139,8 @@ export abstract class KeycloakServiceClient {
     if (!response.ok) {
       await response.body?.cancel();
       throw new ServiceUnavailableException(
-        `Keycloak refused the ${clientId} client (${response.status}). Run ./setup.sh, ` +
-          `which creates it and sets its secret; see ${docs}.`,
+        `Keycloak rejected the ${clientId} client credentials (HTTP ${response.status}). ` +
+          `Run ./setup.sh to create the client and set its secret; see ${docs}.`,
       );
     }
 
@@ -161,8 +161,8 @@ export abstract class KeycloakServiceClient {
     if (!this.configured) {
       const { purpose, clientId, docs } = this.spec;
       throw new ServiceUnavailableException(
-        `${purpose} needs the ${clientId} client and its secret. ` +
-          `Run ./setup.sh, which creates both; see ${docs}.`,
+        `${purpose} requires the ${clientId} client and its secret. ` +
+          `Run ./setup.sh to create both; see ${docs}.`,
       );
     }
     return this.spec.keycloakUrl as string;
@@ -176,8 +176,8 @@ export abstract class KeycloakServiceClient {
       });
     } catch {
       throw new ServiceUnavailableException(
-        `Keycloak did not answer. ${this.spec.purpose} is unavailable until it does; ` +
-          'signing in and everything else are unaffected.',
+        `Keycloak is not responding. ${this.spec.purpose} is unavailable until it ` +
+          'responds; sign-in and other functions are unaffected.',
       );
     }
   }
@@ -191,7 +191,7 @@ export abstract class KeycloakServiceClient {
     switch (response.status) {
       case 400:
         return new BadRequestException(
-          message || 'Keycloak refused the request',
+          message || 'Keycloak rejected the request.',
         );
       case 404:
         return new NotFoundException(notFound);
@@ -203,12 +203,12 @@ export abstract class KeycloakServiceClient {
       case 401:
       case 403:
         return new ServiceUnavailableException(
-          `Keycloak refused the ${clientId} client this call. Run ./setup.sh, ` +
-            `which puts ${grants}.`,
+          `Keycloak denied this call to the ${clientId} client. Run ./setup.sh ` +
+            `to reset ${grants}.`,
         );
       default:
         return new ServiceUnavailableException(
-          `Keycloak answered ${response.status}${message ? `: ${message}` : ''}`,
+          `Keycloak returned HTTP ${response.status}${message ? `: ${message}` : ''}`,
         );
     }
   }

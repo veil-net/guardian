@@ -85,7 +85,7 @@ describe('mapGrpcError', () => {
 
     const cut = mapGrpcError(refusal(status.CANCELLED, 'Call cancelled'));
     expect(cut).toBeInstanceOf(InternalServerErrorException);
-    expect(cut.message).toBe('The anchor failed the call');
+    expect(cut.message).toBe('The anchor call failed');
 
     // The daemon's own, with its reason: what it said is the answer.
     expect(

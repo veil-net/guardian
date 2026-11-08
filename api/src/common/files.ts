@@ -74,7 +74,7 @@ export function streamedAttachment(
     response.status(HttpStatus.SERVICE_UNAVAILABLE).json({
       statusCode: HttpStatus.SERVICE_UNAVAILABLE,
       error: 'Service Unavailable',
-      message: 'The file could not be read just now. Try again shortly.',
+      message: 'The file could not be read. Try again shortly.',
     });
   });
 }

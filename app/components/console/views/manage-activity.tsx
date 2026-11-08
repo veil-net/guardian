@@ -22,6 +22,8 @@ import {
   useActivityContext,
 } from "@/components/console/manage/activity"
 import {
+  dataPanel,
+  dataPanelBody,
   Loading,
   Note,
   Page,
@@ -66,10 +68,10 @@ export function ManageActivityView() {
   const header = (
     <PageHeader
       title="Activity"
-      description="What was done to accounts and certificates here, newest first."
+      description="Account and certificate events, newest first."
       info={{
-        label: "About the record",
-        text: "Each change is written before it is made, so one that was refused stays as failed. A CSV is the whole record, every page of it.",
+        label: "About activity",
+        text: "Each change is logged before it is applied, so a rejected change is recorded as failed. CSV exports contain the complete log.",
       }}
     />
   )
@@ -77,8 +79,8 @@ export function ManageActivityView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Activity needs guardian-auditor"
-        text="Who changed which account or certificate is an auditor's record to read."
+        title="Auditor role required"
+        text="Account and certificate activity is available to the Auditor, Manager and Admin roles."
       />
     )
   return (
@@ -105,7 +107,7 @@ function Activity() {
   const pkiRows = pki.data ?? []
   // Below the oldest entry read of a log with more to read, the other log's
   // entries would sit among ones not read yet: the merged record stops there
-  // until Read older brings the next page.
+  // until Load older brings the next page.
   const edge = (rows: { at: string }[], more: boolean) => (more && rows.length ? rows[rows.length - 1].at : "")
   const cutoff = [wantAccounts ? edge(accountRows, accounts.hasNextPage) : "", wantPki ? edge(pkiRows, pki.hasNextPage) : ""]
     .sort()
@@ -127,9 +129,9 @@ function Activity() {
   const csv = buttonVariants({ variant: "outline", size: "sm" })
 
   return (
-    <Card className="min-h-70 flex-1 gap-0 py-0">
+    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Who, whom or what" label="Search activity" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Actor, action or address" label="Search activity" />
         <Segmented
           className="max-w-full overflow-x-auto"
           label="Record"
@@ -158,7 +160,7 @@ function Activity() {
         </div>
       </DataToolbar>
 
-      <div className="flex-1">
+      <div className={cn("flex-1", dataPanelBody)}>
         {/* A phone reads the record as a list; nothing in a line opens but what it names. */}
         <ol aria-label="Activity" className="divide-y md:hidden">
           {pageRows.map((e) => (
@@ -180,11 +182,11 @@ function Activity() {
         <Table className="min-w-200 max-md:hidden">
           <TableHeader>
             <TableRow className={tableHeadRow}>
-              <TableHead className={cn(head, "w-32")}>When (UTC)</TableHead>
-              <TableHead className={cn(head, "w-40")}>Who</TableHead>
-              <TableHead className={head}>What</TableHead>
+              <TableHead className={cn(head, "w-32")}>Time (UTC)</TableHead>
+              <TableHead className={cn(head, "w-40")}>Actor</TableHead>
+              <TableHead className={head}>Action</TableHead>
               <TableHead className={cn(head, "w-32")}>Outcome</TableHead>
-              <TableHead className={cn(head, "w-32")}>From</TableHead>
+              <TableHead className={cn(head, "w-32")}>Source</TableHead>
             </TableRow>
           </TableHeader>
           <TableRows animateKey={`${record}|${pager.page}|${pager.size}`}>
@@ -211,11 +213,11 @@ function Activity() {
             ))}
           </TableRows>
         </Table>
-        {pending && <Loading label="Reading the record…" lines={5} className="p-4" />}
+        {pending && <Loading label="Loading activity…" lines={5} className="p-4" />}
         {!pending && error && <Note>{error.message}</Note>}
         {!pending && !error && rows.length === 0 && (
           <NoMatch onClear={q || record !== "all" ? () => (setQuery(""), set({ record: "all" })) : undefined}>
-            {q || record !== "all" ? "No entry matches." : "Nothing on the record yet."}
+            {q || record !== "all" ? "No entry matches." : "No activity recorded."}
           </NoMatch>
         )}
       </div>
@@ -223,7 +225,7 @@ function Activity() {
       <DataPager pager={pager} />
       {more && (
         <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-          Older entries are on the record, past what has been read.
+          Older entries are available.
           <Button
             variant="outline"
             size="sm"
@@ -233,7 +235,7 @@ function Activity() {
             onClick={readOlder}
           >
             {reading && <Spinner data-icon="inline-start" aria-hidden />}
-            {reading ? "Reading…" : "Read older"}
+            {reading ? "Loading…" : "Load older"}
           </Button>
         </div>
       )}

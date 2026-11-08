@@ -25,7 +25,10 @@ import {
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
+import { InfoTip } from "@/components/console/info-tip"
 import {
+  dataPanel,
+  dataPanelBody,
   Loading,
   Page,
   PageHeader,
@@ -69,10 +72,10 @@ export function AuditTestsView() {
   const header = (
     <PageHeader
       title="Tests"
-      description="Checks guardian runs on its own records, each tied to the requirements it bears on."
+      description="Automated checks of guardian's own records, mapped to framework requirements."
       info={{
-        label: "About the tests",
-        text: "They run hourly, and when a manager asks. A source that could not be read needs attention: it never counts as passing. A requirement passing its tests is not a requirement met; that is the auditor's finding.",
+        label: "About audit tests",
+        text: "Tests run hourly and on demand by a manager. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.",
       }}
     >
       <RunTestsButton />
@@ -82,8 +85,8 @@ export function AuditTestsView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Tests need guardian-auditor"
-        text="How guardian's own records stand against the statements that should hold is evidence for an auditor."
+        title="Auditor role required"
+        text="Audit test results are available to the Auditor, Manager and Admin roles."
       />
     )
   return (
@@ -132,7 +135,7 @@ function Tests() {
 
   return (
     <>
-      <Card className="gap-0 py-0">
+      <Card className={cn("gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Test, requirement or owner" label="Search tests" />
           <Segmented
@@ -147,7 +150,7 @@ function Tests() {
             }))}
           />
           <NativeSelect size="sm" aria-label="Framework" value={framework} onChange={(e) => set({ framework: e.target.value })}>
-            <NativeSelectOption value="">Every framework</NativeSelectOption>
+            <NativeSelectOption value="">All frameworks</NativeSelectOption>
             {FRAMEWORK_IDS.map((f) => (
               <NativeSelectOption key={f} value={f}>
                 {frameworkWord(f)}
@@ -157,63 +160,70 @@ function Tests() {
           <TableRefresh refresh={refresh} label="Refresh tests" />
         </DataToolbar>
 
-        {/* A phone lists the tests to tap, each opening the test, where its owner and deadline are edited. */}
-        <ul aria-label="Tests" className="divide-y md:hidden">
-          {pageRows.map((t) => (
-            <li key={t.id}>
-              <TestListItem t={t} onOpen={() => open(t.id)} />
-            </li>
-          ))}
-        </ul>
+        <div className={cn("flex-1", dataPanelBody)}>
+          {/* A phone lists the tests to tap, each opening the test, where its owner and deadline are edited. */}
+          <ul aria-label="Tests" className="divide-y md:hidden">
+            {pageRows.map((t) => (
+              <li key={t.id}>
+                <TestListItem t={t} onOpen={() => open(t.id)} />
+              </li>
+            ))}
+          </ul>
 
-        <Table className="min-w-250 text-sm max-md:hidden">
-          <TableHeader>
-            <TableRow className={tableHeadRow}>
-              <TableHead className={head}>Test</TableHead>
-              <TableHead className={cn(head, "w-44")}>Status</TableHead>
-              <TableHead className={cn(head, "w-24 text-right")}>Found</TableHead>
-              <TableHead className={cn(head, "w-44")}>Owner</TableHead>
-              <TableHead className={cn(head, "w-40")}>Deadline</TableHead>
-              <TableHead className={cn(head, "w-56")}>Bears on</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableRows animateKey={`${status}|${framework}|${pager.page}|${pager.size}`}>
-            {pageRows.map((t) => {
-              const row = rowOpenProps(() => open(t.id))
-              return (
-                <TableRow key={t.id} {...row} className={cn(row.className, "hover:bg-muted")} aria-label={t.title}>
-                  <TableCell className={cn(cell, "whitespace-normal")}>
-                    <RowOpenButton name={t.title} onOpen={() => open(t.id)} className="block font-medium whitespace-normal">
-                      {t.title}
-                    </RowOpenButton>
-                    <span className="text-xs text-muted-foreground">Dealt with in {AREA_WORD[t.area]}</span>
-                  </TableCell>
-                  <TableCell className={cell}>
-                    <TestStatusCell test={t} />
-                  </TableCell>
-                  <TableCell className={cn(cell, "text-right font-mono text-xs", !t.found && "text-muted-foreground")}>
-                    {t.found} <span className="text-muted-foreground">of {t.total}</span>
-                  </TableCell>
-                  <TableCell className={cell}>
-                    <TestOwnerEdit test={t} />
-                  </TableCell>
-                  <TableCell className={cell}>
-                    <TestDeadlineEdit test={t} />
-                  </TableCell>
-                  <TableCell className={cn(cell, "whitespace-normal")}>
-                    <BearsOn test={t} catalogue={catalogue.data} framework={framework} />
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableRows>
-        </Table>
-        {tests.isPending && <Loading label="Reading the tests…" lines={5} className="p-4" />}
-        {!tests.isPending && rows.length === 0 && (
-          <NoMatch onClear={narrowed ? clear : undefined}>
-            {tests.error ? tests.error.message : narrowed ? "No test matches." : "No test has run yet."}
-          </NoMatch>
-        )}
+          <Table className="min-w-250 text-sm max-md:hidden">
+            <TableHeader>
+              <TableRow className={tableHeadRow}>
+                <TableHead className={head}>Test</TableHead>
+                <TableHead className={cn(head, "w-44")}>Status</TableHead>
+                <TableHead className={cn(head, "w-24 text-right")}>Exceptions</TableHead>
+                <TableHead className={cn(head, "w-44")}>Owner</TableHead>
+                <TableHead className={cn(head, "w-40")}>
+                  <span className="inline-flex items-center gap-1.5">
+                    Deadline
+                    <InfoTip label="About deadlines">Days a test may stay failing or needing attention before it is overdue.</InfoTip>
+                  </span>
+                </TableHead>
+                <TableHead className={cn(head, "w-56")}>Requirements</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableRows animateKey={`${status}|${framework}|${pager.page}|${pager.size}`}>
+              {pageRows.map((t) => {
+                const row = rowOpenProps(() => open(t.id))
+                return (
+                  <TableRow key={t.id} {...row} className={cn(row.className, "hover:bg-muted")} aria-label={t.title}>
+                    <TableCell className={cn(cell, "whitespace-normal")}>
+                      <RowOpenButton name={t.title} onOpen={() => open(t.id)} className="block font-medium whitespace-normal">
+                        {t.title}
+                      </RowOpenButton>
+                      <span className="text-xs text-muted-foreground">Remediation in {AREA_WORD[t.area]}</span>
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <TestStatusCell test={t} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-right font-mono text-xs", !t.found && "text-muted-foreground")}>
+                      {t.found} <span className="text-muted-foreground">of {t.total}</span>
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <TestOwnerEdit test={t} />
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <TestDeadlineEdit test={t} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "whitespace-normal")}>
+                      <BearsOn test={t} catalogue={catalogue.data} framework={framework} />
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableRows>
+          </Table>
+          {tests.isPending && <Loading label="Loading tests…" lines={5} className="p-4" />}
+          {!tests.isPending && rows.length === 0 && (
+            <NoMatch onClear={narrowed ? clear : undefined}>
+              {tests.error ? tests.error.message : narrowed ? "No tests match." : "No tests have run."}
+            </NoMatch>
+          )}
+        </div>
         <DataPager pager={pager} />
       </Card>
       <TestSheet open={params.test || null} onClose={() => set({ test: "" })} />
@@ -221,10 +231,10 @@ function Tests() {
   )
 }
 
-/** The requirements a test bears on: one framework's by id, or how many in which frameworks. */
+/** The requirements a test is mapped to: one framework's by id, or how many in which frameworks. */
 function BearsOn({ test, catalogue, framework }: { test: ApiAuditTest; catalogue: ApiCatalogue | undefined; framework: string }) {
   const bears = requirementsOf(catalogue, test.id)
-  if (!bears.length) return <span className="text-xs text-muted-foreground">None named</span>
+  if (!bears.length) return <span className="text-xs text-muted-foreground">None mapped</span>
   if (framework) {
     const ids = bears.filter((b) => b.framework.id === framework).map((b) => b.control.id)
     return (
@@ -263,7 +273,7 @@ function TestListItem({ t, onOpen }: { t: ApiAuditTest; onOpen: () => void }) {
         <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
           <Mark said={testSaid(t.status)} className="text-foreground" />
           <span>
-            {t.found} of {t.total} · {AREA_WORD[t.area]}
+            Exceptions: {t.found} of {t.total} · {AREA_WORD[t.area]}
           </span>
           {t.overdue && <Overdue />}
         </span>
