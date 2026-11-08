@@ -32,14 +32,14 @@ test("the Deployment page lists every build, its digest and the release it is", 
   expect(await sums.text()).toContain(`${AMD64}  conflux-linux-amd64`)
   await expect(panel.getByRole("link", { name: "SHA256SUMS" })).toHaveAttribute("href", "/api/guardian/conflux/SHA256SUMS")
 
-  await panel.getByRole("button", { name: "Copy the SHA-256 for Linux amd64" }).click()
+  await panel.getByRole("button", { name: "Copy SHA-256 for Linux amd64" }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(AMD64)
 })
 
 test("an admin checks the channel now; nobody else is offered it", async ({ page }) => {
   await page.goto("/deployment")
   await page.locator("#conflux").getByRole("button", { name: "Check now" }).click()
-  await expect(toast(page, "Checked: this is the newest conflux the channel has.")).toBeVisible()
+  await expect(toast(page, "Up to date: this is the latest conflux release on the channel.")).toBeVisible()
 })
 
 test("a user reads the builds, with no check to make", async ({ page }) => {
@@ -56,7 +56,7 @@ test("the commissioned dialog offers the machine's build, and the commands follo
   const form = dialog(page, "Commission a node")
   await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
-  const shown = dialog(page, "gateway-3 is commissioned")
+  const shown = dialog(page, "gateway-3 commissioned")
   const get = shown.getByRole("region", { name: "Get conflux" })
 
   const platform = get.getByLabel("Platform")
@@ -72,6 +72,6 @@ test("the commissioned dialog offers the machine's build, and the commands follo
   await expect(shown).toContainText("shasum -a 256 conflux-darwin-arm64")
   await expect(get.getByRole("link", { name: "SHA256SUMS" })).toHaveAttribute("href", "/api/guardian/conflux/SHA256SUMS")
 
-  await get.getByRole("button", { name: "Copy the SHA-256" }).click()
+  await get.getByRole("button", { name: "Copy SHA-256" }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^4e20ab9c[0-9a-f]{48}e399c5b7$/)
 })

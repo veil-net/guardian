@@ -12,7 +12,7 @@ test("lists the record newest first, twenty to a page", async ({ page }) => {
   await expect(tableRows(page).first()).toContainText("23 Sep 04:02")
   await expect(tableRows(page).first()).toContainText("node is revoked")
   // Every page of every realm's record is read: there is nothing older.
-  await expect(page.getByRole("button", { name: "Read older" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0)
 })
 
 test("filters by outcome and realm, kept in the address", async ({ page }) => {
@@ -66,10 +66,10 @@ test("reads older entries a page at a time, merging every realm's in order", asy
   })
   await page.goto("/protect/renewals")
 
-  const older = page.getByRole("button", { name: "Read older" })
+  const older = page.getByRole("button", { name: "Load older" })
   const entries = async () => Number((await page.getByText(/^\d+ entries · newest first$/).textContent())!.split(" ")[0])
   await expect(older).toBeVisible()
-  await expect(page.getByText("Older entries are on the record, past what has been read.")).toBeVisible()
+  await expect(page.getByText("Older entries are available.")).toBeVisible()
   let read = await entries()
   expect(read).toBeLessThan(71)
   // Merged only down to the oldest entry read of a realm with more: newest first throughout.
@@ -93,11 +93,11 @@ test("searches the record, and a node name opens that node", async ({ page }) =>
 })
 
 test("the last day at a glance, and each outcome as a dot and its word", async ({ page }) => {
-  const day = page.getByRole("region", { name: "The last day" })
+  const day = page.getByRole("region", { name: "Last 24 hours" })
   await expect(day).toContainText("Refused, 24 h4")
   await expect(day).toContainText("Latest refusalrugged-05")
   await expect(day).toContainText("node is revoked")
-  await expect(tableRows(page).first().locator("td").nth(3)).toHaveText("refused")
+  await expect(tableRows(page).first().locator("td").nth(3)).toHaveText("Refused")
 })
 
 test("a user is told the record is an auditor's, with no figures from it", async ({ page }) => {
@@ -107,7 +107,7 @@ test("a user is told the record is an auditor's, with no figures from it", async
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
   await page.goto("/protect/renewals")
-  await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
-  await expect(page.getByRole("region", { name: "The last day" })).toHaveCount(0)
+  await expect(page.getByText("The renewal record requires the Auditor role")).toBeVisible()
+  await expect(page.getByRole("region", { name: "Last 24 hours" })).toHaveCount(0)
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && p.includes("/renewals"))).toEqual([])
 })

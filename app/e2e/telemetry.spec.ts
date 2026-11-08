@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 
 /** The rows of each machine's readings, apart from the flows table below them. */
 const machines = (page: import("@playwright/test").Page) =>
-  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Each machine, now/ }) }).locator("tbody tr")
+  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Current readings/ }) }).locator("tbody tr")
 
 const flows = (page: import("@playwright/test").Page) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Largest flows/ }) })
@@ -20,7 +20,7 @@ test("opens on the guardian realm, its figures and its last hour", async ({ page
   await expect(page.locator("[data-slot=chart] .recharts-line")).toHaveCount(2)
   // Each genesis node is reached directly, and carries the realm's relay circuits.
   for (const n of ["genesis-1", "genesis-2", "genesis-3"]) await expect(machines(page).filter({ hasText: n })).toContainText("Public address")
-  const relays = page.getByRole("list", { name: "Relay circuits each machine carries" })
+  const relays = page.getByRole("list", { name: "Relay circuits per node" })
   await expect(relays.getByRole("listitem")).toHaveCount(3)
 })
 
@@ -29,9 +29,9 @@ test("switching realm re-joins what its machines report, and the address keeps i
   await expect(page).toHaveURL(/\/protect\/telemetry\?realm=office$/)
   await expect(page.getByRole("region", { name: "office now" })).toContainText("5of 6")
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
-  await expect(page.getByText("What each machine in office reports now, and its last hour.")).toBeVisible()
+  await expect(page.getByText("Current readings and the last hour for nodes in office.")).toBeVisible()
   // Nothing in office relays: the list of who carries circuits is not drawn.
-  await expect(page.getByRole("list", { name: "Relay circuits each machine carries" })).toHaveCount(0)
+  await expect(page.getByRole("list", { name: "Relay circuits per node" })).toHaveCount(0)
 })
 
 test("each machine's gauges, and a silent one as silent", async ({ page }) => {
@@ -39,12 +39,12 @@ test("each machine's gauges, and a silent one as silent", async ({ page }) => {
   const rows = machines(page)
   await expect(rows).toHaveCount(6)
   const silent = rows.filter({ hasText: "ws-ops-03" })
-  await expect(silent).toContainText("Not heard from")
-  await expect(silent).toContainText("Neither")
+  await expect(silent).toContainText("Not reporting")
+  await expect(silent).toContainText("None")
   await expect(silent).not.toContainText("1380")
   // Read in-band by the realm's admin node, with its uptime beside it.
   await expect(rows.filter({ hasText: "gateway-1" })).toContainText("in-band")
-  await page.getByRole("tablist", { name: "Filter by reporting" }).getByRole("tab", { name: /^Silent/ }).click()
+  await page.getByRole("tablist", { name: "Filter by reporting" }).getByRole("tab", { name: /^Not reporting/ }).click()
   await expect(rows).toHaveCount(1)
   await page.getByRole("tablist", { name: "Filter by reporting" }).getByRole("tab", { name: /^All/ }).click()
   await page.getByRole("button", { name: /^Open gateway-1/ }).click()

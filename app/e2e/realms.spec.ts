@@ -4,12 +4,12 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
   await page.goto("/protect/realms")
   const main = page.locator("main")
   const root = main.getByRole("link", { name: /Guardian realm/ })
-  await expect(root).toContainText("root key held here")
-  await expect(root).toContainText("genesis nodes")
+  await expect(root).toContainText("Root key held here")
+  await expect(root).toContainText("Genesis nodes")
   for (const name of ["office", "field", "lab"]) {
     await expect(main.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible()
   }
-  await expect(page.getByText("range shared with lab")).toBeVisible()
+  await expect(page.getByText("Range shared with lab")).toBeVisible()
   await main.getByRole("link", { name: /^field/ }).click()
   await expect(page).toHaveURL(/\/protect\/realms\/field$/)
 })
@@ -26,13 +26,13 @@ test("after a downgrade, says the sub-realms can no longer be renewed, and what 
 
   await expect(main.getByText("These 3 sub-realms can no longer be renewed.")).toBeVisible()
   await expect(main.getByText(/not available on/)).toHaveCount(0)
-  await expect(main.getByText("no new sub-realms")).toBeVisible()
+  await expect(main.getByText("No new sub-realms")).toBeVisible()
   await expect(main.getByRole("button", { name: "New sub-realm" })).toBeDisabled()
 
-  await main.getByRole("button", { name: "What happens when they lapse" }).click()
+  await main.getByRole("button", { name: "What happens when they expire" }).click()
   const tip = page.locator("[data-slot=tooltip-content]")
   await expect(tip).toContainText("cut from the guardian realm")
-  await expect(tip).toContainText("its nodes go on working with each other")
+  await expect(tip).toContainText("its nodes continue to work with each other")
 
   // Still in sight, with their nodes: the fleet runs on, cut at each date.
   for (const name of ["office", "field", "lab"]) {
@@ -48,13 +48,13 @@ test("an overlay realm lists its machines, its figures lead on, and a machine op
   await expect(figures.getByRole("progressbar", { name: "office delegation remaining" })).toBeVisible()
   await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).filter({ hasText: "gateway-2" })).toContainText("Morgan Hale")
-  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not heard from")
-  await page.getByRole("searchbox", { name: "Search machines in office" }).fill("gateway")
+  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not reporting")
+  await page.getByRole("searchbox", { name: "Search nodes in office" }).fill("gateway")
   await expect(tableRows(page)).toHaveCount(2)
   await page.getByRole("button", { name: "Open gateway-2" }).click()
   await expect(page.getByRole("heading", { name: "gateway-2", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
-  await figures.getByRole("link", { name: "Credentials needing care" }).click()
+  await figures.getByRole("link", { name: "Credentials needing attention" }).click()
   await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring&realm=office$/)
   await expect(page.getByRole("tab", { name: "Expiring 1" })).toHaveAttribute("aria-selected", "true")
 })
@@ -74,21 +74,21 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
 
   // Each step is checked before the next.
   await next.click()
-  await expect(form.getByRole("alert")).toHaveText("Name the sub-realm.")
+  await expect(form.getByRole("alert")).toHaveText("Enter a name for the sub-realm.")
   await form.getByLabel("Name", { exact: true }).fill("office")
   await next.click()
-  await expect(form.getByRole("alert")).toHaveText("An active realm is already called office.")
+  await expect(form.getByRole("alert")).toHaveText("An active realm named office already exists.")
   await form.getByLabel("Name", { exact: true }).fill("depot")
   await next.click()
   await range.fill("10.40.0/24")
   await next.click()
-  await expect(form.getByRole("alert")).toHaveText("Give the range as CIDR, e.g. 10.40.0.0/24.")
+  await expect(form.getByRole("alert")).toHaveText("Enter the range in CIDR notation, for example 10.40.0.0/24.")
   await range.fill("10.40.0.7/24")
   await next.click()
-  await expect(form.getByRole("alert")).toHaveText("Host bits are set — change the last octet to 0 (10.40.0.0/24).")
+  await expect(form.getByRole("alert")).toHaveText("Host bits are set. Use 10.40.0.0/24.")
   await range.fill("10.40.0.0/24")
   await next.click()
-  await expect(form).toContainText("Minting spends a level of delegation")
+  await expect(form).toContainText("Minting uses a delegation level")
   await expect(form.getByRole("definition").filter({ hasText: "10.40.0.0/24" })).toBeVisible()
   await form.getByRole("button", { name: "Mint sub-realm" }).click()
 
@@ -96,8 +96,8 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   // The dialog closes as any does, over the new realm's page: its review's own
   // "Edit name" is gone before the page's is asked for.
   await expect(form).toBeHidden()
-  await expect(toast(page, "Minted depot")).toBeVisible()
-  await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
+  await expect(toast(page, "Sub-realm depot minted")).toBeVisible()
+  await expect(page.getByText("No nodes commissioned")).toBeVisible()
   // The header names where it is, beneath Protect's Realms.
   const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
   await expect(crumbs.getByText("depot", { exact: true })).toHaveAttribute("aria-current", "page")
@@ -108,11 +108,11 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   const rename = page.getByRole("form", { name: "Edit name" })
   await rename.getByLabel("Name").fill("depot/east")
   await rename.getByRole("button", { name: "Save" }).click()
-  await expect(rename.getByRole("alert")).toHaveText("Letters, numbers, spaces, hyphens and underscores; up to 64.")
+  await expect(rename.getByRole("alert")).toHaveText("Use letters, numbers, spaces, hyphens and underscores (up to 64 characters).")
   await rename.getByLabel("Name").fill("depot east")
   await rename.getByLabel("Name").press("Enter")
   await expect(page.getByRole("heading", { level: 1, name: "depot east" })).toBeVisible()
-  await expect(toast(page, "Renamed. Its realm ID and range are unchanged.")).toBeVisible()
+  await expect(toast(page, "Realm renamed. Its realm ID and range are unchanged.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Edit name" })).toBeFocused()
 
   await page.getByRole("button", { name: "Edit description" }).click()
@@ -153,12 +153,12 @@ test("minting a sub-realm keeps the console up while the new realm's reads come 
   await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
   await expect(page.getByRole("heading", { level: 1, name: "depot", exact: true })).toBeVisible()
   await expectNoOverlay(page)
-  await expect(toast(page, "Minted depot")).toBeVisible()
+  await expect(toast(page, "Sub-realm depot minted")).toBeVisible()
   await expect(isMobile(page) ? tabBar(page) : sidebar(page)).toBeVisible()
   await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
 
   release()
-  await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
+  await expect(page.getByText("No nodes commissioned")).toBeVisible()
 })
 
 test("the guardian realm cannot be renamed or archived", async ({ page }) => {

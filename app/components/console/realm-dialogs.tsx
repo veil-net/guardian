@@ -68,15 +68,15 @@ function NewRealmForm() {
   const cidr = f.cidr.trim()
 
   function nameProblem(): string | null {
-    if (!name) return "Name the sub-realm."
-    if (g.realms.some((x) => x.name === name)) return `An active realm is already called ${name}.`
-    if (!REALM_NAME.test(name)) return "Names take letters, numbers, spaces, hyphens and underscores — up to 64."
+    if (!name) return "Enter a name for the sub-realm."
+    if (g.realms.some((x) => x.name === name)) return `An active realm named ${name} already exists.`
+    if (!REALM_NAME.test(name)) return "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)."
     return null
   }
   function rangeProblem(): string | null {
     const m = cidr.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/)
-    if (!m) return "Give the range as CIDR, e.g. 10.40.0.0/24."
-    if (Number(m[5]) === 24 && Number(m[4]) !== 0) return `Host bits are set — change the last octet to 0 (${m[1]}.${m[2]}.${m[3]}.0/24).`
+    if (!m) return "Enter the range in CIDR notation, for example 10.40.0.0/24."
+    if (Number(m[5]) === 24 && Number(m[4]) !== 0) return `Host bits are set. Use ${m[1]}.${m[2]}.${m[3]}.0/24.`
     return null
   }
 
@@ -92,7 +92,7 @@ function NewRealmForm() {
       // Taken to it only from the dialog that minted it: an answer that lands
       // after that was closed leaves the operator where they went since.
       if (g.closeModalIf(asked)) router.push(`/protect/realms/${encodeURIComponent(realm.id)}`)
-      g.flash(`Minted ${name} · one signature against the pinned genesis.`)
+      g.flash(`Sub-realm ${name} minted.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -101,7 +101,7 @@ function NewRealmForm() {
   return (
     <StepsForm
       title="New sub-realm"
-      description="Delegated from the guardian realm, with a range of its own."
+      description="Delegated from the guardian realm, with its own address range."
       steps={NEW_REALM_STEPS}
       flow={steps}
       check={(at) => (at === 0 ? nameProblem() : at === 1 ? rangeProblem() : null)}
@@ -134,12 +134,12 @@ function NewRealmForm() {
             <LabelWithInfo
               htmlFor="r-cidr"
               infoLabel="About the address range"
-              info="It may reuse another sub-realm’s range: an address only resolves among anchors that may exchange data. It cannot change once nodes hold addresses from it."
+              info="It can reuse another sub-realm’s range, because an address resolves only among nodes that can exchange data. It cannot be changed once nodes hold addresses from it."
             >
               Address range
             </LabelWithInfo>
             <Input id="r-cidr" className="font-mono" value={f.cidr} onChange={set("cidr")} placeholder="10.40.0.0/24" autoFocus />
-            <FieldDescription>CIDR, e.g. 10.40.0.0/24.</FieldDescription>
+            <FieldDescription>CIDR notation, for example 10.40.0.0/24.</FieldDescription>
           </Field>
         </FieldGroup>
       )}
@@ -160,8 +160,8 @@ function NewRealmForm() {
           <div className="flex gap-2.5 bg-muted p-3 text-xs/relaxed">
             <StatusDot tone="warn" className="mt-1.5" />
             <p>
-              Minting spends a level of delegation that archiving does not give back. A gateway and every device
-              reaching its network must share one sub-realm.
+              Minting uses a delegation level that archiving does not restore. A gateway and every device that reaches
+              its network must be in the same sub-realm.
             </p>
           </div>
         </StepsReview>
@@ -193,7 +193,7 @@ export function ArchiveRealmDialog() {
       await archiveRealm.mutateAsync(realm.id)
       g.closeModalIf(asked)
       router.push("/protect/realms")
-      g.flash(`${realm.name} archived.`)
+      g.flash(`Realm ${realm.name} archived.`)
     } catch (err) {
       g.flash(err instanceof Error ? err.message : String(err))
     }
@@ -204,11 +204,11 @@ export function ArchiveRealmDialog() {
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Archive {realm?.name}?</DialogTitle>
-          <DialogDescription>It leaves the active list and nothing more can be commissioned into it.</DialogDescription>
+          <DialogDescription>It is removed from the active list, and no further nodes can be commissioned into it.</DialogDescription>
         </DialogHeader>
         <p className="bg-muted p-3 text-sm/relaxed">
-          The pathLen level it spent is not given back — archiving is not the undo of minting. Its record and every
-          node&apos;s renewal history are kept, and it can still be listed as archived.
+          The delegation level it used is not restored: archiving does not reverse minting. Its record and every
+          node&apos;s renewal history are retained, and it remains listed as archived.
         </p>
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>

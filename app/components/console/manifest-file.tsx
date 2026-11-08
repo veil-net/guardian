@@ -9,7 +9,7 @@ import { useConsole } from "@/hooks/use-console"
 /**
  * A conflux manifest as an operator takes it away: a masked preview (evidence
  * screenshots blank `data-sensitive`), the file `conflux enrol` reads, and the
- * clipboard. A machine's and an operator's control manifest alike.
+ * clipboard. A node's and an operator's control manifest alike.
  */
 export function ManifestFile({ blob, file, pending }: { blob: string; file: string; pending?: string }) {
   const g = useConsole()
@@ -30,7 +30,7 @@ export function ManifestFile({ blob, file, pending }: { blob: string; file: stri
       await navigator.clipboard.writeText(blob)
       setCopied(true)
     } catch {
-      g.flash("The browser refused clipboard access. Download the file instead.")
+      g.flash("Clipboard access was denied. Download the file instead.")
     }
   }
 
@@ -46,7 +46,7 @@ export function ManifestFile({ blob, file, pending }: { blob: string; file: stri
 
       <div className="flex gap-2">
         <Button onClick={download} disabled={!blob}>
-          <DownloadIcon />
+          <DownloadIcon data-icon="inline-start" />
           Download {file}
         </Button>
         <Button variant="outline" onClick={copy} disabled={!blob}>

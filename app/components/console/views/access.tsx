@@ -27,12 +27,12 @@ import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
-import { ago } from "@/lib/guardian/format"
+import { ago, plural } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 
 /**
- * Access, one realm at a time: where each machine sits and so who can reach
- * whom (an admin's), the machines shut out, the networks last served from
+ * Access, one realm at a time: where each node sits and so which nodes can
+ * reach each other (an admin's), the nodes blocked, the networks last set from
  * here, and every order an operator gave (an auditor's and up) — with, where
  * console control is off, the credential to act from the CLI.
  */
@@ -60,10 +60,10 @@ function Access() {
     <Page>
       <PageHeader
         title="Access"
-        description="Who on the overlay can reach whom, who is cut off, and every change to either."
+        description="Compartments, reachability, blocks and control activity on the overlay."
         info={{
           label: "About access",
-          text: "A realm's admin node carries every order: it signs where each machine sits, holds the blocks in force, and tells a machine what to serve. Every member enforces them.",
+          text: "Each realm's admin node issues every control order: it signs node compartments, holds the blocks in force and sets the networks a node serves. Every member enforces them.",
         }}
       >
         <ScopeControls>
@@ -89,15 +89,15 @@ function Access() {
   )
 }
 
-/** Whether two machines exchange data: one must carry every compartment the other does. */
+/** Whether two nodes exchange data: one must carry every compartment the other does. */
 function exchange(a: string[], b: string[]) {
   return a.every((x) => b.includes(x)) || b.every((x) => a.includes(x))
 }
 
-/** The most machines the grid draws: past it, a grid is no longer read at a glance. */
+/** The most nodes the grid draws: past it, a grid is no longer read at a glance. */
 const GRID_MAX = 16
 
-/** Every active machine's compartments, each moved in place by an admin, and the grid of who reaches whom. */
+/** Every active node's compartments, each moved in place by an admin, and the reachability matrix. */
 function CompartmentsAndReach({ r }: { r: RealmView }) {
   const g = useConsole()
   const q = useRealmCompartments(r.id, g.can.realm)
@@ -111,26 +111,26 @@ function CompartmentsAndReach({ r }: { r: RealmView }) {
           title={
             <span className="flex items-center gap-1.5">
               Compartments
-              <InfoTip label="How compartments decide who can reach whom">
-                Signed by the realm&apos;s admin node and enforced by every member. Two machines exchange data only when
-                one carries every compartment the other does. A move needs no restart.
+              <InfoTip label="How compartments control reachability">
+                Signed by the realm&apos;s admin node and enforced by every member. Two nodes exchange data only when one
+                carries every compartment the other carries. Moving a node requires no restart.
               </InfoTip>
             </span>
           }
-          meta={q.data ? `${rows.length} machines in ${groups.size || "the default"} ${groups.size === 1 ? "compartment" : "compartments"}` : undefined}
+          meta={q.data ? `${plural(rows.length, "node")} in ${groups.size || "the default"} ${groups.size > 1 ? "compartments" : "compartment"}` : undefined}
         />
         {q.isPending ? (
-          <Loading label="Reading where each machine sits…" lines={4} className="p-4" />
+          <Loading label="Loading compartments…" lines={4} className="p-4" />
         ) : q.error ? (
           <Note className="m-4">{q.error.message}</Note>
         ) : rows.length === 0 ? (
-          <p className="p-4 text-xs text-muted-foreground">No machine in {r.label} is active.</p>
+          <p className="p-4 text-xs text-muted-foreground">No active nodes in {r.label}.</p>
         ) : (
           <Table className="text-xs">
             <TableHeader>
               <TableRow className={tableHeadRow}>
-                <TableHead className={cn(tableHead, "w-32")}>Machine</TableHead>
-                <TableHead className={tableHead}>Sits in</TableHead>
+                <TableHead className={cn(tableHead, "w-32")}>Node</TableHead>
+                <TableHead className={tableHead}>Compartments</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -168,20 +168,22 @@ function CompartmentRow({ c }: { c: ApiRealmCompartments }) {
   )
 }
 
-/** Who can exchange data with whom, worked out from where each machine sits. */
+/** Which nodes can exchange data, worked out from where each node sits. */
 function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartments[]; pending: boolean }) {
   const drawn = rows.slice(0, GRID_MAX)
   const apart = drawn.some((a) => drawn.some((b) => !exchange(currentTaints(a), currentTaints(b))))
   return (
     <Card className="min-w-0 gap-0 py-0">
       <PanelHeader
-        title="Who can reach whom"
-        meta={drawn.length ? (apart ? "some machines are kept apart" : "every machine reaches every other") : undefined}
+        title="Reachability matrix"
+        meta={drawn.length ? (apart ? "Some nodes are isolated" : "All nodes can reach each other") : undefined}
       />
       {pending ? (
-        <Loading label="Working out who can reach whom…" lines={4} className="p-4" />
+        <Loading label="Calculating reachability…" lines={4} className="p-4" />
       ) : drawn.length < 2 ? (
-        <p className="p-4 text-xs text-muted-foreground">A grid needs two machines; {r.label} has {drawn.length}.</p>
+        <p className="p-4 text-xs text-muted-foreground">
+          The matrix needs at least two active nodes; {r.label} has {drawn.length}.
+        </p>
       ) : (
         <div className="flex flex-col gap-2 p-4">
           {/* A table that must stay a table: it scrolls inside its own box on a narrow screen. */}
@@ -189,11 +191,11 @@ function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartme
               focusable, so a keyboard can scroll it too. */}
           <div
             role="region"
-            aria-label={`Who can reach whom in ${r.label}`}
+            aria-label={`Reachability matrix for ${r.label}`}
             tabIndex={0}
             className="relative overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <table aria-label={`Which machines in ${r.label} can exchange data`} className="border-collapse text-xs">
+            <table aria-label={`Nodes in ${r.label} that can exchange data`} className="border-collapse text-xs">
               <thead>
                 <tr>
                   <td className="p-1" />
@@ -219,7 +221,7 @@ function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartme
                           className={cn("relative h-7 border text-center", self ? "bg-muted" : yes ? toneText.ok : "text-muted-foreground")}
                         >
                           {self ? (
-                            <span className="sr-only">itself</span>
+                            <span className="sr-only">Same node</span>
                           ) : (
                             <>
                               <span aria-hidden>{yes ? "✓" : "—"}</span>
@@ -235,8 +237,8 @@ function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartme
             </table>
           </div>
           <p className="text-xs text-muted-foreground">
-            ✓ can exchange data · — cannot
-            {rows.length > GRID_MAX && ` · the first ${GRID_MAX} of ${rows.length} machines`}
+            ✓ Can exchange data · — Cannot exchange data
+            {rows.length > GRID_MAX && ` · first ${GRID_MAX} of ${rows.length} nodes shown`}
           </p>
         </div>
       )}
@@ -244,11 +246,11 @@ function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartme
   )
 }
 
-/** What each machine was last told to serve from here, from the record: the machine itself has the last word. */
+/** The networks last set for each node from here, from the record: the node's own configuration takes precedence. */
 function NetworksServed({ r }: { r: RealmView }) {
   const g = useConsole()
   const events = useControlEvents(r.id, g.can.audit)
-  // The newest order to each machine that went through, newest first.
+  // The newest order to each node that went through, newest first.
   const latest = new Map<string, NonNullable<typeof events.data>[number]>()
   for (const e of events.data ?? []) if (e.action === "subnets-set" && e.outcome === "done" && e.nodeId && !latest.has(e.nodeId)) latest.set(e.nodeId, e)
   const rows = [...latest.values()]
@@ -260,19 +262,19 @@ function NetworksServed({ r }: { r: RealmView }) {
           <span className="flex items-center gap-1.5">
             Networks served
             <InfoTip label="About networks served">
-              As last set from this guardian. Asking a machine what it serves now is an order to it, so it is asked only
-              when its networks are edited, in its sheet; conflux up --subnet on the machine has the last word.
+              As last set from this guardian. Querying a node&apos;s current networks sends it an order, so it is queried
+              only when its networks are edited in its details. conflux up --subnet on the node takes precedence.
             </InfoTip>
           </span>
         }
-        meta="as last set from here"
+        meta="As last set from this guardian"
       />
       {events.isPending ? (
-        <Loading label="Reading the record…" lines={2} className="p-4" />
+        <Loading label="Loading activity…" lines={2} className="p-4" />
       ) : events.error ? (
         <Note className="m-4">{events.error.message}</Note>
       ) : rows.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No machine in {r.label} has been told what to serve from here.</p>
+        <p className="p-4 text-xs text-muted-foreground">No networks have been set for nodes in {r.label} from this guardian.</p>
       ) : (
         <ul className="divide-y">
           {rows.map((e) => {
@@ -281,9 +283,9 @@ function NetworksServed({ r }: { r: RealmView }) {
             return (
               <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2.5 text-xs">
                 <span className="w-28 shrink-0 truncate font-mono font-medium">{node?.name ?? "—"}</span>
-                <span className="min-w-0 flex-1 font-mono wrap-anywhere">{offered.length ? offered.join(", ") : "nothing"}</span>
+                <span className="min-w-0 flex-1 font-mono wrap-anywhere">{offered.length ? offered.join(", ") : "None"}</span>
                 <span className="text-muted-foreground">
-                  {ago(e.at)}, {e.actor}
+                  {ago(e.at)} · {e.actor}
                 </span>
               </li>
             )

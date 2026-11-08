@@ -23,6 +23,8 @@ import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/co
 import { useAddressParams } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import {
+  dataPanel,
+  dataPanelBody,
   FigureStrip,
   Loading,
   Note,
@@ -51,6 +53,9 @@ const FILTERS: { value: OutcomeFilter; label: string }[] = [
 ]
 
 const ALL_REALMS = ""
+
+/** An outcome as a column or a line says it. */
+const OUTCOME_WORD: Record<RenewalRecord["outcome"], string> = { renewed: "Renewed", refused: "Refused" }
 
 /** The record's filters, in the address so a link opens them: the outcome, and one realm or every one. */
 interface RenewalsParams {
@@ -102,10 +107,10 @@ function Renewals() {
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
-        description="Every time a machine came back for a fresh credential."
+        description="Every node credential renewal attempt."
         info={{
           label: "About renewals",
-          text: "A machine renews alone, with its bearer <nodeId>.<secret>: no session and no person. A refusal looks the same to it whatever the reason; the reason is here.",
+          text: "Nodes renew automatically with their bearer token (<nodeId>.<secret>), without a user session. A refused node is not told why; the reason is recorded here.",
         }}
       />
       {g.can.audit ? (
@@ -119,10 +124,9 @@ function Renewals() {
             <EmptyMedia>
               <LockIcon className="size-5 text-muted-foreground" />
             </EmptyMedia>
-            <EmptyTitle className="font-semibold">The renewal record needs guardian-auditor</EmptyTitle>
+            <EmptyTitle className="font-semibold">The renewal record requires the Auditor role</EmptyTitle>
             <EmptyDescription>
-              It carries refusal reasons and source addresses. Whether a machine you deployed is renewing shows on its
-              own page.
+              It contains refusal reasons and source addresses. Each node&apos;s last renewal is shown in its details.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -131,7 +135,7 @@ function Renewals() {
   )
 }
 
-/** The last day at a glance: how many came back, how many were turned away, and the latest refusal. */
+/** The last day at a glance: how many renewed, how many were refused, and the latest refusal. */
 function RenewalFigures() {
   const g = useConsole()
   const { lastRefusal: refused } = useRenewals(
@@ -141,16 +145,16 @@ function RenewalFigures() {
   const node = refused ? g.nodeById(refused.nodeId) : undefined
   return (
     <FigureStrip
-      label="The last day"
-      className="lg:grid-cols-3"
+      label="Last 24 hours"
+      className="max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 lg:grid-cols-3"
       figures={[
-        { key: "renewed", label: "Renewed, 24 h", value: g.renewed24, note: `each for ${g.credDays} days` },
-        { key: "refused", label: "Refused, 24 h", value: g.refused24, tone: g.refused24 ? "bad" : "default", note: g.refused24 ? "their reasons are in the record" : "none turned away" },
+        { key: "renewed", label: "Renewed, 24 h", value: g.renewed24, note: `Valid for ${g.credDays} days each` },
+        { key: "refused", label: "Refused, 24 h", value: g.refused24, tone: g.refused24 ? "bad" : "default", note: g.refused24 ? "Reasons are in the record below" : "None refused" },
         {
           key: "latest",
           label: "Latest refusal",
           value: node?.name ?? "—",
-          note: refused ? `${refused.reason} · ${ago(refused.at)}` : "none in the last day",
+          note: refused ? `${refused.reason} · ${ago(refused.at)}` : "None in the last 24 hours",
         },
       ]}
     />
@@ -248,7 +252,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
   const csv = buttonVariants({ variant: "outline", size: "sm" })
 
   return (
-    <Card className="min-h-70 flex-1 gap-0 py-0">
+    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
       <PanelHeader
         title="Renewal record"
         meta={`${rows.length} entries · newest first`}
@@ -268,7 +272,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-64">
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">The whole record, one file a realm</DropdownMenuLabel>
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Full record, one file per realm</DropdownMenuLabel>
                   {g.realms.map((r) => (
                     <DropdownMenuItem key={r.id} render={<a href={renewalsCsvHref(r.id)} download />}>
                       {g.realmLabel(r)} <span className="text-muted-foreground">(CSV)</span>
@@ -281,7 +285,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
         }
       />
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Node, reason, source or AnchorID" label="Search renewals" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Node, reason, source or AnchorID" label="Search renewals" className="sm:w-80" />
         <Segmented
           label="Filter by outcome"
           value={filter}
@@ -304,7 +308,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
         <TableRefresh refresh={refresh} label="Refresh renewals" />
       </DataToolbar>
 
-      <div className="flex-1">
+      <div className={cn("flex-1", dataPanelBody)}>
         {/* A phone gets each renewal as a line to tap, which opens its node. */}
         <ul aria-label="Renewals" className="divide-y md:hidden">
           {pageRows.map((r) => (
@@ -314,7 +318,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
                 onClick={() => g.openNode(r.nodeId)}
                 className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
               >
-                <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} label={r.outcome} />
+                <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} label={OUTCOME_WORD[r.outcome]} />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="sr-only">Open </span>
@@ -322,7 +326,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
                     <span className="shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
                   </span>
                   <span className={cn("block truncate text-xs", toneText[r.outcome === "refused" ? "bad" : "muted"])}>
-                    {r.outcome === "refused" ? r.reason : "renewed"} · <span className="font-mono">{r.source}</span>
+                    {r.outcome === "refused" ? r.reason : OUTCOME_WORD.renewed} · <span className="font-mono">{r.source}</span>
                   </span>
                 </span>
                 <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -360,7 +364,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
                 <TableCell className={cell}>
                   <span className={cn("inline-flex items-center gap-1.5 font-medium", r.outcome === "refused" && toneText.bad)}>
                     <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} className="size-2" />
-                    {r.outcome}
+                    {OUTCOME_WORD[r.outcome]}
                   </span>
                 </TableCell>
                 <TableCell className={cn(cell, "text-muted-foreground")}>{r.reason || "—"}</TableCell>
@@ -370,7 +374,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
             ))}
           </TableRows>
         </Table>
-        {pending && <Loading label="Reading the record…" lines={5} className="p-4" />}
+        {pending && <Loading label="Loading renewals…" lines={5} className="p-4" />}
         {!pending && error && <Note>{error.message}</Note>}
         {!pending && !error && rows.length === 0 && (
           <NoMatch
@@ -383,7 +387,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
                 : undefined
             }
           >
-            {narrowed ? "No renewal matches." : "Nothing on the record yet."}
+            {narrowed ? "No renewal matches." : "No renewals recorded."}
           </NoMatch>
         )}
       </div>
@@ -391,7 +395,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
       <DataPager pager={pager} />
       {more && (
         <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-          Older entries are on the record, past what has been read.
+          Older entries are available.
           <Button
             variant="outline"
             size="sm"
@@ -401,7 +405,7 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
             onClick={readOlder}
           >
             {reading && <Spinner data-icon="inline-start" aria-hidden />}
-            {reading ? "Reading…" : "Read older"}
+            {reading ? "Loading…" : "Load older"}
           </Button>
         </div>
       )}

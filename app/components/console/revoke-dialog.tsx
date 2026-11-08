@@ -16,7 +16,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { useLatest } from "@/hooks/use-latest"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { useBlockNode } from "@/hooks/use-control"
 import { useRevokeNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
@@ -58,17 +58,17 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
     }
     if (!alsoBlock) {
       g.closeModalIf(asked)
-      return g.flash(`${n.name} revoked · collector credential removed · next renewal will be refused.`)
+      return g.flash(`${n.name} revoked. Its telemetry credential is removed, and its next renewal will be refused.`)
     }
     try {
       const done = await block.mutateAsync({ node: n, reason: `Revoked ${n.name}`, notAfter: null })
       g.closeModalIf(asked)
-      g.flash(`${n.name} revoked and blocked · reached ${done.reached} member${done.reached === 1 ? "" : "s"}.`)
+      g.flash(`${n.name} revoked and blocked · reached ${plural(done.reached, "member")}.`)
     } catch (err) {
       // Revoked either way, so the dialog has nothing left to do: say so, and
       // why the block did not go out. Block is still in its sheet.
       g.closeModalIf(asked)
-      g.flash(`${n.name} revoked, but not blocked: ${err instanceof Error ? err.message : String(err)}`)
+      g.flash(`${n.name} revoked but not blocked: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -77,13 +77,14 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
       <DialogHeader>
         <DialogTitle>Revoke {n.name}?</DialogTitle>
         <DialogDescription>
-          Revocation is this guardian refusing to renew. Nothing is pushed and there is no list to distribute.
+          Revocation stops this guardian renewing the node&apos;s credential. Nothing is pushed to the node, and no
+          revocation list is distributed.
         </DialogDescription>
       </DialogHeader>
       <p className="bg-destructive/10 p-3 text-sm/relaxed">
         {n.name} keeps its current credential until {fdate(n.notAfter)}
-        {d >= 0 ? ` — ${d} days from now` : ""}. Its collector credential is removed at once, so its telemetry stops
-        now. The credential window is the revocation latency; a block shuts it out of its realm in minutes instead.
+        {d >= 0 ? ` (${plural(d, "day")})` : ""}. Its telemetry credential is removed immediately, so telemetry stops
+        now. To cut it off from its realm before the credential expires, also block it.
       </p>
       <Field>
         <FieldLabel htmlFor="revoke-confirm">
@@ -104,8 +105,8 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
           <FieldContent>
             <FieldLabel htmlFor="revoke-block">Also block it now</FieldLabel>
             <FieldDescription>
-              Every member of its realm treats it as an outsider from now on, without waiting for its credential to
-              lapse. Lifted with Unblock.
+              Every member of its realm rejects it immediately, without waiting for its credential to expire.
+              Reversible with Unblock.
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -120,7 +121,7 @@ function RevokeForm({ n }: { n: ConfluxNode }) {
           focusableWhenDisabled
           className="data-disabled:opacity-50"
         >
-          {alsoBlock ? "Stop renewing and block" : "Stop renewing"}
+          {alsoBlock ? "Revoke and block" : "Revoke node"}
         </Button>
       </DialogFooter>
     </form>

@@ -68,7 +68,7 @@ function gaugesOf(samples: ApiInBandSample[]): { now: Gauge[]; since: Gauge[] } 
           label: parts ? `${label} · ${parts}` : label,
           value: o.count ? formatMetric(unit, o.sum / o.count) : "—",
           zero: o.count === 0,
-          note: o.count ? `mean of ${o.count} · ${formatMetric(unit, o.min)} – ${formatMetric(unit, o.max)}` : "none observed",
+          note: o.count ? `Mean of ${o.count} · ${formatMetric(unit, o.min)} – ${formatMetric(unit, o.max)}` : "None observed",
         })
       }
       continue
@@ -166,8 +166,8 @@ function GaugeGroup({ title, now, since }: { title: string; now: Gauge[]; since:
   return (
     <section className="flex flex-col gap-2" aria-label={title}>
       <Eyebrow>{title}</Eyebrow>
-      {now.length > 0 && <Tiles gauges={now} caption={since.length ? "now" : undefined} />}
-      {since.length > 0 && <Tiles gauges={since} caption="since this anchor started" />}
+      {now.length > 0 && <Tiles gauges={now} caption={since.length ? "Now" : undefined} />}
+      {since.length > 0 && <Tiles gauges={since} caption="Since the node started" />}
     </section>
   )
 }

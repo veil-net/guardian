@@ -6,7 +6,7 @@
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]{1,64}$/
 
-/** anchor carries at most 32 compartments for one machine. */
+/** anchor carries at most 32 compartments for one node. */
 export const MAX_TAINTS = 32
 
 /** A comma-separated list as typed, trimmed and without the empties. */
@@ -20,10 +20,10 @@ export function splitList(typed: string) {
 /** Why a set of taints will be refused, or null when it will not be. */
 export function taintsProblem(taints: string[]): string | null {
   const bad = taints.find((t) => !TAINT.test(t))
-  if (bad) return `Compartment “${bad}” has a character conflux will not carry: printable ASCII, none of space, comma, + or @.`
-  if (taints.length > MAX_TAINTS) return `A machine sits in at most ${MAX_TAINTS} compartments.`
+  if (bad) return `Compartment “${bad}” contains an unsupported character. Use printable ASCII without spaces, commas, + or @.`
+  if (taints.length > MAX_TAINTS) return `A node can be in at most ${MAX_TAINTS} compartments.`
   const seen = new Set<string>()
   const twice = taints.find((t) => seen.size === seen.add(t).size)
-  if (twice) return `“${twice}” is named twice.`
+  if (twice) return `Compartment “${twice}” is listed twice.`
   return null
 }

@@ -24,12 +24,12 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
   await sheet.getByRole("button", { name: "Block", exact: true }).click()
 
   const form = dialog(page, "Block ws-ops-02?")
-  await expect(form).toContainText("is not stopped and is told nothing")
+  await expect(form).toContainText("is not stopped or notified")
   await form.getByRole("button", { name: "Block ws-ops-02" }).click()
-  await expect(form.getByRole("alert")).toContainText("Say why")
+  await expect(form.getByRole("alert")).toContainText("Enter a reason")
 
   await form.getByLabel("Reason").fill("Laptop left in a taxi")
-  await form.getByLabel("Ends").selectOption("For a day")
+  await form.getByLabel("Duration").selectOption("1 day")
   await form.getByRole("button", { name: "Block ws-ops-02" }).click()
 
   await expect(toast(page, /ws-ops-02 blocked · reached \d+ members/)).toBeVisible()
@@ -38,12 +38,12 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
   await expect(sheet).toContainText("“Laptop left in a taxi”")
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
   // The record on its Access tab has it, newest first.
-  await expect(sheet.getByRole("region", { name: "What was done to it" }).getByRole("listitem").first()).toContainText(
+  await expect(sheet.getByRole("region", { name: "Control activity" }).getByRole("listitem").first()).toContainText(
     "r.okafor blocked · done"
   )
   await page.keyboard.press("Escape")
 
-  const filters = page.getByRole("tablist", { name: "Filter machines" })
+  const filters = page.getByRole("tablist", { name: "Filter nodes" })
   await filters.getByRole("tab", { name: "Blocked 2" }).click()
   await expect(tableRows(page)).toHaveCount(2)
   await expect(tableRows(page).filter({ hasText: "ws-ops-02" })).toContainText("Blocked")
@@ -65,7 +65,7 @@ test("unblocking from the realm lets the machine back in", async ({ page }) => {
   await confirm.getByRole("button", { name: "Unblock rugged-05" }).click()
 
   await expect(toast(page, /rugged-05 unblocked/)).toBeVisible()
-  await expect(blocks).toContainText("No machine is shut out of this realm.")
+  await expect(blocks).toContainText("No nodes are blocked in this realm.")
 })
 
 test("revoking can block at once, rather than wait for the window", async ({ page }) => {
@@ -77,7 +77,7 @@ test("revoking can block at once, rather than wait for the window", async ({ pag
   const confirm = dialog(page, "Revoke ws-ops-03?")
   await confirm.getByRole("checkbox", { name: "Also block it now" }).check()
   await confirm.getByLabel(/to confirm/).fill("ws-ops-03")
-  await confirm.getByRole("button", { name: "Stop renewing and block" }).click()
+  await confirm.getByRole("button", { name: "Revoke and block" }).click()
 
   await expect(toast(page, /ws-ops-03 revoked and blocked/)).toBeVisible()
   await expect(sheet.getByText("Revoked", { exact: true })).toBeVisible()
@@ -145,7 +145,7 @@ test("an admin moves a node to other compartments in its sheet, and the sheet sa
   await expect(form.getByLabel("Compartments", { exact: true })).toBeFocused()
   await form.getByLabel("Compartments", { exact: true }).fill("finance, has space")
   await form.getByRole("button", { name: "Move" }).click()
-  await expect(form.getByRole("alert")).toContainText("Compartment “has space” has a character conflux will not carry")
+  await expect(form.getByRole("alert")).toContainText("Compartment “has space” contains an unsupported character")
 
   await form.getByLabel("Compartments", { exact: true }).fill("finance")
   await form.getByLabel("Compartments", { exact: true }).press("Enter")
@@ -157,7 +157,7 @@ test("an admin moves a node to other compartments in its sheet, and the sheet sa
   // Back again: the commissioned set is a click away, and going back is a move like any other.
   await edit.click()
   await expect(form).toContainText("generation 1")
-  await form.getByRole("button", { name: "Use the commissioned set" }).click()
+  await form.getByRole("button", { name: "Use commissioned set" }).click()
   await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue("office")
   await form.getByRole("button", { name: "Move" }).click()
   await expect(toast(page, /ws-ops-02 moved to office/)).toBeVisible()
@@ -177,12 +177,12 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = nodeSheet(page, "gateway-1")
   // Asking is an order to the machine, so nothing is asked until the operator edits.
-  await expect(sheet).toContainText("asked of gateway-1 when you edit")
+  await expect(sheet).toContainText("Queried from gateway-1 when edited")
   await sheet.getByRole("button", { name: "Edit networks" }).click()
 
   const form = sheet.getByRole("form", { name: "Edit networks" })
   await expect(form).toContainText("192.168.20.0/24")
-  await expect(form).toContainText("its own configuration")
+  await expect(form).toContainText("Node configuration")
   // A network the machine is not on: the whole list is refused, in anchor's words.
   expectRefusal(page, 409)
   await form.getByLabel("Serve").fill("192.168.20.0/24, 10.99.0.0/24")
@@ -197,7 +197,7 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
 
   // Asked of the machine again on editing: the list is this console's now.
   await sheet.getByRole("button", { name: "Edit networks" }).click()
-  await expect(form).toContainText("this console")
+  await expect(form).toContainText("This console")
   await expect(form.getByLabel("Serve")).toHaveValue("eth1")
   await form.getByLabel("Serve").fill("")
   await expect(form.getByRole("button", { name: "Serve nothing" })).toBeVisible()
@@ -215,7 +215,7 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
 
 test("a revoked node is neither moved nor given networks: it is blocked or left to lapse", async ({ page }) => {
   await page.goto("/protect/nodes")
-  await page.getByRole("tablist", { name: "Filter machines" }).getByRole("tab", { name: /^Revoked/ }).click()
+  await page.getByRole("tablist", { name: "Filter nodes" }).getByRole("tab", { name: /^Revoked/ }).click()
   await page.getByRole("button", { name: "Open rugged-05" }).click()
   const sheet = nodeSheet(page, "rugged-05")
   await expect(sheet.getByRole("region", { name: "rugged-05 details" })).toContainText("Compartments")
@@ -251,22 +251,22 @@ test.describe("with console control off", () => {
 
   test("an admin issues a control credential, and is handed a conflux manifest and how to use it", async ({ page }) => {
     await page.goto("/protect/realms/office")
-    await card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" }).click()
+    await card(page, "Control from the CLI").getByRole("button", { name: "Issue control credential" }).click()
 
     const form = dialog(page, "Control credential for office")
     await form.getByRole("button", { name: "Next" }).click()
-    await expect(form.getByRole("alert")).toContainText("Choose what it may do")
+    await expect(form.getByRole("alert")).toContainText("Select at least one permission")
     await form.getByRole("checkbox", { name: "Block" }).check()
     await form.getByRole("button", { name: "Next" }).click()
-    await form.getByLabel("Lasts", { exact: true }).selectOption("4 hours")
+    await form.getByLabel("Validity", { exact: true }).selectOption("4 hours")
     await form.getByRole("button", { name: "Next" }).click()
     await expect(form.getByRole("definition").filter({ hasText: "4 hours" })).toBeVisible()
     await form.getByRole("button", { name: "Issue credential" }).click()
 
-    const shown = dialog(page, "Your credential for office")
+    const shown = dialog(page, "Control credential issued for office")
     await expect(shown).toContainText("Shown once.")
-    await expect(shown).toContainText(/Anchor\s*anchor[a-z0-9]{52}/)
-    await expect(shown).toContainText(/guardian-cli-[0-9a-f]{32} · its own/)
+    await expect(shown).toContainText(/AnchorID\s*anchor[a-z0-9]{52}/)
+    await expect(shown).toContainText(/guardian-cli-[0-9a-f]{32} · isolated/)
     await expect(shown).toContainText("sudo conflux enrol --manifest office-control.b64 && rm office-control.b64")
     await expect(shown).toContainText("sudo conflux up --no-ipv4")
     await expect(shown).toContainText("sudo conflux connect -to")
@@ -290,7 +290,7 @@ test.describe("with console control off", () => {
     expect(doc.taints).toEqual([expect.stringMatching(/^guardian-cli-[0-9a-f]{32}$/)])
     for (const field of ["renewalUrl", "renewalAuth", "renewalSecret", "ipv4", "export"]) expect(doc).not.toHaveProperty(field)
 
-    await shown.getByRole("button", { name: "I have stored it" }).click()
+    await shown.getByRole("button", { name: "Done" }).click()
     await expect(shown).toBeHidden()
 
     // On record, by whom and for which anchor; never the credential itself.
@@ -303,7 +303,7 @@ test.describe("with console control off", () => {
   test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
     const release = await holdAnswers(page, "**/api/guardian/realms/*/control-credentials")
     await page.goto("/protect/realms/office")
-    const issue = card(page, "Control from the CLI").getByRole("button", { name: "Issue a control credential" })
+    const issue = card(page, "Control from the CLI").getByRole("button", { name: "Issue control credential" })
     await issue.click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("checkbox", { name: "Block" }).check()
@@ -321,6 +321,6 @@ test.describe("with console control off", () => {
     release()
     await expect(card(page, "Control activity").locator("tbody tr").first()).toContainText("issued a control credential")
     await expect(form).toBeVisible()
-    await expect(dialog(page, "Your credential for office")).toHaveCount(0)
+    await expect(dialog(page, "Control credential issued for office")).toHaveCount(0)
   })
 })
