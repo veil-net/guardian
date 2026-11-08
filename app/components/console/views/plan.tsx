@@ -46,9 +46,9 @@ import { plural } from "@/lib/guardian/format"
 
 /**
  * The migration plan: the changes that make the most at-risk traffic
- * quantum-safe, in the order to make them, worked out from the inventory. Who
- * must change for each, how much it fixes, and what a stricter policy would
- * add. Auditors and up.
+ * quantum-safe, in the order to make them, worked out from the inventory. The
+ * side that must change for each, how much it fixes, and what a stricter
+ * policy would add. Auditors and up.
  */
 export function PlanView() {
   return (
@@ -80,7 +80,7 @@ function Plan() {
   const alt = useScopedInventory(realms, { ...filters, policy: other }, { enabled: g.can.audit })
 
   const header = (
-    <PageHeader title="Migration plan" description="The changes that make the most traffic quantum-safe, in the order to make them.">
+    <PageHeader title="Migration plan" description="Remediation steps ranked by the at-risk traffic each makes quantum-safe.">
       {g.can.audit && (
         <ScopeControls>
           <RealmChoice value={scope.realm} onChange={(realm) => set({ realm })} />
@@ -95,41 +95,45 @@ function Plan() {
     return (
       <NeedsAuditor
         header={header}
-        title="The migration plan needs guardian-auditor"
-        text="It is worked out from the PQC inventory, which is an auditor's record to read."
+        title="Auditor role required"
+        text="The migration plan is available to the Auditor, Manager and Admin roles."
       />
     )
 
   const data = inv.data
   const body = (() => {
-    if (inv.pending) return <Loading label="Working out the plan…" lines={8} />
-    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be read."}</Note>
+    if (inv.pending) return <Loading label="Loading plan…" lines={8} />
+    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: scope.realm, window: scope.window, tab: "observers" })} />
     const plan = planOf(data.services)
     const firstThree = plan.changes.slice(0, 3).reduce((n, c) => n + c.flows, 0)
     const quickWins = plan.changes.filter((c) => c.quickWin).length
     return (
       <>
-        <section aria-label="The plan in brief">
-        <Card className="grid gap-px bg-border py-0 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="bg-card p-4">
-            <KeyFigure label="At risk now" value={plan.atRisk.length} note={`${plan.atRisk.length === 1 ? "pair" : "pairs"}, from ${plural(plan.changes.length, "change")}`} />
-          </div>
-          <div className="bg-card p-4">
-            <KeyFigure label="The first three changes" value={share(firstThree, plan.flows)} tone="ok" note="of at-risk flows made safe" />
-          </div>
-          <div className="bg-card p-4">
-            <KeyFigure label="Quick wins" value={quickWins} note={quickWins === 1 ? "client whose server is ready" : "clients whose server is ready"} />
-          </div>
-          <div className="bg-card p-4">
-            <KeyFigure
-              label={`Done in ${WINDOW_WORDS[data.window]}`}
-              value={data.changes.becameSafe.length}
-              tone={data.changes.becameSafe.length ? "ok" : "default"}
-              note={data.changes.becameSafe.length === 1 ? "pair became safe" : "pairs became safe"}
-            />
-          </div>
-        </Card>
+        <section aria-label="Plan summary">
+          <Card className="grid gap-px bg-border py-0 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="bg-card p-4">
+              <KeyFigure
+                label="At risk"
+                value={plan.atRisk.length}
+                note={`${plan.atRisk.length === 1 ? "pair" : "pairs"} across ${plural(plan.changes.length, "change")}`}
+              />
+            </div>
+            <div className="bg-card p-4">
+              <KeyFigure label="First three changes" value={share(firstThree, plan.flows)} tone="ok" note="of at-risk flows remediated" />
+            </div>
+            <div className="bg-card p-4">
+              <KeyFigure label="Server ready" value={quickWins} note={quickWins === 1 ? "client-only change" : "client-only changes"} />
+            </div>
+            <div className="bg-card p-4">
+              <KeyFigure
+                label={`Remediated in ${WINDOW_WORDS[data.window]}`}
+                value={data.changes.becameSafe.length}
+                tone={data.changes.becameSafe.length ? "ok" : "default"}
+                note={data.changes.becameSafe.length === 1 ? "pair became quantum-safe" : "pairs became quantum-safe"}
+              />
+            </div>
+          </Card>
         </section>
 
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -137,7 +141,7 @@ function Plan() {
           <div className="flex flex-col gap-4">
             <OtherPolicy inv={data} alt={alt.data} policy={scope.policy} onSwitch={() => set({ policy: other })} />
             <Card className="gap-0 py-0">
-              <PanelHeader title="Progress" meta="Quantum-safe share, by day" />
+              <PanelHeader title="Progress" meta="Quantum-safe share by day" />
               <div className="flex flex-col gap-4 p-4">
                 <TrendChart trend={data.trend} />
                 <div className="flex flex-col gap-2">
@@ -173,16 +177,16 @@ function Changes({ changes, flows, scope }: { changes: Change[]; flows: number; 
   const cols = "md:grid md:grid-cols-[1.5rem_minmax(0,1fr)_8rem_11rem] md:gap-4"
   return (
     <Card className="gap-0 py-0">
-      <PanelHeader title="Changes, highest impact first" meta="Ranked by the at-risk flows each one fixes" />
+      <PanelHeader title="Changes by impact" meta="Ranked by the at-risk flows each remediates" />
       {changes.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">Nothing to change: no pair is at critical or high risk.</p>
+        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No changes required: no pair is at critical or high risk.</p>
       ) : (
         <>
           <div aria-hidden className={cn("border-b px-4 py-2.5 text-xs font-medium text-muted-foreground max-md:hidden", cols)}>
             <span />
             <span>Change</span>
-            <span>Who changes</span>
-            <span>Fixes</span>
+            <span>Remediation</span>
+            <span>Impact</span>
           </div>
           <ol aria-label="Changes" className="divide-y">
             {changes.slice(0, SHOWN).map((c, i) => (
@@ -207,7 +211,7 @@ function Changes({ changes, flows, scope }: { changes: Change[]; flows: number; 
                 </span>
               )}
               <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={all} onClick={() => setAll((x) => !x)}>
-                {all ? "Show fewer" : "Show them"}
+                {all ? "Show fewer" : "Show all"}
               </Button>
             </div>
           )}
@@ -225,19 +229,19 @@ function ChangeTitle({ c }: { c: Change }) {
     case "upgrade":
       return (
         <>
-          Move {mono(c.subject)} to {c.target} with a hybrid key exchange
+          Upgrade {mono(c.subject)} to {c.target} with hybrid key exchange
         </>
       )
     case "hybrid":
-      return <>Offer a hybrid key exchange on {mono(c.subject)}</>
+      return <>Enable hybrid key exchange on {mono(c.subject)}</>
     case "client":
       return (
         <>
-          Update {mono(c.subject)} on {plural(c.machines, "machine")}
+          Update {mono(c.subject)} on {plural(c.machines, "node")}
         </>
       )
     default:
-      return <>Find out which side holds back {mono(c.subject)}</>
+      return <>Identify the side blocking post-quantum on {mono(c.subject)}</>
   }
 }
 
@@ -247,10 +251,10 @@ function detail(c: Change) {
   if (c.kind === "client") {
     const ready = c.pairs.find((p) => p.serverReady)
     return ready
-      ? `${serviceName(ready)} already agrees post-quantum with other clients`
+      ? `${serviceName(ready)} already negotiates post-quantum with other clients`
       : `Offers no post-quantum group to ${c.pairs.map(serviceName).join(", ")}`
   }
-  const apps = [...new Set(c.pairs.map((p) => p.application ?? "an unnamed application"))].join(", ")
+  const apps = [...new Set(c.pairs.map((p) => p.application ?? "Unidentified application"))].join(", ")
   return `${apps} · ${protocolLabel(s)} with ${keyExchangeLabel(s)}`
 }
 
@@ -264,15 +268,16 @@ function ChangeItem({ c, n, flows, scope, cols }: { c: Change; n: number; flows:
         {n}
       </span>
       <div className="flex min-w-0 flex-col gap-1">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {/* In the flow of the title, so a title that wraps keeps its badges beside its last line. */}
+        <span className="leading-6">
           <Link href={pairs} className="font-medium underline-offset-4 outline-none hover:underline focus-visible:underline">
             <span className="text-muted-foreground md:hidden">{n}. </span>
             <ChangeTitle c={c} />
           </Link>
-          <RiskBadge risk={c.worst} short />
+          <RiskBadge risk={c.worst} short className="ml-2 align-middle" />
           {c.quickWin && (
-            <Badge variant="secondary" className={softBadge}>
-              Quick win
+            <Badge variant="secondary" className={cn(softBadge, "ml-1.5 align-middle")}>
+              Server ready
             </Badge>
           )}
         </span>
@@ -282,7 +287,7 @@ function ChangeItem({ c, n, flows, scope, cols }: { c: Change; n: number; flows:
         </span>
       </div>
       <div className={cn(c.who === "unclear" && "text-muted-foreground")}>
-        <span className="text-xs text-muted-foreground md:hidden">Who changes: </span>
+        <span className="text-xs text-muted-foreground md:hidden">Remediation: </span>
         {WHO_LABEL[c.who]}
       </div>
       <div className="flex flex-col gap-1">
@@ -291,7 +296,7 @@ function ChangeItem({ c, n, flows, scope, cols }: { c: Change; n: number; flows:
           <span className="w-10 shrink-0 text-right font-mono text-xs">{share(c.flows, flows)}</span>
         </div>
         <span className="text-xs text-muted-foreground">
-          {plural(c.pairs.length, "pair")} · {plural(c.machines, "machine")}
+          {plural(c.pairs.length, "pair")} · {plural(c.machines, "node")}
         </span>
       </div>
     </li>
@@ -311,12 +316,12 @@ function OtherPolicy({
   onSwitch: () => void
 }) {
   const stricter = policy === "nist"
-  const title = stricter ? "If you adopt CNSA 2.0" : "Under NIST / OMB"
+  const title = stricter ? "Under CNSA 2.0" : "Under NIST / OMB"
   if (!alt)
     return (
       <Card className="gap-0 py-0">
         <PanelHeader title={title} />
-        <Loading label="Reading the other policy…" lines={3} className="p-4" />
+        <Loading label="Loading the alternative policy…" lines={3} className="p-4" />
       </Card>
     )
   const safeNow = new Set(inv.services.filter((s) => s.risk === "safe").map((s) => s.key))
@@ -336,7 +341,7 @@ function OtherPolicy({
           note={stricter ? (moved.length === 1 ? "pair needs a change" : "pairs need a change") : moved.length === 1 ? "pair fewer to change" : "pairs fewer to change"}
         />
         <p className="text-sm">
-          {stricter ? "CNSA 2.0 wants ML-KEM-1024." : `${POLICY_LABEL.nist} passes ML-KEM-768 hybrids.`}{" "}
+          {stricter ? "CNSA 2.0 requires ML-KEM-1024." : `${POLICY_LABEL.nist} accepts ML-KEM-768 hybrids.`}{" "}
           {moved.length === 0
             ? stricter
               ? "Every pair that passes now would still pass."
@@ -344,7 +349,7 @@ function OtherPolicy({
             : `${groups.join(", ")} would ${stricter ? "no longer pass" : "pass"}.`}
         </p>
         <Button variant="outline" size="sm" className="self-start" onClick={onSwitch}>
-          See the plan under {stricter ? "CNSA 2.0" : "NIST"}
+          View plan under {stricter ? "CNSA 2.0" : "NIST / OMB"}
         </Button>
       </div>
     </Card>

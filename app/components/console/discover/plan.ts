@@ -25,7 +25,7 @@ export interface Change {
   pairs: ScopedService[]
   worst: InventoryRisk
   flows: number
-  /** The most machines any one of its pairs was seen on: at least this many. */
+  /** The most nodes any one of its pairs was observed on: at least this many. */
   machines: number
   /** Only the client must change, and a server it reaches already agrees post-quantum. */
   quickWin: boolean
@@ -47,7 +47,7 @@ export function planOf(services: ScopedService[]) {
   const groups = new Map<string, { who: InventoryBlocker; realmId: string; subject: string; pairs: ScopedService[] }>()
   for (const s of risky) {
     const who = s.blocker ?? "unclear"
-    const subject = who === "client" ? (s.application ?? "an unnamed application") : serviceName(s)
+    const subject = who === "client" ? (s.application ?? "an unidentified application") : serviceName(s)
     const key = `${who}|${s.realmId}|${subject}`
     const g = groups.get(key) ?? { who, realmId: s.realmId, subject, pairs: [] }
     g.pairs.push(s)

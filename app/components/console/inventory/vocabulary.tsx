@@ -18,12 +18,12 @@ import { riskBadge, riskDot } from "@/lib/guardian/tone"
  */
 
 /**
- * What turns a machine's observer on so its records reach this guardian:
- * `--observe` alone keeps a machine commissioned with Observe traffic unticked
+ * What turns a node's observer on so its records reach this guardian:
+ * `--observe` alone keeps a node commissioned with Observe traffic unticked
  * from sending them (its export block says flows off), and `--export`, naming
  * the collector its export block already names, turns flows on and keeps the
- * block's headers and TLS settings. On a machine that already sends flows it
- * changes nothing, so it is the one command for every machine.
+ * block's headers and TLS settings. On a node that already sends flows it
+ * changes nothing, so it is the one command for every node.
  */
 export const observeCommand = (otlpEndpoint: string) =>
   otlpEndpoint ? `sudo conflux up --observe --export ${otlpEndpoint}` : "sudo conflux up --observe"
@@ -53,14 +53,14 @@ export const RISK_SHORT: Record<InventoryRisk, string> = {
 /** The pairs a quantum-safe share is out of: those that use cryptography. */
 export const cryptographicPairs = (s: { pairs: number; none: number }) => s.pairs - s.none
 
-/** Who must change for a pair at risk, as Discover says it. */
+/** The side that must change for a pair at risk (its remediation), as Discover says it. */
 export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Undetermined" }
 
 export const SOURCE_LABEL: Record<Exclude<InventorySource, "all">, string> = { interfaces: "host network", overlay: "overlay" }
 
-/** Where a pair was seen, in a sentence: "seen on the machine's own network". */
+/** Where a pair was observed, in a sentence: "observed on the host network". */
 export const SOURCE_WORDS: Record<Exclude<InventorySource, "all">, string> = {
-  interfaces: "the machine's own network",
+  interfaces: "the host network",
   overlay: "the overlay",
 }
 

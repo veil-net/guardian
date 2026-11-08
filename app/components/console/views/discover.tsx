@@ -72,7 +72,7 @@ function Discover() {
   const cbom = scope.realm === ALL_REALMS ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)
 
   const header = (
-    <PageHeader title="Discover" description="What the fleet's traffic and certificates say about its cryptography.">
+    <PageHeader title="Discover" description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints.">
       {g.can.audit && (
         <ScopeControls>
           <RealmChoice value={scope.realm} onChange={(realm) => set({ realm })} />
@@ -92,8 +92,8 @@ function Discover() {
     return (
       <NeedsAuditor
         header={header}
-        title="Discover needs guardian-auditor"
-        text="It reads what every machine talks to, and how, which is an auditor's record to read."
+        title="Auditor role required"
+        text="Discover is available to the Auditor, Manager and Admin roles."
       />
     )
 
@@ -108,8 +108,8 @@ function Discover() {
 
   const body = (() => {
     const data = inv.data
-    if (inv.pending) return <Loading label="Reading the inventory…" lines={8} />
-    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be read."}</Note>
+    if (inv.pending) return <Loading label="Loading inventory…" lines={8} />
+    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
     if (data.summary.pairs === 0)
       return (
         <>
@@ -130,7 +130,7 @@ function Discover() {
             </motion.div>
           ))}
         </motion.section>
-        <section aria-label="Where it stands" className="grid items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <section aria-label="Risk breakdown" className="grid items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3">
           <WhoMustChangeCard inv={data} scope={scope} />
           <ByProtocolCard inv={data} scope={scope} />
           <GroupsCard inv={data} scope={scope} />

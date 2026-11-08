@@ -11,7 +11,6 @@ import {
   ScopeControls,
   useAddressParams,
   useFallbackRealm,
-  useRealmName,
   useScopeRealms,
   WindowChoice,
 } from "@/components/console/discover/scope"
@@ -32,8 +31,8 @@ import {
 
 /**
  * The PQC inventory: every cryptographic exchange each realm's observing
- * machines saw (its connections, the algorithms they agreed, and the machines
- * that observe), how exposed each is to a quantum computer, and who must
+ * nodes saw (its connections, the algorithms they agreed, and the nodes that
+ * observe), how exposed each is to a quantum computer, and which side must
  * change to fix it. One realm, or every realm summed. Auditors and up read
  * it; a user is told it is not theirs.
  */
@@ -51,7 +50,6 @@ function Inventory() {
   const realmIds = g.realms.map((r) => r.id)
   const [params, set] = useAddressParams((sp) => inventoryParamsFrom(sp, realmIds, fallback), inventoryHref)
   const [open, setOpen] = React.useState<OpenPair | null>(null)
-  const scopeName = useRealmName()(params.realm)
 
   const realms = useScopeRealms(params.realm)
   const filters = { window: params.window, source: params.source, policy: params.policy }
@@ -70,10 +68,10 @@ function Inventory() {
   const header = (
     <PageHeader
       title="Inventory"
-      description="Every cryptographic exchange the fleet makes, and where each was seen."
+      description="Every key exchange observed in the fleet's traffic, with its quantum risk."
       info={{
         label: "About the PQC inventory",
-        text: "Built from the key exchanges your machines see in transit. A service pair is one application and the service it reached.",
+        text: "Built from key exchanges that nodes with the observer enabled record in transit. A service pair is one application and the service it connects to.",
       }}
     >
       {g.can.audit && (
@@ -91,8 +89,8 @@ function Inventory() {
     return (
       <NeedsAuditor
         header={header}
-        title="The PQC inventory needs guardian-auditor"
-        text="It lists what every machine talks to, and how, which is an auditor's record to read."
+        title="Auditor role required"
+        text="The PQC inventory is available to the Auditor, Manager and Admin roles."
       />
     )
 
@@ -127,8 +125,8 @@ function Inventory() {
           refresh={refreshMachines}
         />
       )
-    if (report.pending) return <Loading label="Reading the inventory…" lines={6} />
-    if (report.error || !data) return <Note>{report.error?.message ?? "The inventory could not be read."}</Note>
+    if (report.pending) return <Loading label="Loading inventory…" lines={6} />
+    if (report.error || !data) return <Note>{report.error?.message ?? "The inventory could not be loaded."}</Note>
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ ...params, tab: "observers" })} />
     if (params.tab === "algorithms")
       return <InventoryAlgorithms services={data.services} refresh={refresh} onPick={(group) => set({ tab: "connections", group })} />
@@ -140,7 +138,6 @@ function Inventory() {
         everySource={params.source === "all" ? data : everySource.data}
         params={params}
         set={set}
-        scopeName={scopeName}
         refresh={refresh}
         onOpen={(s) => setOpen({ realmId: s.realmId, id: s.id })}
       />
