@@ -49,10 +49,12 @@ test("the last day at a glance, and each outcome as a dot and its word", async (
 })
 
 test("a user is told the record is an auditor's, with no figures from it", async ({ page }) => {
+  await asRole(page, "user")
+  // Leave the admin's page first, so its poll is not counted as the user's.
+  await page.goto("about:blank")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await asRole(page, "user")
-  await page.reload()
+  await page.goto("/protect/renewals")
   await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
   await expect(page.getByRole("region", { name: "The last day" })).toHaveCount(0)
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && p.includes("/renewals"))).toEqual([])

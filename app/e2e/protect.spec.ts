@@ -113,10 +113,13 @@ test("system health reports each service", async ({ page }) => {
 })
 
 test("a user sees the overlay, and nothing from a record a user may not read", async ({ page }) => {
+  await asRole(page, "user")
+  // Leave the admin's page first: its poll would otherwise land in the record
+  // below. Every request of the user's page is counted, from its first load.
+  await page.goto("about:blank")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await asRole(page, "user")
-  await page.reload()
+  await page.goto("/protect")
   await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
   await expect(card(page, "Network map")).toBeVisible()
   await expect(glance(page)).not.toContainText("Renewals refused")
