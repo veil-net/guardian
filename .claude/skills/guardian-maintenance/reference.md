@@ -14,7 +14,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_HOST_IP` (optional second address: on caddy's site and edge certificate; required with `cloudflare`, where `GUARDIAN_OTLP_ENDPOINT` is derived as `<GUARDIAN_HOST_IP>:443` because the tunnel carries no gRPC; setup.sh also derives `GUARDIAN_OTLP_CA_FILE`, the stack CA under `internal`, which the API writes into every export block as `caCert`), `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `GUARDIAN_INGRESS` (`direct`/`cloudflare`: setup.sh derives `COMPOSE_PROFILES`, checks `secrets/cloudflared_token`, refuses `GUARDIAN_TLS=acme`), `KC_*`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, optional `GUARDIAN_INBAND_INTERVAL_SECONDS`/`GUARDIAN_METRIC_INTERVAL_SECONDS`, `GUARDIAN_CONSOLE_CONTROL` (`on`/`off`), `GUARDIAN_CONFLUX_UPDATES` (`on`/`off`: the API's hourly check for a newer release of its channel), the brokered mode's `AGENCY_IDP_*` and `AGENCY_GROUP_*`, `NODE_BASE`, for a second stack on one host `COMPOSE_PROJECT_NAME`, `GUARDIAN_IMAGE_NAMESPACE`, `GUARDIAN_VOLUME_PREFIX`. After the first run, `secrets/.env` is the configuration. |
 | `profiles/{us-dod,au-ism,uk-mod}.env` | Session, password, lockout, and banner settings per baseline. The banner (`GUARDIAN_LOGIN_BANNER_*`) is written into the rendered realm as `attributes.guardianLoginBanner{Title,Text}`, not substituted. |
 | `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`; plus `cloudflared` under the `tunnel` profile (started only with `GUARDIAN_INGRESS=cloudflare`), on `guardian-edge` with `guardian_catls` mounted and the `cloudflared_token` secret. The api build takes `CONFLUX_CHANNEL` as a build arg, and the api a `guardian_conflux` volume (`/var/lib/conflux`, the releases the updater took). Images are `${GUARDIAN_IMAGE_NAMESPACE:-guardian}/<svc>:<ver>`; the `${GUARDIAN_VOLUME_PREFIX:-guardian}_{pg,kc,ca,edge}tls` volumes are external. The api alone gets `keycloak_accounts_client_secret` and `keycloak_audit_client_secret`. |
-| `caddy/` | `Caddyfile` with snippets `tls-internal`/`tls-own`/`tls-acme`. Routes: `/auth*` to Keycloak, `POST /nodes/<uuid>/credential` to the API, `/opentelemetry.proto.collector.*` to the collector (h2c), everything else to the app. |
+| `caddy/` | `Caddyfile` with snippets `tls-internal`/`tls-own`/`tls-acme`. Routes: `/auth*` to Keycloak, `POST /nodes/<uuid>/credential` and GET/HEAD `/ca/<slug>/{ca.crl,root.crl,chain.pem,root.pem}` to the API, `/opentelemetry.proto.collector.*` to the collector (h2c), everything else to the app. |
 | `keycloak/` | `Dockerfile` (upstream + BC-FIPS jars from Maven Central; stage `theme` checks upstream's `login.ftl` against `UPSTREAM_LOGIN_FTL_SHA256`), `entrypoint.sh`, `realms/{standalone,brokered}.json` (`loginTheme: guardian`), `themes/guardian/login/` (the AC-8 notice: `login.ftl`, a copy of keycloak.v2's with guardian blocks, plus `theme.properties`, `messages/`, `resources/css/guardian.css`), `scripts/configure-x509.sh` |
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
@@ -249,7 +249,6 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
 | NestJS | a major moves with its official migration guide (docs.nestjs.com/migration-guide) and the release notes of each `@nestjs/*` package, read item by item against `src/`; then the installed source where the guide is vague. For 12 (2026-11-03): ESM only, so Jest needs Node ≥ 24.9 **and** `--experimental-vm-modules` (the `test` scripts); passport's `defaultStrategy` belongs in `PassportModule.register` (it is); config 12 changed only the `validationSchema`/`validationOptions` path, which guardian does not use; and lifecycle hooks within a module now run by dependency level (`hierarchyLevel`, one more than the deepest constructor dependency): init and bootstrap dependencies first, shutdown dependents first, where 11 ran a module's hooks in parallel. A hook may await what it depends on (`daemon.ensureStarted()`, `guardian.ready()`, `adminNodes.firstRound`), never a provider that depends on it, which would now deadlock. |
-| NestJS | held at 11 while `context.md` names it (12 is out) |
 | FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep it on a Node LTS line, at that line's newest release; move it to another line deliberately, never just because the stock base moved (it may trail it). Hash the tarballs yourself. |
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
@@ -318,6 +317,11 @@ install -D -m 0755 "$S/conflux" conflux-ci/conflux       # for the certificate s
 git -C ../conflux worktree remove --force "$S/conflux-src"  # at teardown
 ```
 
+Built from a worktree, `conflux version` names its commit `(unknown)`: the
+worktree's `.git` is a file pointing outside the mount, so git answers nothing
+in the build's container. CI's checkout names it. The embedded pair's digests
+are what matter here, and the script checks them.
+
 The scripts cache under `GUARDIAN_CI_CACHE` (default `~/.cache/guardian-ci`) by
 commit and pin. `GUARDIAN_CI_DOCKER_ARGS` adds `docker run` arguments
 (`--network host --env HTTPS_PROXY --env HTTP_PROXY --env SSL_CERT_FILE=/ca.crt
@@ -346,9 +350,9 @@ suite and the API e2e that pair inside conflux. Never build an unpinned pair
 genesis, and never hand a deployment anything built here.
 
 `api/src/testing/credential.ts` finds both (`GUARDIAN_TEST_CREDENTIAL` overrides
-the credential's path), and fails a suite that lacks either: the three
-real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`)
-throw at import. The real-`anchord` unit specs sign beneath the CI tree's realm
+the credential's path), and fails a suite that lacks either: the four
+real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`,
+`conflux.pin`) throw at import. The real-`anchord` unit specs sign beneath the CI tree's realm
 (a lapsed link is a sub-realm delegated with a window already over);
 `test:e2e`'s tree is that credential with unsigned fields changed in the run's
 own copies (`givenTree()`). What needs a second tree (a lapsed or other-realm
