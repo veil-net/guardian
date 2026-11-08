@@ -105,7 +105,8 @@ known gaps always, and the catalogue for those frameworks.
 | `SHA256SUMS`, `VERIFY.txt` | the manifest's hashes for `sha256sum -c`, and how to check all of it |
 
 To check a pack: compare each key's fingerprint with the one guardian lists to
-your own account (`GET /audit/signing-keys`), never only the copy in the pack;
+your own account (`GET /audit/signing-keys`, or for an audit's own auditors
+`GET /audit/audits/:id/signing-keys`), never only the copy in the pack;
 then `openssl dgst -sha384 -verify keys/<id>.pem -signature
 manifest.json.es384.sig manifest.json` (and, with OpenSSL 3.5 or later,
 `openssl pkeyutl -verify -pubin -inkey keys/<id>.pem -rawin -in manifest.json
@@ -115,7 +116,13 @@ Every pack is recorded (`GET /audit/packs`): who built it, when, for what, and t
 manifest exactly as signed with its signatures (`GET /audit/packs/:id/manifest.json`),
 so a pack an auditor holds can be matched to the record. It is written `building`
 before the first byte and settled `complete`, or `aborted` when an item fails
-part way, which also ends the download without its last bytes.
+part way, which also ends the download without its last bytes. A download
+cancelled part way ends the build where it stands, and the read it was
+streaming with it, and the pack is recorded `aborted`; one an API stopped part
+way through is recorded `aborted` when it starts again. The keys a manifest
+names are the ones that signed it, read once for the pack. A period's record
+with no realm named covers every realm, archived ones included; what is as at
+the build (machines, blocks, the CBOM, coverage) is the active realms'.
 
 **The keys** are made at first boot, their private halves sealed. `POST
 /audit/signing-keys/rotate` (admin) retires the keys in use and makes new ones;
@@ -139,13 +146,16 @@ is then decided -- keep, change or remove -- with a note, and the review closed.
 Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up.
 
 - **Nobody decides their own row.**
-- **An admin's row, and closing, are for a different admin** from the one who
-  started the review. Where there is no other enabled admin, the starter may
-  decide and close, and the review records `noIndependentReviewer`: the
-  evidence says what happened rather than the review never ending.
-- **Every row is decided before it closes,** but one: with no other admin, the
-  starter's own row cannot be decided, so it stays undecided and the review
-  closes with `noIndependentReviewer` set -- the gap is in the evidence, named.
+- **An admin's row is for an admin other than the one who started the
+  review,** always; and closing is for an admin other than the starter, or the
+  starter when no other enabled admin exists -- the admins there are when it
+  closes, not as the review found them.
+- **Every row someone may decide is decided before it closes.** A row nobody
+  may decide stays undecided, and the review closes with
+  `noIndependentReviewer` set: with one admin, the starter's own row; with two,
+  the other admin's, which only the starter is left to decide. The gap is in
+  the evidence, named, rather than the review never ending. A closed review's
+  rows do not change.
 - **A decision changes nothing.** Removing someone, or changing their role, is
   done in People and recorded there; the review records the decision.
 
@@ -185,12 +195,22 @@ period. Outside auditors join it by an admin admitting their account
   lists the audits they are in and gets 404 for any other, so cannot learn what
   else exists; removed, they read nothing of it. Everyone at auditor and above
   reads every audit.
-- **Its period, whatever is asked.** An item read through an audit
-  (`/audit/audits/:id/evidence/:item`) and a pack built through it (`…/packs/new`)
-  are for the audit's period and frameworks.
+- **Its period and frameworks, whatever is asked.** An item read through an
+  audit (`/audit/audits/:id/evidence/:item`) and a pack built through it
+  (`…/packs/new`) are for the audit's period, and an item its frameworks do not
+  call on is a 404: a CPS 230 audit's auditors read nothing of who signed in.
+  An answer cites only those items too. Its auditors check a pack's key at
+  `GET /audit/audits/:id/signing-keys`.
+- **Outside, and independent.** An account holding a role of the ladder is not
+  admitted as an audit's auditor, and nobody accepts or rejects an answer they
+  gave.
 - **Requests.** The audit's auditors raise them and accept or reject the
   answers; managers and above answer, pointing at evidence items; both comment.
+  An accepted request is settled. Answering, and accepting or rejecting, write
+  only the request as it was read: one changed since is refused, to be read
+  again.
 - **Kept.** Membership only grows -- a removal keeps the row, with who removed
-  it and when -- and so do requests and comments. A closed audit is read, not
-  written.
+  it and when -- and so do requests and comments: an answer that replaces
+  another keeps the one before, and how it was decided, as a comment. A closed
+  audit is read, not written.
 
