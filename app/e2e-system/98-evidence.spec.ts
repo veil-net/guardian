@@ -102,7 +102,7 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   // The key that signed it is listed, and in use. The role matrix (80-roles) has
   // rotated the keys once by now, so the one it retired is listed beside it.
   const signer = auditor.getByRole("list", { name: "Signing keys" }).getByRole("listitem").filter({ hasText: es384.id })
-  await expect(signer.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
+  await expect(signer.getByLabel("ES384 key fingerprint", { exact: true })).toHaveText(es384.id)
   await expect(signer).toContainText("Active")
   await evidence(auditor, "98-pack-verified")
 })

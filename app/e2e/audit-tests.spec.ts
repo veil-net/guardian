@@ -134,7 +134,7 @@ test("an admin names an owner and a deadline in place; past it the test reads ov
     .filter({ has: page.getByRole("heading", { name: "Needs attention" }) })
     .getByRole("listitem")
     .filter({ hasText: `“${title}” is overdue` })
-  await expect(item).toContainText("Failing since 21 Sep 2026, past its 7-day deadline; m.hale answers for it.")
+  await expect(item).toContainText("Failing since 21 Sep 2026; 7-day deadline exceeded. Owner: m.hale.")
   await item.getByRole("link").click()
   await expect(page).toHaveURL(/\/audit\/tests\?test=no-weak-transport$/)
 })

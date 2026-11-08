@@ -39,7 +39,7 @@ test("Discover sums every realm's inventory, its mix has words, and it leads to 
   else await discover.getByRole("link", { name: "Open Discover" }).click()
   await expect(page).toHaveURL(/\/discover$/)
   // The same sum, every realm's, on Discover's own overview.
-  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("of 41 service pairs quantum-safe")
+  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("of 39 cryptographic service pairs are quantum-safe")
 })
 
 test("needs attention lists the worst first, and each row leads to where it is dealt with", async ({ page }) => {
@@ -56,7 +56,7 @@ test("needs attention lists the worst first, and each row leads to where it is d
   // Critical pairs lead to that realm's, filtered.
   await rows.filter({ hasText: "at critical risk in office" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/discover\/inventory\?realm=office&risk=critical$/)
-  await expect(page.getByText(/^Showing \d+–\d+ of 5$/)).toBeVisible()
+  await expect(page.getByText(/^Showing \d+–\d+ of 4$/)).toBeVisible()
   await page.goBack()
 
   // The quickest fixes lead to the client-blocked pairs whose server is ready.

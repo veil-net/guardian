@@ -85,7 +85,7 @@ test("reads older entries a page at a time, merging every realm's in order", asy
 })
 
 test("searches the record, and a node name opens that node", async ({ page }) => {
-  await page.getByRole("searchbox", { name: "Search renewals" }).fill("does not match")
+  await page.getByRole("searchbox", { name: "Search renewals" }).fill("names anchor")
   await expect(page.getByRole("tab", { name: "Refused 1" })).toBeVisible()
   await page.getByRole("searchbox", { name: "Search renewals" }).fill("")
   await page.getByRole("button", { name: /rugged-05/ }).first().click()

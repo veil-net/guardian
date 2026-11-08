@@ -162,7 +162,7 @@ test("the sidebar collapses to the rail, with tooltips, by button and by Ctrl+B 
 test("the user menu names the one effective role, how long it waits idle, and signs out", async ({ page }) => {
   await page.goto("/overview")
   const menu = await accountMenu(page)
-  await expect(menu.getByText("r.okafor · guardian-admin")).toBeVisible()
+  await expect(menu.getByText("r.okafor · Admin")).toBeVisible()
   await expect(menu.getByText("Idle timeout 15 min · Keycloak")).toBeVisible()
   // The roles are cumulative, so the ones beneath it are not listed.
   await expect(menu.getByText("guardian-auditor")).toHaveCount(0)

@@ -121,7 +121,7 @@ test.describe("screens @visual", () => {
     await expect(sheet).toHaveScreenshot("certificate-sheet.png")
     await sheet.getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke intranet.office.example.gov?")
-    await expect(revoke).toContainText("Revocation is final.")
+    await expect(revoke).toContainText("Revocation cannot be undone.")
     await settle(page)
     await expect(revoke).toHaveScreenshot("certificate-revoke.png")
   })

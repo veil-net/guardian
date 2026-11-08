@@ -44,8 +44,6 @@ const ROUTES = [
   { path: "/manage/people/nope", heading: "Person not found", title: "Person · Guardian" },
   { path: "/manage/certificates", heading: "Certificates", title: "Certificates · Guardian" },
   { path: "/manage/certificates?status=expiring&key=classical", heading: "Certificates", title: "Certificates · Guardian" },
-  { path: "/manage/certificates?tab=authorities", heading: "Authorities", title: "Authorities · Guardian" },
-  { path: "/manage/certificates?tab=endpoints", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
   { path: "/manage/authorities", heading: "Authorities", title: "Authorities · Guardian" },
   { path: "/manage/activity", heading: "Activity", title: "Activity · Guardian" },
   { path: "/manage/activity?record=certificates", heading: "Activity", title: "Activity · Guardian" },

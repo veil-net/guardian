@@ -136,7 +136,7 @@ test("an admin rotates the signing keys after a confirm that says what it does; 
   const listed = keys.getByRole("list", { name: "Signing keys" }).getByRole("listitem")
   await expect(listed).toHaveCount(2)
   await expect(listed.first()).toContainText("Active")
-  await expect(keys.getByLabel("ES384 key fingerprint")).toHaveText("9c41d2a7e0b3f6c58d1e2a4b7c9f0e3d6a8b1c4e7f2a5d8b0c3e6f9a1b4d7e0f")
+  await expect(keys.getByLabel("ES384 key fingerprint", { exact: true })).toHaveText("9c41d2a7e0b3f6c58d1e2a4b7c9f0e3d6a8b1c4e7f2a5d8b0c3e6f9a1b4d7e0f")
 
   await keys.getByRole("button", { name: "Rotate keys" }).click()
   const confirm = dialog(page, "Rotate signing keys?")

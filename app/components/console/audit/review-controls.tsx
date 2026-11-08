@@ -52,9 +52,9 @@ export function useAdminsNow(r: ApiReviewDetail): string[] {
 
 /** Why `me` may not decide this row, in the API's words, or null when they may. */
 export function refusalToDecide(r: ApiReviewDetail, row: ApiReviewItem, me: string): string | null {
-  if (row.username === me) return "That is your own account: another admin reviews it."
+  if (row.username === me) return "You cannot review your own account. Another admin must decide it."
   if (row.role === "guardian-admin" && r.startedBy === me)
-    return `${row.username} is an admin: an admin other than the one who started the review decides it.`
+    return `${row.username} is an admin. An admin other than the one who started the review must decide it.`
   return null
 }
 
@@ -72,9 +72,9 @@ export function closing(r: ApiReviewDetail, me: string, admins: string[]) {
   const undecided = r.rows.filter((x) => !x.decision)
   const noIndependentReviewer = r.startedBy === me || undecided.length > 0
   if (r.startedBy === me && admins.some((a) => a !== r.startedBy))
-    return { refused: "An admin other than the one who started the review closes it.", undecided: undecided.length, noIndependentReviewer }
+    return { refused: "An admin other than the one who started the review must close it.", undecided: undecided.length, noIndependentReviewer }
   const open = undecided.filter((x) => decidable(r, x, admins)).length
-  return { refused: open ? `${open} account${open === 1 ? " is" : "s are"} still to be decided.` : null, undecided: undecided.length, noIndependentReviewer }
+  return { refused: open ? `${open} account${open === 1 ? " is" : "s are"} still undecided.` : null, undecided: undecided.length, noIndependentReviewer }
 }
 
 /** A row's decision, its word and who made it, and for an admin who may the pencil that decides it in place. */

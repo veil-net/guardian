@@ -146,7 +146,7 @@ test("one's own page and a protected one offer no change to the account", async 
 
 test("the account menu leads to one's own page, and the palette to anyone's", async ({ page }) => {
   await page.goto("/overview")
-  await (await accountMenu(page)).getByRole("menuitem", { name: "Your page" }).click()
+  await (await accountMenu(page)).getByRole("menuitem", { name: "Your profile" }).click()
   await expect(page).toHaveURL(new RegExp(`/manage/people/${RHEA}$`))
   await expect(page.getByRole("heading", { level: 1, name: "Rhea Okafor" })).toBeVisible()
 
@@ -165,7 +165,7 @@ test("the account menu leads to one's own page without reading the people, on a 
   })
   await page.goto("/protect/realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms", exact: true })).toBeVisible()
-  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your page" })
+  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })
   await expect(yours).toHaveAttribute("href", `/manage/people/${RHEA}`)
   expect(asked).toEqual([])
   // Her page shows people, and reads them.
@@ -178,7 +178,7 @@ test("a user has no page of people, and no menu item to one", async ({ page }) =
   await asRole(page, "user")
   await page.goto(`/manage/people/${HALE}`)
   await expect(page.getByText("Auditor role required")).toBeVisible()
-  await expect((await accountMenu(page)).getByRole("menuitem", { name: "Your page" })).toHaveCount(0)
+  await expect((await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })).toHaveCount(0)
 })
 
 test("an id no account has says so, and leads back", async ({ page }) => {

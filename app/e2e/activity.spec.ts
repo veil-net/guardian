@@ -73,9 +73,11 @@ test("the record says which changes failed or were not confirmed", async ({ page
   await expect(line(page, "Changed the role of Sol Ibarra: Auditor → Manager")).toContainText("Not confirmed")
   await expect(line(page, "Disabled Jo Wren")).toContainText("Done")
 
+  // Searching "failed" leaves the failed lines alone: the sign-out, and the
+  // probes and issues the record says failed.
   await page.getByRole("searchbox", { name: "Search activity" }).fill("failed")
-  await expect(lines(page)).toHaveCount(1)
-  await expect(lines(page)).toContainText("Signed out Thi Nguyen everywhere")
+  await expect(lines(page).filter({ hasText: "Signed out Thi Nguyen everywhere" })).toHaveCount(1)
+  for (const l of await lines(page).all()) await expect(l).toContainText(/failed/i)
 })
 
 test("a failed certificate command says why, in conflux's words", async ({ page }) => {
