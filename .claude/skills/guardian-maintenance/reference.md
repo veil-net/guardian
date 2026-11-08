@@ -299,7 +299,12 @@ ci/run.sh $N api pnpm licenses list --json > "$S/api-licences.json"   # likewise
 time. Keep new packages denied unless one needs its build. A transitive
 advisory with a patched release is fixed with `pnpm audit --fix --store-dir
 /pnpm-store`, which writes range-scoped `overrides`; delete an override once
-nothing resolves into its range. Licences: check `pnpm licenses list --prod`
+nothing resolves into its range. One with no patched release is weighed by
+whether it ships: `pnpm audit --prod` is what reaches an image (the API's is
+pruned to production dependencies, the console's is Next's standalone trace),
+so a build-time tool belongs in `devDependencies` -- `shadcn`, whose CLI and the
+`shadcn/tailwind.css` the theme imports are build-time only, carries
+`deepmerge` (GHSA-gcqx-w48m-w2h4, low, unpatched), which then ships nowhere. Licences: check `pnpm licenses list --prod`
 for copyleft (console: `sharp`'s LGPL libvips is kept out with
 `ignoredOptionalDependencies`); MPL in test or build tooling does not ship. The
 repo has no image scanner, so image scanning is skipped unless one is added.
