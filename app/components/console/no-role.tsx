@@ -10,10 +10,10 @@ export function NoRole({ username }: { username: string }) {
   return (
     <div className="flex min-h-svh items-center justify-center bg-muted p-6">
       <Card className="w-full max-w-lg gap-4 p-6">
-        <h1 className="text-xl font-semibold tracking-tight">{username} has no role yet</h1>
+        <h1 className="text-xl font-semibold tracking-tight">No role assigned to {username}</h1>
         <p className="text-sm/relaxed text-muted-foreground">
-          A Guardian administrator grants one of four roles in the Keycloak realm. Until then this console can show you
-          nothing. Ask for the lowest one that covers your job:
+          A guardian administrator assigns roles in the Keycloak realm. Until a role is assigned, no console data is
+          available. Request the least-privileged role your duties require:
         </p>
         <dl className="flex flex-col gap-1.5 bg-muted p-4 text-sm">
           {ROLE_LADDER.map((r) => (

@@ -4,7 +4,7 @@ import * as React from "react"
 
 import { Card } from "@/components/ui/card"
 import { CodeBlock } from "@/components/console/code-block"
-import { Page } from "@/components/console/primitives"
+import { Page, PageHeader } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -16,30 +16,27 @@ function FirstRun() {
   const { deployment } = useConsole()
   const steps = [
     {
-      t: "Put the credential on the host",
-      d: "One base64 artifact from whoever delegates this realm. It carries the realm root’s private half, so it goes in secrets/ with everything else the stack keeps.",
+      t: "Copy the realm credential to the host",
+      d: "A base64 artifact issued by the delegating realm. It contains the realm root private key; store it in secrets/ with the other stack secrets.",
       cmd: `scp guardian_credential admin@${deployment.host}:~/guardian/secrets/`,
     },
     {
-      t: "Validate it",
-      d: "formatVersion and kind are checked by equality. A tier with pathLen 0 is flagged now, before you design a tree you cannot build.",
+      t: "Validate the credential",
+      d: "setup.sh checks formatVersion and kind, and flags a tier with pathLen 0, which cannot delegate sub-realms.",
       cmd: "./setup.sh",
     },
     {
       t: "Restart the API",
-      d: "It reads the credential at boot, seals the root seed into Postgres and never returns it.",
+      d: "The API reads the credential at startup and seals the root seed into Postgres. No route returns the seed.",
       cmd: "docker compose restart api",
     },
   ]
   return (
     <Page className="max-w-3xl">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">This deployment has a realm credential to be given</h1>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          The stack is up: Keycloak authenticates and this console serves. Everything that would mint or renew is
-          waiting for one artifact.
-        </p>
-      </div>
+      <PageHeader
+        title="Realm credential required"
+        description="The stack is running. Commissioning and renewal are unavailable until a realm credential is installed."
+      />
       <Card className="gap-0 py-0">
         <ol>
           {steps.map((x, i) => (
@@ -55,8 +52,8 @@ function FirstRun() {
         </ol>
       </Card>
       <p className="text-xs/relaxed text-muted-foreground">
-        The credential carries this deployment&apos;s realm root, so it travels with the secrets and by hand. Once it
-        is ingested this page is replaced by the dashboard.
+        The credential contains this deployment&apos;s realm root key: transfer it out of band, like the other
+        secrets. Once it is ingested, this page is replaced by the overview.
       </p>
     </Page>
   )

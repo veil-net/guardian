@@ -41,12 +41,12 @@ test.describe("stack & compliance", () => {
   })
 
   test("the checklist separates what the API verified from what is yours", async ({ page }) => {
-    await expect(page.getByRole("img", { name: "Done", exact: true })).toHaveCount(3)
-    await expect(page.getByRole("img", { name: "Not done", exact: true })).toHaveCount(3)
-    await expect(page.getByText("verified by the API")).toHaveCount(3)
-    await expect(page.getByText("yours to confirm — the stack cannot see it")).toHaveCount(3)
+    await expect(page.getByRole("img", { name: "Complete", exact: true })).toHaveCount(3)
+    await expect(page.getByRole("img", { name: "Incomplete", exact: true })).toHaveCount(3)
+    await expect(page.getByText("Verified by the API")).toHaveCount(3)
+    await expect(page.getByText("Manual check: the stack cannot verify this step")).toHaveCount(3)
     // Standalone: there is no upstream identity provider to lose.
-    await expect(page.getByText("Exercise the outage path")).toHaveCount(0)
+    await expect(page.getByText("Test the IdP outage procedure")).toHaveCount(0)
   })
 
   test("Keycloak steps link out; the genesis step stays in the console", async ({ page }) => {
@@ -59,6 +59,6 @@ test.describe("stack & compliance", () => {
     // caddy on 443 and nothing else: every other row is reached through it, or not at all.
     await expect(page.getByRole("cell", { name: "443", exact: true })).toBeVisible()
     await expect(page.getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
-    await expect(page.getByText("Known gap, SC-8.")).toBeVisible()
+    await expect(page.getByText("Known gap: SC-8.")).toBeVisible()
   })
 })

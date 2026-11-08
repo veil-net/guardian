@@ -135,7 +135,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...Object.values(audits.data ?? {}).map((a) => ({
       id: `audit:${a.id}`,
       title: a.name,
-      sub: a.status === "open" ? "open" : "closed",
+      sub: a.status === "open" ? "Open" : "Closed",
       group: "Audits" as const,
       run: go(auditHref(a.id)),
     })),
@@ -208,7 +208,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   return (
     <>
       <DialogTitle className="sr-only">Search or jump to</DialogTitle>
-      <DialogDescription className="sr-only">A page, a realm, a node, a person, an audit or an action, by name.</DialogDescription>
+      <DialogDescription className="sr-only">Find a page, realm, node, person, audit or action by name.</DialogDescription>
       <div className="flex items-center gap-2.5 border-b px-4">
         <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input
@@ -219,7 +219,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           aria-controls={`${id}-list`}
           aria-autocomplete="list"
           aria-activedescendant={shown.length ? optionId(at) : undefined}
-          placeholder="A page, a realm, a node or an action"
+          placeholder="Search pages, realms, nodes and actions"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -274,10 +274,10 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
             ))}
           </div>
         ))}
-        {!shown.length && <p className="px-2.5 py-8 text-center text-sm text-muted-foreground">Nothing matches “{query.trim()}”.</p>}
+        {!shown.length && <p className="px-2.5 py-8 text-center text-sm text-muted-foreground">No results for “{query.trim()}”.</p>}
       </div>
       <div className="flex gap-4 border-t px-4 py-2 text-xs text-muted-foreground max-sm:hidden" aria-hidden>
-        <span>↑ ↓ to move</span>
+        <span>↑ ↓ to navigate</span>
         <span>↵ to open</span>
         <span>esc to close</span>
       </div>

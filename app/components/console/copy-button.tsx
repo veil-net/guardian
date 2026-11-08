@@ -21,7 +21,7 @@ export function CopyButton({
   className,
 }: {
   value: string
-  /** What it copies, as its name: "Copy the command". */
+  /** What it copies, as its name: "Copy command". */
   label: string
   /** `icon-lg` where it is a phone's standalone target. */
   size?: "icon-xs" | "icon-sm" | "icon-lg"
@@ -51,7 +51,7 @@ export function CopyButton({
                 await navigator.clipboard.writeText(value)
                 setCopied(true)
               } catch {
-                g.flash("The browser refused clipboard access. Select it and copy it instead.")
+                g.flash("Clipboard access denied. Select the text and copy it manually.")
               }
             }}
           />

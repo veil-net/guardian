@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures"
 test.describe("sign in", () => {
   test("every field is required, and a complete form reaches the overview", async ({ page }) => {
     await page.goto("/login")
-    const login = page.getByRole("button", { name: "Login" })
+    const login = page.getByRole("button", { name: "Sign in", exact: true })
 
     await login.click()
     await expect(page).toHaveURL(/\/login$/)
@@ -33,7 +33,7 @@ test.describe("sign in", () => {
 })
 
 test.describe("sign out when idle", () => {
-  const warning = (page: import("@playwright/test").Page) => page.getByRole("alertdialog", { name: "Still there?" })
+  const warning = (page: import("@playwright/test").Page) => page.getByRole("alertdialog", { name: "Session about to expire" })
 
   test("after the session's idle period with nobody at the console, and not before", async ({ page }) => {
     await page.clock.install()
@@ -75,8 +75,8 @@ test.describe("sign out when idle", () => {
     await expect(warning(page)).toBeHidden()
     await page.clock.runFor(3_000)
     await expect(warning(page)).toBeVisible()
-    await expect(warning(page)).toContainText("You'll be signed out in 0:59")
-    await expect(warning(page)).toHaveAccessibleDescription("You'll be signed out in less than a minute.")
+    await expect(warning(page)).toContainText("Due to inactivity, you will be signed out in 0:59")
+    await expect(warning(page)).toHaveAccessibleDescription("Due to inactivity, you will be signed out in less than a minute.")
     await expect(warning(page).getByRole("button", { name: "Stay signed in" })).toBeFocused()
     await page.clock.runFor(10_000)
     await expect(warning(page)).toContainText("0:49")
@@ -128,9 +128,9 @@ test.describe("sign out when idle", () => {
 
 test("the sign-in page says only its own sentences", async ({ page }) => {
   await page.goto("/login?error=expired")
-  await expect(page.getByText("The sign-in took too long. Try again.")).toBeVisible()
+  await expect(page.getByText("The sign-in timed out. Try again.")).toBeVisible()
 
   await page.goto("/login?error=Your%20account%20is%20locked.%20Call%20this%20number")
-  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible()
   await expect(page.getByText(/call this number/i)).toHaveCount(0)
 })

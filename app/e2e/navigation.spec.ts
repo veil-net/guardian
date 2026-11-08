@@ -22,7 +22,7 @@ const PAGES = [
   { product: "Discover", page: "TLS endpoints", url: /\/discover\/endpoints$/, heading: "TLS endpoints" },
   { product: "Discover", page: "Reports", url: /\/discover\/reports$/, heading: "Reports" },
   { product: "Protect", url: /\/protect$/, heading: "Protect" },
-  { product: "Protect", page: "Machines", url: /\/protect\/nodes$/, heading: "Machines" },
+  { product: "Protect", page: "Nodes", url: /\/protect\/nodes$/, heading: "Nodes" },
   { product: "Protect", page: "Realms", url: /\/protect\/realms$/, heading: "Realms" },
   { product: "Protect", page: "Telemetry", url: /\/protect\/telemetry$/, heading: "Telemetry" },
   { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
@@ -56,7 +56,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
     // Only the current product's pages are listed beside the rail.
     for (const [owner, other] of [
       ["Discover", "Inventory"],
-      ["Protect", "Machines"],
+      ["Protect", "Nodes"],
       ["Manage", "People"],
       ["Audit", "Controls"],
     ])
@@ -78,7 +78,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
   const products = [
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports"]],
-    ["/protect", "Protect", [/^Machines/, "Realms", "Telemetry", "Access", /^Renewals/]],
+    ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/]],
     ["/manage", "Manage", ["People", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Auditors"]],
@@ -118,7 +118,7 @@ test("a role sees only the products it may use", async ({ page }) => {
 test("the sidebar counts what needs attention", async ({ page }) => {
   await page.goto("/protect")
   const pages = productPages(page, "Protect")
-  await expect(pages.locator("li", { hasText: "Machines" }).getByText("3 expiring")).toBeAttached()
+  await expect(pages.locator("li", { hasText: "Nodes" }).getByText("3 expiring")).toBeAttached()
   await expect(pages.locator("li", { hasText: "Renewals" }).getByText("4 refused")).toBeAttached()
 })
 
@@ -163,11 +163,11 @@ test("the user menu names the one effective role, how long it waits idle, and si
   await page.goto("/overview")
   const menu = await accountMenu(page)
   await expect(menu.getByText("r.okafor · guardian-admin")).toBeVisible()
-  await expect(menu.getByText("Signs out after 15 min idle · Keycloak")).toBeVisible()
+  await expect(menu.getByText("Idle timeout 15 min · Keycloak")).toBeVisible()
   // The roles are cumulative, so the ones beneath it are not listed.
   await expect(menu.getByText("guardian-auditor")).toHaveCount(0)
 
-  const account = menu.getByRole("menuitem", { name: "Account in Keycloak" })
+  const account = menu.getByRole("menuitem", { name: "Keycloak account" })
   await expect(account).toHaveAttribute("target", "_blank")
   await expect(account).toHaveAttribute("rel", /noreferrer/)
 
@@ -176,9 +176,9 @@ test("the user menu names the one effective role, how long it waits idle, and si
   page.on("request", (r) => {
     if (r.url().includes("/api/guardian/")) asked.push(r.url())
   })
-  await menu.getByRole("menuitem", { name: "Log out" }).click()
+  await menu.getByRole("menuitem", { name: "Sign out" }).click()
   await expect(page).toHaveURL(/\/login$/)
-  await expect(page.getByText(/^Sign in to /)).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in", exact: true })).toBeVisible()
   expect(asked).toEqual([])
 })
 
@@ -214,7 +214,7 @@ test("Ctrl+K jumps to a page, a node or an action from anywhere", async ({ page 
   // An action opens the flow its page opens; nothing matched says so.
   await page.keyboard.press("Control+k")
   await search.fill("zzz")
-  await expect(palette.getByText("Nothing matches “zzz”.")).toBeVisible()
+  await expect(palette.getByText("No results for “zzz”.")).toBeVisible()
   await search.fill("commission")
   await search.press("Enter")
   await expect(dialog(page, /Commission/)).toBeVisible()
@@ -225,7 +225,7 @@ test("the jump list offers only what the role may do, and every product's pages 
   await page.getByRole("button", { name: "Search or jump to" }).click()
   const palette = dialog(page, "Search or jump to")
   // An admin of a standalone guardian: every action, every product and page.
-  for (const name of ["Commission node", "New sub-realm", "Create account", "Discover", "Audit", "Machines", "People"])
+  for (const name of ["Commission node", "New sub-realm", "Create account", "Discover", "Audit", "Nodes", "People"])
     await expect(palette.getByRole("option", { name, exact: true })).toBeVisible()
   // Discover's pages and Protect's are all real now: each is listed.
   await palette.getByRole("combobox").fill("migration")
@@ -267,7 +267,7 @@ test("a phone moves between products with the tab bar, and a product's overview 
   await tabs.getByRole("link", { name: "Protect" }).click()
   await expect(page).toHaveURL(/\/protect$/)
   await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "page")
-  await productPages(page, "Protect").getByRole("link", { name: /^Machines 3 expiring$/ }).click()
+  await productPages(page, "Protect").getByRole("link", { name: /^Nodes 3 expiring$/ }).click()
   await expect(page).toHaveURL(/\/protect\/nodes$/)
   await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "true")
 
