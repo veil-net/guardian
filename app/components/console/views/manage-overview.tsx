@@ -70,7 +70,7 @@ export function ManageOverviewView() {
   const brokered = g.deployment.identityMode === "brokered"
   const creates = g.can.realm && !brokered
   const header = (
-    <PageHeader title="Manage" description="People, the machines they look after, and the certificates issued here.">
+    <PageHeader title="Manage" description="Accounts, roles, node ownership and certificates.">
       {g.can.audit && <IssueCertificateButton variant={creates ? "outline" : "default"} />}
       {g.can.audit && creates && (
         <Button onClick={() => g.openModal({ kind: "new-account" })}>
@@ -84,8 +84,8 @@ export function ManageOverviewView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Manage needs guardian-auditor"
-        text="Who may sign in, and what this guardian certified, is an auditor's record to read."
+        title="Auditor role required"
+        text="Accounts and certificates are available to Auditor, Manager and Admin accounts."
       />
     )
   return <ManageOverview header={header} />
@@ -124,21 +124,21 @@ function ManageOverview({ header }: { header: React.ReactNode }) {
       label: "Pending setup",
       value: pending.length,
       tone: pending.length ? "warn" : "default",
-      note: pending.length ? `To ${toSet}` : "Nobody waiting",
+      note: pending.length ? `${toSet.charAt(0).toUpperCase()}${toSet.slice(1)}` : "None",
       href: peopleHref({ filter: "pending" }),
     },
     {
       key: "admins",
       label: "Admins",
       value: admins.length,
-      note: keycloakOnly ? `${keycloakOnly} changed in Keycloak only` : "Every one changed here",
+      note: keycloakOnly ? `${keycloakOnly} managed in Keycloak only` : "All managed here",
       href: peopleHref({ role: "guardian-admin" }),
     },
     {
       key: "certificates",
       label: "Certificates",
       value: certs.isPending ? "—" : certList.length,
-      note: `${live.length} live, ${revoked} revoked`,
+      note: `${live.length} valid, ${revoked} revoked`,
       href: "/manage/certificates",
     },
     {
@@ -153,7 +153,7 @@ function ManageOverview({ header }: { header: React.ReactNode }) {
       key: "authorities",
       label: "Authorities",
       value: authorities.isPending ? "—" : authorityList.length,
-      note: nextList ? `Lists next due ${fdate(nextList)}` : "None yet",
+      note: nextList ? `Next CRL update ${fdate(nextList)}` : "None",
       href: "/manage/authorities",
     },
   ]
@@ -182,7 +182,7 @@ function ManageOverview({ header }: { header: React.ReactNode }) {
 const head = tableHead
 const cell = tableCell
 
-/** Who answers for which machines, how many of those need care, and what each issued. */
+/** Who owns which nodes, how many of those need attention, and what each issued. */
 function WhoCard({
   people,
   certs,
@@ -214,8 +214,8 @@ function WhoCard({
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
-        title="Who looks after what"
-        meta="The machines each answers for, and the certificates each issued"
+        title="Ownership"
+        meta="Nodes owned and certificates issued, by person"
         action={
           <Link href="/manage/people" className={linkText}>
             People
@@ -223,12 +223,12 @@ function WhoCard({
         }
       />
       {pending ? (
-        <Loading label="Reading Keycloak…" lines={4} className="p-4" />
+        <Loading label="Loading accounts…" lines={4} className="p-4" />
       ) : error ? (
         <Note>{error}</Note>
       ) : (
         <>
-          <ul aria-label="Who looks after what" className="divide-y md:hidden">
+          <ul aria-label="Ownership" className="divide-y md:hidden">
             {rows.map(({ a, machines, care, certificates }) => (
               <li key={a.id}>
                 <Link
@@ -242,8 +242,9 @@ function WhoCard({
                       {personName(a)}
                     </span>
                     <span className="block truncate text-xs text-muted-foreground">
-                      {roleWord(a.role)} · {plural(machines, "machine")}
-                      {care > 0 && <span className={toneText.bad}> · {care} need care</span>} · {plural(certificates, "certificate")}
+                      {roleWord(a.role)} · {plural(machines, "node")}
+                      {care > 0 && <span className={toneText.bad}> · {care} need{care === 1 ? "s" : ""} attention</span>} ·{" "}
+                      {plural(certificates, "certificate")}
                     </span>
                   </span>
                   <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -255,8 +256,8 @@ function WhoCard({
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={head}>Person</TableHead>
-                <TableHead className={cn(head, "w-48")}>Machines</TableHead>
-                <TableHead className={cn(head, "w-28 text-right")}>Needing care</TableHead>
+                <TableHead className={cn(head, "w-48")}>Nodes</TableHead>
+                <TableHead className={cn(head, "w-32 text-right")}>Needs attention</TableHead>
                 <TableHead className={cn(head, "w-24 text-right")}>Certificates</TableHead>
               </TableRow>
             </TableHeader>
@@ -281,7 +282,7 @@ function WhoCard({
                   <TableCell className={cell}>
                     {machines ? (
                       <span className="flex items-center gap-2">
-                        <Meter value={nodes.length ? (machines / nodes.length) * 100 : 0} tone="ok" label={`${personName(a)}'s share of the machines`} />
+                        <Meter value={nodes.length ? (machines / nodes.length) * 100 : 0} tone="ok" label={`${personName(a)}'s share of nodes`} />
                         <span className="w-8 shrink-0 text-right font-mono text-xs">{machines}</span>
                       </span>
                     ) : (
@@ -292,7 +293,10 @@ function WhoCard({
                     {care ? (
                       <Link href={machinesHref({ owner: a.id })} className={cn("underline-offset-4 hover:underline", toneText.bad)}>
                         {care}
-                        <span className="sr-only"> of {personName(a)}&apos;s machines need care</span>
+                        <span className="sr-only">
+                          {" "}
+                          of {personName(a)}&apos;s nodes need{care === 1 ? "s" : ""} attention
+                        </span>
                       </Link>
                     ) : (
                       <span className="text-muted-foreground">{machines ? 0 : "—"}</span>
@@ -320,9 +324,9 @@ function RolesCard({ people, pending }: { people: ApiAccount[]; pending: boolean
 
   return (
     <Card className="min-w-0 gap-0 py-0">
-      <PanelHeader title="Roles" meta="Each includes the ones below it" />
+      <PanelHeader title="Roles" meta="Each role includes the roles below it" />
       {pending ? (
-        <Loading label="Reading Keycloak…" lines={4} className="p-4" />
+        <Loading label="Loading accounts…" lines={4} className="p-4" />
       ) : (
         <div className="flex flex-col gap-4 p-4">
           <BarList
@@ -345,13 +349,13 @@ function RolesCard({ people, pending }: { people: ApiAccount[]; pending: boolean
           <FactFlow
             className="border-t pt-4"
             facts={[
-              { key: "held", k: "Accounts held in", v: brokered ? "The agency’s identity provider" : "Keycloak, here" },
-              { key: "with", k: "Signs in with", v: brokered ? "The agency’s sign-in" : "A password and a one-time code" },
-              { key: "idle", k: "Idle sign-out", v: `${idle} min, warned a minute before` },
+              { key: "held", k: "Account source", v: brokered ? "Agency identity provider" : "Keycloak" },
+              { key: "with", k: "Authentication", v: brokered ? "Agency single sign-on" : "Password and one-time code" },
+              { key: "idle", k: "Idle sign-out", v: `${idle} min, with a 1 min warning` },
               {
                 key: "locked",
-                k: "Locked out now",
-                v: unread ? "Not read from Keycloak" : locked.length ? locked.map(personName).join(", ") : "Nobody",
+                k: "Locked out",
+                v: unread ? "Unknown" : locked.length ? locked.map(personName).join(", ") : "None",
                 tone: locked.length ? "bad" : "default",
               },
             ]}
@@ -385,7 +389,7 @@ function RenewCard({ certs, pending, error, className }: { certs: ApiCertificate
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title="Certificates to renew"
-        meta="Ending within 30 days, or on a classical key"
+        meta="Expiring within 30 days, or using a classical key"
         action={
           <Link href="/manage/certificates" className={linkText}>
             All certificates
@@ -393,7 +397,7 @@ function RenewCard({ certs, pending, error, className }: { certs: ApiCertificate
         }
       />
       {pending ? (
-        <Loading label="Reading the certificates…" lines={4} className="p-4" />
+        <Loading label="Loading certificates…" lines={4} className="p-4" />
       ) : error ? (
         <Note>{error}</Note>
       ) : (
@@ -407,7 +411,7 @@ function RenewCard({ certs, pending, error, className }: { certs: ApiCertificate
           </div>
           {shown.length === 0 ? (
             <p className="px-4 py-3 text-sm text-muted-foreground">
-              Nothing to renew: every live certificate has over 30 days left, on a quantum-safe key.
+              No certificates to renew. All valid certificates have over 30 days left and use quantum-safe keys.
             </p>
           ) : (
             <>
@@ -506,11 +510,11 @@ function AuthoritiesCard({ authorities, pending, error }: { authorities: ApiAuth
         }
       />
       {pending ? (
-        <Loading label="Reading the authorities…" lines={3} className="p-4" />
+        <Loading label="Loading certificate authorities…" lines={3} className="p-4" />
       ) : error ? (
         <Note>{error}</Note>
       ) : authorities.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No authority yet: an admin makes one to issue from.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No certificate authority. An admin must create one to issue certificates.</p>
       ) : (
         <ul aria-label="Authorities">
           {authorities.map((a) => (
@@ -523,14 +527,14 @@ function AuthoritiesCard({ authorities, pending, error }: { authorities: ApiAuth
               </span>
               {a.pqcThroughout && (
                 <Badge variant="secondary" className={cn("shrink-0", softBadge)}>
-                  pqc
+                  PQC
                 </Badge>
               )}
             </li>
           ))}
           {next && (
             <li className="px-4 py-3 text-xs text-muted-foreground">
-              Revocation lists are published again daily; next due {fdate(next)}.
+              Revocation lists are reissued daily. Next update {fdate(next)}.
             </li>
           )}
         </ul>
@@ -564,7 +568,7 @@ function ActivityCard() {
     <Card className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Activity"
-        meta="What people did to accounts and certificates"
+        meta="Recent account and certificate changes"
         action={
           <Link href="/manage/activity" className={linkText}>
             All activity
@@ -572,11 +576,11 @@ function ActivityCard() {
         }
       />
       {accountEvents.isPending || pkiEvents.isPending ? (
-        <Loading label="Reading the record…" lines={4} className="p-4" />
+        <Loading label="Loading activity…" lines={4} className="p-4" />
       ) : error ? (
         <Note>{error.message}</Note>
       ) : entries.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">Nothing on the record yet.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No activity recorded.</p>
       ) : (
         <ActivityList entries={entries} ctx={ctx} label="Latest activity" />
       )}

@@ -23,10 +23,10 @@ export function CertificatesView() {
   const header = (
     <PageHeader
       title="Certificates"
-      description="Post-quantum certificates this guardian issues, soonest to end first."
+      description="Certificates issued by this guardian, soonest expiry first."
       info={{
         label: "About certificates",
-        text: "Made, signed and checked by conflux cert in FIPS 140-3 mode: ML-DSA from the root to the leaf unless you choose otherwise.",
+        text: "Generated, signed and verified by conflux cert in FIPS 140-3 mode. ML-DSA is used from root to leaf unless another algorithm is chosen.",
       }}
     >
       {g.can.audit && <IssueCertificateButton />}
@@ -36,8 +36,8 @@ export function CertificatesView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Certificates need guardian-auditor"
-        text="What this guardian certified, and where it is served, is an auditor's record to read."
+        title="Auditor role required"
+        text="Certificates and the endpoints that serve them are available to Auditor, Manager and Admin accounts."
       />
     )
   return <Certificates header={header} />
@@ -57,17 +57,17 @@ function Certificates({ header }: { header: React.ReactNode }) {
   const error = authorities.error ?? certs.error ?? endpoints.error
 
   const body = (() => {
-    if (pending) return <Loading label="Reading the certificates…" lines={6} />
+    if (pending) return <Loading label="Loading certificates…" lines={6} />
     if (error) return <Note>{error.message}</Note>
     if (authorityList.length === 0)
       return (
         <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
-            <EmptyTitle className="font-semibold">No authority yet</EmptyTitle>
+            <EmptyTitle className="font-semibold">No certificate authority</EmptyTitle>
             <EmptyDescription>
               {g.can.realm
-                ? "Make one to issue from: a root, and an issuing CA beneath it."
-                : "An admin makes the authority certificates are issued from."}
+                ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
+                : "An admin must create a certificate authority before certificates can be issued."}
             </EmptyDescription>
           </EmptyHeader>
           <NewAuthorityButton />
@@ -95,7 +95,7 @@ export function Unavailable({ why }: { why: string }) {
   return (
     <Note role="alert" className="flex gap-2 text-foreground">
       <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
-      {why}. Nothing can be issued or revoked until it can.
+      {why}. Certificates cannot be issued or revoked until this is resolved.
     </Note>
   )
 }

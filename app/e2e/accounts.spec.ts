@@ -35,7 +35,7 @@ test("lists every person with their role, state, last sign-in, lockout and what 
   await row(page, "kc-break-glass").getByRole("button", { name: "Why kc-break-glass is protected" }).click()
   await expect(page.getByText("holds realm-management realm-admin in Keycloak")).toBeVisible()
 
-  // The machines each answers for, and the certificates each issued.
+  // The nodes each owns, and the certificates each issued.
   const cells = (username: string) => row(page, username).getByRole("cell")
   await expect(cells("r.okafor").nth(4)).toHaveText("13")
   await expect(cells("r.okafor").nth(5)).toHaveText("16")
@@ -103,7 +103,7 @@ test("creates an account in steps and shows its temporary password once", async 
   const shown = dialog(page, "Temporary password for a.kim")
   await expect(shown.getByRole("status", { name: "Temporary password" })).toHaveText(/\S{20}/)
   await expect(shown).toContainText("Shown once.")
-  await shown.getByRole("button", { name: "I have handed it over" }).click()
+  await shown.getByRole("button", { name: "Done" }).click()
   await expect(shown).toBeHidden()
 
   await expect(listed(page, "a.kim")).toContainText("Auditor")
@@ -133,7 +133,7 @@ test("a temporary password that lands after its dialog was closed is never shown
 
   // The account is made all the same; the password it came with is dropped unseen.
   release()
-  await expect(toast(page, "a.kim is created — reset their password to hand one over.")).toBeVisible()
+  await expect(toast(page, "a.kim created. The temporary password was not shown; reset the password to issue a new one.")).toBeVisible()
   await expect(dialog(page, "Temporary password for a.kim")).toHaveCount(0)
   await expect(listed(page, "a.kim")).toContainText("Pending setup")
 })
@@ -149,7 +149,7 @@ test("a reset password that lands after its dialog was closed is never shown", a
   await expect(confirm).toBeHidden()
 
   release()
-  await expect(toast(page, "j.wren’s password is reset — reset it again to hand one over.")).toBeVisible()
+  await expect(toast(page, "Password for j.wren reset. The temporary password was not shown; reset again to issue a new one.")).toBeVisible()
   await expect(dialog(page, "Temporary password for j.wren")).toHaveCount(0)
 })
 
@@ -164,12 +164,12 @@ test("changes a role, unlocks, disables, resets and deletes, each beside what it
   await row(page, "m.hale").getByRole("button", { name: "Edit m.hale’s role" }).click()
   await row(page, "m.hale").getByLabel("Role for m.hale").selectOption("guardian-user")
   await row(page, "m.hale").getByRole("button", { name: "Save" }).click()
-  await expect(toast(page, "m.hale is now a user, from their next request.")).toBeVisible()
+  await expect(toast(page, "m.hale is now a user. Takes effect on their next request.")).toBeVisible()
   await expect(row(page, "m.hale").getByRole("cell").nth(1)).toHaveText("User")
 
   // Unlocking waits beside the lockout, and asks nothing: it takes nothing away.
   await row(page, "s.ibarra").getByRole("button", { name: "Unlock" }).click()
-  await expect(toast(page, "s.ibarra may sign in again.")).toBeVisible()
+  await expect(toast(page, "s.ibarra unlocked. Failed sign-in attempts cleared.")).toBeVisible()
   await expect(row(page, "s.ibarra")).not.toContainText("Locked out")
 
   // Disabling waits beside the state, and still asks.
@@ -181,10 +181,10 @@ test("changes a role, unlocks, disables, resets and deletes, each beside what it
 
   await act("j.wren", "Reset password…")
   await dialog(page, "Reset j.wren’s password?").getByRole("button", { name: "Reset password" }).click()
-  await expect(dialog(page, "Temporary password for j.wren")).toContainText("Their sessions have ended.")
-  await page.getByRole("button", { name: "I have handed it over" }).click()
+  await expect(dialog(page, "Temporary password for j.wren")).toContainText("All sessions for this account have ended.")
+  await page.getByRole("button", { name: "Done" }).click()
 
-  await act("t.nguyen", "Delete…")
+  await act("t.nguyen", "Delete account…")
   const del = dialog(page, "Delete t.nguyen?")
   const confirm = del.getByRole("button", { name: "Delete account" })
   await expect(confirm).toBeDisabled()
@@ -200,7 +200,7 @@ test("changes a role, unlocks, disables, resets and deletes, each beside what it
     "Unlocked Sol Ibarra",
     "Disabled Sol Ibarra",
     "Reset the password of Jo Wren",
-    "Deleted t.nguyen, a user",
+    "Deleted t.nguyen (User)",
   ])
     await expect(record.getByRole("row").filter({ hasText: line })).toContainText("Done")
 })
@@ -256,6 +256,6 @@ test.describe("who sees what", () => {
   test("a user is told the people are not theirs", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/manage/people")
-    await expect(page.getByText("Accounts need guardian-auditor")).toBeVisible()
+    await expect(page.getByText("Auditor role required")).toBeVisible()
   })
 })

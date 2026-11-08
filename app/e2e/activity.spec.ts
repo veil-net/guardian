@@ -20,7 +20,7 @@ test("one record of accounts and certificates, newest first, with each record's 
   await expect(lines(page).first()).toContainText("Created Thi Nguyen as a user")
   await expect(lines(page).first()).toContainText("Rhea Okafor")
   await expect(line(page, "Disabled Jo Wren")).toContainText("Done")
-  await expect(line(page, "Probed nexus.office.example.gov:8443: it fails")).toContainText("guardian")
+  await expect(line(page, "Probed nexus.office.example.gov:8443: failed")).toContainText("guardian")
 
   await expect(page.getByRole("link", { name: "Accounts CSV" })).toHaveAttribute("href", "/api/guardian/accounts/events.csv?")
   await expect(page.getByRole("link", { name: "Certificates CSV" })).toHaveAttribute("href", "/api/guardian/pki/events.csv?")
@@ -120,11 +120,11 @@ test("reads older entries a page at a time, merging both records in order", asyn
   // staging was issued in June, past the account record's first page.
   await search.fill("staging")
   await expect(page.getByText("No entry matches.")).toBeVisible()
-  await page.getByRole("button", { name: "Read older" }).click()
+  await page.getByRole("button", { name: "Load older" }).click()
   await expect(line(page, "Issued staging.office.example.gov")).toBeVisible()
   await search.fill("Morgan Hale as an auditor")
   await expect(line(page, "Created Morgan Hale as an auditor")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Read older" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0)
 })
 
 test.describe("who sees what", () => {
@@ -138,6 +138,6 @@ test.describe("who sees what", () => {
   test("a user is told it is not theirs", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/manage/activity")
-    await expect(page.getByText("Activity needs guardian-auditor")).toBeVisible()
+    await expect(page.getByText("Auditor role required")).toBeVisible()
   })
 })

@@ -110,9 +110,9 @@ function NewAccountForm() {
 
   function personProblem(): string | null {
     if (!USERNAME.test(username) || username.startsWith("service-account-"))
-      return "A username is 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit."
+      return "Usernames are 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit."
     if (Object.values(accounts.data ?? {}).some((a) => a.username === username)) return `An account named ${username} already exists`
-    if (!f.firstName.trim() || !f.lastName.trim()) return "Give their first and last name."
+    if (!f.firstName.trim() || !f.lastName.trim()) return "Enter a first and last name."
     return null
   }
 
@@ -134,7 +134,7 @@ function NewAccountForm() {
       // Shown only in the dialog that asked for it, if it is still open; a
       // password that lands after it closed is dropped, and a reset makes another.
       if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password: temporaryPassword, created: true }))
-        g.flash(`${account.username} is created — reset their password to hand one over.`)
+        g.flash(`${account.username} created. The temporary password was not shown; reset the password to issue a new one.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -143,7 +143,7 @@ function NewAccountForm() {
   return (
     <StepsForm
       title="Create account"
-      description="In Keycloak, with one role or none. You hand over a temporary password."
+      description="Creates a Keycloak account with one role or none, and a temporary password."
       steps={NEW_ACCOUNT_STEPS}
       flow={steps}
       check={(at) => (at === 0 ? personProblem() : null)}
@@ -167,7 +167,7 @@ function NewAccountForm() {
               autoComplete="off"
               autoFocus
             />
-            <FieldDescription>Lowercase. They sign in with it.</FieldDescription>
+            <FieldDescription>Lowercase. Used to sign in.</FieldDescription>
           </Field>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field>
@@ -191,10 +191,10 @@ function NewAccountForm() {
       {steps.at === 1 && (
         <ChoiceList
           name="a-role"
-          legend="Which role?"
+          legend="Role"
           info={{
             label: "About roles",
-            text: "Each role includes the ones below it. Give the lowest that covers the job.",
+            text: "Each role includes the permissions of the roles below it. Assign the least-privileged role that meets the need.",
           }}
           value={f.role}
           onChange={set("role")}
@@ -221,8 +221,8 @@ function NewAccountForm() {
           ]}
         >
           <Note className="text-xs">
-            Their temporary password is shown once, next. At their first sign-in they set up a one-time code and choose
-            their own.
+            The temporary password is shown once, on the next screen. At first sign-in, the user must set up a one-time code
+            and choose a new password.
           </Note>
         </StepsReview>
       )}
@@ -257,7 +257,7 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
       await navigator.clipboard.writeText(overlay.password)
       setCopied(true)
     } catch {
-      g.flash("The browser refused clipboard access. Read it off the screen instead.")
+      g.flash("Clipboard access was denied. Copy the password manually.")
     }
   }
 
@@ -267,15 +267,17 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
         <DialogTitle>Temporary password for {overlay.username}</DialogTitle>
         <DialogDescription>
           {overlay.created
-            ? "The account exists. Hand this over by a channel you trust."
-            : "Their sessions have ended. Hand this over by a channel you trust."}
+            ? "Account created. Deliver this password to the user over a trusted channel."
+            : "All sessions for this account have ended. Deliver this password over a trusted channel."}
         </DialogDescription>
       </DialogHeader>
       <Alert className="bg-muted">
         <KeyRoundIcon className="text-destructive" />
         <AlertDescription className="text-foreground">
-          <b className="font-semibold">Shown once.</b> Guardian keeps it nowhere. At the next sign-in Keycloak has{" "}
-          {overlay.username} set up a one-time code and choose a password of their own.
+          <b className="font-semibold">Shown once. Copy it now; it cannot be retrieved later.</b>{" "}
+          {overlay.created
+            ? `At first sign-in, ${overlay.username} must set up a one-time code and choose a new password.`
+            : `At next sign-in, ${overlay.username} must choose a new password. Their one-time code is unchanged.`}
         </AlertDescription>
       </Alert>
       <div className="flex items-center gap-2">
@@ -291,7 +293,7 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
         </Button>
       </div>
       <DialogFooter>
-        <Button onClick={g.closeModal}>I have handed it over</Button>
+        <Button onClick={g.closeModal}>Done</Button>
       </DialogFooter>
     </>
   )
@@ -354,7 +356,7 @@ function EnableForm({ account }: { account: ApiAccount }) {
     const asked = g.state.modal
     if (await run(() => update.mutateAsync({ id: account.id, enabled: !disabling }))) {
       g.closeModalIf(asked)
-      g.flash(disabling ? `${account.username} is disabled and signed out.` : `${account.username} may sign in again.`)
+      g.flash(disabling ? `${account.username} disabled. All sessions ended.` : `${account.username} enabled.`)
     }
   }
 
@@ -366,8 +368,8 @@ function EnableForm({ account }: { account: ApiAccount }) {
         </DialogTitle>
         <DialogDescription>
           {disabling
-            ? "Every session they have ends now, and sign-in is refused until an admin enables the account again. Nothing about it is deleted."
-            : "They sign in as before, with their own password and one-time code."}
+            ? "All sessions for this account end immediately, and sign-in is blocked until an admin enables it again. Nothing is deleted."
+            : "The account can sign in again with its existing password and one-time code."}
         </DialogDescription>
       </DialogHeader>
       {error && <FieldError>{error}</FieldError>}
@@ -407,7 +409,7 @@ function ResetForm({ account }: { account: ApiAccount }) {
     let password = ""
     if (await run(async () => (password = (await reset.mutateAsync(account.id)).temporaryPassword))) {
       if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password, created: false }))
-        g.flash(`${account.username}’s password is reset — reset it again to hand one over.`)
+        g.flash(`Password for ${account.username} reset. The temporary password was not shown; reset again to issue a new one.`)
     }
   }
 
@@ -416,8 +418,8 @@ function ResetForm({ account }: { account: ApiAccount }) {
       <DialogHeader>
         <DialogTitle>Reset {account.username}’s password?</DialogTitle>
         <DialogDescription>
-          Their password stops working and every session they have ends. You are shown a temporary one to hand over;
-          at the next sign-in they choose their own. Their one-time code stays as it is.
+          The current password stops working and all sessions end immediately. A temporary password is shown once; at
+          next sign-in the user must choose a new one. The one-time code is unchanged.
         </DialogDescription>
       </DialogHeader>
       {error && <FieldError>{error}</FieldError>}
@@ -453,7 +455,7 @@ function DeleteForm({ account }: { account: ApiAccount }) {
     if (!matches) return
     if (await run(() => remove.mutateAsync(account.id))) {
       g.closeModalIf(asked)
-      g.flash(`${account.username} is deleted. What was done to the account stays in the activity log.`)
+      g.flash(`${account.username} deleted. Its activity remains in the log.`)
     }
   }
 
@@ -462,7 +464,8 @@ function DeleteForm({ account }: { account: ApiAccount }) {
       <DialogHeader>
         <DialogTitle>Delete {account.username}?</DialogTitle>
         <DialogDescription>
-          The account goes from Keycloak, with its password and one-time code. Disabling keeps it, if they may be back.
+          The account, its password and one-time code are permanently removed from Keycloak. This cannot be undone. To
+          suspend access instead, disable the account.
         </DialogDescription>
       </DialogHeader>
       <Field>

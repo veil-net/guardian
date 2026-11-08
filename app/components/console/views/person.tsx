@@ -29,7 +29,6 @@ import { EnableButton, Lockout, RoleEdit, useSignOutEverywhere } from "@/compone
 import {
   changeable,
   commissionedBy,
-  firstName,
   Initials,
   issuedBy,
   lastSignInTime,
@@ -40,11 +39,13 @@ import {
   personState,
   PersonStateMark,
   ROLE_WHAT,
-  roleSaid,
+  roleWord,
   type Changeable,
 } from "@/components/console/manage/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
+  dataPanel,
+  dataPanelBody,
   FactFlow,
   linkText,
   Loading,
@@ -71,12 +72,15 @@ import { fdate } from "@/lib/guardian/format"
 /** Rows a person's table shows before it pages, with a search and a refresh above it. */
 const PAGE = 10
 
+/** A phrase as a value reads: its first letter capitalised. */
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
 const head = tableHead
 const cell = tableCell
 
 /**
  * One person: who they are and every change an admin may make to them, in
- * place; the machines they answer for and those they commissioned, a manager
+ * place; the nodes they own and those they commissioned, a manager
  * handing one on from here; the certificates they issued; and their recent
  * sign-ins and what was done by them or to their account. Auditor and up.
  */
@@ -86,8 +90,8 @@ export function PersonView({ id }: { id: string }) {
     return (
       <NeedsAuditor
         header={<PageHeader title="Person" />}
-        title="People need guardian-auditor"
-        text="Who holds which role, and what they did, is an access review. Your own account is in Keycloak's account page, from the menu under your name."
+        title="Auditor role required"
+        text="People and their activity are available to Auditor, Manager and Admin accounts. To manage your own account, open Keycloak account from the account menu."
       />
     )
   return <Person id={id} />
@@ -110,13 +114,16 @@ function Person({ id }: { id: string }) {
     return (
       <Page>
         <PageHeader title="Person" />
-        <Loading label="Reading Keycloak…" lines={6} />
+        <Loading label="Loading account…" lines={6} />
       </Page>
     )
   if (!a)
     return (
       <Page>
-        <PageHeader title="Person not found" description={accounts.error ? accounts.error.message : "No account here has that id: it may have been deleted."} />
+        <PageHeader
+          title="Person not found"
+          description={accounts.error ? accounts.error.message : "No account has this ID. It may have been deleted."}
+        />
         <Link href="/manage/people" className={linkText}>
           All people
         </Link>
@@ -186,8 +193,8 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
             v: (
               <span className="flex flex-wrap items-center gap-1.5">
                 <RoleEdit account={a} editable={may.role} />
-                <InfoTip label={role === NO_ROLE ? "What having no role means" : `What ${roleSaid(role)} may do`}>
-                  {ROLE_WHAT[role]} Each role includes the ones below it.
+                <InfoTip label={role === NO_ROLE ? "About having no role" : `About the ${roleWord(role)} role`}>
+                  {ROLE_WHAT[role]} Each role includes the permissions of the roles below it.
                 </InfoTip>
               </span>
             ),
@@ -197,12 +204,12 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
             k: "Account",
             v: (
               <span className="flex flex-wrap items-center gap-1.5">
-                {a.federated ? "Federated, from the agency’s identity provider" : "Local, held in Keycloak"}
+                {a.federated ? "Federated (agency identity provider)" : "Local (Keycloak)"}
                 {a.protected && (
                   <>
                     <Badge variant="outline">Keycloak only</Badge>
                     <InfoTip label={`Why ${a.username} is protected`}>
-                      {a.username} {a.protected}, so guardian leaves it alone. Change it in Keycloak.
+                      {a.username} {a.protected}. It can be changed only in Keycloak.
                     </InfoTip>
                   </>
                 )}
@@ -211,19 +218,23 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
           },
           {
             key: "sign-in",
-            k: "Signs in with",
-            v: a.federated ? "The agency’s identity provider" : "A password and a one-time code",
+            k: "Authentication",
+            v: a.federated ? "Agency identity provider" : "Password and one-time code",
           },
           {
             key: "pending",
-            k: "Still to do at sign-in",
-            v: a.pending.length ? a.pending.map(pendingWord).join(", ") : <span className="text-muted-foreground">Nothing</span>,
+            k: "Required at next sign-in",
+            v: a.pending.length ? (
+              sentence(a.pending.map(pendingWord).join(", "))
+            ) : (
+              <span className="text-muted-foreground">None</span>
+            ),
             tone: a.pending.length && a.enabled ? "warn" : "default",
           },
           {
             key: "last",
             k: "Last sign-in",
-            v: lastSignInTime(a) ?? <span className="text-muted-foreground">{a.lockedOut === null ? "Not read from Keycloak" : "None recorded"}</span>,
+            v: lastSignInTime(a) ?? <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "None recorded"}</span>,
             mono: !!a.lastSignInAt,
           },
           {
@@ -232,7 +243,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
             v: a.lockedOut ? (
               <Lockout account={a} canUnlock={may.unlock} />
             ) : (
-              <span className="text-muted-foreground">{a.lockedOut === null ? "Not read from Keycloak" : "Not locked out"}</span>
+              <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
           {
@@ -241,7 +252,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
             v: a.createdAt ? `${fdate(a.createdAt)}${created ? ` by ${created.actor}` : ""}` : "—",
           },
           ...(a.externalAuditor
-            ? [{ key: "external", k: "Audit workspaces", v: "Reaches the audits they are a member of" }]
+            ? [{ key: "external", k: "External auditor", v: "Access to the audits they are a member of" }]
             : []),
         ]}
       />
@@ -259,7 +270,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
           )}
           {may.remove && (
             <Button variant="destructive" size="sm" className="ml-auto" onClick={() => g.openModal({ kind: "account-delete", accountId: a.id })}>
-              Delete…
+              Delete account…
             </Button>
           )}
         </div>
@@ -269,9 +280,9 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
 }
 
 /**
- * The machines in service they answer for, then those they commissioned that
- * someone else now does. A revoked one is Protect's to list, and its
- * revocation is in their activity.
+ * The nodes in service they own, then those they commissioned that someone
+ * else now owns. A revoked one is Protect's to list, and its revocation is in
+ * their activity.
  */
 function Machines({ a }: { a: ApiAccount }) {
   const g = useConsole()
@@ -289,14 +300,13 @@ function Machines({ a }: { a: ApiAccount }) {
   const paged = all.length > PAGE
 
   return (
-    <Card role="region" aria-label="Machines" className="min-w-0 gap-0 py-0">
+    <Card role="region" aria-label="Nodes" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>
       <PanelHeader
         title={
           <span className="flex items-center gap-1.5">
-            Machines
-            <InfoTip label="How machines are linked to a person">
-              A person answers for the machines they own: those they commissioned, until a manager hands one on. Owning one
-              grants nothing.
+            Nodes
+            <InfoTip label="About node ownership">
+              A person owns the nodes they commission until a manager reassigns them. Ownership grants no access.
             </InfoTip>
           </span>
         }
@@ -309,60 +319,62 @@ function Machines({ a }: { a: ApiAccount }) {
       />
       {paged && (
         <DataToolbar>
-          <TableSearch value={query} onChange={setQuery} placeholder="Name, address or realm" label={`Search ${firstName(a)}’s machines`} />
-          <TableRefresh refresh={refresh} label="Refresh machines" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Name, address or realm" label="Search nodes" />
+          <TableRefresh refresh={refresh} label="Refresh nodes" />
         </DataToolbar>
       )}
       {all.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">Owns no machine, and commissioned none.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No nodes owned or commissioned.</p>
       ) : (
         <>
-          <ul aria-label={`${firstName(a)}’s machines`} className="divide-y md:hidden">
-            {pageRows.map((n) => (
-              <li key={n.id}>
-                <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
-              </li>
-            ))}
-          </ul>
-          <Table className="min-w-160 max-md:hidden">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={head}>Machine</TableHead>
-                <TableHead className={cn(head, "w-32")}>Status</TableHead>
-                <TableHead className={cn(head, "w-36")}>Credential</TableHead>
-                <TableHead className={cn(head, "w-44")}>Owner</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableRows animateKey={`${pager.page}|${pager.size}`}>
-              {pageRows.map((n) => {
-                const openIt = () => g.openNode(n.id)
-                const open = rowOpenProps(openIt)
-                return (
-                  <TableRow key={n.id} {...open}>
-                    <TableCell className={cell}>
-                      <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
-                        {n.name}
-                      </RowOpenButton>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {n.realmName} · <span className="font-mono">{n.addrShown ?? "—"}</span>
-                        {madeIds.has(n.id) ? ` · commissioned ${fdate(n.issuedAt)}` : ""}
-                      </div>
-                    </TableCell>
-                    <TableCell className={cn(cell, "text-xs")}>
-                      <StateMark state={machineState(n, g.telemetryOf(n))} />
-                    </TableCell>
-                    <TableCell className={cell}>
-                      <CredentialMeter n={n} />
-                    </TableCell>
-                    <TableCell className={cn(cell, "text-xs")}>
-                      <OwnerEdit n={n} />
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableRows>
-          </Table>
-          {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No machine matches.</NoMatch>}
+          <div className={cn(paged && dataPanelBody)}>
+            <ul aria-label="Nodes" className="divide-y md:hidden">
+              {pageRows.map((n) => (
+                <li key={n.id}>
+                  <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+                </li>
+              ))}
+            </ul>
+            <Table className="min-w-160 max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={head}>Node</TableHead>
+                  <TableHead className={cn(head, "w-32")}>Status</TableHead>
+                  <TableHead className={cn(head, "w-36")}>Credential</TableHead>
+                  <TableHead className={cn(head, "w-44")}>Owner</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${pager.page}|${pager.size}`}>
+                {pageRows.map((n) => {
+                  const openIt = () => g.openNode(n.id)
+                  const open = rowOpenProps(openIt)
+                  return (
+                    <TableRow key={n.id} {...open}>
+                      <TableCell className={cell}>
+                        <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                          {n.name}
+                        </RowOpenButton>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {n.realmName} · <span className="font-mono">{n.addrShown ?? "—"}</span>
+                          {madeIds.has(n.id) ? ` · commissioned ${fdate(n.issuedAt)}` : ""}
+                        </div>
+                      </TableCell>
+                      <TableCell className={cn(cell, "text-xs")}>
+                        <StateMark state={machineState(n, g.telemetryOf(n))} />
+                      </TableCell>
+                      <TableCell className={cell}>
+                        <CredentialMeter n={n} />
+                      </TableCell>
+                      <TableCell className={cn(cell, "text-xs")}>
+                        <OwnerEdit n={n} />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableRows>
+            </Table>
+            {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
+          </div>
           {paged && <DataPager pager={pager} />}
         </>
       )}
@@ -370,7 +382,7 @@ function Machines({ a }: { a: ApiAccount }) {
   )
 }
 
-/** The certificates they issued, soonest to end first; one for a machine names it. */
+/** The certificates they issued, soonest to end first; one for a node names it. */
 function Certificates({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const certs = useCertificates({ enabled: g.can.audit, poll: false })
@@ -387,10 +399,10 @@ function Certificates({ a }: { a: ApiAccount }) {
   const paged = all.length > PAGE
 
   return (
-    <Card role="region" aria-label="Certificates" className="min-w-0 gap-0 py-0">
+    <Card role="region" aria-label="Certificates" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>
       <PanelHeader
         title="Certificates"
-        meta={certs.isPending ? "reading…" : `${all.length} issued by ${firstName(a)}`}
+        meta={certs.isPending ? "Loading…" : `${all.length} issued`}
         action={
           <Link href="/manage/certificates" className={linkText}>
             All certificates
@@ -399,79 +411,81 @@ function Certificates({ a }: { a: ApiAccount }) {
       />
       {paged && (
         <DataToolbar>
-          <TableSearch value={query} onChange={setQuery} placeholder="Name, address or authority" label={`Search ${firstName(a)}’s certificates`} />
+          <TableSearch value={query} onChange={setQuery} placeholder="Name, address or authority" label="Search certificates" />
           <TableRefresh refresh={refresh} label="Refresh certificates" />
         </DataToolbar>
       )}
       {certs.isPending ? (
-        <Loading label="Reading the certificates…" lines={3} className="p-4" />
+        <Loading label="Loading certificates…" lines={3} className="p-4" />
       ) : certs.error ? (
         <Note>{certs.error.message}</Note>
       ) : all.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">Issued no certificate here.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No certificates issued.</p>
       ) : (
         <>
-          <ul aria-label={`${firstName(a)}’s certificates`} className="divide-y md:hidden">
-            {pageRows.map((c) => (
-              <li key={c.serial}>
-                <CertificateListItem c={c} onOpen={() => g.openCertificate(c.serial)} />
-              </li>
-            ))}
-          </ul>
-          <Table className="min-w-160 max-md:hidden">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={head}>Certificate</TableHead>
-                <TableHead className={cn(head, "w-40")}>Key</TableHead>
-                <TableHead className={cn(head, "w-32")}>Machine</TableHead>
-                <TableHead className={cn(head, "w-36")}>Expires</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableRows animateKey={`${pager.page}|${pager.size}`}>
-              {pageRows.map((c) => {
-                const openIt = () => g.openCertificate(c.serial)
-                const open = rowOpenProps(openIt)
-                const machine = c.profile !== "server" ? machineByName.get(c.commonName) : undefined
-                return (
-                  <TableRow key={c.serial} {...open} className={cn(open.className, !live(c) && "text-muted-foreground")}>
-                    <TableCell className={cell}>
-                      <RowOpenButton name={c.commonName} onOpen={openIt} className="block font-mono font-medium">
-                        {c.commonName}
-                      </RowOpenButton>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {PROFILE_LABEL[c.profile]} · {c.issuer}
-                      </div>
-                    </TableCell>
-                    <TableCell className={cell}>
-                      <span className="inline-flex items-center gap-1.5 text-xs">
-                        <span className="font-mono">{c.keyAlgorithm}</span>
-                        <ClassTag cls={c.keyClass} />
-                      </span>
-                    </TableCell>
-                    <TableCell className={cn(cell, "text-xs")}>
-                      {machine ? (
-                        <button
-                          type="button"
-                          aria-label={`Open machine ${machine.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            g.openNode(machine.id)
-                          }}
-                          className={cn(linkText, "font-mono text-xs")}
-                        >
-                          {machine.name}
-                        </button>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className={cell}>{live(c) || c.status === "expired" ? <CertExpiry c={c} /> : <CertStatusMark c={c} />}</TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableRows>
-          </Table>
-          {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No certificate matches.</NoMatch>}
+          <div className={cn(paged && dataPanelBody)}>
+            <ul aria-label="Certificates" className="divide-y md:hidden">
+              {pageRows.map((c) => (
+                <li key={c.serial}>
+                  <CertificateListItem c={c} onOpen={() => g.openCertificate(c.serial)} />
+                </li>
+              ))}
+            </ul>
+            <Table className="min-w-160 max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={head}>Certificate</TableHead>
+                  <TableHead className={cn(head, "w-40")}>Key</TableHead>
+                  <TableHead className={cn(head, "w-32")}>Node</TableHead>
+                  <TableHead className={cn(head, "w-36")}>Expires</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${pager.page}|${pager.size}`}>
+                {pageRows.map((c) => {
+                  const openIt = () => g.openCertificate(c.serial)
+                  const open = rowOpenProps(openIt)
+                  const machine = c.profile !== "server" ? machineByName.get(c.commonName) : undefined
+                  return (
+                    <TableRow key={c.serial} {...open} className={cn(open.className, !live(c) && "text-muted-foreground")}>
+                      <TableCell className={cell}>
+                        <RowOpenButton name={c.commonName} onOpen={openIt} className="block font-mono font-medium">
+                          {c.commonName}
+                        </RowOpenButton>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {PROFILE_LABEL[c.profile]} · {c.issuer}
+                        </div>
+                      </TableCell>
+                      <TableCell className={cell}>
+                        <span className="inline-flex items-center gap-1.5 text-xs">
+                          <span className="font-mono">{c.keyAlgorithm}</span>
+                          <ClassTag cls={c.keyClass} />
+                        </span>
+                      </TableCell>
+                      <TableCell className={cn(cell, "text-xs")}>
+                        {machine ? (
+                          <button
+                            type="button"
+                            aria-label={`Open node ${machine.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              g.openNode(machine.id)
+                            }}
+                            className={cn(linkText, "font-mono text-xs")}
+                          >
+                            {machine.name}
+                          </button>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className={cell}>{live(c) || c.status === "expired" ? <CertExpiry c={c} /> : <CertStatusMark c={c} />}</TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableRows>
+            </Table>
+            {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No certificate matches.</NoMatch>}
+          </div>
           {paged && <DataPager pager={pager} />}
         </>
       )}
@@ -512,7 +526,7 @@ function Activity({ a }: { a: ApiAccount }) {
     <Card role="region" aria-label="Activity" className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Activity"
-        meta={`What ${firstName(a)} did, and what was done to the account`}
+        meta="Actions by and on this account"
         action={
           <Link href="/manage/activity" className={linkText}>
             All activity
@@ -520,11 +534,11 @@ function Activity({ a }: { a: ApiAccount }) {
         }
       />
       {pending ? (
-        <Loading label="Reading the record…" lines={4} className="p-4" />
+        <Loading label="Loading activity…" lines={4} className="p-4" />
       ) : entries.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">Nothing on the record yet.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No activity recorded.</p>
       ) : (
-        <ActivityList entries={entries.slice(0, ACTIVITY_SHOWN)} ctx={ctx} label={`${firstName(a)}’s activity`} self={a.username} />
+        <ActivityList entries={entries.slice(0, ACTIVITY_SHOWN)} ctx={ctx} label="Latest activity" self={a.username} />
       )}
     </Card>
   )
