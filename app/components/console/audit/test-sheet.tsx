@@ -55,11 +55,11 @@ export function TestSheet({ open, onClose }: { open: string | null; onClose: () 
           ) : (
             <>
               <SheetHeader className="border-b pr-12">
-                <SheetTitle className="text-lg font-semibold">{listed?.title ?? "Test"}</SheetTitle>
-                <SheetDescription>{detail.error ? "It could not be read." : "Reading what it found…"}</SheetDescription>
+                <SheetTitle className="text-lg font-semibold">{listed?.title ?? "Audit test"}</SheetTitle>
+                <SheetDescription>{detail.error ? "The test could not be loaded." : "Loading test results…"}</SheetDescription>
               </SheetHeader>
               <div className="p-4">
-                {detail.error ? <Note>{detail.error.message}</Note> : <Loading label="Reading what it found…" lines={6} />}
+                {detail.error ? <Note>{detail.error.message}</Note> : <Loading label="Loading test results…" lines={6} />}
               </div>
             </>
           )}
@@ -79,13 +79,13 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
   return (
     <>
       <SheetHeader className="gap-1.5 border-b pr-12">
-        <span className="text-xs font-medium text-muted-foreground">Test · dealt with in {AREA_WORD[test.area]}</span>
+        <span className="text-xs font-medium text-muted-foreground">Audit test · remediation in {AREA_WORD[test.area]}</span>
         <SheetTitle className="text-lg font-semibold">{test.title}</SheetTitle>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <Mark said={said} />
           <SheetDescription className="text-xs">
             {test.since && test.status !== "passing" ? `since ${fdate(test.since)} · ` : ""}
-            {test.checkedAt ? `checked ${ftime(test.checkedAt)} UTC` : "not run yet"}
+            {test.checkedAt ? `last run ${ftime(test.checkedAt)} UTC` : "not run"}
           </SheetDescription>
           {test.overdue && <Overdue />}
         </div>
@@ -94,12 +94,21 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
         <FactFlow
           facts={[
-            { key: "found", k: "Found", v: `${test.found} of ${test.total}`, mono: true },
+            {
+              key: "found",
+              k: "Exceptions",
+              v: (
+                <span className="flex min-h-7 items-center">
+                  {test.found} of {test.total}
+                </span>
+              ),
+              mono: true,
+            },
             { key: "owner", k: "Owner", v: <TestOwnerEdit test={test} /> },
             { key: "deadline", k: "Deadline", v: <TestDeadlineEdit test={test} /> },
             {
               key: "where",
-              k: "Dealt with in",
+              k: "Remediation in",
               v: (
                 <Link href={AREA_HREF[test.area]} className={linkText}>
                   {AREA_WORD[test.area]}
@@ -111,14 +120,14 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
 
         <section aria-labelledby="test-found" className="flex flex-col gap-2">
           <h3 id="test-found" className="text-sm font-semibold">
-            What it found
+            Exceptions
           </h3>
           {detail.items.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              {test.status === "passing" ? `Nothing: all ${test.total} hold.` : "Nothing listed."}
+              {test.status === "passing" ? `No exceptions in ${test.total} items tested.` : "No exceptions listed."}
             </p>
           ) : (
-            <ul aria-label="What it found" className="divide-y border">
+            <ul aria-label="Exceptions" className="divide-y border">
               {detail.items.map((i, n) => (
                 <li key={`${i.label}-${n}`} className="flex flex-col gap-0.5 px-3 py-2 sm:flex-row sm:items-baseline sm:gap-3">
                   <span className="min-w-0 font-mono text-xs font-medium wrap-anywhere sm:w-56 sm:shrink-0">{i.label}</span>
@@ -132,7 +141,7 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
         <section aria-labelledby="test-history" className="flex flex-col gap-2">
           <h3 id="test-history" className="flex items-center gap-1.5 text-sm font-semibold">
             History
-            <InfoTip label="About the history">Every change of status, newest first. Only a change is kept, so each since is exact.</InfoTip>
+            <InfoTip label="About the history">Each change of status, newest first. Only changes are recorded, so each start date is exact.</InfoTip>
           </h3>
           <ol aria-label="History" className="divide-y border">
             {detail.history.map((h, n) => (
@@ -149,12 +158,12 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
 
         <section aria-labelledby="test-bears" className="flex flex-col gap-2">
           <h3 id="test-bears" className="text-sm font-semibold">
-            Bears on
+            Mapped requirements
           </h3>
           {catalogue.isPending ? (
-            <Loading label="Reading the catalogue…" lines={2} />
+            <Loading label="Loading catalogue…" lines={2} />
           ) : bears.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No requirement in the catalogue names it.</p>
+            <p className="text-sm text-muted-foreground">No requirement in the catalogue is mapped to this test.</p>
           ) : (
             <dl className="flex flex-col gap-2">
               {frameworks.map((f) => (

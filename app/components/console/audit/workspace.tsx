@@ -72,12 +72,12 @@ export const auditorOf = (a: ApiAuditDetail, op: { externalAuditor: boolean; ses
   op.externalAuditor && a.members.some((m) => !m.removedAt && m.username === op.session.username)
 
 /** Why nothing may be written to an audit just now, or null. */
-export const closedReason = (a: ApiAuditDetail) => (a.status === "open" ? null : "That audit is closed: it is read, not written.")
+export const closedReason = (a: ApiAuditDetail) => (a.status === "open" ? null : "This audit is closed and read-only.")
 
 // --- opening an audit -------------------------------------------------------
 
 const AUDIT_STEPS: Step[] = [
-  { id: "audit", label: "Audit" },
+  { id: "audit", label: "Details" },
   { id: "period", label: "Period" },
   { id: "review", label: "Review" },
 ]
@@ -108,10 +108,10 @@ function NewAuditForm() {
   const known = catalogue.data?.frameworks.map((f) => f.id) ?? [...FRAMEWORK_IDS]
 
   function problem(at: number): string | null {
-    if (at === 0 && !name.trim()) return "Give the audit a name."
-    if (at === 0 && !frameworks.length) return "Choose at least one framework."
-    if (at === 1 && (!from || !to)) return "An audit covers a period: give its first and last days."
-    if (at === 1 && from > to) return "The period ends before it starts."
+    if (at === 0 && !name.trim()) return "Enter a name for the audit."
+    if (at === 0 && !frameworks.length) return "Select at least one framework."
+    if (at === 1 && (!from || !to)) return "Enter the start and end dates of the audit period."
+    if (at === 1 && from > to) return "The end date is before the start date."
     return null
   }
 
@@ -127,7 +127,7 @@ function NewAuditForm() {
       // Taken to it only from the dialog that opened it: an answer that lands
       // after that was closed leaves the operator where they went since.
       if (closeModalIf(asked)) router.push(auditHref(audit.id))
-      op.flash(`${audit.name} is open: admit its auditors from its page.`)
+      op.flash(`${audit.name} created. Admit external auditors from the audit page.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -135,14 +135,14 @@ function NewAuditForm() {
 
   return (
     <StepsForm
-      title="Open an audit"
-      description="A workspace an outside auditor reads and asks in, for its frameworks and period alone."
+      title="Create audit"
+      description="A workspace where external auditors review evidence and raise requests, limited to its frameworks and period."
       steps={AUDIT_STEPS}
       flow={steps}
       check={problem}
       onSubmit={() => void submit()}
-      submitLabel="Open audit"
-      pendingLabel="Opening…"
+      submitLabel="Create audit"
+      pendingLabel="Creating…"
       pending={create.isPending}
       error={error}
       setError={setError}
@@ -194,13 +194,13 @@ function NewAuditForm() {
               setTo(e.target.value)
               setError("")
             }} />
-            <FieldDescription>The last day it covers. Whatever its auditors download is for this period.</FieldDescription>
+            <FieldDescription>Last day included. Evidence downloaded in the audit is limited to this period.</FieldDescription>
           </Field>
         </FieldGroup>
       )}
       {steps.at === 2 && (
         <StepsReview
-          label="The audit to open"
+          label="Audit details"
           onEdit={(i) => {
             setError("")
             steps.go(i)
@@ -212,7 +212,8 @@ function NewAuditForm() {
           ]}
         >
           <Note className="text-xs">
-            Nobody outside reads it until you admit their account, which must hold guardian-external-auditor in Keycloak.
+            External auditors have no access until admitted. Their accounts must hold the guardian-external-auditor role in
+            Keycloak.
           </Note>
         </StepsReview>
       )}
@@ -246,7 +247,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
     try {
       const after = await member.mutateAsync({ id: audit.id, account: adding })
       const added = after.members.find((m) => m.subject === adding)
-      op.flash(`${added?.username ?? "They"} may read ${audit.name} now.`)
+      op.flash(`${added?.username ?? "Auditor"} admitted to ${audit.name}.`)
       setAdding("")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -256,7 +257,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
   return (
     <div className="flex flex-col">
       {current.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">Nobody from outside is admitted yet.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No external auditors admitted.</p>
       ) : (
         <ul aria-label="Members" className="divide-y">
           {current.map((m) => (
@@ -295,7 +296,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
       {admin && (
         <form onSubmit={admit} className="flex flex-col gap-2 border-t px-4 py-3">
           <label htmlFor={`admit-${audit.id}`} className="text-xs font-medium text-muted-foreground">
-            Admit an auditor
+            Admit external auditor
           </label>
           <div className="flex flex-wrap gap-2">
             <NativeSelect
@@ -308,7 +309,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
                 setError("")
               }}
             >
-              <NativeSelectOption value="">{candidates.length ? "Choose an account" : "No account to admit"}</NativeSelectOption>
+              <NativeSelectOption value="">{candidates.length ? "Select an account" : "No eligible accounts"}</NativeSelectOption>
               {candidates.map((a) => (
                 <NativeSelectOption key={a.id} value={a.id}>
                   {a.username}
@@ -316,7 +317,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
               ))}
             </NativeSelect>
             {closed || !candidates.length ? (
-              <Blocked reason={closed ?? "No enabled account holds guardian-external-auditor: grant it in Keycloak first."}>
+              <Blocked reason={closed ?? "No enabled account holds the guardian-external-auditor role. Grant it in Keycloak first."}>
                 <Button type="submit" variant="outline" disabled>
                   Admit
                 </Button>
@@ -349,7 +350,7 @@ function RemoveMember({ audit, subject, username, done }: { audit: ApiAuditDetai
     try {
       await member.mutateAsync({ id: audit.id, account: subject, remove: true })
       done()
-      op.flash(`${username} reads nothing of ${audit.name} now.`)
+      op.flash(`${username} removed from ${audit.name}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -359,8 +360,8 @@ function RemoveMember({ audit, subject, username, done }: { audit: ApiAuditDetai
       <DialogHeader>
         <DialogTitle>Remove {username} from {audit.name}?</DialogTitle>
         <DialogDescription>
-          They read nothing of it from now on: its requests, its evidence, its pack. The record keeps that they were a
-          member, and who removed them and when.
+          They lose access to the audit&apos;s requests, evidence and pack immediately. The audit record retains their
+          membership, and who removed them and when.
         </DialogDescription>
       </DialogHeader>
       {error && <FieldError>{error}</FieldError>}
@@ -392,14 +393,14 @@ export function AuditEvidence({ audit }: { audit: ApiAuditDetail }) {
       <div className="flex flex-col gap-2 px-4 py-3">
         <a href={auditPackHref(audit.id)} download className={cn(buttonVariants({ variant: "outline" }), "w-full")}>
           <PackageIcon data-icon="inline-start" />
-          Download the audit&apos;s pack
+          Download evidence pack
         </a>
         <span className="text-xs text-muted-foreground">
-          {frameworksWords(audit.frameworks)} · {periodWords(audit.period)}, signed
+          {frameworksWords(audit.frameworks)} · {periodWords(audit.period)} · signed
         </span>
       </div>
       {ids.length > 0 && (
-        <ul aria-label="The audit's evidence" className="divide-y border-t">
+        <ul aria-label="Audit evidence" className="divide-y border-t">
           {ids.map((id) => (
             <li key={id} className="flex items-center gap-3 px-4 py-2">
               <span className="min-w-0 flex-1 text-sm">{itemName(catalogue.data, id)}</span>
@@ -438,12 +439,12 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
   const [error, setError] = React.useState("")
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!title.trim() || !body.trim()) return setError("Say what you ask for, in a title and a line or two.")
+    if (!title.trim() || !body.trim()) return setError("Enter a title and a description.")
     setError("")
     try {
       await request.mutateAsync({ id: audit.id, raise: { title: title.trim(), body: body.trim() } })
       done()
-      op.flash("Your request is raised: a manager answers it here.")
+      op.flash("Request raised. A manager will answer it here.")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -451,8 +452,8 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle>Raise a request</DialogTitle>
-        <DialogDescription>A manager answers it here, pointing at the evidence. You accept or reject the answer.</DialogDescription>
+        <DialogTitle>Raise request</DialogTitle>
+        <DialogDescription>A manager answers with supporting evidence. You then accept or reject the answer.</DialogDescription>
       </DialogHeader>
       <FieldGroup>
         <Field>
@@ -460,7 +461,7 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
           <Input id="request-title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </Field>
         <Field>
-          <FieldLabel htmlFor="request-body">What you ask for</FieldLabel>
+          <FieldLabel htmlFor="request-body">Description</FieldLabel>
           <Textarea id="request-body" rows={4} maxLength={4000} value={body} onChange={(e) => setBody(e.target.value)} />
         </Field>
       </FieldGroup>
@@ -496,7 +497,7 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
     act.mutate(
       { id: audit.id, request: r.id, decision },
       {
-        onSuccess: () => op.flash(decision === "accepted" ? `“${r.title}” is accepted.` : `“${r.title}” is rejected: a manager answers again.`),
+        onSuccess: () => op.flash(decision === "accepted" ? `“${r.title}” accepted.` : `“${r.title}” rejected. A manager can answer again.`),
         onError: (err) => op.flash(err.message),
       }
     )
@@ -574,7 +575,7 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
                 r.status !== "accepted" &&
                 r.status !== "rejected" &&
                 (r.status !== "answered" || closed ? (
-                  <Blocked reason={closed ?? "Nothing to accept or reject until a manager answers."}>
+                  <Blocked reason={closed ?? "Available once a manager has answered."}>
                     <Button size="sm" disabled>
                       Accept
                     </Button>
@@ -639,10 +640,10 @@ function AnswerForm({
   const items = [...(catalogue?.evidence ?? [])].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
 
   async function save() {
-    if (!answer.trim()) return setError("Write the answer.")
+    if (!answer.trim()) return setError("Enter an answer.")
     try {
       await act.mutateAsync({ id: audit.id, request: r.id, answer: answer.trim(), evidence })
-      op.flash(`“${r.title}” is answered: its auditor accepts or rejects it.`)
+      op.flash(`Answer sent for “${r.title}”. The auditor can accept or reject it.`)
       done()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -663,7 +664,7 @@ function AnswerForm({
         }}
       />
       <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1 text-xs font-medium text-muted-foreground">The evidence it points at</legend>
+        <legend className="mb-1 text-xs font-medium text-muted-foreground">Supporting evidence</legend>
         <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
           {items.map((e) => (
             <label key={e.id} className="flex cursor-pointer items-center gap-2 text-xs">
@@ -686,7 +687,7 @@ function CommentForm({ audit, request: r, done }: { audit: ApiAuditDetail; reque
   const [body, setBody] = React.useState("")
   const [error, setError] = React.useState("")
   async function save() {
-    if (!body.trim()) return setError("Write the comment.")
+    if (!body.trim()) return setError("Enter a comment.")
     try {
       await act.mutateAsync({ id: audit.id, request: r.id, comment: body.trim() })
       op.flash("Comment added.")

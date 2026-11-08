@@ -28,8 +28,8 @@ test("every test with its status and since, what it found, its owner and deadlin
   await expect(weak).toContainText("6 of 43")
   if (!isMobile(page)) {
     await expect(weak).toContainText("since 21 Sep 2026")
-    await expect(weak).toContainText("Dealt with in Discover")
-    await expect(weak).toContainText("Nobody")
+    await expect(weak).toContainText("Remediation in Discover")
+    await expect(weak).toContainText("Unassigned")
     await expect(weak).toContainText("None")
     await expect(weak).toContainText("10 in SOC 2, ISO 27001, CPS 234, ASD ISM, NIST 800-53")
     // Worst first.
@@ -56,7 +56,7 @@ test("the status and the framework sit in the address, and a search narrows", as
   await expect(page.getByRole("combobox", { name: "Framework" })).toHaveValue("soc2")
 
   await page.getByRole("searchbox", { name: "Search tests" }).fill("no such test")
-  await expect(page.getByText("No test matches.")).toBeVisible()
+  await expect(page.getByText("No tests match.")).toBeVisible()
   await page.getByRole("button", { name: "Clear filters" }).click()
   await expect(page).toHaveURL(/\/audit\/tests$/)
   await expect(page.getByText(/^Showing 1–16 of 16$/)).toBeVisible()
@@ -70,9 +70,9 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(page).toHaveURL(/\/audit\/tests\?test=everyone-has-an-authenticator$/)
   const s = sheet(page)
   await expect(s.getByRole("heading", { name: "Everyone who can sign in has an authenticator" })).toBeVisible()
-  await expect(s).toContainText("Test · dealt with in Manage")
-  await expect(s).toContainText("since 22 Sep 2026 · checked 3 Nov 06:00 UTC")
-  await expect(s.getByRole("list", { name: "What it found" }).getByRole("listitem")).toHaveText(["t.nguyenHas not set up an authenticator"])
+  await expect(s).toContainText("Audit test · remediation in Manage")
+  await expect(s).toContainText("since 22 Sep 2026 · last run 3 Nov 06:00 UTC")
+  await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenHas not set up an authenticator"])
   await expect(s.getByRole("list", { name: "History" }).getByRole("listitem")).toHaveText([
     /22 Sep 2026\s*Needs attention\s*1 of 5/,
     /2 Jun 2026\s*Passing\s*0 of 4/,
@@ -85,15 +85,15 @@ test("a test opens with what it found, every change of status, and what it bears
 test("a manager runs every test now; an auditor runs none and edits nothing", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto("/audit/tests")
-  await page.getByRole("button", { name: "Run now" }).click()
-  await expect(toast(page, "Every test ran: 3 failing, 5 need attention.")).toBeVisible()
+  await page.getByRole("button", { name: "Run tests" }).click()
+  await expect(toast(page, "Tests complete: 3 failing, 5 need attention.")).toBeVisible()
   // Owners and deadlines are an admin's.
   await expect(page.getByRole("button", { name: /^Edit (owner|deadline) of/ })).toHaveCount(0)
 
   await asRole(page, "auditor")
   await page.reload()
   await expect(page.getByRole("heading", { level: 1, name: "Tests" })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Run now" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Run tests" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0)
 })
 
@@ -107,19 +107,19 @@ test("an admin names an owner and a deadline in place; past it the test reads ov
   const owner = s.getByRole("form", { name: `Edit owner of ${title}` })
   await owner.getByRole("combobox", { name: `Owner of ${title}` }).selectOption({ label: "Morgan Hale (m.hale)" })
   await owner.getByRole("button", { name: "Save" }).click()
-  await expect(toast(page, `m.hale answers for “${title}”.`)).toBeVisible()
+  await expect(toast(page, `Owner of “${title}” set to m.hale.`)).toBeVisible()
   await expect(owner).toHaveCount(0)
   await expect(s).toContainText("m.hale")
 
   await s.getByRole("button", { name: `Edit deadline of ${title}` }).click()
   const deadline = s.getByRole("form", { name: `Edit deadline of ${title}` })
-  const days = deadline.getByRole("spinbutton", { name: `Days ${title} may stay wrong` })
+  const days = deadline.getByRole("spinbutton", { name: `Deadline in days for ${title}` })
   await days.fill("400")
   await deadline.getByRole("button", { name: "Save" }).click()
-  await expect(deadline.getByRole("alert")).toHaveText("A whole number of days, 1 to 365, or none.")
+  await expect(deadline.getByRole("alert")).toHaveText("Enter a whole number of days from 1 to 365, or leave empty.")
   await days.fill("7")
   await deadline.getByRole("button", { name: "Save" }).click()
-  await expect(toast(page, `“${title}” may stay wrong for 7 days.`)).toBeVisible()
+  await expect(toast(page, `Deadline of “${title}” set to 7 days.`)).toBeVisible()
   await expect(s).toContainText("7 days")
   // Beside its status in the header, and beside the deadline it is past.
   await expect(s.getByText("Overdue")).toHaveCount(2)
@@ -142,5 +142,5 @@ test("an admin names an owner and a deadline in place; past it the test reads ov
 test("a user is told the tests are not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/audit/tests")
-  await expect(page.getByText("Tests need guardian-auditor")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
 })

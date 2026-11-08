@@ -17,6 +17,8 @@ import { InfoTip } from "@/components/console/info-tip"
 import { pendingWord, roleWord } from "@/components/console/manage/vocabulary"
 import {
   Blocked,
+  dataPanel,
+  dataPanelBody,
   Loading,
   Meter,
   Note,
@@ -57,16 +59,16 @@ export function AuditReviewsView() {
   const header = (
     <PageHeader
       title="Access reviews"
-      description="Everyone's access, reviewed row by row: keep, change or remove."
+      description="Periodic review of every account's access, with a decision per account."
       info={{
         label: "About access reviews",
-        text: "A decision changes nothing: People does that, and records it. The latest review closed in a period is the access-review evidence.",
+        text: "Decisions are recorded only; access changes are made in People. The latest review closed in a period is the access review evidence for that period.",
       }}
     >
       {g.can.realm && (
         <Button onClick={() => g.openModal({ kind: "start-review" })}>
           <PlusIcon data-icon="inline-start" />
-          Start review
+          Start access review
         </Button>
       )}
     </PageHeader>
@@ -75,8 +77,8 @@ export function AuditReviewsView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Access reviews need guardian-auditor"
-        text="Who was kept, changed or removed, and by whom, is a record for an auditor."
+        title="Auditor role required"
+        text="Access review records are available to Auditor, Manager and Admin accounts."
       />
     )
   return (
@@ -106,107 +108,109 @@ function Reviews() {
 
   return (
     <>
-      <Card className="gap-0 py-0">
+      <Card className={cn("gap-0 py-0", dataPanel)}>
         <PanelHeader title="Reviews" meta="Newest first" />
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Title or admin" label="Search reviews" />
           <TableRefresh refresh={refresh} label="Refresh reviews" />
         </DataToolbar>
-        <ul aria-label="Reviews" className="divide-y md:hidden">
-          {pageRows.map((r) => (
-            <li key={r.id}>
-              <button
-                type="button"
-                onClick={() => choose(r.id)}
-                aria-current={r.id === chosen?.id ? "true" : undefined}
-                className="flex min-h-14 w-full flex-col gap-1 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
-              >
-                <span className="flex w-full items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-medium">
-                    <span className="sr-only">Open </span>
-                    {r.title}
+        <div className={cn("flex-1", dataPanelBody)}>
+          <ul aria-label="Reviews" className="divide-y md:hidden">
+            {pageRows.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  onClick={() => choose(r.id)}
+                  aria-current={r.id === chosen?.id ? "true" : undefined}
+                  className="flex min-h-14 w-full flex-col gap-1 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                >
+                  <span className="flex w-full items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium">
+                      <span className="sr-only">Open </span>
+                      {r.title}
+                    </span>
+                    <Mark said={reviewSaid(r)} className="shrink-0 text-xs" />
                   </span>
-                  <Mark said={reviewSaid(r)} className="shrink-0 text-xs" />
-                </span>
-                {r.id === chosen?.id && (
-                  <Badge variant="secondary" className={cn("w-fit", softBadge)}>
-                    Shown below
-                  </Badge>
-                )}
-                <span className="text-xs text-muted-foreground">
-                  {r.decided} of {r.items} decided · started by {r.startedBy}, {fdate(r.startedAt)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <Table className="min-w-200 text-sm max-md:hidden">
-          <TableHeader>
-            <TableRow className={tableHeadRow}>
-              <TableHead className={head}>Review</TableHead>
-              <TableHead className={cn(head, "w-56")}>Period</TableHead>
-              <TableHead className={cn(head, "w-44")}>Decided</TableHead>
-              <TableHead className={cn(head, "w-56")}>Status</TableHead>
-              <TableHead className={cn(head, "w-20")}>
-                <span className="sr-only">File</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableRows animateKey={`${pager.page}|${pager.size}`}>
-            {pageRows.map((r) => {
-              const row = rowOpenProps(() => choose(r.id))
-              const current = r.id === chosen?.id
-              return (
-                <TableRow key={r.id} {...row} aria-current={current ? "true" : undefined} className={cn(row.className, "hover:bg-muted")} aria-label={r.title}>
-                  <TableCell className={cell}>
-                    <span className="flex min-w-0 items-center gap-2">
-                      <RowOpenButton name={r.title} onOpen={() => choose(r.id)} className="block font-medium">
-                        {r.title}
-                      </RowOpenButton>
-                      {current && (
-                        <Badge variant="secondary" className={cn("shrink-0", softBadge)}>
-                          Shown below
-                        </Badge>
-                      )}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      Started by {r.startedBy}, {fdate(r.startedAt)}
-                    </span>
-                  </TableCell>
-                  <TableCell className={cn(cell, "text-xs")}>{periodWords(r.period)}</TableCell>
-                  <TableCell className={cell}>
-                    <span className="flex items-center gap-2">
-                      <Meter value={r.items ? (r.decided / r.items) * 100 : 0} tone="ok" label={`${r.title}: ${r.decided} of ${r.items} decided`} />
-                      <span className="w-14 shrink-0 text-right font-mono text-xs">
-                        {r.decided}/{r.items}
+                  {r.id === chosen?.id && (
+                    <Badge variant="secondary" className={cn("w-fit", softBadge)}>
+                      Selected
+                    </Badge>
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {r.decided} of {r.items} decided · started by {r.startedBy}, {fdate(r.startedAt)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Table className="min-w-200 text-sm max-md:hidden">
+            <TableHeader>
+              <TableRow className={tableHeadRow}>
+                <TableHead className={head}>Review</TableHead>
+                <TableHead className={cn(head, "w-56")}>Period</TableHead>
+                <TableHead className={cn(head, "w-44")}>Decided</TableHead>
+                <TableHead className={cn(head, "w-56")}>Status</TableHead>
+                <TableHead className={cn(head, "w-20")}>
+                  <span className="sr-only">Download</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableRows animateKey={`${pager.page}|${pager.size}`}>
+              {pageRows.map((r) => {
+                const row = rowOpenProps(() => choose(r.id))
+                const current = r.id === chosen?.id
+                return (
+                  <TableRow key={r.id} {...row} aria-current={current ? "true" : undefined} className={cn(row.className, "hover:bg-muted")} aria-label={r.title}>
+                    <TableCell className={cell}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <RowOpenButton name={r.title} onOpen={() => choose(r.id)} className="block font-medium">
+                          {r.title}
+                        </RowOpenButton>
+                        {current && (
+                          <Badge variant="secondary" className={cn("shrink-0", softBadge)}>
+                            Selected
+                          </Badge>
+                        )}
                       </span>
-                    </span>
-                  </TableCell>
-                  <TableCell className={cell}>
-                    <ReviewState r={r} />
-                  </TableCell>
-                  <TableCell className={cn(cell, "text-right")}>
-                    <a
-                      href={reviewCsvHref(r.id)}
-                      download
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label={`${r.title} as CSV`}
-                      className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary"
-                    >
-                      CSV
-                    </a>
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableRows>
-        </Table>
-        {reviews.isPending && <Loading label="Reading the reviews…" lines={3} className="p-4" />}
-        {!reviews.isPending && rows.length === 0 && (
-          <NoMatch onClear={q ? () => setQuery("") : undefined}>
-            {reviews.error ? reviews.error.message : q ? "No review matches." : "No review yet: an admin starts one."}
-          </NoMatch>
-        )}
+                      <span className="text-xs text-muted-foreground">
+                        Started by {r.startedBy}, {fdate(r.startedAt)}
+                      </span>
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-xs")}>{periodWords(r.period)}</TableCell>
+                    <TableCell className={cell}>
+                      <span className="flex items-center gap-2">
+                        <Meter value={r.items ? (r.decided / r.items) * 100 : 0} tone="ok" label={`${r.title}: ${r.decided} of ${r.items} decided`} />
+                        <span className="w-14 shrink-0 text-right font-mono text-xs">
+                          {r.decided} of {r.items}
+                        </span>
+                      </span>
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <ReviewState r={r} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-right")}>
+                      <a
+                        href={reviewCsvHref(r.id)}
+                        download
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`${r.title} as CSV`}
+                        className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary"
+                      >
+                        CSV
+                      </a>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableRows>
+          </Table>
+          {reviews.isPending && <Loading label="Loading access reviews…" lines={3} className="p-4" />}
+          {!reviews.isPending && rows.length === 0 && (
+            <NoMatch onClear={q ? () => setQuery("") : undefined}>
+              {reviews.error ? reviews.error.message : q ? "No access reviews match." : "No access reviews. An admin can start one."}
+            </NoMatch>
+          )}
+        </div>
         {all.length > 0 && <DataPager pager={pager} />}
       </Card>
       {chosen && <Review key={chosen.id} id={chosen.id} />}
@@ -236,8 +240,8 @@ function NoIndependentReviewer() {
     <span className="inline-flex items-center gap-1.5">
       <Badge variant="outline">No independent reviewer</Badge>
       <InfoTip label="About no independent reviewer">
-        Closed by the admin who started it, there being no other, or with a row no other admin could decide left undecided.
-        The evidence says so.
+        Closed by the admin who started it because no other admin was enabled, or closed with an account no other admin
+        could decide left undecided. The evidence records this.
       </InfoTip>
     </span>
   )
@@ -253,8 +257,8 @@ function Review({ id }: { id: string }) {
   if (!r)
     return (
       <Card className="gap-0 py-0">
-        <PanelHeader title="Review" />
-        {review.error ? <Note>{review.error.message}</Note> : <Loading label="Reading the review…" lines={5} className="p-4" />}
+        <PanelHeader title="Access review" />
+        {review.error ? <Note>{review.error.message}</Note> : <Loading label="Loading access review…" lines={5} className="p-4" />}
       </Card>
     )
   return <ReviewCard r={r} />
@@ -277,7 +281,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const titleId = React.useId()
 
   return (
-    <Card className="gap-0 py-0" aria-labelledby={titleId}>
+    <Card className={cn("gap-0 py-0", dataPanel)} aria-labelledby={titleId}>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2 border-b px-4 py-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 id={titleId} className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -285,7 +289,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
             <Mark said={reviewSaid(r)} className="text-xs font-normal" />
           </h2>
           <span className="text-xs text-muted-foreground">
-            Started by {r.startedBy}, {fdate(r.startedAt)} · counts over {periodWords(r.period)}
+            Started by {r.startedBy}, {fdate(r.startedAt)} · activity period {periodWords(r.period)}
             {r.status === "closed" && r.closedBy ? ` · closed by ${r.closedBy}${r.closedAt ? `, ${fdate(r.closedAt)}` : ""}` : ""}
             {r.note ? ` · ${r.note}` : ""}
           </span>
@@ -294,7 +298,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <a href={reviewCsvHref(r.id)} download className={buttonVariants({ variant: "outline", size: "sm" })}>
             <DownloadIcon data-icon="inline-start" />
-            Review CSV
+            Export CSV
           </a>
           {g.can.realm && r.status === "open" && (
             <>
@@ -311,114 +315,118 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
       {g.can.realm && r.status === "open" && starter && (
         <Note className="border-b">
           {admins.some((a) => a !== me)
-            ? "You started this review: your own row, the admins' rows and closing it are for another admin."
-            : "No other admin is enabled: you close it yourself, the admins' rows undecided, and the review records that it had no independent reviewer."}
+            ? "You started this review. Another admin must decide your account and the admin accounts, and close the review."
+            : "No other admin is enabled. You can close the review yourself; admin accounts stay undecided and the review records no independent reviewer."}
         </Note>
       )}
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Username, role or note" label="Search the review" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Username, role or note" label="Search accounts" />
         <Segmented
           className="max-w-full overflow-x-auto"
-          label="Filter the review"
+          label="Filter accounts"
           value={filter}
           onValueChange={setFilter}
           items={[
             { value: "all", label: "All", count: r.rows.length },
-            { value: "open", label: "To decide", count: r.rows.filter((x) => !x.decision).length },
+            { value: "open", label: "Undecided", count: r.rows.filter((x) => !x.decision).length },
             { value: "decided", label: "Decided", count: r.rows.filter((x) => !!x.decision).length },
           ]}
         />
       </DataToolbar>
 
-      <ul aria-label="Accounts in the review" className="divide-y md:hidden">
-        {pageRows.map((x) => (
-          <li key={x.accountId} className="flex flex-col gap-1.5 px-4 py-2.5">
-            <span className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate font-mono text-sm font-medium">{x.username}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">{roleWord(x.role)}</span>
-            </span>
-            <span className="text-xs text-muted-foreground">{bearsOn(x)}</span>
-            <DecisionEdit review={r} row={x} admins={admins} />
-          </li>
-        ))}
-      </ul>
-
-      <Table className="min-w-250 text-sm max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={head}>Account</TableHead>
-            <TableHead className={cn(head, "w-32")}>Last sign-in</TableHead>
-            <TableHead className={cn(head, "w-24 text-right")}>Machines</TableHead>
-            <TableHead className={cn(head, "w-24 text-right")}>Certificates</TableHead>
-            <TableHead className={cn(head, "w-28 text-right")}>
-              <span className="inline-flex items-center gap-1.5">
-                Changes
-                <InfoTip label="About changes">Changes made to the account in the review&apos;s period.</InfoTip>
-              </span>
-            </TableHead>
-            <TableHead className={cn(head, "w-72")}>Decision</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableRows animateKey={`${filter}|${pager.page}|${pager.size}`}>
+      <div className={cn("flex-1", dataPanelBody)}>
+        <ul aria-label="Accounts in this review" className="divide-y md:hidden">
           {pageRows.map((x) => (
-            <TableRow key={x.accountId} className="hover:bg-muted/50" aria-label={x.username}>
-              <TableCell className={cn(cell, "whitespace-normal")}>
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono font-medium">{x.username}</span>
-                  {x.username === me && <Badge variant="outline">you</Badge>}
-                </span>
-                <span className="block text-xs text-muted-foreground">{stateWords(x)}</span>
-              </TableCell>
-              <TableCell className={cn(cell, "font-mono text-xs", !x.lastSignInAt && "text-muted-foreground")}>
-                {x.lastSignInAt ? fdate(x.lastSignInAt) : "None"}
-              </TableCell>
-              <TableCell className={cn(cell, "text-right font-mono text-xs", !x.machines && "text-muted-foreground")}>{x.machines}</TableCell>
-              <TableCell className={cn(cell, "text-right font-mono text-xs", !x.certificates && "text-muted-foreground")}>{x.certificates}</TableCell>
-              <TableCell className={cn(cell, "text-right font-mono text-xs", !x.accessChanges && "text-muted-foreground")}>{x.accessChanges}</TableCell>
-              <TableCell className={cell}>
-                <DecisionEdit review={r} row={x} admins={admins} />
-              </TableCell>
-            </TableRow>
+            <li key={x.accountId} className="flex flex-col gap-1.5 px-4 py-2.5">
+              <span className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate font-mono text-sm font-medium">{x.username}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{roleWord(x.role)}</span>
+              </span>
+              <span className="text-xs text-muted-foreground">{bearsOn(x)}</span>
+              <DecisionEdit review={r} row={x} admins={admins} />
+            </li>
           ))}
-        </TableRows>
-      </Table>
-      {rows.length === 0 && (
-        <NoMatch
-          onClear={
-            narrowed
-              ? () => {
-                  setFilter("all")
-                  setQuery("")
-                }
-              : undefined
-          }
-        >
-          {narrowed ? "No account matches." : "The review holds no account."}
-        </NoMatch>
-      )}
+        </ul>
+
+        <Table className="min-w-250 text-sm max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={head}>Account</TableHead>
+              <TableHead className={cn(head, "w-32")}>Last sign-in</TableHead>
+              <TableHead className={cn(head, "w-24 text-right")}>Nodes</TableHead>
+              <TableHead className={cn(head, "w-24 text-right")}>Certificates</TableHead>
+              <TableHead className={cn(head, "w-28 text-right")}>
+                <span className="inline-flex items-center gap-1.5">
+                  Changes
+                  <InfoTip label="About changes">Access changes made to the account during the activity period.</InfoTip>
+                </span>
+              </TableHead>
+              <TableHead className={cn(head, "w-72")}>Decision</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${filter}|${pager.page}|${pager.size}`}>
+            {pageRows.map((x) => (
+              <TableRow key={x.accountId} className="hover:bg-muted/50" aria-label={x.username}>
+                <TableCell className={cn(cell, "whitespace-normal")}>
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-medium">{x.username}</span>
+                    {x.username === me && <Badge variant="outline">You</Badge>}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">{stateWords(x)}</span>
+                </TableCell>
+                <TableCell className={cn(cell, "font-mono text-xs", !x.lastSignInAt && "text-muted-foreground")}>
+                  {x.lastSignInAt ? fdate(x.lastSignInAt) : "Never"}
+                </TableCell>
+                <TableCell className={cn(cell, "text-right font-mono text-xs", !x.machines && "text-muted-foreground")}>{x.machines}</TableCell>
+                <TableCell className={cn(cell, "text-right font-mono text-xs", !x.certificates && "text-muted-foreground")}>{x.certificates}</TableCell>
+                <TableCell className={cn(cell, "text-right font-mono text-xs", !x.accessChanges && "text-muted-foreground")}>{x.accessChanges}</TableCell>
+                <TableCell className={cell}>
+                  <DecisionEdit review={r} row={x} admins={admins} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableRows>
+        </Table>
+        {rows.length === 0 && (
+          <NoMatch
+            onClear={
+              narrowed
+                ? () => {
+                    setFilter("all")
+                    setQuery("")
+                  }
+                : undefined
+            }
+          >
+            {narrowed ? "No accounts match." : "This review contains no accounts."}
+          </NoMatch>
+        )}
+      </div>
       <DataPager pager={pager} />
     </Card>
   )
 }
 
 /** An account as the review saw it: its role, whether it could sign in, what Keycloak still asked of it. */
-const stateWords = (x: ApiReviewItem) =>
+const stateWords = (x: ApiReviewItem, role = true) =>
   [
-    roleWord(x.role),
+    role ? roleWord(x.role) : null,
     x.enabled ? null : "disabled",
-    x.pending.length ? `to ${x.pending.map(pendingWord).join(", ")}` : null,
+    x.pending.length ? `pending: ${x.pending.map(pendingWord).join(", ")}` : null,
     x.federated ? "agency IdP" : null,
     x.protected ? "Keycloak only" : null,
   ]
     .filter(Boolean)
     .join(" · ")
 
-/** What bears on keeping an account, in a line: a phone's row. */
+/** What bears on keeping an account, in a line: a phone's row, whose role already shows beside the username. */
 const bearsOn = (x: ApiReviewItem) =>
   [
-    stateWords(x),
-    `${x.machines} machine${x.machines === 1 ? "" : "s"}`,
+    stateWords(x, false),
+    `${x.machines} node${x.machines === 1 ? "" : "s"}`,
     `${x.certificates} certificate${x.certificates === 1 ? "" : "s"}`,
-    `${x.accessChanges} change${x.accessChanges === 1 ? "" : "s"}`,
-    x.lastSignInAt ? `signed in ${fdate(x.lastSignInAt)}` : "never signed in",
-  ].join(" · ")
+    `${x.accessChanges} access change${x.accessChanges === 1 ? "" : "s"}`,
+    x.lastSignInAt ? `last sign-in ${fdate(x.lastSignInAt)}` : "no sign-in",
+  ]
+    .filter(Boolean)
+    .join(" · ")

@@ -36,6 +36,9 @@ import { useUiStore } from "@/stores/ui"
 const head = tableHead
 const cell = tableCell
 
+/** Why a role below auditor reads no audit. */
+const NEEDS_ROLE = "Audits are available to Auditor, Manager and Admin accounts, and to admitted external auditors."
+
 const auditSaid = (a: Pick<ApiAudit, "status">) => (a.status === "open" ? { tone: "ok" as const, word: "Open" } : { tone: "muted" as const, word: "Closed" })
 
 /**
@@ -52,23 +55,23 @@ export function AuditsView() {
     <PageHeader
       title="Audits"
       description={
-        op.can.audit ? "Where outside auditors work: each audit's period, its members and their requests." : "The audits you are a member of."
+        op.can.audit ? "Workspaces for external auditors, each with its period, members and requests." : "Audits you are a member of."
       }
       info={{
         label: "About audits",
-        text: "An outside auditor reads an audit only while an admin keeps them in it, and only for its period and frameworks. Membership, requests and comments are kept.",
+        text: "External auditors can access an audit only while admitted, and only for its period and frameworks. Membership, requests and comments are retained.",
       }}
     >
       {op.can.realm && (
         <Button onClick={() => openModal({ kind: "new-audit" })}>
           <PlusIcon data-icon="inline-start" />
-          Open an audit
+          Create audit
         </Button>
       )}
     </PageHeader>
   )
   if (!reads)
-    return <NeedsAuditor header={header} title="Audits need guardian-auditor" text="The audits outside auditors work in are an auditor's to read." />
+    return <NeedsAuditor header={header} title="Auditor role required" text={NEEDS_ROLE} />
   return (
     <Page className="flex-1">
       {header}
@@ -125,7 +128,7 @@ function AuditList() {
                   {a.name}
                 </Link>
                 <span className="block text-xs text-muted-foreground">
-                  Opened by {a.createdBy}, {fdate(a.createdAt)}
+                  Created by {a.createdBy}, {fdate(a.createdAt)}
                 </span>
               </TableCell>
               <TableCell className={cn(cell, "whitespace-normal")}>
@@ -139,14 +142,14 @@ function AuditList() {
           ))}
         </TableBody>
       </Table>
-      {audits.isPending && <Loading label="Reading the audits…" lines={3} className="p-4" />}
+      {audits.isPending && <Loading label="Loading audits…" lines={3} className="p-4" />}
       {!audits.isPending && all.length === 0 && (
         <NoMatch>
           {audits.error
             ? audits.error.message
             : op.can.audit
-              ? "No audit yet: an admin opens one, then admits its auditors."
-              : "You are in no audit yet: an admin admits your account to one."}
+              ? "No audits. An admin can create one and admit external auditors."
+              : "You are not a member of any audit. An admin can admit your account."}
         </NoMatch>
       )}
     </Card>
@@ -170,15 +173,15 @@ export function AuditView({ id }: { id: string }) {
     return (
       <NeedsAuditor
         header={<PageHeader title="Audit" />}
-        title="Audits need guardian-auditor"
-        text="The audits outside auditors work in are an auditor's to read."
+        title="Auditor role required"
+        text={NEEDS_ROLE}
       />
     )
   // The API names no audit it will not show; a malformed id is no audit either.
   if (audit.error instanceof ApiError && (audit.error.status === 404 || audit.error.status === 400))
     return (
       <Page className="flex-1">
-        <PageHeader title="Audit not found" description="There is no such audit, or it is not one you may read." />
+        <PageHeader title="Audit not found" description="This audit does not exist, or you do not have access to it." />
         <p>
           <Link href="/audit/audits" className={linkText}>
             All audits
@@ -190,7 +193,7 @@ export function AuditView({ id }: { id: string }) {
     return (
       <Page className="flex-1">
         <PageHeader title="Audit" />
-        {audit.error ? <Note>{audit.error.message}</Note> : <Loading label="Reading the audit…" lines={6} />}
+        {audit.error ? <Note>{audit.error.message}</Note> : <Loading label="Loading audit…" lines={6} />}
       </Page>
     )
 
@@ -206,13 +209,13 @@ export function AuditView({ id }: { id: string }) {
             <Blocked reason={closed}>
               <Button disabled>
                 <PlusIcon data-icon="inline-start" />
-                Raise a request
+                Raise request
               </Button>
             </Blocked>
           ) : (
             <Button onClick={() => setRaising(true)}>
               <PlusIcon data-icon="inline-start" />
-              Raise a request
+              Raise request
             </Button>
           ))}
       </PageHeader>
@@ -225,7 +228,7 @@ export function AuditView({ id }: { id: string }) {
             />
             {a.requests.length === 0 ? (
               <p className="px-4 py-3 text-sm text-muted-foreground">
-                {op.externalAuditor ? "Nothing asked yet: raise a request for what you need." : "Nothing asked yet: its auditors raise requests here."}
+                {op.externalAuditor ? "No requests. Raise a request for the evidence you need." : "No requests. The audit's external auditors raise requests here."}
               </p>
             ) : (
               <ul aria-label="Requests" className="divide-y">
@@ -240,7 +243,7 @@ export function AuditView({ id }: { id: string }) {
         </section>
         <div className="flex min-w-0 flex-col gap-4">
           <Card className="gap-0 py-0">
-            <PanelHeader title="About this audit" />
+            <PanelHeader title="Audit details" />
             <FactFlow
               stack
               className="p-4"
@@ -248,17 +251,17 @@ export function AuditView({ id }: { id: string }) {
                 { key: "status", k: "Status", v: <Mark said={auditSaid(a)} /> },
                 { key: "frameworks", k: "Frameworks", v: <FrameworkChips ids={a.frameworks} /> },
                 { key: "period", k: "Period", v: periodWords(a.period) },
-                { key: "opened", k: "Opened", v: `by ${a.createdBy}, ${fdate(a.createdAt)}` },
+                { key: "opened", k: "Created", v: `by ${a.createdBy}, ${fdate(a.createdAt)}` },
                 ...(a.closedAt ? [{ key: "closed", k: "Closed", v: `by ${a.closedBy}, ${fdate(a.closedAt)}` }] : []),
               ]}
             />
           </Card>
           <Card className="gap-0 py-0">
-            <PanelHeader title="Members" meta="Outside auditors admitted to it" />
+            <PanelHeader title="Members" meta="Admitted external auditors" />
             <AuditMembers audit={a} />
           </Card>
           <Card className="gap-0 py-0">
-            <PanelHeader title="Evidence" meta="For its period, whatever is asked" />
+            <PanelHeader title="Evidence" meta="Limited to the audit period" />
             <AuditEvidence audit={a} />
           </Card>
         </div>

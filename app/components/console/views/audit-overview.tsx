@@ -71,7 +71,7 @@ const LISTED = 6
 export function AuditOverviewView() {
   const g = useConsole()
   const header = (
-    <PageHeader title="Audit" description="Evidence from this guardian, mapped to the frameworks you report against.">
+    <PageHeader title="Audit" description="Evidence from this guardian, mapped to compliance frameworks.">
       {g.can.audit && (
         <>
           <Link href="/audit/evidence" className={buttonVariants({ variant: "outline" })}>
@@ -89,8 +89,8 @@ export function AuditOverviewView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Audit needs guardian-auditor"
-        text="The evidence guardian hands an auditor, and how its own tests stand, are an auditor's to read."
+        title="Auditor role required"
+        text="Evidence and audit test results are available to Auditor, Manager and Admin accounts."
       />
     )
   return (
@@ -101,7 +101,7 @@ export function AuditOverviewView() {
         <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span>
           Guardian supplies evidence; it does not certify compliance.{" "}
-          <span className="text-foreground/60">The controls, policies and sign-off stay yours and your auditor&apos;s.</span>
+          <span className="text-foreground/60">Control ownership, policies and attestation remain with your organisation and its auditor.</span>
         </span>
       </Note>
       <Frameworks />
@@ -134,7 +134,7 @@ function statusParts(f: Framework): { key: string; label: string; value: number;
 function Frameworks() {
   const g = useConsole()
   const catalogue = useAuditCatalogue(g.can.audit)
-  if (catalogue.isPending) return <Loading label="Reading the catalogue…" lines={3} className="rounded-xl bg-card p-4 ring-1 ring-foreground/10" />
+  if (catalogue.isPending) return <Loading label="Loading catalogue…" lines={3} className="rounded-xl bg-card p-4 ring-1 ring-foreground/10" />
   if (catalogue.error) return <Note>{catalogue.error.message}</Note>
   const figures: StripFigure[] = (catalogue.data?.frameworks ?? []).map((f) => {
     const parts = statusParts(f)
@@ -144,21 +144,21 @@ function Frameworks() {
       key: f.id,
       label: frameworkWord(f.id),
       value: f.controls.length,
-      of: `of ${f.controls.length + f.outside.length}`,
+      of: `of ${f.controls.length + f.outside.length} mapped`,
       href: controlsHref({ framework: f.id }),
       // Nothing failing is not everything passing: on a fresh stack no test has run yet.
       note:
         [failing && `${failing} failing`, attention && `${attention} need attention`].filter(Boolean).join(" · ") ||
-        (passing ? "Their tests pass" : "Untested"),
+        (passing ? "All tests passing" : "Untested"),
       children: (
         <>
           <MixBar
             className="mt-1"
             parts={parts}
-            label={`${frameworkWord(f.id)} requirements by their tests: ${parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")}`}
+            label={`${frameworkWord(f.id)} requirements by test status: ${parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")}`}
           />
           <span className="text-xs text-muted-foreground">
-            {f.controls.length - partial} covered · {partial} partial
+            Coverage: {f.controls.length - partial} full · {partial} partial
           </span>
         </>
       ),
@@ -170,9 +170,9 @@ function Frameworks() {
 /** What a test found, said in a line: how many, since when, who answers, and whether it is overdue. */
 function testLine(t: ApiAuditTest) {
   return [
-    `${t.found} of ${t.total}`,
+    `Exceptions: ${t.found} of ${t.total}`,
     t.since && t.status !== "passing" ? `since ${fdate(t.since)}` : null,
-    t.owner ? `owner ${t.owner}` : null,
+    t.owner ? `owner: ${t.owner}` : null,
   ]
     .filter(Boolean)
     .join(" · ")
@@ -196,7 +196,7 @@ function TestsCard({ className }: { className?: string }) {
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title="Tests"
-        meta="Checked against guardian's own records"
+        meta="Run against guardian's records"
         action={
           <Link href="/audit/tests" className={linkText}>
             All {all.length || ""} tests
@@ -204,7 +204,7 @@ function TestsCard({ className }: { className?: string }) {
         }
       />
       {tests.isPending ? (
-        <Loading label="Reading the tests…" lines={4} className="p-4" />
+        <Loading label="Loading tests…" lines={4} className="p-4" />
       ) : tests.error ? (
         <Note>{tests.error.message}</Note>
       ) : (
@@ -214,9 +214,9 @@ function TestsCard({ className }: { className?: string }) {
             <MixLegend parts={parts} />
           </div>
           {shown.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-muted-foreground">Every test passes. A passing test is evidence, not a finding.</p>
+            <p className="px-4 py-3 text-sm text-muted-foreground">All tests passing. Results are retained as evidence.</p>
           ) : (
-            <ul aria-label="Tests to look at" className="divide-y">
+            <ul aria-label="Tests requiring review" className="divide-y">
               {shown.map((t) => (
                 <li key={t.id}>
                   <Link
@@ -242,7 +242,7 @@ function TestsCard({ className }: { className?: string }) {
                 <li className="px-4 py-2.5">
                   {/* Failing, needing attention and not yet run: every test, worst first, holds them all. */}
                   <Link href={testsHref()} className={linkText}>
-                    {look.length - shown.length} more to look at
+                    {look.length - shown.length} more requiring review
                   </Link>
                 </li>
               )}
@@ -266,20 +266,20 @@ function ReviewCard() {
         title="Access review"
         action={
           <Link href="/audit/reviews" className={linkText}>
-            Reviews
+            All reviews
           </Link>
         }
       />
       {reviews.isPending ? (
-        <Loading label="Reading the reviews…" lines={3} className="p-4" />
+        <Loading label="Loading access reviews…" lines={3} className="p-4" />
       ) : reviews.error ? (
         <Note>{reviews.error.message}</Note>
       ) : !r ? (
         <div className="flex flex-col items-start gap-2 px-4 py-3 text-sm text-muted-foreground">
-          No review yet. Without one, a pack says the access-review item could not be made.
+          No access review yet. Evidence packs record the access review item as unavailable.
           {g.can.realm && (
             <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "start-review" })}>
-              Start review
+              Start access review
             </Button>
           )}
         </div>
@@ -330,18 +330,18 @@ function RequestsCard() {
         meta={audits.data ? `${open.length} open audit${open.length === 1 ? "" : "s"}` : undefined}
         action={
           <Link href="/audit/audits" className={linkText}>
-            Auditors
+            All audits
           </Link>
         }
       />
       {audits.isPending || details.pending ? (
-        <Loading label="Reading the audits…" lines={3} className="p-4" />
+        <Loading label="Loading audits…" lines={3} className="p-4" />
       ) : (audits.error ?? details.error) ? (
         <Note>{(audits.error ?? details.error)!.message}</Note>
       ) : shown.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">{open.length ? "No request waiting for an answer." : "No audit is open."}</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">{open.length ? "No open requests." : "No open audits."}</p>
       ) : (
-        <ul aria-label="Requests waiting" className="divide-y">
+        <ul aria-label="Open requests" className="divide-y">
           {shown.map(({ a, r }) => (
             <li key={r.id}>
               <Link href={auditHref(a.id)} className="flex items-start gap-3 px-4 py-2.5 outline-none hover:bg-muted/50 focus-visible:bg-muted active:bg-muted">
@@ -372,8 +372,8 @@ function PacksCard({ className }: { className?: string }) {
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
-        title="Recent packs"
-        meta="Each recorded with the manifest it signed"
+        title="Recent evidence packs"
+        meta="With signed manifests"
         action={
           <Link href="/audit/evidence#packs" className={linkText}>
             All packs
@@ -381,13 +381,13 @@ function PacksCard({ className }: { className?: string }) {
         }
       />
       {packs.isPending ? (
-        <Loading label="Reading the packs…" lines={3} className="p-4" />
+        <Loading label="Loading evidence packs…" lines={3} className="p-4" />
       ) : packs.error ? (
         <Note>{packs.error.message}</Note>
       ) : shown.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No pack built yet.</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">No evidence packs built.</p>
       ) : (
-        <ul aria-label="Recent packs" className="divide-y">
+        <ul aria-label="Recent evidence packs" className="divide-y">
           {shown.map((p) => (
             <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
               <span className="min-w-0 flex-1">
@@ -400,7 +400,7 @@ function PacksCard({ className }: { className?: string }) {
               </span>
               <Mark said={PACK_SAID[p.status]} className="text-xs" />
               {p.status === "complete" && (
-                <a href={packManifestHref(p.id)} download className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary" aria-label={`Manifest of the pack of ${fdate(p.startedAt)}`}>
+                <a href={packManifestHref(p.id)} download className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary" aria-label={`Manifest for the pack built ${fdate(p.startedAt)}`}>
                   Manifest
                 </a>
               )}
@@ -426,29 +426,29 @@ function EvidenceCard() {
   const inUse = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
 
   let body: React.ReactNode
-  if (items.isPending) body = <Loading label="Reading the evidence…" lines={3} className="p-4" />
+  if (items.isPending) body = <Loading label="Loading evidence…" lines={3} className="p-4" />
   else if (items.error) body = <Note>{items.error.message}</Note>
   else
     body = (
       <div className="flex flex-col gap-4 p-4">
-        <KeyFigure value={ready.length} note={`of ${all.length} items can be made now`} />
+        <KeyFigure value={ready.length} note={`of ${all.length} evidence items available`} />
         <FactFlow
           stack
           facts={[
-            { key: "unmade", k: "Not made by this guardian", v: unmade.length ? unmade.map((e) => e.name).join(", ") : "None" },
+            { key: "unmade", k: "Unavailable items", v: unmade.length ? unmade.map((e) => e.name).join(", ") : "None" },
             {
               key: "gaps",
-              k: "Guardian's known gaps",
+              k: "Known gaps",
               v: (
                 <span>
-                  <span className="font-mono">{openGaps}</span> open of {gaps.length}, in every pack
+                  <span className="font-mono">{openGaps}</span> open of {gaps.length}, included in every pack
                 </span>
               ),
             },
             {
               key: "keys",
-              k: "Packs are signed with",
-              v: inUse.length ? inUse.map((k) => k.algorithm).join(" and ") : keys.isPending ? "…" : "No key in use",
+              k: "Pack signing algorithms",
+              v: inUse.length ? inUse.map((k) => k.algorithm).join(" and ") : keys.isPending ? "…" : "No active key",
             },
           ]}
         />
@@ -461,7 +461,7 @@ function EvidenceCard() {
         title="Evidence"
         action={
           <Link href="/audit/evidence" className={linkText}>
-            Library
+            All evidence
           </Link>
         }
       />

@@ -34,6 +34,8 @@ import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
+  dataPanel,
+  dataPanelBody,
   Loading,
   Note,
   Page,
@@ -92,10 +94,10 @@ export function AuditEvidenceView() {
   const header = (
     <PageHeader
       title="Evidence"
-      description="Everything guardian can hand an auditor, each file on its own or together in a signed pack."
+      description="Evidence items to download individually or as a signed evidence pack."
       info={{
         label: "About evidence",
-        text: "Each download is recorded: who, when, which item, for what period. Packs hold personal information: people, roles, where they signed in from.",
+        text: "Every download is logged with the user, time, item and period. Evidence contains personal information, including accounts, roles and sign-in locations.",
       }}
     >
       {g.can.audit && (
@@ -120,8 +122,8 @@ export function AuditEvidenceView() {
     return (
       <NeedsAuditor
         header={header}
-        title="Evidence needs guardian-auditor"
-        text="What guardian hands an auditor holds people, roles and where they signed in from: an auditor's to read."
+        title="Auditor role required"
+        text="Evidence contains personal information and is available to Auditor, Manager and Admin accounts."
       />
     )
   return (
@@ -156,7 +158,7 @@ function Library() {
   }
   const { kind, framework, realm } = params
   const period = { from: dayStart(params.from), to: dayAfter(params.to) }
-  const realmName = realm === ALL_REALMS ? "every realm" : (g.realmById(realm) ? g.realmLabel(g.realmById(realm)!) : realm)
+  const realmName = realm === ALL_REALMS ? "all realms" : (g.realmById(realm) ? g.realmLabel(g.realmById(realm)!) : realm)
 
   const all = Object.values(items.data ?? {})
   const ofFramework = all.filter((e) => !framework || requirementsFor(catalogue.data, e.id).some((r) => r.framework.id === framework))
@@ -186,21 +188,21 @@ function Library() {
     })
 
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("gap-0 py-0", dataPanel)}>
       <PanelHeader
         title={
           <span className="inline-flex items-center gap-1.5">
-            Library
-            <InfoTip label="About what downloads cover">
-              A log holds every record in the period. A snapshot is as at the moment it downloads; the cryptographic
-              inventory is the last 90 days observed, and the endpoint tests each one&apos;s latest probe.
+            Evidence items
+            <InfoTip label="About download scope">
+              A log contains every record in the period. A snapshot reflects the state at download; the cryptographic
+              inventory covers the last 90 days observed, and the TLS endpoint tests each endpoint&apos;s latest probe.
             </InfoTip>
           </span>
         }
-        meta={`Downloads cover: ${periodWords(period)} · ${realmName}`}
+        meta={`Scope: ${periodWords(period)} · ${realmName}`}
       />
       {/* What every download is for: the period and the realm, in the address so a link keeps them. */}
-      <div role="group" aria-label="What downloads cover" className="flex flex-wrap items-end gap-3 border-b px-4 py-3">
+      <div role="group" aria-label="Download scope" className="flex flex-wrap items-end gap-3 border-b px-4 py-3">
         <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:flex-1">
           From
           <Input
@@ -224,7 +226,7 @@ function Library() {
         <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:w-full">
           Realm
           <NativeSelect value={realm} onChange={(e) => set({ realm: e.target.value })} className="w-48 font-normal text-foreground max-sm:w-full">
-            <NativeSelectOption value={ALL_REALMS}>Every realm</NativeSelectOption>
+            <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
             {g.realms.map((r) => (
               <NativeSelectOption key={r.id} value={r.id}>
                 {g.realmLabel(r)}
@@ -241,7 +243,7 @@ function Library() {
               set({ from: "", to: "" })
             }}
           >
-            Whole record
+            Clear dates
           </Button>
         )}
       </div>
@@ -255,7 +257,7 @@ function Library() {
           items={KINDS.map((k) => ({ value: k.value, label: k.label, count: ofFramework.filter((e) => k.value === "all" || e.kind === k.value).length }))}
         />
         <NativeSelect size="sm" aria-label="Framework" value={framework} onChange={(e) => set({ framework: e.target.value })}>
-          <NativeSelectOption value="">Every framework</NativeSelectOption>
+          <NativeSelectOption value="">All frameworks</NativeSelectOption>
           {FRAMEWORK_IDS.map((f) => (
             <NativeSelectOption key={f} value={f}>
               {frameworkWord(f)}
@@ -264,70 +266,74 @@ function Library() {
         </NativeSelect>
       </DataToolbar>
 
-      {/* A phone lists the items with their download; nothing opens from them. */}
-      <ul aria-label="Evidence" className="divide-y md:hidden">
-        {pageRows.map((e) => (
-          <li key={e.id} className="flex items-center gap-3 px-4 py-2.5">
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium">{e.name}</span>
-              <span className="block text-xs text-muted-foreground">
-                {KIND_WORD[e.kind]} · {REACH_WORD[reachOf(e)]}
+      <div className={cn("flex-1", dataPanelBody)}>
+        {/* A phone lists the items with their download; nothing opens from them. */}
+        <ul aria-label="Evidence" className="divide-y md:hidden">
+          {pageRows.map((e) => (
+            <li key={e.id} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{e.name}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {KIND_WORD[e.kind]} · {REACH_WORD[reachOf(e)]}
+                </span>
               </span>
-            </span>
-            <ItemDownload item={e} href={href(e)} />
-          </li>
-        ))}
-      </ul>
+              <ItemDownload item={e} href={href(e)} />
+            </li>
+          ))}
+        </ul>
 
-      <Table className="min-w-250 text-sm max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={head}>Evidence</TableHead>
-            <TableHead className={cn(head, "w-28")}>Kind</TableHead>
-            <TableHead className={cn(head, "w-56")}>Covers</TableHead>
-            <TableHead className={cn(head, "w-64")}>Bears on</TableHead>
-            <TableHead className={cn(head, "w-32 text-right")}>
-              <span className="sr-only">Download</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableRows animateKey={`${kind}|${framework}|${pager.page}|${pager.size}`}>
-          {pageRows.map((e) => {
-            const counts = frameworkCounts(catalogue.data, e.id)
-            return (
-              <TableRow key={e.id} className="hover:bg-muted/50">
-                <TableCell className={cn(cell, "whitespace-normal")}>
-                  <span className="block font-medium">{e.name}</span>
-                  <span className="block text-xs text-muted-foreground">{e.description}</span>
-                </TableCell>
-                <TableCell className={cn(cell, "text-xs")}>{KIND_WORD[e.kind]}</TableCell>
-                <TableCell className={cn(cell, "text-xs whitespace-normal")}>{REACH_WORD[reachOf(e)]}</TableCell>
-                <TableCell className={cn(cell, "whitespace-normal")}>
-                  {counts.length ? (
-                    <span className="flex flex-wrap gap-1">
-                      {counts.map(({ f, n }) => (
-                        <Badge key={f} variant="secondary" className="gap-1.5">
-                          {frameworkWord(f)}
-                          <span className="font-mono">{n}</span>
-                        </Badge>
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">Every pack</span>
-                  )}
-                </TableCell>
-                <TableCell className={cn(cell, "text-right")}>
-                  <ItemDownload item={e} href={href(e)} />
-                </TableCell>
-              </TableRow>
-            )
-          })}
-        </TableRows>
-      </Table>
-      {items.isPending && <Loading label="Reading the evidence…" lines={5} className="p-4" />}
-      {!items.isPending && rows.length === 0 && (
-        <NoMatch onClear={narrowed ? clear : undefined}>{items.error ? items.error.message : narrowed ? "No item matches." : "No evidence item."}</NoMatch>
-      )}
+        <Table className="min-w-250 text-sm max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={head}>Evidence</TableHead>
+              <TableHead className={cn(head, "w-28")}>Type</TableHead>
+              <TableHead className={cn(head, "w-56")}>Scope</TableHead>
+              <TableHead className={cn(head, "w-64")}>Requirements</TableHead>
+              <TableHead className={cn(head, "w-32 text-right")}>
+                <span className="sr-only">Download</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${kind}|${framework}|${pager.page}|${pager.size}`}>
+            {pageRows.map((e) => {
+              const counts = frameworkCounts(catalogue.data, e.id)
+              return (
+                <TableRow key={e.id} className="hover:bg-muted/50">
+                  <TableCell className={cn(cell, "whitespace-normal")}>
+                    <span className="block font-medium">{e.name}</span>
+                    <span className="block text-xs text-muted-foreground">{e.description}</span>
+                  </TableCell>
+                  <TableCell className={cn(cell, "text-xs")}>{KIND_WORD[e.kind]}</TableCell>
+                  <TableCell className={cn(cell, "text-xs whitespace-normal")}>{REACH_WORD[reachOf(e)]}</TableCell>
+                  <TableCell className={cn(cell, "whitespace-normal")}>
+                    {counts.length ? (
+                      <span className="flex flex-wrap gap-1">
+                        {counts.map(({ f, n }) => (
+                          <Badge key={f} variant="secondary" className="gap-1.5">
+                            {frameworkWord(f)}
+                            <span className="font-mono">{n}</span>
+                          </Badge>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Included in every pack</span>
+                    )}
+                  </TableCell>
+                  <TableCell className={cn(cell, "text-right")}>
+                    <ItemDownload item={e} href={href(e)} />
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableRows>
+        </Table>
+        {items.isPending && <Loading label="Loading evidence…" lines={5} className="p-4" />}
+        {!items.isPending && rows.length === 0 && (
+          <NoMatch onClear={narrowed ? clear : undefined}>
+            {items.error ? items.error.message : narrowed ? "No evidence items match." : "No evidence items available."}
+          </NoMatch>
+        )}
+      </div>
       <DataPager pager={pager} />
     </Card>
   )
@@ -337,7 +343,7 @@ function Library() {
 function ItemDownload({ item, href }: { item: ApiEvidenceItem; href: string }) {
   if (!item.available)
     return (
-      <Blocked reason="This version of guardian does not make it.">
+      <Blocked reason="Not available in this version of guardian.">
         <Button variant="outline" size="sm" disabled aria-label={`Download ${item.name}`}>
           <DownloadIcon data-icon="inline-start" />
           Download
@@ -372,65 +378,69 @@ function Packs() {
     `${frameworksWords(p.frameworks)} · ${periodWords(p.period)}${p.realms.length ? ` · ${p.realms.map(realmName).join(", ")}` : ""}`
 
   return (
-    <Card id="packs" className="min-w-0 gap-0 py-0">
-      <PanelHeader title="Packs" meta="Every pack built, newest first, with its manifest exactly as signed" />
+    <Card id="packs" className={cn("min-w-0 gap-0 py-0", dataPanel)}>
+      <PanelHeader title="Evidence packs" meta="Newest first, each with its signed manifest" />
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Who, framework or status" label="Search packs" />
+        <TableSearch value={query} onChange={setQuery} placeholder="User, framework or status" label="Search packs" />
         <TableRefresh refresh={refresh} label="Refresh packs" />
       </DataToolbar>
-      <ul aria-label="Packs" className="divide-y md:hidden">
-        {pageRows.map((p) => (
-          <li key={p.id} className="flex flex-col gap-1.5 px-4 py-2.5">
-            <span className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">{fdate(p.startedAt)}</span>
-              <Mark said={PACK_SAID[p.status]} className="text-xs" />
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {forWhat(p)} · by {p.builtBy}
-            </span>
-            {p.error && <span className="text-xs text-muted-foreground">{p.error}</span>}
-            <PackFiles p={p} />
-          </li>
-        ))}
-      </ul>
-      <Table className="min-w-200 text-sm max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={cn(head, "w-36")}>Built</TableHead>
-            <TableHead className={head}>For</TableHead>
-            <TableHead className={cn(head, "w-32")}>Status</TableHead>
-            <TableHead className={cn(head, "w-32")}>Signed with</TableHead>
-            <TableHead className={cn(head, "w-44")}>Files</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableRows animateKey={`${pager.page}|${pager.size}`}>
+      <div className={cn("flex-1", dataPanelBody)}>
+        <ul aria-label="Evidence packs" className="divide-y md:hidden">
           {pageRows.map((p) => (
-            <TableRow key={p.id} className="hover:bg-muted/50">
-              <TableCell className={cell}>
-                <span className="block font-mono text-xs">{ftime(p.startedAt)}</span>
-                <span className="block text-xs text-muted-foreground">by {p.builtBy}</span>
-              </TableCell>
-              <TableCell className={cn(cell, "text-xs whitespace-normal")}>{forWhat(p)}</TableCell>
-              <TableCell className={cell}>
-                <span className="flex items-center gap-1.5">
-                  <Mark said={PACK_SAID[p.status]} />
-                  {p.error && <InfoTip label={`Why the pack of ${fdate(p.startedAt)} stopped`}>{p.error}</InfoTip>}
-                </span>
-              </TableCell>
-              <TableCell className={cn(cell, "font-mono text-xs", !p.signatures.length && "text-muted-foreground")}>
-                {p.signatures.length ? p.signatures.map((s) => SIG_WORD[s.algorithm] ?? s.algorithm).join(", ") : "None"}
-              </TableCell>
-              <TableCell className={cell}>
-                <PackFiles p={p} />
-              </TableCell>
-            </TableRow>
+            <li key={p.id} className="flex flex-col gap-1.5 px-4 py-2.5">
+              <span className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium">{fdate(p.startedAt)}</span>
+                <Mark said={PACK_SAID[p.status]} className="text-xs" />
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {forWhat(p)} · built by {p.builtBy}
+              </span>
+              {p.error && <span className="text-xs text-muted-foreground">{p.error}</span>}
+              <PackFiles p={p} />
+            </li>
           ))}
-        </TableRows>
-      </Table>
-      {packs.isPending && <Loading label="Reading the packs…" lines={3} className="p-4" />}
-      {!packs.isPending && rows.length === 0 && (
-        <NoMatch onClear={q ? () => setQuery("") : undefined}>{packs.error ? packs.error.message : q ? "No pack matches." : "No pack built yet."}</NoMatch>
-      )}
+        </ul>
+        <Table className="min-w-200 text-sm max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={cn(head, "w-36")}>Built</TableHead>
+              <TableHead className={head}>Scope</TableHead>
+              <TableHead className={cn(head, "w-32")}>Status</TableHead>
+              <TableHead className={cn(head, "w-32")}>Signatures</TableHead>
+              <TableHead className={cn(head, "w-44")}>Downloads</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${pager.page}|${pager.size}`}>
+            {pageRows.map((p) => (
+              <TableRow key={p.id} className="hover:bg-muted/50">
+                <TableCell className={cell}>
+                  <span className="block font-mono text-xs">{ftime(p.startedAt)}</span>
+                  <span className="block text-xs text-muted-foreground">by {p.builtBy}</span>
+                </TableCell>
+                <TableCell className={cn(cell, "text-xs whitespace-normal")}>{forWhat(p)}</TableCell>
+                <TableCell className={cell}>
+                  <span className="flex items-center gap-1.5">
+                    <Mark said={PACK_SAID[p.status]} />
+                    {p.error && <InfoTip label={`Why the pack of ${fdate(p.startedAt)} was aborted`}>{p.error}</InfoTip>}
+                  </span>
+                </TableCell>
+                <TableCell className={cn(cell, "font-mono text-xs", !p.signatures.length && "text-muted-foreground")}>
+                  {p.signatures.length ? p.signatures.map((s) => SIG_WORD[s.algorithm] ?? s.algorithm).join(", ") : "None"}
+                </TableCell>
+                <TableCell className={cell}>
+                  <PackFiles p={p} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableRows>
+        </Table>
+        {packs.isPending && <Loading label="Loading evidence packs…" lines={3} className="p-4" />}
+        {!packs.isPending && rows.length === 0 && (
+          <NoMatch onClear={q ? () => setQuery("") : undefined}>
+            {packs.error ? packs.error.message : q ? "No evidence packs match." : "No evidence packs built."}
+          </NoMatch>
+        )}
+      </div>
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
@@ -439,16 +449,16 @@ function Packs() {
 /** A pack's manifest and each signature over it, as links; a pack that did not complete has none. */
 function PackFiles({ p }: { p: ApiPack }) {
   if (p.status !== "complete")
-    return <span className="text-xs text-muted-foreground">{p.status === "building" ? "When it completes" : "None: it did not complete"}</span>
+    return <span className="text-xs text-muted-foreground">{p.status === "building" ? "Available on completion" : "None (aborted)"}</span>
   const link = cn(buttonVariants({ variant: "outline", size: "xs" }), "font-normal")
   const when = fdate(p.startedAt)
   return (
     <span className="flex flex-wrap gap-1.5">
-      <a href={packManifestHref(p.id)} download className={link} aria-label={`Manifest of the pack of ${when}`}>
+      <a href={packManifestHref(p.id)} download className={link} aria-label={`Manifest for the pack built ${when}`}>
         Manifest
       </a>
       {p.signatures.map((s) => (
-        <a key={s.algorithm} href={packSignatureHref(p.id, s.algorithm)} download className={link} aria-label={`${s.algorithm} signature of the pack of ${when}`}>
+        <a key={s.algorithm} href={packSignatureHref(p.id, s.algorithm)} download className={link} aria-label={`${s.algorithm} signature for the pack built ${when}`}>
           {s.algorithm}
         </a>
       ))}
@@ -468,8 +478,8 @@ function SigningKeys() {
           <span className="inline-flex items-center gap-1.5">
             Signing keys
             <InfoTip label="About the signing keys">
-              Check a pack&apos;s key against this list, read from your own account, never only the copy in the pack. Each
-              id is the SHA-256 of the key.
+              Verify a pack&apos;s signing key against this list, retrieved with your own account, not only against the copy
+              in the pack. Each fingerprint is the SHA-256 of the key.
             </InfoTip>
           </span>
         }
@@ -483,7 +493,7 @@ function SigningKeys() {
         }
       />
       {keys.isPending ? (
-        <Loading label="Reading the keys…" lines={3} className="p-4" />
+        <Loading label="Loading signing keys…" lines={3} className="p-4" />
       ) : keys.error ? (
         <Note>{keys.error.message}</Note>
       ) : (
@@ -496,16 +506,16 @@ function SigningKeys() {
                   <Badge variant="outline">Retired {fdate(k.retiredAt)}</Badge>
                 ) : (
                   <Badge variant="secondary" className={softBadge}>
-                    In use
+                    Active
                   </Badge>
                 )}
-                <span className="ml-auto text-xs text-muted-foreground">Made {fdate(k.createdAt)}</span>
+                <span className="ml-auto text-xs text-muted-foreground">Created {fdate(k.createdAt)}</span>
               </span>
               <span className="flex items-start gap-1">
                 <code aria-label={`${k.algorithm} key fingerprint`} className="min-w-0 flex-1 font-mono text-xs wrap-anywhere text-muted-foreground">
                   {k.id}
                 </code>
-                <CopyButton value={k.id} label={`Copy the ${k.algorithm} fingerprint`} />
+                <CopyButton value={k.id} label={`Copy ${k.algorithm} key fingerprint`} />
               </span>
             </li>
           ))}

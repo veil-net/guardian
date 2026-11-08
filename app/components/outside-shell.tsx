@@ -31,7 +31,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useAudit, useAudits } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import { useMe } from "@/hooks/use-me"
-import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 
@@ -81,7 +80,7 @@ export function OutsideShell({ children }: { children: React.ReactNode }) {
           className="flex size-7 shrink-0 items-center justify-center bg-sidebar-primary text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-primary"
         >
           <ShieldIcon className="size-4" />
-          <span className="sr-only">Your audits</span>
+          <span className="sr-only">Audits</span>
         </Link>
         <Breadcrumb className="min-w-0 flex-1">
           <BreadcrumbList className="flex-nowrap">
@@ -136,10 +135,10 @@ function OutsideAccountMenu() {
               <div className="grid px-1.5 py-1.5 text-left text-sm leading-tight">
                 <span className="truncate font-medium text-foreground">{op.session.name}</span>
                 <span className="truncate text-xs text-muted-foreground">
-                  {op.session.username} · {EXTERNAL_AUDITOR}
+                  {op.session.username} · External auditor
                 </span>
               </div>
-              <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">Signs out after {Math.round(op.session.idleSeconds / 60)} min idle</p>
+              <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">Automatic sign-out after {Math.round(op.session.idleSeconds / 60)} min idle</p>
             </DropdownMenuLabel>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
@@ -156,7 +155,7 @@ function OutsideAccountMenu() {
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={signOut}>
             <LogOutIcon />
-            Log out
+            Sign out
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -169,7 +168,7 @@ function OutsideAccountMenu() {
 function OutsideSkeleton() {
   return (
     <div role="status" className="flex min-h-svh flex-col bg-background">
-      <span className="sr-only">Reading your audits…</span>
+      <span className="sr-only">Loading audits…</span>
       <div aria-hidden className="flex h-14 items-center gap-3 border-b px-4">
         <Skeleton className="size-7" />
         <Skeleton className="h-4 w-24" />
@@ -194,7 +193,7 @@ function Ended() {
         <EmptyTitle role="heading" aria-level={1}>
           Your session has ended
         </EmptyTitle>
-        <EmptyDescription>Sign in again to carry on.</EmptyDescription>
+        <EmptyDescription>Sign in again to continue.</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         <a href="/api/auth/login" className={cn(buttonVariants())}>

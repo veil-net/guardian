@@ -45,7 +45,7 @@ export function testSaid(status: ApiAuditTest["status"]): Said {
   if (status === "failing") return { tone: "bad", word: "Failing" }
   if (status === "attention") return { tone: "warn", word: "Needs attention" }
   if (status === "passing") return { tone: "ok", word: "Passing" }
-  return { tone: "muted", word: "Not run yet" }
+  return { tone: "muted", word: "Not run" }
 }
 
 /** Worst first: failing, needing attention, passing, not run. */
@@ -61,7 +61,7 @@ export const CONTROL_SAID: Record<ApiCatalogueControl["status"], Said> = {
 }
 
 /** Whether guardian's records cover a requirement, or part of it with the rest the deployer's. */
-export const COVERAGE_WORD: Record<ApiCatalogueControl["coverage"], string> = { evidence: "Covered", partial: "Partial" }
+export const COVERAGE_WORD: Record<ApiCatalogueControl["coverage"], string> = { evidence: "Full", partial: "Partial" }
 
 /** Where a test's finding is dealt with, and the product's page. */
 export const AREA_WORD: Record<ApiAuditTest["area"], string> = { discover: "Discover", protect: "Protect", manage: "Manage" }
@@ -81,16 +81,16 @@ const FRAMEWORK_SHORT: Record<string, string> = {
 }
 
 export const frameworkWord = (id: string) => FRAMEWORK_SHORT[id] ?? id
-export const frameworksWords = (ids: string[]) => (ids.length ? ids.map(frameworkWord).join(", ") : "Every framework")
+export const frameworksWords = (ids: string[]) => (ids.length ? ids.map(frameworkWord).join(", ") : "All frameworks")
 
 /** How far an item reaches, as its manifest says it (`asOf`). */
 export type Reach = "period" | "build" | "inventory-window" | "latest-probe"
 
 export const REACH_WORD: Record<Reach, string> = {
-  period: "Every record in the period",
-  build: "As at the download",
-  "inventory-window": "The last 90 days observed",
-  "latest-probe": "Each endpoint's latest probe",
+  period: "All records in the period",
+  build: "As at download",
+  "inventory-window": "Last 90 days observed",
+  "latest-probe": "Latest probe per endpoint",
 }
 
 /**
@@ -124,9 +124,9 @@ export type Decision = NonNullable<ApiReviewItem["decision"]>
 export const DECISIONS: Decision[] = ["keep", "change", "remove"]
 export const DECISION_WORD: Record<Decision, string> = { keep: "Keep", change: "Change", remove: "Remove" }
 export const DECISION_WHAT: Record<Decision, string> = {
-  keep: "Their access stays as it is.",
-  change: "Their role or setup should change, in People.",
-  remove: "Their account should go, in People.",
+  keep: "Access remains unchanged.",
+  change: "The role or setup should be changed in People.",
+  remove: "The account should be removed in People.",
 }
 
 export const GAP_SAID: Record<ApiCatalogue["gaps"][number]["status"], Said> = {
@@ -156,12 +156,15 @@ export const lastDayOf = (iso: string) => {
   return d.toISOString().slice(0, 10)
 }
 
-/** "1 Jul 2025 to 30 Jun 2026", "From the start to 30 Jun 2026", "Every record to now". */
+/** The whole record, as a period with no ends reads. */
+export const ALL_RECORDS = "All records to date"
+
+/** "1 Jul 2025 to 30 Jun 2026", "1 Jul 2025 to date", "All records to 30 Jun 2026", "All records to date". */
 export function periodWords(period: { from?: string | null; to?: string | null }) {
   const { from, to } = period
-  if (!from && !to) return "Every record to now"
-  const end = to ? fdate(`${lastDayOf(to)}T00:00:00Z`) : "now"
-  return from ? `${fdate(from)} to ${end}` : `From the start to ${end}`
+  if (!from && !to) return ALL_RECORDS
+  const end = to ? fdate(`${lastDayOf(to)}T00:00:00Z`) : "date"
+  return from ? `${fdate(from)} to ${end}` : `All records to ${end}`
 }
 
 // --- the catalogue -------------------------------------------------------

@@ -18,12 +18,12 @@ test("each framework's requirements by their tests, each leading to its controls
   await expect(page.getByText("Guardian supplies evidence; it does not certify compliance.")).toBeVisible()
   const strip = page.getByRole("region", { name: "Frameworks" })
   for (const [name, value, of, note] of [
-    ["SOC 2", "13", "of 61", "4 failing · 4 need attention"],
-    ["ISO 27001", "15", "of 93", "3 failing · 3 need attention"],
-    ["CPS 234", "5", "of 10", "1 failing · 2 need attention"],
-    ["CPS 230", "2", "of 5", "2 failing"],
-    ["ASD ISM", "6", "of 16", "1 failing · 3 need attention"],
-    ["NIST 800-53", "31", "of 44", "6 failing · 4 need attention"],
+    ["SOC 2", "13", "of 61 mapped", "4 failing · 4 need attention"],
+    ["ISO 27001", "15", "of 93 mapped", "3 failing · 3 need attention"],
+    ["CPS 234", "5", "of 10 mapped", "1 failing · 2 need attention"],
+    ["CPS 230", "2", "of 5 mapped", "2 failing"],
+    ["ASD ISM", "6", "of 16 mapped", "1 failing · 3 need attention"],
+    ["NIST 800-53", "31", "of 44 mapped", "6 failing · 4 need attention"],
   ] as const) {
     const figure = strip.locator("div").filter({ has: page.getByRole("link", { name, exact: true }) })
     await expect(figure).toContainText(value)
@@ -31,8 +31,8 @@ test("each framework's requirements by their tests, each leading to its controls
     await expect(figure).toContainText(note)
   }
   // The mix has its words, for a screen reader as for the eye.
-  await expect(strip.getByRole("img", { name: "SOC 2 requirements by their tests: 4 failing, 4 needs attention, 3 passing, 2 untested" })).toBeVisible()
-  await expect(strip).toContainText("8 covered · 5 partial")
+  await expect(strip.getByRole("img", { name: "SOC 2 requirements by test status: 4 failing, 4 needs attention, 3 passing, 2 untested" })).toBeVisible()
+  await expect(strip).toContainText("Coverage: 8 full · 5 partial")
 
   await strip.getByRole("link", { name: "ISO 27001", exact: true }).click()
   await expect(page).toHaveURL(/\/audit\/controls\?framework=iso27001$/)
@@ -51,7 +51,7 @@ test("a framework whose requirements no test has reached says so, not that its t
   const strip = page.getByRole("region", { name: "Frameworks" })
   const figure = strip.locator("div").filter({ has: page.getByRole("link", { name: "SOC 2", exact: true }) })
   await expect(figure).toContainText("Untested")
-  await expect(strip).not.toContainText("Their tests pass")
+  await expect(strip).not.toContainText("All tests passing")
 })
 
 test("how the tests stand, worst first, each leading to the test", async ({ page }) => {
@@ -60,12 +60,12 @@ test("how the tests stand, worst first, each leading to the test", async ({ page
   await expect(tests).toContainText(/Failing\s*3/)
   await expect(tests).toContainText(/Needs attention\s*5/)
   await expect(tests).toContainText(/Passing\s*8/)
-  const look = tests.getByRole("list", { name: "Tests to look at" }).getByRole("listitem")
+  const look = tests.getByRole("list", { name: "Tests requiring review" }).getByRole("listitem")
   await expect(look).toHaveCount(7)
   await expect(look.first()).toContainText("No commissioned machine runs on an expired credential")
-  await expect(look.first()).toContainText("1 of 17 · since 27 Oct 2026")
+  await expect(look.first()).toContainText("Exceptions: 1 of 17 · since 27 Oct 2026")
   await expect(look.nth(5)).toContainText("Everyone who can sign in has an authenticator")
-  await expect(look.last()).toContainText("2 more to look at")
+  await expect(look.last()).toContainText("2 more requiring review")
   // Every test, worst first: what it counts is failing, needing attention and not yet run alike.
   await expect(look.last().getByRole("link")).toHaveAttribute("href", "/audit/tests")
 
@@ -84,7 +84,7 @@ test("the latest access review, and what outside auditors wait on", async ({ pag
 
   const requests = card(page, "Auditor requests")
   await expect(requests).toContainText("2 open audits")
-  const waiting = requests.getByRole("list", { name: "Requests waiting" }).getByRole("listitem")
+  const waiting = requests.getByRole("list", { name: "Open requests" }).getByRole("listitem")
   await expect(waiting).toHaveCount(1)
   await expect(waiting).toContainText("Break-glass account")
   await expect(waiting).toContainText("SOC 2 Type II · FY2026 · e.marsh, 28 Oct 2026")
@@ -99,19 +99,19 @@ test("the latest access review, and what outside auditors wait on", async ({ pag
 
 test("the packs built, and what evidence can be made", async ({ page }) => {
   await page.goto("/audit")
-  const packs = card(page, "Recent packs").getByRole("list", { name: "Recent packs" }).getByRole("listitem")
+  const packs = card(page, "Recent evidence packs").getByRole("list", { name: "Recent evidence packs" }).getByRole("listitem")
   await expect(packs).toHaveCount(2)
   await expect(packs.first()).toContainText("CPS 234 · 1 Jan 2026 to 30 Sep 2026")
   await expect(packs.first()).toContainText("Aborted")
   await expect(packs.last()).toContainText("Complete")
-  await expect(packs.last().getByRole("link", { name: "Manifest of the pack of 1 Oct 2026" })).toHaveAttribute(
+  await expect(packs.last().getByRole("link", { name: "Manifest for the pack built 1 Oct 2026" })).toHaveAttribute(
     "href",
     "/api/guardian/audit/packs/5f1c0a2e-0000-4000-8000-00000000a001/manifest.json"
   )
 
   const evidence = card(page, "Evidence")
-  await expect(evidence).toContainText(/18\s*of 18 items can be made now/)
-  await expect(evidence).toContainText("17 open of 20, in every pack")
+  await expect(evidence).toContainText(/18\s*of 18 evidence items available/)
+  await expect(evidence).toContainText("17 open of 20, included in every pack")
   await expect(evidence).toContainText("ES384 and ML-DSA-87")
 })
 
@@ -120,7 +120,7 @@ test("its main actions, and a phone's list of Audit's pages", async ({ page }) =
   if (isMobile(page))
     await expect(productPages(page, "Audit").getByRole("link")).toHaveText(["Tests", "Controls", "Evidence", "Reviews", "Auditors"])
   await page.getByRole("button", { name: "Build evidence pack" }).click()
-  await expect(dialog(page, "Build an evidence pack")).toBeVisible()
+  await expect(dialog(page, "Build evidence pack")).toBeVisible()
   await page.keyboard.press("Escape")
   await page.getByRole("link", { name: "Evidence library" }).click()
   await expect(page).toHaveURL(/\/audit\/evidence$/)
@@ -133,6 +133,6 @@ test("a user is told Audit is not theirs, and nothing of it is asked", async ({ 
     if (r.url().includes("/api/guardian/audit")) asked.push(r.url())
   })
   await page.goto("/audit")
-  await expect(page.getByText("Audit needs guardian-auditor")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
   expect(asked).toEqual([])
 })

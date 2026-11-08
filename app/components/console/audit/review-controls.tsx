@@ -109,7 +109,7 @@ export function DecisionEdit({
     if (decision === row.decision && note.trim() === (row.note ?? "")) return cancel()
     try {
       await decide.mutateAsync({ id: review.id, accountId: row.accountId, decision, ...(note.trim() ? { note: note.trim() } : {}) })
-      g.flash(`${row.username}: ${DECISION_WORD[decision].toLowerCase()}, on the review’s record.`)
+      g.flash(`Decision recorded for ${row.username}: ${DECISION_WORD[decision]}.`)
       cancel()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -154,7 +154,7 @@ export function DecisionEdit({
           </fieldset>
           <Input
             aria-label={`Note on ${row.username}`}
-            placeholder="Note, optional"
+            placeholder="Note (optional)"
             maxLength={500}
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -162,30 +162,31 @@ export function DecisionEdit({
           />
         </EditForm>
       ) : (
-        <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 items-start gap-1.5", className)}>
-          <span className="flex min-w-0 flex-col">
+        <motion.span key="view" {...swap} className={cn("flex min-w-0 flex-col", className)}>
+          {/* The pencil sits beside the decision itself, wherever the line under it ends. */}
+          <span className="flex min-h-7 items-center gap-1.5">
             <span className={cn("text-sm", !row.decision && "text-muted-foreground")}>{row.decision ? DECISION_WORD[row.decision] : "Undecided"}</span>
-            {row.decision && row.decidedBy && (
-              <span className="text-xs text-muted-foreground">
-                by {row.decidedBy}
-                {row.decidedAt ? `, ${fdate(row.decidedAt)}` : ""}
-                {row.note ? ` · ${row.note}` : ""}
-              </span>
+            {editable && (
+              <EditButton
+                ref={pencil}
+                label={label}
+                disabled={refused ?? undefined}
+                onClick={() => {
+                  setDecision(row.decision ?? "keep")
+                  setNote(row.note ?? "")
+                  open()
+                }}
+              />
             )}
-            {editable && refused && <span className="text-xs text-muted-foreground">{whoDecides(review, row, admins, g.session.username)}</span>}
           </span>
-          {editable && (
-            <EditButton
-              ref={pencil}
-              label={label}
-              disabled={refused ?? undefined}
-              onClick={() => {
-                setDecision(row.decision ?? "keep")
-                setNote(row.note ?? "")
-                open()
-              }}
-            />
+          {row.decision && row.decidedBy && (
+            <span className="text-xs text-muted-foreground">
+              by {row.decidedBy}
+              {row.decidedAt ? `, ${fdate(row.decidedAt)}` : ""}
+              {row.note ? ` · ${row.note}` : ""}
+            </span>
           )}
+          {editable && refused && <span className="text-xs text-muted-foreground">{whoDecides(review, row, admins, g.session.username)}</span>}
         </motion.span>
       )}
     </AnimatePresence>
@@ -194,8 +195,8 @@ export function DecisionEdit({
 
 /** Who decides a row this admin may not: another admin, or nobody, when it stays undecided. */
 function whoDecides(r: ApiReviewDetail, row: ApiReviewItem, admins: string[], me: string) {
-  const who = decidable(r, row, admins) ? "another admin decides it" : "no other admin may decide it, so it stays undecided"
-  return row.username === me ? `Yours: ${who}` : `${who.charAt(0).toUpperCase()}${who.slice(1)}`
+  const who = decidable(r, row, admins) ? "requires another admin" : "no eligible admin; stays undecided"
+  return row.username === me ? `Your account: ${who}` : `${who.charAt(0).toUpperCase()}${who.slice(1)}`
 }
 
 /** Starting a review, an admin's: every account as it stands now, with what bears on keeping it. */
@@ -220,7 +221,7 @@ function StartForm() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (from && to && from > to) return setError("The period ends before it starts.")
+    if (from && to && from > to) return setError("The end date is before the start date.")
     const asked = g.state.modal
     setError("")
     try {
@@ -230,7 +231,7 @@ function StartForm() {
         ...(to ? { to: dayAfter(to) } : {}),
       })
       g.closeModalIf(asked)
-      g.flash(`${review.title} started: ${review.rows.length} accounts to decide.`)
+      g.flash(`${review.title} started with ${review.rows.length} accounts to review.`)
       router.push(reviewsHref(review.id))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -240,8 +241,8 @@ function StartForm() {
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle>Start an access review</DialogTitle>
-        <DialogDescription>Every account as it stands now, each to keep, change or remove. Another admin decides yours.</DialogDescription>
+        <DialogTitle>Start access review</DialogTitle>
+        <DialogDescription>Records every account&apos;s current access for a keep, change or remove decision. Another admin decides your own account.</DialogDescription>
       </DialogHeader>
       <FieldGroup>
         <Field>
@@ -260,7 +261,7 @@ function StartForm() {
             <Input id="start-review-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
           </Field>
         </div>
-        <FieldDescription>The period each row counts access changes and certificates over; empty for all of it.</FieldDescription>
+        <FieldDescription>Activity period for each account&apos;s access changes and certificates. Leave empty for all records.</FieldDescription>
       </FieldGroup>
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
@@ -307,7 +308,7 @@ function CloseForm({ review, admins, done }: { review: ApiReviewDetail; admins: 
     try {
       const closed = await closeReview.mutateAsync({ id: review.id, ...(note.trim() ? { note: note.trim() } : {}) })
       done()
-      g.flash(closed.noIndependentReviewer ? `${closed.title} is closed, with no independent reviewer on its record.` : `${closed.title} is closed.`)
+      g.flash(closed.noIndependentReviewer ? `${closed.title} closed. No independent reviewer is recorded.` : `${closed.title} closed.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -318,17 +319,17 @@ function CloseForm({ review, admins, done }: { review: ApiReviewDetail; admins: 
       <DialogHeader>
         <DialogTitle>Close {review.title}?</DialogTitle>
         <DialogDescription>
-          Closed, no row can be decided again, and the review becomes the access-review evidence for its period. Nothing in
-          People changes: do what the decisions ask there.
+          Once closed, no decision can be changed and the review becomes the access review evidence for its period. This
+          cannot be undone. Access in People is not changed; apply the decisions there.
         </DialogDescription>
       </DialogHeader>
       {noIndependentReviewer && (
         <Note className="text-foreground">
           {`${
             review.startedBy === me
-              ? "No other admin is enabled, so you close it yourself"
-              : `${undecided === 1 ? "1 row no other admin may decide stays" : `${undecided} rows no other admin may decide stay`} undecided`
-          }, and the review records that it had no independent reviewer.`}
+              ? "No other admin is enabled, so you are closing the review yourself."
+              : `${undecided === 1 ? "1 account no other admin can decide stays" : `${undecided} accounts no other admin can decide stay`} undecided.`
+          } The review records that it had no independent reviewer.`}
         </Note>
       )}
       <Field>
