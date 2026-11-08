@@ -24,8 +24,12 @@ import {
   type AnchorConfig,
 } from '../../src/anchor/anchor.config';
 import { AnchorDaemon } from '../../src/anchor/anchor.daemon';
-import { CredentialLink_Kind } from '../../src/anchor/gen/anchor/v1/credentials';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../../src/anchor/gen/anchor/v1/credentials';
 import type { GuardianCredential } from '../../src/guardian/guardian.credential';
+import { inline } from '../../src/realm/realm.chain';
 import {
   givenCredential,
   PINNED_ANCHORD,
@@ -315,30 +319,65 @@ export interface Tree {
   pathLen: number;
 }
 
+/** How long the run's delegation has left: under the year's lead, so it is due. */
+const DELEGATION_DAYS = 200;
+
 /**
- * The tree, read with the pinned `anchord` on the host: one anchor issued
- * beneath the given realm, so its chain is verified to the genesis rather than
- * parsed. The daemon lives for the length of this call; the API spawns its own
- * inside its own container.
+ * The seed of a key file `anchoradmin` writes unencrypted: an 11-byte header,
+ * the 64-byte seed, a 4-byte check (`ci/tree/README.md`).
+ */
+function keySeed(path: string): Buffer {
+  return readFileSync(path).subarray(11, 75);
+}
+
+/**
+ * The tree, made and read with the pinned `anchord` on the host. The CI
+ * tree's guardian realm is delegated until 2036, so no renewal of it would
+ * ever fall due; the run delegates the same realm -- its own key, so its own
+ * realm id -- again from the parent the tree commits (`ci/tree/parent.*`),
+ * for `DELEGATION_DAYS`, which the year's lead the API is given makes due at
+ * every boot. Then one anchor is issued beneath it, so the chain is verified
+ * to the genesis rather than parsed. The daemon lives for the length of this
+ * call; the API spawns its own inside its own container.
  */
 export async function givenTree(): Promise<Tree> {
   const given = givenCredential();
-  const read = await withSigner(PINNED_ANCHORD, async (client) => {
-    const probe = await client.generateIdentity();
+  const tree = join(ROOT, 'ci', 'tree');
+  // Whole seconds, as a link carries them; written as the API writes a date.
+  const notAfter = new Date(
+    Math.floor((Date.now() + DELEGATION_DAYS * 86_400_000) / 1000) * 1000,
+  );
+  const { chain, read } = await withSigner(PINNED_ANCHORD, async (client) => {
     const now = BigInt(Date.now()) * 1_000_000n;
-    const { chain } = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: given.key } },
+    const { chain } = await client.issueRealmCred({
+      root: inline(keySeed(join(tree, 'parent.key'))),
       rootPassphrase: undefined,
-      parentChain: given.chain,
+      parentChain: readFileSync(join(tree, 'parent.chain')),
+      subjectPublicKey: given.pub,
+      // As the CI tree delegates it (ci/tree/README.md): sub-realms beneath it.
+      pathLen: 2,
+      notBeforeUnixNanos: now,
+      notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
+      caps: [Capability.CAPABILITY_ALL],
+    });
+    const probe = await client.generateIdentity();
+    const { chain: member } = await client.issueAnchorCred({
+      root: inline(given.key),
+      rootPassphrase: undefined,
+      parentChain: Buffer.from(chain),
       member: probe.id,
       notBeforeUnixNanos: now,
       notAfterUnixNanos: now + 3_600_000_000_000n,
       caps: [],
       taints: [],
     });
-    return client.inspectCredential(Buffer.from(chain), {
-      source: { $case: 'inline', inline: given.genesis },
-    });
+    return {
+      chain: Buffer.from(chain),
+      read: await client.inspectCredential(
+        Buffer.from(member),
+        inline(given.genesis),
+      ),
+    };
   });
   if (!read.verified) {
     throw new Error(
@@ -353,6 +392,11 @@ export async function givenTree(): Promise<Tree> {
     ...given.credential,
     guardianId: GUARDIAN_ID,
     guardianName: 'E2E',
+    chain: chain.toString('base64'),
+    notAfter: notAfter.toISOString(),
+    // The issuer's own genesis nodes, as traveller lists them: written after
+    // this guardian's own into every manifest. Unsigned, so the run's to name.
+    bootstrap: ['issuer.example.gov:4700'],
   };
 
   return {
@@ -363,10 +407,9 @@ export async function givenTree(): Promise<Tree> {
         token: `${GUARDIAN_ID}.${randomBytes(24).toString('base64url')}`,
       },
     },
-    renewed: {
-      chain: given.credential.chain,
-      notAfter: given.credential.notAfter,
-    },
+    // What traveller answers before a paid period rolls over: the same
+    // delegation, in the same signature.
+    renewed: { chain: named.chain, notAfter: named.notAfter },
     fresh: { ...named, renewal: null, issuedAt: new Date().toISOString() },
     realmId: read.realmPath.at(-1)!,
     pathLen: delegation.pathLen,
