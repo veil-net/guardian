@@ -39,6 +39,13 @@ const nextConfig: NextConfig = {
         destination: "/discover/endpoints",
         permanent: true,
       },
+      // So were the authorities, which are Manage's own page now.
+      {
+        source: "/manage/certificates",
+        has: [{ type: "query", key: "tab", value: "authorities" }],
+        destination: "/manage/authorities",
+        permanent: true,
+      },
     ];
   },
   headers() {

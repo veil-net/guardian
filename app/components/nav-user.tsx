@@ -3,9 +3,10 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { LogOutIcon, MoonIcon, SunIcon, UserIcon } from "lucide-react"
+import { IdCardIcon, LogOutIcon, MoonIcon, SunIcon, UserIcon } from "lucide-react"
 import { cn } from "cn"
 
+import { personHref } from "@/components/console/manage/vocabulary"
 import { useNavPages } from "@/components/nav-pages"
 import { useTheme } from "@/components/theme"
 import { Button } from "@/components/ui/button"
@@ -18,6 +19,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 
 /** Someone's initials on a square, as the rail and the phone's header show them. */
@@ -33,8 +35,8 @@ function Initials({ text, className }: { text: string; className?: string }) {
 }
 
 /**
- * Who is signed in, their Keycloak realm role, when the session ends, the
- * theme, and the way out. On the rail's foot on a wide screen; in a phone's
+ * Who is signed in, their Keycloak realm role, when the session ends, their
+ * own page in Manage (for a role that reads people), the theme, and the way out. On the rail's foot on a wide screen; in a phone's
  * header, where it also holds Stack & compliance and Settings, which the rail
  * holds on a wide screen.
  */
@@ -44,6 +46,9 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
   const { deployment: pages } = useNavPages()
   const router = useRouter()
   const { session, deployment } = g
+  // Their own page, where the people are theirs to read: an auditor and up.
+  const accounts = useAccounts(g.can.audit)
+  const self = Object.values(accounts.data ?? {}).find((a) => a.self)
   // Signing out is a POST, so a link on another site cannot do it; it ends the
   // Keycloak session too. It only leaves: the sign-in page forgets the session.
   const logout = React.useRef<HTMLFormElement>(null)
@@ -106,6 +111,12 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
             </>
           )}
           <DropdownMenuGroup>
+            {self && (
+              <DropdownMenuItem render={<Link href={personHref(self.id)} />}>
+                <IdCardIcon />
+                Your page
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               render={<a href={`${deployment.keycloakUrl}/realms/guardian/account`} target="_blank" rel="noreferrer" />}
             >

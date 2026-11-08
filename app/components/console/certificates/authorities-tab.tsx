@@ -51,8 +51,9 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
 
   return (
     <Card role="region" aria-label={a.name} className="gap-0 py-0">
+      {/* The name and its lines keep a width of their own: on a phone the buttons wrap beneath rather than crush them. */}
       <div className="flex flex-wrap items-start gap-3 border-b px-4 py-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-56 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{a.name}</h2>
             {a.pqcThroughout && (

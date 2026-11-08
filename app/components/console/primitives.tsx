@@ -303,6 +303,34 @@ export function FactGrid({
 }
 
 /**
+ * Key/value pairs, each name over its value, that wrap to the width they are
+ * given rather than sit in a fixed grid: the shape for a narrow card, whose
+ * labels a grid would crowd together. Values read as text; `mono` for an
+ * identifier, a number or anything a person copies. `stack` keeps them one
+ * under another.
+ */
+export function FactFlow({
+  facts,
+  stack = false,
+  className,
+}: {
+  facts: (Fact & { key?: string; mono?: boolean })[]
+  stack?: boolean
+  className?: string
+}) {
+  return (
+    <dl className={cn("flex gap-x-6 gap-y-3 text-xs", stack ? "flex-col" : "flex-wrap", className)}>
+      {facts.map((x, i) => (
+        <div key={x.key ?? i} className={cn("min-w-0", !stack && "flex-1 basis-36")}>
+          <dt className="text-muted-foreground">{x.k}</dt>
+          <dd className={cn("mt-0.5 text-sm wrap-anywhere", x.mono && "font-mono text-xs", toneText[x.tone ?? "default"])}>{x.v}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/**
  * A summary's main figure: its name over it, and a note after it. `lg` is a
  * card's headline; the default, a phone row's. A figure whose note says what
  * it is takes no name.

@@ -3,7 +3,7 @@
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { softBadge, StatusDot } from "@/components/console/primitives"
+import { Meter, softBadge, StatusDot } from "@/components/console/primitives"
 import type {
   ApiCertificate,
   ApiEndpoint,
@@ -14,7 +14,7 @@ import type {
   ProbeOutcome,
   RevocationReason,
 } from "@/lib/guardian/api-types"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, getNow, ms } from "@/lib/guardian/format"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 
 /** The certificates page's words, once, so the table, the sheet and the dialogs say the same. */
@@ -113,6 +113,31 @@ export function CertStatusMark({ c, className }: { c: Pick<ApiCertificate, "stat
     <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", toneText[STATUS_TONE[c.status]], className)}>
       <StatusDot tone={STATUS_TONE[c.status]} />
       {STATUS_LABEL[c.status]}
+    </span>
+  )
+}
+
+/** How long a live certificate has left, short: "9 d", "expired", "revoked". */
+export function certShort(c: Pick<ApiCertificate, "status" | "notAfter">) {
+  if (c.status === "revoked") return "revoked"
+  const d = daysLeft(c.notAfter)
+  return d < 0 ? "expired" : `${d} d`
+}
+
+/**
+ * Its time left as a credential's always reads: a meter of its life still to
+ * run, and the days beside it, warning within 30.
+ */
+export function CertExpiry({ c, className }: { c: Pick<ApiCertificate, "status" | "notAfter" | "notBefore" | "commonName">; className?: string }) {
+  const life = Math.max(1, ms(c.notAfter) - ms(c.notBefore))
+  const left = Math.max(0, ms(c.notAfter) - getNow())
+  const tone: Tone = STATUS_TONE[c.status] === "ok" ? "default" : STATUS_TONE[c.status]
+  return (
+    <span className={cn("flex min-w-0 items-center gap-2", className)}>
+      <span className="min-w-10 flex-1">
+        <Meter value={c.status === "revoked" ? 0 : (left / life) * 100} tone={tone} label={`${c.commonName} time left`} />
+      </span>
+      <span className={cn("w-13 shrink-0 text-right font-mono text-xs", toneText[tone])}>{certShort(c)}</span>
     </span>
   )
 }

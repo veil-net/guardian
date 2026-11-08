@@ -24,6 +24,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ChoiceList } from "@/components/console/choice-list"
+import { NO_ROLE, ROLE_ORDER, ROLE_WHAT, roleWord } from "@/components/console/manage/vocabulary"
 import { Note } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
@@ -36,17 +37,16 @@ import {
 } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
-import { ROLE_LADDER } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 /** The same rule the API applies: lowercase, as Keycloak stores every username. */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
 
-export const NO_ROLE = "none"
+export { NO_ROLE }
 
 export const roleOf = (value: string): ApiAccount["role"] => (value === NO_ROLE ? null : (value as ApiAccount["role"]))
 
-/** The four roles and none. `compact` names them alone, for a table cell. */
+/** The four roles and none, by their words; each option's value is Keycloak's name. `compact` names them alone, for a table cell. */
 export function RoleSelect({
   id,
   value,
@@ -63,17 +63,16 @@ export function RoleSelect({
     <NativeSelect
       id={id}
       size={compact ? "sm" : "default"}
-      className={compact ? "font-mono" : "w-full"}
+      className={compact ? undefined : "w-full"}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       {...props}
     >
-      {ROLE_LADDER.map((r) => (
-        <NativeSelectOption key={r.id} value={r.id}>
-          {compact ? r.id : `${r.id} — ${r.what}`}
+      {[...ROLE_ORDER, NO_ROLE].map((r) => (
+        <NativeSelectOption key={r} value={r}>
+          {compact ? roleWord(r) : `${roleWord(r)} — ${ROLE_WHAT[r as keyof typeof ROLE_WHAT]}`}
         </NativeSelectOption>
       ))}
-      <NativeSelectOption value={NO_ROLE}>{compact ? "no role" : "No role — may sign in, sees nothing"}</NativeSelectOption>
     </NativeSelect>
   )
 }
@@ -199,10 +198,11 @@ function NewAccountForm() {
           }}
           value={f.role}
           onChange={set("role")}
-          choices={[
-            ...ROLE_LADDER.map((r) => ({ value: r.id, title: <span className="font-mono">{r.id}</span>, detail: r.what })),
-            { value: NO_ROLE, title: "No role", detail: "may sign in, sees nothing" },
-          ]}
+          choices={[...ROLE_ORDER, NO_ROLE].map((r) => ({
+            value: r,
+            title: roleWord(r),
+            detail: ROLE_WHAT[r as keyof typeof ROLE_WHAT],
+          }))}
         />
       )}
 
@@ -217,7 +217,7 @@ function NewAccountForm() {
             ["Username", username, 0],
             ["Name", `${f.firstName.trim()} ${f.lastName.trim()}`, 0],
             ["Email", f.email.trim() || "—", 0],
-            ["Role", f.role === NO_ROLE ? "no role" : f.role, 1],
+            ["Role", roleWord(f.role), 1],
           ]}
         >
           <Note className="text-xs">
