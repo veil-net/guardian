@@ -76,18 +76,21 @@ describe('why', () => {
       }),
     ).toBe(
       'The client listed ML-KEM-768 without sending a key share for it, and the ' +
-        'server chose x25519: it may only have saved a round trip, so who must ' +
-        'change is unclear.',
+        'server chose x25519: it may only have saved a round trip, so the side ' +
+        'that must change cannot be determined.',
     );
     expect(say({ lagging: 'unknown' })).toBe(
-      "Only the server's choice, x25519, was seen, so who held it back cannot be told.",
+      "Only the server's choice, x25519, was seen, so the side that must change cannot be determined.",
+    );
+  });
+
+  it('says there is nothing to assess where no cryptographic protocol is used', () => {
+    expect(say({ keyExchange: 'none', protocol: 'dns', group: null })).toBe(
+      'This traffic carries no cryptographic protocol, so there is no key exchange to assess.',
     );
   });
 
   it('says what is broken today', () => {
-    expect(say({ keyExchange: 'none', protocol: null, group: null })).toMatch(
-      /^This traffic is sent in the clear/,
-    );
     expect(say({ tlsVersion: 'TLS 1.1' })).toBe(
       'TLS 1.1 is broken today, quantum computer or not.',
     );

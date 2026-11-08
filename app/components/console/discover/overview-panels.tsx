@@ -15,6 +15,7 @@ import { safePct, TrendChart } from "@/components/console/inventory/charts"
 import { KeyExchange, WhoMustChange } from "@/components/console/inventory/connections"
 import {
   inventoryHref,
+  cryptographicPairs,
   protocolGroup,
   protocolLabel,
   RISK_SHORT,
@@ -55,8 +56,8 @@ import { riskTone, toneText, type Tone } from "@/lib/guardian/tone"
  * that lists what it counts.
  */
 
-/** The tiers in the order a mix draws them: safe first, worst last, what could not be judged after. */
-const MIX: InventoryRisk[] = ["safe", "medium", "high", "critical", "unassessed"]
+/** The tiers in the order a mix draws them: safe first, worst last, then what could not be assessed and what uses no cryptography. */
+const MIX: InventoryRisk[] = ["safe", "medium", "high", "critical", "unassessed", "none"]
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
@@ -75,7 +76,8 @@ function PanelLink({ href, children }: { href: string; children: React.ReactNode
 /** The share quantum-safe, the risk mix, and each tier leading to its pairs. */
 export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
   const s = inv.summary
-  const n: Record<InventoryRisk, number> = { critical: s.critical, high: s.high, medium: s.medium, safe: s.safe, unassessed: s.unassessed }
+  const n: Record<InventoryRisk, number> = { critical: s.critical, high: s.high, medium: s.medium, safe: s.safe, unassessed: s.unassessed, none: s.none }
+  const cryptographic = cryptographicPairs(s)
   return (
     <Card className="flex-1 gap-4 px-4">
       <KeyFigure
@@ -84,15 +86,15 @@ export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: Dis
           <span className="flex items-center gap-1.5">
             Quantum readiness
             <InfoTip label="About the risk tiers">
-              Critical risk is exposed now (TLS 1.1 or older, RSA key transport). High risk is classical key exchange,
-              open to harvest now, decrypt later. Medium is post-quantum but not FIPS 203. Not assessed is never counted as
-              safe.
+              Critical risk is exposed now (a NULL cipher, TLS 1.1 or older, RSA key transport). High risk is classical key
+              exchange, open to harvest now, decrypt later. Medium is post-quantum but not FIPS 203. Not assessed is never
+              counted as safe. Pairs with no cryptography, such as ICMP or DNS, are left out of the share.
             </InfoTip>
           </span>
         }
-        value={`${pct(s.safe, s.pairs)}%`}
+        value={`${pct(s.safe, cryptographic)}%`}
         tone="ok"
-        note={`of ${plural(s.pairs, "service pair")} quantum-safe`}
+        note={`of ${plural(cryptographic, "service pair")} using cryptography quantum-safe`}
       />
       <MixBar
         label={`Risk mix: ${MIX.map((r) => `${n[r]} ${RISK_SHORT[r].toLowerCase()}`).join(", ")}`}
@@ -234,7 +236,8 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
 /** Each protocol: how many of its pairs are quantum-safe. */
 export function ByProtocolCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
   const groups = new Map<string, { label: string; total: number; safe: number; critical: number }>()
-  for (const s of inv.services) {
+  // Only what uses cryptography: there is nothing quantum-safe to count in the rest.
+  for (const s of inv.services.filter((x) => x.risk !== "none")) {
     const p = protocolGroup(s)
     const g = groups.get(p.key) ?? { label: p.label, total: 0, safe: 0, critical: 0 }
     g.total += 1

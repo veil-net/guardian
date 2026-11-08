@@ -23,7 +23,7 @@ test("every test with its status and since, what it found, its owner and deadlin
   await expect(filter.getByRole("tab", { name: "All 16" })).toHaveAttribute("aria-selected", "true")
   for (const name of ["Failing 3", "Needs attention 5", "Passing 8"]) await expect(filter.getByRole("tab", { name })).toBeVisible()
 
-  const weak = listed(page, "No traffic in the clear or below TLS 1.2")
+  const weak = listed(page, "No connection uses a NULL cipher or TLS older than 1.2")
   await expect(weak).toContainText("Failing")
   await expect(weak).toContainText("6 of 43")
   if (!isMobile(page)) {
@@ -98,7 +98,7 @@ test("a manager runs every test now; an auditor runs none and edits nothing", as
 })
 
 test("an admin names an owner and a deadline in place; past it the test reads overdue, on the Overview too", async ({ page }) => {
-  const title = "No traffic in the clear or below TLS 1.2"
+  const title = "No connection uses a NULL cipher or TLS older than 1.2"
   await page.goto("/audit/tests?test=no-weak-transport")
   const s = sheet(page)
   await expect(s.getByRole("heading", { name: title })).toBeVisible()

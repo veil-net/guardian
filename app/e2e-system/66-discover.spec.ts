@@ -46,7 +46,7 @@ test("a machine is its commissioner's, and a manager hands it on with a record",
   })
 
   // The console lists it under its new owner, from the address.
-  await mgr.goto(`/protect/machines?owner=${aud.id}`)
+  await mgr.goto(`/protect/nodes?owner=${aud.id}`)
   await expect(mgr.getByRole("combobox", { name: "Owner" })).toHaveValue(aud.id!)
   await expect(mgr.locator("table tbody tr")).toHaveCount(1)
   await expect(mgr.locator("table tbody tr")).toContainText("web")

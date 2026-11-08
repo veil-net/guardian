@@ -32,7 +32,7 @@ test("a machine comes back from a reboot as the same anchor, serving again", asy
 
 test("a machine rebuilt from its re-downloaded manifest is the same anchor at the same address", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   await mgr.getByRole("button", { name: "Open web" }).click()
   await sheet(mgr, "web").getByRole("button", { name: "Download manifest again" }).click()
   const dialog = mgr.getByRole("dialog", { name: "Manifest for web" })
@@ -56,7 +56,7 @@ test("a machine rebuilt from its re-downloaded manifest is the same anchor at th
 
 test("a revoked machine is refused its next renewal, and the record says why", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   await mgr.getByRole("button", { name: "Open client" }).click()
   await sheet(mgr, "client").getByRole("button", { name: "Revoke" }).click()
   const dialog = mgr.getByRole("dialog", { name: "Revoke client?" })

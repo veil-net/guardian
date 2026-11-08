@@ -22,7 +22,7 @@ const PAGES = [
   { product: "Discover", page: "TLS endpoints", url: /\/discover\/endpoints$/, heading: "TLS endpoints" },
   { product: "Discover", page: "Reports", url: /\/discover\/reports$/, heading: "Reports" },
   { product: "Protect", url: /\/protect$/, heading: "Protect" },
-  { product: "Protect", page: "Machines", url: /\/protect\/machines$/, heading: "Machines" },
+  { product: "Protect", page: "Machines", url: /\/protect\/nodes$/, heading: "Machines" },
   { product: "Protect", page: "Realms", url: /\/protect\/realms$/, heading: "Realms" },
   { product: "Protect", page: "Telemetry", url: /\/protect\/telemetry$/, heading: "Telemetry" },
   { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
@@ -100,31 +100,6 @@ test("every product is whole: each page it lists is its own, and no placeholder 
     await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible()
     await expect(page.getByText(/arrives with/)).toHaveCount(0)
   }
-})
-
-test("old addresses land where their pages live now", async ({ page }) => {
-  for (const [from, to] of [
-    ["/dashboard", "/overview"],
-    ["/nodes", "/protect/machines"],
-    ["/realms", "/protect/realms"],
-    ["/realms/office", "/protect/realms/office"],
-    ["/telemetry", "/protect/telemetry"],
-    ["/renewals", "/protect/renewals"],
-    ["/inventory", "/discover/inventory"],
-    ["/accounts", "/manage/people"],
-    ["/certificates", "/manage/certificates"],
-    // The TLS endpoints and the authorities were tabs of Certificates.
-    ["/manage/certificates?tab=endpoints", "/discover/endpoints?tab=endpoints"],
-    ["/manage/certificates?tab=authorities", "/manage/authorities?tab=authorities"],
-  ]) {
-    const res = await page.request.get(from, { maxRedirects: 0 })
-    expect(res.status(), from).toBe(308)
-    expect(res.headers()["location"], from).toBe(to)
-  }
-  // A bookmark with a filter keeps it.
-  await page.goto("/nodes?filter=expiring")
-  await expect(page).toHaveURL(/\/protect\/machines\?filter=expiring$/)
-  await expect(page.getByRole("tab", { name: /Expiring/ })).toHaveAttribute("aria-selected", "true")
 })
 
 test("a role sees only the products it may use", async ({ page }) => {
@@ -293,7 +268,7 @@ test("a phone moves between products with the tab bar, and a product's overview 
   await expect(page).toHaveURL(/\/protect$/)
   await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "page")
   await productPages(page, "Protect").getByRole("link", { name: /^Machines 3 expiring$/ }).click()
-  await expect(page).toHaveURL(/\/protect\/machines$/)
+  await expect(page).toHaveURL(/\/protect\/nodes$/)
   await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "true")
 
   // A realm's own page is under Protect.

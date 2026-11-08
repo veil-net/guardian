@@ -57,7 +57,7 @@ test("who looks after what: each person's machines, those needing care, and what
     await expect(hale.getByRole("progressbar", { name: "Morgan Hale's share of the machines" })).toBeVisible()
     // What needs care leads to their machines in Protect.
     await hale.getByRole("link", { name: /^1 of Morgan Hale's machines need care/ }).click()
-    await expect(page).toHaveURL(/\/protect\/machines\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
+    await expect(page).toHaveURL(/\/protect\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
     await page.goBack()
     await who.getByRole("link", { name: "Morgan Hale", exact: true }).click()
   }

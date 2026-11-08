@@ -6,7 +6,7 @@ import { asRole, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, tabl
 const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
 })
 
 test("search matches name, address, AnchorID and owner, and says when nothing does", async ({ page }) => {
@@ -27,7 +27,7 @@ test("search matches name, address, AnchorID and owner, and says when nothing do
 
 test("a realm narrows the list and its counts, and the address keeps it", async ({ page }) => {
   await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
-  await expect(page).toHaveURL(/\/protect\/machines\?realm=field$/)
+  await expect(page).toHaveURL(/\/protect\/nodes\?realm=field$/)
   await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
   await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).first()).toContainText("field")
@@ -109,11 +109,11 @@ test.describe("the owner", () => {
     for (const name of ["gateway-2", "bench-1", "bench-2", "bench-3"]) await expect(tableRows(page).filter({ hasText: name })).toHaveCount(1)
 
     // Opened from a link, with a filter beside it.
-    await page.goto(`/protect/machines?owner=${HALE}&realm=lab`)
+    await page.goto(`/protect/nodes?owner=${HALE}&realm=lab`)
     await expect(owner).toHaveValue(HALE)
     await expect(tableRows(page)).toHaveCount(3)
     await owner.selectOption("")
-    await expect(page).toHaveURL(/\/protect\/machines\?realm=lab$/)
+    await expect(page).toHaveURL(/\/protect\/nodes\?realm=lab$/)
   })
 
   // The table's pencil is a wide screen's; a phone hands on in the sheet.

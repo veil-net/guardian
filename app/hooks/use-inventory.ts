@@ -160,8 +160,8 @@ interface ScopedInventory extends Omit<ApiInventory, "services" | "changes"> {
   changes: { becameSafe: ScopedChange[]; regressed: ScopedChange[]; noLongerObserved: ScopedChange[] }
 }
 
-/** The API's order: worst first, what could not be judged before what is safe. */
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe"]
+/** The API's order: worst first, what could not be assessed before what is safe, no cryptography last. */
+const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 
 const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "pairs",
@@ -170,6 +170,7 @@ const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "high",
   "medium",
   "unassessed",
+  "none",
   "blockedByServer",
   "blockedByClient",
   "blockedUnclear",

@@ -84,7 +84,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
 
   const tests = s.getByRole("list", { name: "Tests" }).getByRole("listitem")
   await expect(tests).toHaveCount(6)
-  await expect(tests.filter({ hasText: "No traffic in the clear or below TLS 1.2" })).toContainText(/Failing.*6 of 43/)
+  await expect(tests.filter({ hasText: "No connection uses a NULL cipher or TLS older than 1.2" })).toContainText(/Failing.*6 of 43/)
   await expect(s.getByRole("list", { name: "Known gaps" }).getByRole("listitem")).toHaveText([
     /Gap 1\s*Hops behind caddy run over plaintext HTTP\s*Open/,
     /Gap 17\s*The sealing key cannot be rotated in place\s*Open/,
@@ -99,7 +99,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
 
   await form.getByRole("button", { name: "Cancel" }).click()
   await expect(form).toHaveCount(0)
-  await s.getByRole("link", { name: "No traffic in the clear or below TLS 1.2" }).click()
+  await s.getByRole("link", { name: "No connection uses a NULL cipher or TLS older than 1.2" }).click()
   await expect(page).toHaveURL(/\/audit\/tests\?test=no-weak-transport$/)
 })
 

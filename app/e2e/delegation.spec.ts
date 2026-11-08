@@ -42,7 +42,7 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
     await expect(alert, path).toContainText("dial tcp: i/o timeout")
   }
 
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await expect(page.getByRole("heading", { level: 1, name: "Machines" })).toBeVisible()
   await expect(banner(page, "Renewal with Traveller is failing.")).toHaveCount(0)
   // Signed with the root key this host holds, whatever Traveller says.

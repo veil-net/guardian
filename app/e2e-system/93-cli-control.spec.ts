@@ -56,7 +56,7 @@ test("turned off, the console acts on no machine and says where to act from", as
     async () => (await call(admin, "GET", "/guardian")).body.control === "cli",
     120_000
   )
-  await admin.goto("/protect/machines")
+  await admin.goto("/protect/nodes")
   await admin.getByRole("button", { name: "Open db" }).click()
   const db = admin.locator("[data-slot=sheet-content]").filter({ has: admin.getByRole("heading", { name: "db", exact: true }) })
   await expect(db).toContainText("Console control is off on this guardian")

@@ -33,12 +33,6 @@ test("the certificates' failing figure leads here, filtered to the failing ones"
   await expect(filter(page).getByRole("tab", { name: "Failing 3" })).toHaveAttribute("aria-selected", "true")
 })
 
-test("the old tab of Certificates lands here", async ({ page }) => {
-  await page.goto("/manage/certificates?tab=endpoints")
-  await expect(page).toHaveURL(/\/discover\/endpoints\?tab=endpoints$/)
-  await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
-})
-
 test("a manager watches an endpoint, and it is probed at once", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto("/discover/endpoints")

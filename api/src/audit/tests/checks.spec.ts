@@ -4,6 +4,7 @@ import type {
   CertificateView,
   EndpointView,
 } from '../../pki/pki.dto';
+import { REASONS } from '../../inventory/inventory.risk';
 import { CATALOGUE } from '../catalogue';
 import { CHECKS, controlStatus, overdue, type Gathered } from './checks';
 
@@ -77,7 +78,7 @@ describe('the audit tests', () => {
     }
   });
 
-  it('fails traffic in the clear or below TLS 1.2, and lets TLS 1.2 and 1.3 by', () => {
+  it('fails a NULL cipher or TLS below 1.2, and lets TLS 1.2, 1.3 and protocols with no cryptography by', () => {
     const g = {
       ...empty(),
       services: [
@@ -86,9 +87,18 @@ describe('the audit tests', () => {
           server: 'db',
           port: 5432,
           risk: 'critical',
+          tlsVersion: 'TLS 1.2',
+          protocol: 'tls',
+          reason: REASONS.nullCipher,
+        },
+        {
+          realm: 'field',
+          server: 'ns',
+          port: 53,
+          risk: 'none',
           tlsVersion: null,
-          protocol: 'cleartext',
-          reason: 'no TLS',
+          protocol: 'dns',
+          reason: REASONS.none,
         },
         {
           realm: 'field',
@@ -120,7 +130,7 @@ describe('the audit tests', () => {
       ],
     };
     const r = CHECKS['no-weak-transport'](g);
-    expect(r).toMatchObject({ status: 'failing', total: 4 });
+    expect(r).toMatchObject({ status: 'failing', total: 5 });
     expect(r.items.map((i) => i.label)).toEqual(['db:5432', 'old:443']);
   });
 

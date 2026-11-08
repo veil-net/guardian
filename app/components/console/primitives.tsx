@@ -507,6 +507,29 @@ export const tableHead = "h-auto px-1.5 py-2.5 text-xs font-medium text-muted-fo
 export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
 
 /**
+ * A table panel that fits the window from `md` up, below the console's sticky
+ * header (3.5rem) and above the page's bottom margin: its toolbar and pager stay in
+ * place, and its rows scroll inside it under a column header that stays. On a
+ * phone the page scrolls as a whole. `dataPanel` goes on the card,
+ * `dataPanelBody` on what holds the table between the toolbar and the pager. The
+ * table's own horizontal scroller is lifted onto the body, so the header row
+ * sticks to the body that scrolls; its rule is a shadow, which a sticky row keeps
+ * where a collapsed border would stay behind. Nothing between the body and the
+ * table may scroll on its own (no `overflow-x-auto` wrapper), or the header row
+ * sticks to that instead.
+ */
+export const dataPanel = "md:max-h-[calc(100svh-6rem)]"
+export const dataPanelBody = cn(
+  "md:min-h-0 md:flex-1 md:overflow-auto",
+  "md:[&_[data-slot=table-container]]:overflow-visible",
+  "md:[&_[data-slot=table-header]]:sticky md:[&_[data-slot=table-header]]:top-0 md:[&_[data-slot=table-header]]:z-10",
+  "md:[&_[data-slot=table-header]]:bg-card md:[&_[data-slot=table-header]]:shadow-[inset_0_-1px_0_var(--border)]"
+)
+
+/** A filter column beside a table panel: it stays in view below the console's header, and scrolls within itself when it is longer than the window. */
+export const filterRail = "lg:sticky lg:top-18 lg:max-h-[calc(100svh-6rem)] lg:overflow-y-auto lg:pr-1"
+
+/**
  * A table's body whose rows fade in when the operator's own filter, search or
  * page replaces them: `animateKey` names that choice. A poll changes the rows
  * in place, without it.

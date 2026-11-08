@@ -19,6 +19,7 @@ import {
   kexClass,
   keyExchangeLabel,
   protocolGroup,
+  PROTOCOLS,
   protocolLabel,
   RiskBadge,
   RISKS,
@@ -29,7 +30,7 @@ import {
   type WhoFilter,
 } from "@/components/console/inventory/vocabulary"
 import { collapse } from "@/components/console/motion"
-import { Eyebrow, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, Eyebrow, filterRail, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import type { ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { Refresh } from "@/hooks/use-refresh"
@@ -142,7 +143,7 @@ export function InventoryConnections({
       title: "Risk",
       info: {
         label: "About the risk tiers",
-        text: "Critical is exposed now: TLS 1.1 or older, RSA key transport. High is classical, open to harvest now, decrypt later. Medium is post-quantum but not FIPS 203. Not assessed is never counted as safe.",
+        text: "Critical: exposed now (a NULL cipher, TLS 1.1 or older, RSA key transport). High: classical key exchange, open to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is never counted as safe. No cryptography: a protocol with no encryption of its own, such as ICMP or DNS.",
       },
       options: RISKS.map((r) => ({
         value: r,
@@ -167,9 +168,13 @@ export function InventoryConnections({
     {
       id: "protocol",
       title: "Protocol",
+      // The nine anchor identifies, always, then whatever else was seen, by transport.
       options: [
-        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label),
-        ...protocol.filter((p) => !all.some((s) => protocolGroup(s).key === p)).map((p) => [p, { label: p, n: 0 }] as const),
+        ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !PROTOCOLS.some((p) => p.key === key)),
+        ...protocol
+          .filter((p) => !PROTOCOLS.some((x) => x.key === p) && !all.some((s) => protocolGroup(s).key === p))
+          .map((p) => [p, { label: p, n: 0 }] as const),
       ].map(([value, { label }]) => ({ value, label, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
@@ -230,11 +235,11 @@ export function InventoryConnections({
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
-      <aside aria-label="Filters" className="max-lg:hidden">
+      <aside aria-label="Filters" className={cn("max-lg:hidden", filterRail)}>
         <Facets facets={facets} />
       </aside>
 
-      <Card className="min-h-70 gap-0 py-0">
+      <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <Button
             variant="outline"
@@ -272,7 +277,7 @@ export function InventoryConnections({
           )}
         </AnimatePresence>
 
-        <div className="flex-1">
+        <div className={cn("flex-1", dataPanelBody)}>
           <ul aria-label="Connections" className="divide-y md:hidden">
             {pageRows.map((s) => (
               <li key={s.key}>
@@ -280,7 +285,7 @@ export function InventoryConnections({
               </li>
             ))}
           </ul>
-          <div className="overflow-x-auto max-md:hidden">
+          <div className="max-md:hidden">
             <Table className="min-w-200">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
@@ -319,6 +324,7 @@ const RiskWords: Record<string, string> = {
   medium: "Medium",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
 
 const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {

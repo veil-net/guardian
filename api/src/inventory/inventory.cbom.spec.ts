@@ -193,7 +193,7 @@ describe('cbom', () => {
     );
   });
 
-  it('has a protocol asset for each protocol and version seen, none for the clear', () => {
+  it('has a protocol asset for each protocol and version seen, none for traffic with no cryptography', () => {
     const refs = byRef(cbom(scope(ROWS), Q, REALM));
 
     expect(refs.get('crypto/protocol/tls@1.3')).toMatchObject({
@@ -294,10 +294,10 @@ describe('cbom', () => {
     expect(property(api, 'risk')).toBe('safe');
     expect(property(api, 'blocker')).toBeUndefined();
 
-    // In the clear: a service with no crypto to depend on.
-    const clear = `service/${pairId(ROWS[7])}`;
-    expect(property(refs.get(clear)!, 'risk')).toBe('critical');
-    expect(bom.dependencies.find((d) => d.ref === clear)?.dependsOn).toEqual(
+    // No cryptographic protocol: a service with no crypto to depend on.
+    const plain = `service/${pairId(ROWS[7])}`;
+    expect(property(refs.get(plain)!, 'risk')).toBe('none');
+    expect(bom.dependencies.find((d) => d.ref === plain)?.dependsOn).toEqual(
       [],
     );
   });

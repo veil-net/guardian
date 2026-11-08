@@ -40,12 +40,13 @@ const RISK_WORDS: Record<Risk, string> = {
   medium: 'Medium risk',
   safe: 'Quantum-safe',
   unassessed: 'Not assessed',
+  none: 'No cryptography',
 };
 
 const BLOCKER_WORDS: Record<Blocker, string> = {
   server: 'Server',
   client: 'Client',
-  unclear: 'Unclear',
+  unclear: 'Undetermined',
 };
 
 /** `GET /realms/:realmId/inventory/csv`. */

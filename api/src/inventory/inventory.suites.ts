@@ -12,7 +12,7 @@
  * - `rsa`: RSA key transport.
  * - `static`: no ephemeral key: static (EC)DH, PSK alone or with RSA, Kerberos.
  * - `anon`: ephemeral, but unauthenticated, so anybody in the path agrees it.
- * - `clear`: NULL encryption: the traffic is not encrypted at all.
+ * - `null`: a NULL cipher: the traffic is not encrypted at all.
  *
  * Every suite with an ephemeral, authenticated key exchange (DHE, ECDHE, their
  * PSK forms, SRP, ECCPWD) is left out: those are classical and High, as is a
@@ -23,7 +23,7 @@
  * sha256 ab795a0c20415dad3b9b9e1566a71c941bb7593d5ff72c2bdcc91356548e0fa5.
  * Regenerate rather than edit: the families are read off each suite's name.
  */
-export type SuiteClass = 'rsa' | 'static' | 'anon' | 'clear';
+export type SuiteClass = 'rsa' | 'static' | 'anon' | 'null';
 
 export const SUITES: ReadonlyMap<number, SuiteClass> = new Map<
   number,
@@ -208,25 +208,25 @@ export const SUITES: ReadonlyMap<number, SuiteClass> = new Map<
   [0xc05b, 'anon'], // TLS_DH_anon_WITH_ARIA_256_GCM_SHA384
   [0xc084, 'anon'], // TLS_DH_anon_WITH_CAMELLIA_128_GCM_SHA256
   [0xc085, 'anon'], // TLS_DH_anon_WITH_CAMELLIA_256_GCM_SHA384
-  [0x0000, 'clear'], // TLS_NULL_WITH_NULL_NULL
-  [0x0001, 'clear'], // TLS_RSA_WITH_NULL_MD5
-  [0x0002, 'clear'], // TLS_RSA_WITH_NULL_SHA
-  [0x002c, 'clear'], // TLS_PSK_WITH_NULL_SHA
-  [0x002d, 'clear'], // TLS_DHE_PSK_WITH_NULL_SHA
-  [0x002e, 'clear'], // TLS_RSA_PSK_WITH_NULL_SHA
-  [0x003b, 'clear'], // TLS_RSA_WITH_NULL_SHA256
-  [0x00b0, 'clear'], // TLS_PSK_WITH_NULL_SHA256
-  [0x00b1, 'clear'], // TLS_PSK_WITH_NULL_SHA384
-  [0x00b4, 'clear'], // TLS_DHE_PSK_WITH_NULL_SHA256
-  [0x00b5, 'clear'], // TLS_DHE_PSK_WITH_NULL_SHA384
-  [0x00b8, 'clear'], // TLS_RSA_PSK_WITH_NULL_SHA256
-  [0x00b9, 'clear'], // TLS_RSA_PSK_WITH_NULL_SHA384
-  [0xc001, 'clear'], // TLS_ECDH_ECDSA_WITH_NULL_SHA
-  [0xc006, 'clear'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA
-  [0xc00b, 'clear'], // TLS_ECDH_RSA_WITH_NULL_SHA
-  [0xc010, 'clear'], // TLS_ECDHE_RSA_WITH_NULL_SHA
-  [0xc015, 'clear'], // TLS_ECDH_anon_WITH_NULL_SHA
-  [0xc039, 'clear'], // TLS_ECDHE_PSK_WITH_NULL_SHA
-  [0xc03a, 'clear'], // TLS_ECDHE_PSK_WITH_NULL_SHA256
-  [0xc03b, 'clear'], // TLS_ECDHE_PSK_WITH_NULL_SHA384
+  [0x0000, 'null'], // TLS_NULL_WITH_NULL_NULL
+  [0x0001, 'null'], // TLS_RSA_WITH_NULL_MD5
+  [0x0002, 'null'], // TLS_RSA_WITH_NULL_SHA
+  [0x002c, 'null'], // TLS_PSK_WITH_NULL_SHA
+  [0x002d, 'null'], // TLS_DHE_PSK_WITH_NULL_SHA
+  [0x002e, 'null'], // TLS_RSA_PSK_WITH_NULL_SHA
+  [0x003b, 'null'], // TLS_RSA_WITH_NULL_SHA256
+  [0x00b0, 'null'], // TLS_PSK_WITH_NULL_SHA256
+  [0x00b1, 'null'], // TLS_PSK_WITH_NULL_SHA384
+  [0x00b4, 'null'], // TLS_DHE_PSK_WITH_NULL_SHA256
+  [0x00b5, 'null'], // TLS_DHE_PSK_WITH_NULL_SHA384
+  [0x00b8, 'null'], // TLS_RSA_PSK_WITH_NULL_SHA256
+  [0x00b9, 'null'], // TLS_RSA_PSK_WITH_NULL_SHA384
+  [0xc001, 'null'], // TLS_ECDH_ECDSA_WITH_NULL_SHA
+  [0xc006, 'null'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA
+  [0xc00b, 'null'], // TLS_ECDH_RSA_WITH_NULL_SHA
+  [0xc010, 'null'], // TLS_ECDHE_RSA_WITH_NULL_SHA
+  [0xc015, 'null'], // TLS_ECDH_anon_WITH_NULL_SHA
+  [0xc039, 'null'], // TLS_ECDHE_PSK_WITH_NULL_SHA
+  [0xc03a, 'null'], // TLS_ECDHE_PSK_WITH_NULL_SHA256
+  [0xc03b, 'null'], // TLS_ECDHE_PSK_WITH_NULL_SHA384
 ]);

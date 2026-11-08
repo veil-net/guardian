@@ -76,7 +76,7 @@ function Realms() {
             label: "Machines",
             value: g.active.length,
             note: `active in ${plural(g.realms.length, "realm")}`,
-            href: "/protect/machines",
+            href: "/protect/nodes",
           },
           { key: "tier", label: "Tier", value: tierLabel(g.deployment.tier), note: "display only — not enforced" },
           { key: "pathlen", label: "pathLen", value: g.pathLen, note: "read from the verified chain" },

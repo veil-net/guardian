@@ -37,7 +37,7 @@ const described = (taints: string[]) => (taints.length ? taints.join(", ") : "th
 
 /** A machine's sheet, on its Overview, or on the tab named: Access holds the block. */
 const openNode = async (page: Page, name: string, tab?: "Access") => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: `Open ${name}` }).click()
   const opened = sheet(page, name)
   if (tab) await opened.getByRole("tab", { name: tab }).click()

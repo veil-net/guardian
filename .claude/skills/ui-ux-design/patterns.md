@@ -245,8 +245,7 @@ line names (a person, a certificate) is the link or button in it. A table inside
   `issuedBy` names them; a client certificate whose name is a machine's names
   the machine.
 - Choices a link opens are in the address: People's `?filter=&role=`,
-  Certificates' `?status=&key=&authority=`, Activity's `?record=`. The old
-  `?tab=authorities` redirects to Authorities.
+  Certificates' `?status=&key=&authority=`, Activity's `?record=`.
 - Activity is the accounts' and the certificates' logs as one, newest first.
   Two logs paged apart are merged only down to the oldest entry read of a log
   that has more, so nothing reads as missing between them; Read older asks
@@ -347,9 +346,9 @@ The print button calls the browser's own print, which needs no route.
 
 - The console is four products on one guardian (Discover, Protect, Manage,
   Audit) with Overview, at `/overview`, as the suite's home. Every page lives
-  under its product: `/protect/machines`, `/manage/people`. The pages before the
-  products (`/dashboard`, `/nodes`, `/realms/:id`, `/accounts`, …) redirect
-  permanently in `next.config.ts`; `/` and sign-in land on `/overview`.
+  under its product: `/protect/nodes`, `/manage/people`. A page that moves or
+  is renamed leaves no redirect behind: guardian keeps no compatibility shims
+  (the maintenance skill's rules.md); `/` and sign-in land on `/overview`.
 - `useNavPages` is the one list of products and their pages. The rail, the
   sidebar, the tab bar, the jump palette and the breadcrumb all read it, so they
   agree on names, icons, counts and who sees what. A product the role may not

@@ -55,7 +55,7 @@ test("an overlay realm lists its machines, its figures lead on, and a machine op
   await expect(page.getByRole("heading", { name: "gateway-2", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
   await figures.getByRole("link", { name: "Credentials needing care" }).click()
-  await expect(page).toHaveURL(/\/protect\/machines\?filter=expiring&realm=office$/)
+  await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring&realm=office$/)
   await expect(page.getByRole("tab", { name: "Expiring 1" })).toHaveAttribute("aria-selected", "true")
 })
 

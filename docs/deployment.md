@@ -247,7 +247,7 @@ keeps cloudflared's address rather than the client's: move the route to 8444.
 What changes behind it:
 
 - **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
-  Cloudflare's certificate, and sees each request in the clear before the
+  Cloudflare's certificate, and sees each request unencrypted before the
   tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
   ends inside its own boundary (SC-8, see [compliance.md](compliance.md)),
   Cloudflare is now inside it.

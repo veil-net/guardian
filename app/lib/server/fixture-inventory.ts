@@ -20,7 +20,7 @@ import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
 
 const MINUTES: Record<InventoryWindow, number> = { "24h": 1440, "7d": 7 * 1440, "30d": 30 * 1440, "90d": 90 * 1440 }
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe"]
+const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 const AT_RISK = new Set<InventoryRisk>(["critical", "high", "medium"])
 
 export interface InventoryQuery {
@@ -152,6 +152,7 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
       high: count("high"),
       medium: count("medium"),
       unassessed: count("unassessed"),
+      none: count("none"),
       blockedByServer: rows.filter((r) => r.blocker === "server").length,
       blockedByClient: rows.filter((r) => r.blocker === "client").length,
       blockedUnclear: rows.filter((r) => r.blocker === "unclear").length,
@@ -245,8 +246,9 @@ const RISK_WORDS: Record<InventoryRisk, string> = {
   medium: "Medium risk",
   safe: "Quantum-safe",
   unassessed: "Not assessed",
+  none: "No cryptography",
 }
-const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Unclear" } as const
+const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Undetermined" } as const
 
 /** `GET /realms/:id/inventory/csv`: a line per service pair, in the spirit of OMB M-23-02's columns. */
 export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {

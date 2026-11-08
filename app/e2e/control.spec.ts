@@ -15,7 +15,7 @@ const card = (page: Page, title: string) =>
  */
 
 test("an admin blocks a node from its sheet, saying why, and the realm lists it", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
   // Whether its realm lets it in is on the sheet's Access tab, with the record of it.
@@ -69,7 +69,7 @@ test("unblocking from the realm lets the machine back in", async ({ page }) => {
 })
 
 test("revoking can block at once, rather than wait for the window", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open ws-ops-03" }).click()
   const sheet = nodeSheet(page, "ws-ops-03")
   await sheet.getByRole("button", { name: "Revoke" }).click()
@@ -89,7 +89,7 @@ test("revoking can block at once, rather than wait for the window", async ({ pag
 })
 
 test("blocking a genesis node says what it is", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open genesis-2" }).click()
   await nodeSheet(page, "genesis-2").getByRole("tab", { name: "Access" }).click()
   await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block", exact: true }).click()
@@ -98,7 +98,7 @@ test("blocking a genesis node says what it is", async ({ page }) => {
 
 test("an action that lands after its dialog was closed leaves whatever is open now", async ({ page }) => {
   const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes/*/block")
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
   await sheet.getByRole("tab", { name: "Access" }).click()
@@ -133,7 +133,7 @@ test("every action is on record, newest first, for auditors", async ({ page }) =
 })
 
 test("an admin moves a node to other compartments in its sheet, and the sheet says where it sits", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
   await expect(sheet).toContainText("office · as commissioned")
@@ -173,7 +173,7 @@ test("an admin moves a node to other compartments in its sheet, and the sheet sa
 })
 
 test("a gateway is given networks to serve in its sheet, and anchor's refusal is shown as it is", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = nodeSheet(page, "gateway-1")
   // Asking is an order to the machine, so nothing is asked until the operator edits.
@@ -214,7 +214,7 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
 })
 
 test("a revoked node is neither moved nor given networks: it is blocked or left to lapse", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("tablist", { name: "Filter machines" }).getByRole("tab", { name: /^Revoked/ }).click()
   await page.getByRole("button", { name: "Open rugged-05" }).click()
   const sheet = nodeSheet(page, "rugged-05")
@@ -229,7 +229,7 @@ test.describe("with console control off", () => {
   test.beforeEach(async ({ page }) => cliMode(page))
 
   test("the console acts on no machine, and says where to act from", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await expect(sheet).toContainText("Console control is off on this guardian")

@@ -25,7 +25,7 @@ async function act(admin: Page, username: string, item: string) {
 
 test("a demoted manager's open console loses what the new role cannot do, without signing out", async ({ as }) => {
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   await expect(mgr.getByRole("button", { name: "Commission node" })).toBeVisible()
 
   // The role is changed in its cell.

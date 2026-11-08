@@ -335,8 +335,10 @@ no record, and stops tracking new flows past 200,000 at once.
 ## The post-quantum inventory
 
 The same `anchor.observed_flow` records, from both sources, kept whole enough to say
-**how each service a machine reached agreed its keys**: post-quantum, hybrid, classical
-or in the clear, with what group, and which side held it back. The console's PQC
+**how each service a node reached agreed its keys**: post-quantum, hybrid, classical,
+or with no cryptographic protocol at all, with what group, and which side held it back.
+Each flow is rated by its own cryptography: an overlay flow is recorded as it is, not as
+the tunnel that carries it. The console's PQC
 inventory page reads it; anchor's observer decides each verdict
 (`internal/inspect/facts.go`), and guardian decides nothing about a handshake but its
 risk.
@@ -387,15 +389,16 @@ so a policy is a query parameter and a change to the rules applies to everything
 
 | Risk | When |
 |---|---|
-| Critical risk | exposed now, no quantum computer needed: in the clear, TLS 1.1 or older, TLS 1.2 or older with RSA key transport or without forward secrecy, an SHA-1 SSH key exchange (RFC 9142) |
+| Critical risk | exposed now, no quantum computer needed: a NULL cipher suite, TLS 1.1 or older, TLS 1.2 or older with RSA key transport or without forward secrecy, an SHA-1 SSH key exchange (RFC 9142) |
 | High risk | any other classical key exchange: harvest now, decrypt later |
 | Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
 | Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
 | Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
+| No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
 A **service pair** — an application reaching a service — is at its worst assessed row's
-risk across the machines that saw it in the window, and Not assessed only when none was
-assessed. At critical or high risk it has a **blocker**: the server, when the client
+risk across the nodes that saw it in the window, and Not assessed only when none was
+assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
 offered post-quantum and it chose otherwise; the client, when it offered none; unclear
 otherwise. A client-blocked pair is **server-ready** when its server was seen
 quantum-safe with another application or from another machine.

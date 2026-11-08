@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { RequireCredential } from "@/components/console/first-run"
-import { inventoryHref, RISK_SHORT } from "@/components/console/inventory/vocabulary"
+import { cryptographicPairs, inventoryHref, RISK_SHORT } from "@/components/console/inventory/vocabulary"
 import { stagger, staggerItem } from "@/components/console/motion"
 import {
   FigureList,
@@ -151,7 +151,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
   // Discover: every realm's inventory, summed.
   const discover = product("discover")
   if (discover) {
-    const s = { pairs: 0, safe: 0, critical: 0, high: 0, medium: 0, unassessed: 0, server: 0, client: 0, machines: 0, reporting: 0 }
+    const s = { pairs: 0, safe: 0, critical: 0, high: 0, medium: 0, unassessed: 0, none: 0, server: 0, client: 0, machines: 0, reporting: 0 }
     inventory.reports.forEach((r, i) => {
       if (!r) return
       s.pairs += r.summary.pairs
@@ -160,6 +160,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
       s.high += r.summary.high
       s.medium += r.summary.medium
       s.unassessed += r.summary.unassessed
+      s.none += r.summary.none
       s.server += r.summary.blockedByServer
       s.client += r.summary.blockedByClient
       s.machines += r.coverage.machines
@@ -190,13 +191,15 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
           href: inventoryHref({ realm: realm.id, blocker: ["ready"] }),
         })
     })
-    const pct = s.pairs ? Math.round((s.safe / s.pairs) * 100) : null
+    const cryptographic = cryptographicPairs(s)
+    const pct = cryptographic ? Math.round((s.safe / cryptographic) * 100) : null
     const mix: { risk: InventoryRisk; n: number }[] = [
       { risk: "safe", n: s.safe },
       { risk: "medium", n: s.medium },
       { risk: "high", n: s.high },
       { risk: "critical", n: s.critical },
       { risk: "unassessed", n: s.unassessed },
+      { risk: "none", n: s.none },
     ]
     const bar = (
       <MixBar
@@ -210,12 +213,12 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
       label: "Quantum-safe service pairs · NIST, 7 days",
       value: pct === null ? "—" : `${pct}%`,
       tone: pct === null ? "default" : "ok",
-      note: s.pairs ? `${s.safe} of ${s.pairs}` : "nothing observed yet",
+      note: s.pairs ? `${s.safe} of ${cryptographic}` : "nothing observed yet",
       short: {
         label: "Discover · quantum-safe pairs",
         note: s.pairs ? (
           <>
-            {s.safe} of {s.pairs}
+            {s.safe} of {cryptographic}
             {s.critical > 0 && <span className="text-destructive"> · {s.critical} critical</span>}
           </>
         ) : (
@@ -294,7 +297,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
         product: "Protect",
         title: many,
         action: "Open machines",
-        href: "/protect/machines?filter=expiring",
+        href: "/protect/nodes?filter=expiring",
       })
     else list.forEach((n) => attention.push(one(n)))
   }

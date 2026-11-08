@@ -222,8 +222,6 @@ const mono = (text: string) => <span className="font-mono">{text}</span>
 /** What a change asks for, in a few words, its subject in mono. */
 function ChangeTitle({ c }: { c: Change }) {
   switch (c.kind) {
-    case "encrypt":
-      return <>Serve {mono(c.subject)} over TLS</>
     case "upgrade":
       return (
         <>

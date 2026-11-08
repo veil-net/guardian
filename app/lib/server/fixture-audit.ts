@@ -728,7 +728,7 @@ const testOf = (
 
 /** The tests as they last ran, consistent with the fixture fleet. */
 const TESTS: TestState[] = [
-  testOf("no-weak-transport", "No traffic in the clear or below TLS 1.2", "discover", [["2026-06-02T09:00:00Z", "passing", 31, 0], ["2026-08-30T08:00:00Z", "attention", 38, 2], ["2026-09-21T08:00:00Z", "failing", 43, 6]], [
+  testOf("no-weak-transport", "No connection uses a NULL cipher or TLS older than 1.2", "discover", [["2026-06-02T09:00:00Z", "passing", 31, 0], ["2026-08-30T08:00:00Z", "attention", 38, 2], ["2026-09-21T08:00:00Z", "failing", 43, 6]], [
     ["10.20.0.12:5432 · office", "PostgreSQL in the clear"],
     ["10.20.0.40:389 · office", "LDAP in the clear"],
     ["10.20.0.41:21 · office", "FTP in the clear"],

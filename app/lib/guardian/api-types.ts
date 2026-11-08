@@ -417,7 +417,7 @@ export interface ApiRealmHour {
  * pair (an application and the service it reached), judged by the API. The
  * console shows the API's risk and never works one out itself.
  */
-export type InventoryRisk = "critical" | "high" | "medium" | "safe" | "unassessed"
+export type InventoryRisk = "critical" | "high" | "medium" | "safe" | "unassessed" | "none"
 /** Who must change for a pair at risk: the server refused, the client never offered, or it cannot be told. */
 export type InventoryBlocker = "server" | "client" | "unclear"
 export type InventoryWindow = "24h" | "7d" | "30d" | "90d"
@@ -443,7 +443,7 @@ export interface ApiInventoryService {
   risk: InventoryRisk
   /** The risk in a few words: "TLS 1.1", "Classical key exchange: harvest now, decrypt later". */
   riskReason: string
-  /** anchor's verdict: pqc, hybrid, classical, none (in the clear), resumed, unknown. */
+  /** anchor's verdict: pqc, hybrid, classical, none (no cryptographic protocol), resumed, unknown. */
   keyExchange: string
   group: string | null
   /** For a pair at critical or high risk only. */
@@ -486,6 +486,8 @@ export interface ApiInventory {
     high: number
     medium: number
     unassessed: number
+    /** Pairs that carry no cryptographic protocol: neither at risk nor quantum-safe. */
+    none: number
     blockedByServer: number
     blockedByClient: number
     /** At critical or high risk, neither end shown to be the one behind. */

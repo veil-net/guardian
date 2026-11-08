@@ -24,13 +24,13 @@ test("the figures at a glance lead to the list behind each", async ({ page }) =>
   await expect(figures).toContainText("2 within 7 days, 1 expired")
 
   await figures.getByRole("link", { name: "Credentials needing care" }).click()
-  await expect(page).toHaveURL(/\/protect\/machines\?filter=expiring$/)
+  await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring$/)
   await expect(page.getByRole("tab", { name: /Expiring/ })).toHaveAttribute("aria-selected", "true")
   if (!isMobile(page)) await expect(page.locator("table tbody tr")).toHaveCount(3)
 
   await page.goBack()
   await glance(page).getByRole("link", { name: "Connected" }).click()
-  await expect(page).toHaveURL(/\/protect\/machines\?filter=silent$/)
+  await expect(page).toHaveURL(/\/protect\/nodes\?filter=silent$/)
   await expect(page.getByRole("tab", { name: /Not heard from/ })).toHaveAttribute("aria-selected", "true")
 
   await page.goBack()

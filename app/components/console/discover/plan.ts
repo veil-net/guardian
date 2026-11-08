@@ -1,4 +1,4 @@
-import { protocolFamily, RISKS, serviceName } from "@/components/console/inventory/vocabulary"
+import { protocolFamily, RISKS, serviceName, tlsVersionNumber } from "@/components/console/inventory/vocabulary"
 import type { ScopedService } from "@/hooks/use-inventory"
 import type { InventoryBlocker, InventoryRisk } from "@/lib/guardian/api-types"
 
@@ -10,8 +10,8 @@ import type { InventoryBlocker, InventoryRisk } from "@/lib/guardian/api-types"
  * the inventory implies.
  */
 
-/** What the change is: encrypt what goes in the clear, move off old TLS, offer a hybrid group, update a client, or find out. */
-export type ChangeKind = "encrypt" | "upgrade" | "hybrid" | "client" | "unclear"
+/** What the change is: move off old TLS or a NULL cipher, offer a hybrid group, update a client, or find out. */
+export type ChangeKind = "upgrade" | "hybrid" | "client" | "unclear"
 
 export interface Change {
   key: string
@@ -36,8 +36,7 @@ const atRisk = (s: ScopedService) => s.risk === "critical" || s.risk === "high"
 function kindOf(who: InventoryBlocker, pairs: ScopedService[]): ChangeKind {
   if (who === "client") return "client"
   if (who === "unclear") return "unclear"
-  if (pairs.some((s) => s.keyExchange === "none")) return "encrypt"
-  const oldTls = pairs.some((s) => (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion !== null && s.tlsVersion !== "1.3")
+  const oldTls = pairs.some((s) => (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion !== null && tlsVersionNumber(s.tlsVersion) !== "1.3")
   if (oldTls || pairs.some((s) => s.group === "rsa")) return "upgrade"
   return "hybrid"
 }

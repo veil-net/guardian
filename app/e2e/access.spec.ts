@@ -73,7 +73,7 @@ test("the control record narrows by kind, searches, and exports whole as the API
 })
 
 test("what a machine was last told to serve from here, from the record", async ({ page }) => {
-  await page.goto("/protect/machines")
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Edit networks" }).click()

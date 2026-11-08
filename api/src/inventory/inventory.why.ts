@@ -44,6 +44,9 @@ export function why(
     case 'critical':
       return critical(row, reason);
 
+    case 'none':
+      return 'This traffic carries no cryptographic protocol, so there is no key exchange to assess.';
+
     case 'high': {
       const offered = offeredPostQuantum(row.evidence);
       if (blocker === 'server') {
@@ -64,9 +67,9 @@ export function why(
       return row.clientOfferedPq
         ? `The client listed ${offered ?? 'post-quantum groups'} without sending ` +
             `a key share for it, and the server chose ${chosen}: it may only ` +
-            'have saved a round trip, so who must change is unclear.'
-        : `Only the server's choice, ${chosen}, was seen, so who held it back ` +
-            'cannot be told.';
+            'have saved a round trip, so the side that must change cannot be determined.'
+        : `Only the server's choice, ${chosen}, was seen, so the side that must ` +
+            'change cannot be determined.';
     }
 
     case 'medium':
@@ -94,8 +97,8 @@ export function why(
 
 function critical(row: Worst['row'], reason: string): string {
   switch (reason) {
-    case REASONS.clear:
-      return 'This traffic is sent in the clear: anyone on its path can read it today.';
+    case REASONS.nullCipher:
+      return 'The connection negotiated a NULL cipher suite, so its traffic is not encrypted.';
     case REASONS.rsa:
       return (
         "The keys travelled under the server's RSA key, so recorded traffic " +

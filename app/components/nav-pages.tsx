@@ -100,7 +100,7 @@ export function useNavPages(): {
       { title: "Overview", href: "/protect" },
       {
         title: "Machines",
-        href: "/protect/machines",
+        href: "/protect/nodes",
         badge: g.expiring.length ? { text: String(g.expiring.length), tone: "warn", label: "expiring" } : undefined,
       },
       { title: "Realms", href: "/protect/realms" },

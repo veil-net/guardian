@@ -452,7 +452,7 @@ export function CareCard({ className }: { className?: string }) {
         title="Machines that need care"
         meta={rows.length ? rows.length : undefined}
         action={
-          <Link href="/protect/machines" className={linkText}>
+          <Link href="/protect/nodes" className={linkText}>
             All machines
           </Link>
         }

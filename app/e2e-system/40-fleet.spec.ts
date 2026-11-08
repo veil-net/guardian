@@ -66,7 +66,7 @@ function publicFieldsOf(manifest: string) {
 test("a manager commissions every machine in the console, and each one comes up", async ({ as }) => {
   test.setTimeout(15 * 60_000)
   const mgr = await as("mgr")
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   const realms = load().realms
 
   for (const m of FLEET) {
@@ -138,7 +138,7 @@ test("a manager commissions every machine in the console, and each one comes up"
     if (m.realm !== "root") expect(status.ipv4, m.name).toBe(nodes[m.name].address)
   }
 
-  await mgr.goto("/protect/machines")
+  await mgr.goto("/protect/nodes")
   for (const m of FLEET) await expect(mgr.getByRole("button", { name: `Open ${m.name}` })).toBeVisible()
   await evidence(mgr, "16-fleet")
 })

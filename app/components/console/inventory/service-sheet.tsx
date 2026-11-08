@@ -95,7 +95,8 @@ const MEANS: Record<InventoryRisk, (policy: InventoryPolicy) => string> = {
   high: () => "Traffic recorded today can be decrypted later, once a quantum computer exists.",
   medium: (p) => `Post-quantum, but short of what ${POLICY_LABEL[p]} asks for.`,
   safe: () => "Agreed with ML-KEM (FIPS 203): safe from harvest now, decrypt later.",
-  unassessed: () => "Never counted as safe: the key exchange could not be judged.",
+  unassessed: () => "Never counted as safe: the key exchange could not be assessed.",
+  none: () => "Carries no cryptographic protocol, so it is neither at risk nor quantum-safe.",
 }
 
 /** The handshake's facts as the sheet names them, in its order; anything else follows by its own name. */
@@ -191,7 +192,7 @@ function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number 
  */
 function splitWhy(text: string, blocker: InventoryBlocker | null) {
   const m = text.match(/^(.*?)\s*((?:Likely the|The) (?:server|client) must change)(?:[.;]\s*(.*))?$/)
-  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "Who must change cannot be told." : `${WHO_LABEL[blocker]} must change.`, more: "" }
+  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "The side that must change cannot be determined." : `The ${WHO_LABEL[blocker].toLowerCase()} must change.`, more: "" }
   const more = (m[3] ?? "").trim()
   return { said: m[1], who: `${m[2]}.`, more: more && `${more.charAt(0).toUpperCase()}${more.slice(1)}` }
 }

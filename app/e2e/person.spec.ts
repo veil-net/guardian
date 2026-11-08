@@ -35,7 +35,7 @@ test("a person's account, their machines, their certificates and what they did",
   const machines = region(page, "Machines")
   await expect(machines).toContainText("4 owned · 3 commissioned")
   for (const name of ["bench-1", "bench-2", "bench-3", "gateway-2"]) await expect(opener(page, name)).toBeVisible()
-  await expect(machines.getByRole("link", { name: "Open in Protect" })).toHaveAttribute("href", `/protect/machines?owner=${HALE}`)
+  await expect(machines.getByRole("link", { name: "Open in Protect" })).toHaveAttribute("href", `/protect/nodes?owner=${HALE}`)
   await opener(page, "bench-1").click()
   await expect(nodeSheet(page, "bench-1")).toBeVisible()
   await page.keyboard.press("Escape")

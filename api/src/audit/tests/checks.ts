@@ -6,6 +6,7 @@ import type {
   CertificateView,
   EndpointView,
 } from '../../pki/pki.dto';
+import { REASONS } from '../../inventory/inventory.risk';
 import type { BlockView } from '../../realm-control/realm-control.dto';
 
 /** What a test found: passing, something to look at, or a control not holding. */
@@ -108,7 +109,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
       g.services
         .filter(
           (s) =>
-            s.protocol === 'cleartext' ||
+            s.reason === REASONS.nullCipher ||
             (s.tlsVersion !== null &&
               /^(SSL|TLS ?1\.[01])/i.test(s.tlsVersion)),
         )

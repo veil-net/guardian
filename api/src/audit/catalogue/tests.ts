@@ -8,7 +8,7 @@ import type { AuditTest } from './types';
 export const AUDIT_TESTS: AuditTest[] = [
   {
     id: 'no-weak-transport',
-    title: 'No traffic in the clear or below TLS 1.2',
+    title: 'No connection uses a NULL cipher or TLS older than 1.2',
     area: 'discover',
   },
   {

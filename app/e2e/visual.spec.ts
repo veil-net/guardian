@@ -31,7 +31,7 @@ test.describe("screens @visual", () => {
     ["realms", "/protect/realms"],
     ["realm-office", "/protect/realms/office"],
     ["realm-field", "/protect/realms/field"],
-    ["machines", "/protect/machines"],
+    ["machines", "/protect/nodes"],
     ["renewals", "/protect/renewals"],
     ["telemetry", "/protect/telemetry"],
     ["telemetry-office", "/protect/telemetry?realm=office"],
@@ -71,7 +71,7 @@ test.describe("screens @visual", () => {
   }
 
   test("node sheet", async ({ page }) => {
-    await page.goto("/protect/machines?filter=expiring")
+    await page.goto("/protect/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -184,7 +184,7 @@ test.describe("screens @visual", () => {
   })
 
   test("commission and manifest", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await settle(page)
@@ -207,7 +207,7 @@ test.describe("screens @visual", () => {
   })
 
   test("block", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
@@ -218,7 +218,7 @@ test.describe("screens @visual", () => {
   })
 
   test("compartments", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -230,7 +230,7 @@ test.describe("screens @visual", () => {
   })
 
   test("networks", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -265,7 +265,7 @@ test.describe("screens @visual", () => {
   })
 
   test("revoke", async ({ page }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()
     await nodeSheet(page, "ws-ops-03").getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke ws-ops-03?")

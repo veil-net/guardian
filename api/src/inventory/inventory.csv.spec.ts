@@ -101,7 +101,7 @@ describe('csv', () => {
     expect(lines[0]).toBe(CSV_HEADER.join(','));
     expect(lines.slice(1)).toEqual([
       'alpha,legacy.example.com,443,tls,TLS 1.2,curl,classical,rsa,Critical risk,' +
-        '"RSA key transport, no forward secrecy",Unclear,' +
+        '"RSA key transport, no forward secrecy",Undetermined,' +
         `${new Date(NOW - 7_200_000).toISOString()},${new Date(NOW - 3_600_000).toISOString()}`,
       // Every machine that saw it, in one field.
       '"alpha; bravo, the ""second""",api.example.com,443,tls,TLS 1.3,curl,classical,x25519,' +

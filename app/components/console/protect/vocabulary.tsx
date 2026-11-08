@@ -143,5 +143,5 @@ export function machinesHref(p: Partial<MachinesParams>) {
   if (p.realm) q.set("realm", p.realm)
   if (p.owner) q.set("owner", p.owner)
   const s = q.toString()
-  return `/protect/machines${s ? `?${s}` : ""}`
+  return `/protect/nodes${s ? `?${s}` : ""}`
 }

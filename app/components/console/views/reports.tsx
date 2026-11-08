@@ -24,6 +24,7 @@ import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import { RequireCredential } from "@/components/console/first-run"
 import {
   ALL_REALMS,
+  cryptographicPairs,
   discoverHref,
   POLICY_LABEL,
   RiskBadge,
@@ -293,7 +294,7 @@ function EachRealm({
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="font-medium">{name}</span>
                     <span className="text-xs text-muted-foreground">
-                      {rep?.summary.pairs ? `${plural(rep.summary.pairs, "pair")} · ${pct(rep.summary.safe, rep.summary.pairs)}% quantum-safe` : "No record yet"}
+                      {rep?.summary.pairs ? `${plural(rep.summary.pairs, "pair")} · ${pct(rep.summary.safe, cryptographicPairs(rep.summary))}% quantum-safe` : "No record yet"}
                     </span>
                   </span>
                   {rep?.summary.pairs ? files(r.id, name) : <span className="text-xs text-muted-foreground">Nothing to export</span>}
@@ -315,6 +316,7 @@ function EachRealm({
                 const rep = reports[i]
                 const name = g.realmLabel(r)
                 const pairs = rep?.summary.pairs ?? 0
+                const cryptographic = rep ? cryptographicPairs(rep.summary) : 0
                 return (
                   <TableRow key={r.id} className="hover:bg-transparent">
                     <TableCell className={tableCell}>
@@ -324,8 +326,8 @@ function EachRealm({
                       </span>
                     </TableCell>
                     <TableCell className={cn(tableCell, "text-right font-mono")}>{pairs}</TableCell>
-                    <TableCell className={cn(tableCell, "text-right font-mono", pairs && rep!.summary.safe === pairs && toneText.ok)}>
-                      {pairs ? `${pct(rep!.summary.safe, pairs)}%` : <span className="text-muted-foreground">—</span>}
+                    <TableCell className={cn(tableCell, "text-right font-mono", cryptographic && rep!.summary.safe === cryptographic && toneText.ok)}>
+                      {cryptographic ? `${pct(rep!.summary.safe, cryptographic)}%` : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className={cn(tableCell, "text-right text-xs")}>
                       {pairs ? files(r.id, name, "text-xs") : <span className="text-muted-foreground">Nothing to export</span>}

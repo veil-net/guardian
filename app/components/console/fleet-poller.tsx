@@ -10,7 +10,7 @@ import { useUiStore } from "@/stores/ui"
  * Overview's figures, Protect's overview, the machines, telemetry, access, an
  * overlay realm.
  */
-const FLEET_PAGES = /^\/(overview|protect|protect\/machines|protect\/telemetry|protect\/access|protect\/realms\/[^/]+)$/
+const FLEET_PAGES = /^\/(overview|protect|protect\/nodes|protect\/telemetry|protect\/access|protect\/realms\/[^/]+)$/
 
 /**
  * Keeps the open console current: the one place its reads are polled from, so

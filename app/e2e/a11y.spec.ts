@@ -7,7 +7,7 @@ import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expec
  */
 test.describe("overlays @a11y", () => {
   test("the node sheet, tab by tab", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines?filter=expiring")
+    await page.goto("/protect/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -20,7 +20,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("handing a machine on, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit owner of gateway-1" }).click()
@@ -29,7 +29,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission a node")
     await expectAccessible("[data-slot=dialog-content]")
@@ -47,7 +47,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("revoking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke gateway-1?")).toBeVisible()
@@ -55,7 +55,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("blocking and unblocking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
@@ -72,7 +72,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("moving compartments and setting networks, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/machines")
+    await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -201,7 +201,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("a test's sheet and its owner and deadline in place", async ({ page, expectAccessible }) => {
-    const title = "No traffic in the clear or below TLS 1.2"
+    const title = "No connection uses a NULL cipher or TLS older than 1.2"
     await page.goto("/audit/tests?test=no-weak-transport")
     const sheet = page.locator("[data-slot=sheet-content]")
     await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
@@ -288,7 +288,7 @@ test.describe("overlays @a11y", () => {
  */
 test("rows that open a node keep their role, and open from their name @a11y", async ({ page }) => {
   for (const [path, node] of [
-    ["/protect/machines", "gateway-1"],
+    ["/protect/nodes", "gateway-1"],
     ["/protect/realms/office", "gateway-1"],
     ["/protect/telemetry", "genesis-1"],
     ["/protect/access?realm=office", "gateway-1"],

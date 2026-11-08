@@ -8,15 +8,20 @@
  * classical one back (`lagging`); this reads those, the TLS version and the
  * cipher, and says how exposed the traffic is:
  *
- * - **critical**, exposed now, no quantum computer needed: in the clear, TLS 1.1
- *   or older, TLS 1.2 or older agreeing its keys by RSA key transport or
- *   without forward secrecy, an SHA-1 SSH key exchange (RFC 9142);
+ * - **critical**, exposed now, no quantum computer needed: a NULL cipher suite,
+ *   TLS 1.1 or older, TLS 1.2 or older agreeing its keys by RSA key transport
+ *   or without forward secrecy, an SHA-1 SSH key exchange (RFC 9142);
  * - **high**, any other classical key exchange: harvest now, decrypt later;
  * - **medium**, post-quantum but not NIST's (sntrup761, the Kyber drafts), and
  *   under CNSA 2.0 a NIST group below ML-KEM-1024;
  * - **safe**, hybrid or post-quantum with ML-KEM (FIPS 203);
  * - **unassessed**, where no key exchange was seen: a resumed session, or a
- *   handshake the observer did not see whole.
+ *   handshake the observer did not see whole;
+ * - **none**, traffic that carries no cryptographic protocol at all (ICMP, DNS,
+ *   service discovery, plain HTTP): there is no key exchange to rate, so it is
+ *   neither at risk nor quantum-safe. Rated by the cryptography a flow uses,
+ *   and by its own: an overlay flow is rated as it is, not as the tunnel that
+ *   carries it.
  *
  * Re-assessed on every read rather than stored, so a policy is a query
  * parameter and a change to these rules applies to everything kept.
@@ -24,7 +29,13 @@
 
 import { SUITES, type SuiteClass } from './inventory.suites';
 
-export type Risk = 'critical' | 'high' | 'medium' | 'safe' | 'unassessed';
+export type Risk =
+  | 'critical'
+  | 'high'
+  | 'medium'
+  | 'safe'
+  | 'none'
+  | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
 export type Blocker = 'server' | 'client' | 'unclear';
 
@@ -51,19 +62,22 @@ export interface Assessment {
  * How bad, for choosing a service pair's risk from its rows: the worst row
  * that was assessed. Not assessed ranks below quantum-safe, so a pair whose
  * full handshakes are hybrid and whose other flows resumed one of them is
- * quantum-safe, and a pair is "Not assessed" only when nothing of it was.
+ * quantum-safe, and a pair is "Not assessed" only when nothing of it was. No
+ * cryptography ranks below any cryptography a pair was seen to use.
  */
 const RANK: Record<Risk, number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  safe: 1,
+  critical: 5,
+  high: 4,
+  medium: 3,
+  safe: 2,
+  none: 1,
   unassessed: 0,
 };
 
 /**
  * How urgent, for ordering what an operator reads: the at-risk tiers, then
- * what could not be assessed, then what is safe.
+ * what could not be assessed, then what is safe, then what uses no
+ * cryptography.
  */
 export const SEVERITY: Record<Risk, number> = {
   critical: 0,
@@ -71,6 +85,7 @@ export const SEVERITY: Record<Risk, number> = {
   medium: 2,
   unassessed: 3,
   safe: 4,
+  none: 5,
 };
 
 /** Whether `a` is a worse risk than `b`, for a pair made of rows. */
@@ -81,7 +96,7 @@ export const atRisk = (risk: Risk): boolean =>
   risk === 'critical' || risk === 'high' || risk === 'medium';
 
 export const REASONS = {
-  clear: 'Sent in the clear',
+  nullCipher: 'NULL cipher suite: traffic not encrypted',
   rsa: 'RSA key transport, no forward secrecy',
   noForwardSecrecy: 'No forward secrecy',
   anonymous: 'Unauthenticated key exchange',
@@ -93,13 +108,14 @@ export const REASONS = {
   pqc: 'Post-quantum key exchange with ML-KEM',
   resumed: 'Resumed session: no key exchange seen',
   unknown: 'Key exchange not observed',
+  none: 'No cryptographic protocol',
 } as const;
 
 /** The risk of one row's handshake under `policy`. */
 export function assess(h: Handshake, policy: Policy): Assessment {
   switch (h.keyExchange) {
     case 'none':
-      return { risk: 'critical', reason: REASONS.clear };
+      return { risk: 'none', reason: REASONS.none };
     case 'classical':
       return classical(h);
     case 'pqc':
@@ -120,8 +136,8 @@ function classical(h: Handshake): Assessment {
   // names the group "rsa" for RSA key transport where the suite showed no curve.
   if (version && !version.tls13) {
     switch (suiteClass(h.cipher ?? '', h.group)) {
-      case 'clear':
-        return { risk: 'critical', reason: REASONS.clear };
+      case 'null':
+        return { risk: 'critical', reason: REASONS.nullCipher };
       case 'rsa':
         return { risk: 'critical', reason: REASONS.rsa };
       case 'static':
@@ -151,7 +167,7 @@ function suiteClass(cipher: string, group: string | null): SuiteClass | null {
     return SUITES.get(parseInt(cipher.slice(2), 16)) ?? null;
   }
   if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
-    return 'clear';
+    return 'null';
   }
   if (/^TLS_(DH|ECDH)_anon_/.test(cipher)) return 'anon';
   if (group === 'rsa' || cipher.startsWith('TLS_RSA_')) return 'rsa';

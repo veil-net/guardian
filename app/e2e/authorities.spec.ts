@@ -89,17 +89,6 @@ test("a new authority in steps", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Southern Command" })).toBeVisible()
 })
 
-test("the authorities were a tab of Certificates: an old link lands here", async ({ page }) => {
-  const res = await page.request.get("/manage/certificates?tab=authorities", { maxRedirects: 0 })
-  expect(res.status()).toBe(308)
-  expect(res.headers()["location"]).toBe("/manage/authorities?tab=authorities")
-  await page.goto("/manage/certificates?tab=authorities")
-  await expect(page.getByRole("heading", { level: 1, name: "Authorities" })).toBeVisible()
-  // And Certificates has no tabs left.
-  await page.goto("/manage/certificates")
-  await expect(page.getByRole("tablist", { name: "View" })).toHaveCount(0)
-})
-
 test.describe("who sees what", () => {
   test("a manager and an auditor read the authorities and change nothing", async ({ page }) => {
     for (const role of ["manager", "auditor"] as const) {
