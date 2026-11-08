@@ -33,6 +33,11 @@ const PAGES = [
   { product: "Manage", page: "Authorities", url: /\/manage\/authorities$/, heading: "Authorities" },
   { product: "Manage", page: "Activity", url: /\/manage\/activity$/, heading: "Activity" },
   { product: "Audit", url: /\/audit$/, heading: "Audit" },
+  { product: "Audit", page: "Tests", url: /\/audit\/tests$/, heading: "Tests" },
+  { product: "Audit", page: "Controls", url: /\/audit\/controls$/, heading: "Controls" },
+  { product: "Audit", page: "Evidence", url: /\/audit\/evidence$/, heading: "Evidence" },
+  { product: "Audit", page: "Reviews", url: /\/audit\/reviews$/, heading: "Access reviews" },
+  { product: "Audit", page: "Auditors", url: /\/audit\/audits$/, heading: "Audits" },
 ]
 
 test("the rail switches product, the sidebar lists its pages, and both mark the current one @desktop", async ({ page }) => {
@@ -53,6 +58,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
       ["Discover", "Inventory"],
       ["Protect", "Machines"],
       ["Manage", "People"],
+      ["Audit", "Controls"],
     ])
       if (owner !== p.product) await expect(sidebar(page).getByRole("link", { name: new RegExp(`^${other}`) })).toHaveCount(0)
   }
@@ -69,38 +75,30 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
   }
 })
 
-test("a page the redesign has not reached yet is a route and nothing links to it", async ({ page }) => {
-  for (const [path, heading, product] of [
-    ["/audit/tests", "Tests", "Audit"],
-    ["/audit/controls", "Controls", "Audit"],
-    ["/audit/evidence", "Evidence", "Audit"],
+test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
+  const products = [
+    ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports"]],
+    ["/protect", "Protect", [/^Machines/, "Realms", "Telemetry", "Access", /^Renewals/]],
+    ["/manage", "Manage", ["People", "Certificates", "Authorities", "Activity"]],
+    // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
+    ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Auditors"]],
+  ] as const
+  for (const [path, product, pages] of products) {
+    await page.goto(path)
+    await expect(page.getByRole("heading", { level: 1, name: product, exact: true })).toBeVisible()
+    await expect(page.getByText(/arrives with/)).toHaveCount(0)
+    await expect(productPages(page, product).getByRole("link")).toHaveText(isMobile(page) ? [...pages] : ["Overview", ...pages])
+  }
+  for (const [path, heading] of [
+    ["/audit/tests", "Tests"],
+    ["/audit/controls", "Controls"],
+    ["/audit/evidence", "Evidence"],
+    ["/audit/reviews", "Access reviews"],
+    ["/audit/audits", "Audits"],
   ] as const) {
     await page.goto(path)
     await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible()
-    await expect(page.getByText(`This page arrives with ${product}'s redesign.`)).toBeVisible()
-    // Its name is in the header, as the page you are on; no link anywhere leads to it.
-    await expect(page.locator(`a[href="${path}"]`)).toHaveCount(0)
-  }
-  // Discover is whole: its overview is its own, and every page it lists is a real one.
-  await page.goto("/discover")
-  await expect(page.getByText("Discover's overview arrives with its redesign.")).toHaveCount(0)
-  const discover = ["Inventory", "Migration plan", "TLS endpoints", "Reports"]
-  await expect(productPages(page, "Discover").getByRole("link")).toHaveText(isMobile(page) ? discover : ["Overview", ...discover])
-  // So is Protect: Access is a page of its own, between Telemetry and Renewals.
-  await page.goto("/protect")
-  await expect(page.getByText("This page arrives with Protect's redesign.")).toHaveCount(0)
-  const protect = productPages(page, "Protect").getByRole("link")
-  await expect(protect).toHaveText(
-    [...(isMobile(page) ? [] : ["Overview"]), /^Machines/, "Realms", "Telemetry", "Access", /^Renewals/]
-  )
-  // And Manage: its overview, and Authorities and Activity as pages of their own.
-  await page.goto("/manage")
-  await expect(page.getByText("Manage's overview arrives with its redesign.")).toHaveCount(0)
-  const manage = ["People", "Certificates", "Authorities", "Activity"]
-  await expect(productPages(page, "Manage").getByRole("link")).toHaveText(isMobile(page) ? manage : ["Overview", ...manage])
-  for (const path of ["/manage/authorities", "/manage/activity"]) {
-    await page.goto(path)
-    await expect(page.getByText("This page arrives with Manage's redesign.")).toHaveCount(0)
+    await expect(page.getByText(/arrives with/)).toHaveCount(0)
   }
 })
 
@@ -147,6 +145,16 @@ test("the sidebar counts what needs attention", async ({ page }) => {
   const pages = productPages(page, "Protect")
   await expect(pages.locator("li", { hasText: "Machines" }).getByText("3 expiring")).toBeAttached()
   await expect(pages.locator("li", { hasText: "Renewals" }).getByText("4 refused")).toBeAttached()
+})
+
+test("the breadcrumb leads back from an audit", async ({ page }) => {
+  await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")
+  const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
+  await expect(crumbs.getByText("SOC 2 Type II · FY2026", { exact: true })).toHaveAttribute("aria-current", "page")
+  await crumbs.getByRole("link", { name: "Auditors", exact: true }).click()
+  await expect(page).toHaveURL(/\/audit\/audits$/)
+  await crumbs.getByRole("link", { name: "Audit", exact: true }).click()
+  await expect(page).toHaveURL(/\/audit$/)
 })
 
 test("the breadcrumb leads back from an overlay realm", async ({ page }) => {
@@ -237,7 +245,7 @@ test("Ctrl+K jumps to a page, a node or an action from anywhere", async ({ page 
   await expect(dialog(page, /Commission/)).toBeVisible()
 })
 
-test("the jump list offers only what the role may do, and no page still to come", async ({ page }) => {
+test("the jump list offers only what the role may do, and every product's pages and records", async ({ page }) => {
   await page.goto("/overview")
   await page.getByRole("button", { name: "Search or jump to" }).click()
   const palette = dialog(page, "Search or jump to")
@@ -254,9 +262,24 @@ test("the jump list offers only what the role may do, and no page still to come"
   await expect(palette.getByRole("option", { name: "Authorities", exact: true })).toBeVisible()
   await palette.getByRole("combobox").fill("hale")
   await expect(palette.getByRole("option", { name: /^Morgan Hale/ })).toBeVisible()
-  // A page still to come is not.
+  // Audit's pages, its audits and its actions are all there too.
   await palette.getByRole("combobox").fill("evidence")
-  await expect(palette.getByText("Nothing matches “evidence”.")).toBeVisible()
+  await expect(palette.getByRole("option", { name: "Evidence", exact: true })).toBeVisible()
+  await expect(palette.getByRole("option", { name: "Build evidence pack", exact: true })).toBeVisible()
+  await palette.getByRole("combobox").fill("review")
+  await expect(palette.getByRole("option", { name: "Reviews", exact: true })).toBeVisible()
+  await expect(palette.getByRole("option", { name: "Start access review", exact: true })).toBeVisible()
+  await palette.getByRole("combobox").fill("soc 2")
+  await palette.getByRole("option", { name: /^SOC 2 Type II · FY2026/ }).click()
+  await expect(page).toHaveURL(/\/audit\/audits\/5f1c0a2e-0000-4000-8000-00000000c001$/)
+
+  // An auditor builds packs, and starts and opens nothing.
+  await asRole(page, "auditor")
+  await page.reload()
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  await expect(palette.getByRole("option", { name: "Build evidence pack", exact: true })).toBeVisible()
+  for (const name of ["Start access review", "Open an audit", "Create account"])
+    await expect(palette.getByRole("option", { name, exact: true })).toHaveCount(0)
 })
 
 test("a phone moves between products with the tab bar, and a product's overview lists its pages", async ({ page }) => {

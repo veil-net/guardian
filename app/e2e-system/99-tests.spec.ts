@@ -37,6 +37,11 @@ test("every test runs and says how it stands; the catalogue's requirements follo
   const catalogue = (await call(admin, "GET", "/audit/catalogue")).body as { frameworks: { controls: { status: string }[] }[] }
   const statuses = new Set(catalogue.frameworks.flatMap((f) => f.controls.map((c) => c.status)))
   expect([...statuses].every((s) => ["passing", "attention", "failing", "untested"].includes(s))).toBe(true)
+
+  // The console lists every one, each with its status as the run left it.
+  await admin.goto("/audit/tests")
+  await expect(admin.getByRole("tab", { name: `All ${tests.length}` })).toHaveAttribute("aria-selected", "true")
+  await expect(admin.getByRole("row", { name: "No one changes their own access", exact: true })).toContainText("Passing")
 })
 
 test("an admin names who answers for a test and how long it may stay wrong; an auditor runs none", async ({ as }) => {
@@ -49,4 +54,11 @@ test("an admin names who answers for a test and how long it may stay wrong; an a
   const auditor = await as("mgr")
   expect((await call(auditor, "POST", "/audit/tests/run")).status).toBe(403)
   expect(((await call(auditor, "GET", "/audit/tests")).body as Test[]).find((t) => t.id === "no-refused-renewals")?.owner).toBe("sysadmin")
+
+  // Its console shows the owner and the deadline, and neither a run nor a pencil.
+  await auditor.goto("/audit/tests")
+  const row = auditor.getByRole("row", { name: "No renewal refused in the last day", exact: true })
+  await expect(row).toContainText("sysadmin")
+  await expect(row).toContainText("7 days")
+  await expect(auditor.getByRole("button", { name: /^(Run now|Edit )/ })).toHaveCount(0)
 })

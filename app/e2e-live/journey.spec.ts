@@ -190,6 +190,18 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Watch an endpoint" })).toHaveCount(0)
   await shot(page, "14-auditor-discover")
+  // Audit: its overview, a pack an auditor may build, tests a manager runs, reviews an admin starts.
+  await openPage(page, "Audit")
+  await expect(page.getByRole("heading", { level: 1, name: "Audit", exact: true })).toBeVisible()
+  await expect(page.getByText("Guardian supplies evidence; it does not certify compliance.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Build evidence pack" })).toBeVisible()
+  await openPage(page, "Audit", "Tests")
+  await expect(page.getByRole("heading", { level: 1, name: "Tests" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Run now" })).toHaveCount(0)
+  await openPage(page, "Audit", "Reviews")
+  await expect(page.getByRole("heading", { level: 1, name: "Access reviews" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Start review" })).toHaveCount(0)
+  await shot(page, "14-auditor-audit")
 })
 
 test("a user sees the fleet but not the renewal record", async ({ page }) => {
@@ -202,6 +214,8 @@ test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await expect(page.getByText("Manage needs guardian-auditor")).toBeVisible()
   await page.goto("/discover")
   await expect(page.getByText("Discover needs guardian-auditor")).toBeVisible()
+  await page.goto("/audit")
+  await expect(page.getByText("Audit needs guardian-auditor")).toBeVisible()
   await shot(page, "15-user")
 })
 

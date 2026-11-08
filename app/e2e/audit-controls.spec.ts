@@ -1,0 +1,122 @@
+import type { Page } from "@playwright/test"
+
+import { asRole, dialog, expect, isMobile, test } from "./fixtures"
+
+/**
+ * Guardian's mapping over the fixture deployment: six frameworks, each
+ * requirement with the status the API works out from its tests, its evidence,
+ * its tests and the known gaps against it; and the framework's other
+ * requirements, the deployer's own. Guardian's to adopt, never a finding.
+ */
+const sheet = (page: Page) => page.locator("[data-slot=sheet-content]")
+
+/** A requirement as the page lists it: its row on a wide screen, its button on a phone. */
+const listed = (page: Page, id: string) =>
+  isMobile(page)
+    ? page.getByRole("list", { name: "Requirements" }).getByRole("listitem").filter({ has: page.getByRole("button", { name: new RegExp(`^Open ${id.replace(/\./g, "\\.")} `) }) })
+    : page.getByRole("row", { name: id, exact: true })
+
+test("a framework's requirements, each with the status the server gives it, and the mapping said for what it is", async ({ page }) => {
+  await page.goto("/audit/controls")
+  await expect(page.getByRole("heading", { level: 1, name: "Controls" })).toBeVisible()
+  const frameworks = page.getByRole("tablist", { name: "Framework" })
+  await expect(frameworks.getByRole("tab")).toHaveText(["SOC 2", "ISO 27001", "CPS 234", "CPS 230", "ASD ISM", "NIST 800-53"])
+  await expect(frameworks.getByRole("tab", { name: "SOC 2" })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByText("Guardian's mapping, for you and your auditor to check: it says which records bear on a requirement, never that one is met.")).toBeVisible()
+  await expect(page.getByText("Mapping 2026.11.3")).toBeVisible()
+
+  const filter = page.getByRole("tablist", { name: "Filter requirements" })
+  for (const name of ["All 13", "Failing 4", "Needs attention 4", "Passing 3", "Untested 2"]) await expect(filter.getByRole("tab", { name })).toBeVisible()
+  const cc67 = listed(page, "CC6.7")
+  await expect(cc67).toContainText("Data in transit is restricted and protected")
+  await expect(cc67).toContainText("Failing")
+  if (!isMobile(page)) {
+    await expect(cc67).toContainText("Cryptographic inventory")
+    await expect(cc67).toContainText("Covered")
+  }
+
+  await frameworks.getByRole("tab", { name: "ISO 27001" }).click()
+  await expect(page).toHaveURL(/\/audit\/controls\?framework=iso27001$/)
+  await expect(filter.getByRole("tab", { name: "All 15" })).toBeVisible()
+  await expect(listed(page, "8.24")).toContainText(isMobile(page) ? "3 known gaps" : "Gap 1, Gap 17, Gap 18")
+
+  await filter.getByRole("tab", { name: "Failing 3" }).click()
+  await expect(page).toHaveURL(/\/audit\/controls\?framework=iso27001&status=failing$/)
+  await expect(page.getByText(/^Showing 1–3 of 3$/)).toBeVisible()
+  await page.getByRole("combobox", { name: "Coverage" }).selectOption({ label: "Partial" })
+  await expect(page.getByText(/^Showing 1–1 of 1$/)).toBeVisible()
+  await expect(listed(page, "8.8")).toContainText("Technical vulnerabilities are known and dealt with")
+  await page.getByRole("searchbox", { name: "Search requirements" }).fill("no such requirement")
+  await expect(page.getByText("No requirement matches.")).toBeVisible()
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await expect(page.getByText(/^Showing 1–15 of 15$/)).toBeVisible()
+})
+
+test("the framework's other requirements are the deployer's own, by identifier", async ({ page }) => {
+  await page.goto("/audit/controls?framework=iso27001")
+  await expect(page.getByText(/^78 more ISO 27001 requirements are outside what guardian records/)).toBeVisible()
+  const outside = page.getByRole("list", { name: "ISO 27001 requirements outside guardian" })
+  await expect(outside).toHaveCount(0)
+  await page.getByRole("button", { name: "Show them" }).click()
+  await expect(outside.getByRole("listitem")).toHaveCount(78)
+  await page.getByRole("button", { name: "Hide them" }).click()
+  await expect(outside).toHaveCount(0)
+})
+
+test("a requirement opens with its evidence to download, its tests and the gaps against it", async ({ page }) => {
+  await page.goto("/audit/controls?framework=iso27001")
+  await page.getByRole("button", { name: "Open 8.24 Cryptography is used to rule" }).click()
+  await expect(page).toHaveURL(/\/audit\/controls\?framework=iso27001&control=8\.24$/)
+  const s = sheet(page)
+  await expect(s.getByRole("heading", { name: "8.24 Cryptography is used to rule" })).toBeVisible()
+  await expect(s).toContainText("ISO 27001 · ISO/IEC 27001:2022, Annex A")
+  await expect(s).toContainText(/Its tests\s*Failing/)
+
+  const evidence = s.getByRole("list", { name: "Evidence" }).getByRole("listitem")
+  await expect(evidence).toHaveCount(4)
+  const cbom = s.getByRole("link", { name: "Download Cryptographic inventory" })
+  await expect(cbom).toHaveAttribute("href", "/api/guardian/audit/evidence/cbom?")
+  await expect(cbom).toHaveAttribute("download", "")
+  await expect(evidence.filter({ hasText: "Cryptographic inventory" })).toContainText("The last 90 days observed")
+  await expect(evidence.filter({ hasText: "Key management record" })).toContainText("Every record to now")
+  const [file] = await Promise.all([page.waitForEvent("download"), s.getByRole("link", { name: "Download Certificate inventory" }).click()])
+  expect(file.suggestedFilename()).toMatch(/^certificate-inventory-start-to-\d{4}-\d{2}-\d{2}\.csv$/)
+
+  const tests = s.getByRole("list", { name: "Tests" }).getByRole("listitem")
+  await expect(tests).toHaveCount(6)
+  await expect(tests.filter({ hasText: "No traffic in the clear or below TLS 1.2" })).toContainText(/Failing.*6 of 43/)
+  await expect(s.getByRole("list", { name: "Known gaps" }).getByRole("listitem")).toHaveText([
+    /Gap 1\s*Hops behind caddy run over plaintext HTTP\s*Open/,
+    /Gap 17\s*The sealing key cannot be rotated in place\s*Open/,
+    /Gap 18\s*Certificates: no OCSP/,
+  ])
+
+  // A pack for this framework, the steps opened on it.
+  await s.getByRole("button", { name: "Build a pack for ISO 27001" }).click()
+  const form = dialog(page, "Build an evidence pack")
+  await expect(form.getByRole("checkbox", { name: "ISO 27001" })).toBeChecked()
+  await expect(form.getByRole("checkbox", { name: "SOC 2" })).not.toBeChecked()
+
+  await form.getByRole("button", { name: "Cancel" }).click()
+  await expect(form).toHaveCount(0)
+  await s.getByRole("link", { name: "No traffic in the clear or below TLS 1.2" }).click()
+  await expect(page).toHaveURL(/\/audit\/tests\?test=no-weak-transport$/)
+})
+
+test("a requirement guardian covers in part says what is the deployer's", async ({ page }) => {
+  await page.goto("/audit/controls?framework=soc2&control=CC7.3")
+  const s = sheet(page)
+  await expect(s.getByText("Partial", { exact: true })).toBeVisible()
+  await expect(s).toContainText("Guardian keeps the events; evaluating them is the entity's process.")
+  await expect(s.getByRole("list", { name: "Known gaps" })).toHaveCount(0)
+  await expect(s).toContainText("None of guardian's known gaps is against it.")
+})
+
+test("an auditor reads it; a user is told it is not theirs", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/audit/controls?framework=nist-800-53")
+  await expect(page.getByRole("tab", { name: "All 31" })).toBeVisible()
+  await asRole(page, "user")
+  await page.reload()
+  await expect(page.getByText("Controls need guardian-auditor")).toBeVisible()
+})

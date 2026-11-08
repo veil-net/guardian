@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test"
 
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { expect, openPage, test } from "./support/fixtures"
 
 /**
  * Keycloak's own records, read into guardian by the guardian-audit client: the
@@ -91,6 +91,14 @@ test("a change made in Keycloak is on the record, by the account that made it", 
   }
   expect(records).toMatchObject({ configured: true, error: null })
   expect(records.signIns.newest).toBeTruthy()
+
+  // The console hands both records over as evidence: links the browser saves, whole.
+  await openPage(auditor, "Audit", "Evidence")
+  await expect(auditor.getByRole("link", { name: "Download Sign-ins" })).toHaveAttribute("href", "/api/guardian/audit/evidence/sign-ins?")
+  await expect(auditor.getByRole("link", { name: "Download Identity provider changes" })).toHaveAttribute(
+    "href",
+    "/api/guardian/audit/evidence/keycloak-changes?"
+  )
 })
 
 test("accounts show each person's last sign-in, and an admin can let a locked-out one in", async ({ as }) => {

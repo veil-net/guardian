@@ -38,6 +38,10 @@ test("one item downloads on its own, as the record of the fleet", async ({ as })
     "realm,machine,role,status,address,anchor_id,owner,commissioned_by,commissioned_at,credential_not_after,last_renewed_at,revoked_by,revoked_at"
   )
   expect(lines.length).toBeGreaterThan(1)
+
+  // The console offers it as a link, for the period and realm on screen.
+  await auditor.goto("/audit/evidence")
+  await expect(auditor.getByRole("link", { name: "Download Machine inventory" })).toHaveAttribute("href", "/api/guardian/audit/evidence/machine-inventory?")
 })
 
 test("a pack verifies: every file by its hash, the manifest by openssl, the key by guardian", async ({ as }) => {
@@ -86,4 +90,14 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   expect(packs.find((p) => p.id === manifest.pack)).toMatchObject({ status: "complete", builtBy: "mgr" })
   const held = await auditor.request.get(`/api/guardian/audit/packs/${manifest.pack}/manifest.json`)
   expect(Buffer.from(await held.body()).equals(manifestBytes)).toBe(true)
+
+  // The console's record of it: complete, by whom, its manifest and ES384 signature as links, and the key it lists.
+  await auditor.goto("/audit/evidence")
+  const packCard = auditor.locator("[data-slot=card]").filter({ has: auditor.getByRole("heading", { name: "Packs", exact: true }) })
+  const row = packCard.getByRole("row").filter({ has: auditor.locator(`a[href="/api/guardian/audit/packs/${manifest.pack}/manifest.json"]`) })
+  await expect(row).toContainText("Complete")
+  await expect(row).toContainText("by mgr")
+  await expect(row).toContainText("SOC 2, ISO 27001")
+  await expect(row.locator(`a[href="/api/guardian/audit/packs/${manifest.pack}/signatures/es384"]`)).toBeVisible()
+  await expect(auditor.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
 })

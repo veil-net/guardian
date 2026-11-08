@@ -49,6 +49,12 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
     expect((await call(outsider, "GET", path)).status, path).toBe(403)
   }
   expect((await call(outsider, "GET", "/audit/audits")).body).toEqual([])
+
+  // Its console is its audits alone: none yet, and nothing of the fleet.
+  await outsider.goto("/overview")
+  await expect(outsider).toHaveURL(/\/audit\/audits$/)
+  await expect(outsider.getByText("You are in no audit yet: an admin admits your account to one.")).toBeVisible()
+  await expect(outsider.locator("[data-slot=sidebar-container]")).toHaveCount(0)
 })
 
 test("admitted, it reads its audit for the audit's period, asks, and is answered; removed, it reads nothing", async ({ as }) => {
@@ -56,8 +62,13 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   const window = { from: "2026-01-01T00:00:00Z", to: "2027-01-01T00:00:00Z" }
   const audit = (await call(admin, "POST", "/audit/audits", { name: "SOC 2 Type II", frameworks: ["soc2"], ...window })).body as { id: string }
   const other = (await call(admin, "POST", "/audit/audits", { name: "Not theirs", frameworks: ["iso27001"], ...window })).body as { id: string }
-  const added = await call(admin, "POST", `/audit/audits/${audit.id}/members`, { account: person(NAME).id })
-  expect(added.status).toBe(201)
+  // Admitted from the console, as an admin would; the API's answers below check it took.
+  await admin.goto(`/audit/audits/${audit.id}`)
+  await admin.getByLabel("Admit an auditor").selectOption({ label: NAME })
+  await admin.getByRole("button", { name: "Admit", exact: true }).click()
+  await expect(admin.getByRole("list", { name: "Members" })).toContainText(NAME)
+  const detailAfterAdmit = (await call(admin, "GET", `/audit/audits/${audit.id}`)).body as { members: { subject: string; removedAt: string | null }[] }
+  expect(detailAfterAdmit.members).toEqual([expect.objectContaining({ subject: person(NAME).id, removedAt: null })])
 
   const outsider = await as(NAME)
   expect(((await call(outsider, "GET", "/audit/audits")).body as { id: string }[]).map((a) => a.id)).toEqual([audit.id])
@@ -70,12 +81,21 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   const accepted = await call(outsider, "POST", `/audit/audits/${audit.id}/requests/${asked.body.id}/decision`, { decision: "accepted" })
   expect(accepted.body).toMatchObject({ status: "accepted", decidedBy: NAME })
 
+  // Its console says the same: its audit, the request accepted; the other not found.
+  await outsider.goto(`/audit/audits/${audit.id}`)
+  await expect(outsider.getByRole("heading", { level: 1, name: "SOC 2 Type II" })).toBeVisible()
+  await expect(outsider.getByRole("list", { name: "Requests" })).toContainText(`Accepted by ${NAME}`)
+  await outsider.goto(`/audit/audits/${other.id}`)
+  await expect(outsider.getByRole("heading", { level: 1, name: "Audit not found" })).toBeVisible()
+
   const file = await outsider.request.get(`/api/guardian/audit/audits/${audit.id}/evidence/access-changes`)
   expect(file.status()).toBe(200)
   expect((await file.text()).split("\r\n")[0]).toBe("at,actor,action,target,outcome,details,source_addr")
 
   expect((await call(admin, "DELETE", `/audit/audits/${audit.id}/members/${person(NAME).id}`)).status).toBe(200)
   expect((await call(outsider, "GET", `/audit/audits/${audit.id}`)).status).toBe(404)
+  await outsider.goto(`/audit/audits/${audit.id}`)
+  await expect(outsider.getByRole("heading", { level: 1, name: "Audit not found" })).toBeVisible()
   // The record keeps who was admitted, and who removed them.
   const detail = (await call(admin, "GET", `/audit/audits/${audit.id}`)).body as { members: { username: string; removedBy: string | null }[] }
   expect(detail.members).toEqual([expect.objectContaining({ username: NAME, removedBy: "sysadmin" })])
