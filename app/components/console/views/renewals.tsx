@@ -124,9 +124,10 @@ function Renewals() {
             <EmptyMedia>
               <LockIcon className="size-5 text-muted-foreground" />
             </EmptyMedia>
-            <EmptyTitle className="font-semibold">The renewal record requires the Auditor role</EmptyTitle>
+            <EmptyTitle className="font-semibold">Auditor role required</EmptyTitle>
             <EmptyDescription>
-              It contains refusal reasons and source addresses. Each node&apos;s last renewal is shown in its details.
+              The renewal record contains refusal reasons and source addresses, and is available to the Auditor, Manager
+              and Admin roles. Each node&apos;s last renewal is shown in its details.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

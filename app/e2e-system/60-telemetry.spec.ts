@@ -44,7 +44,7 @@ test("every node answers in-band through its realm's admin node, then over OTLP"
   await aud.getByRole("combobox", { name: /^Realm/ }).selectOption(load().realms.office)
   await expect(aud.getByRole("region", { name: "office now" })).toBeVisible()
   await evidence(aud, "17-telemetry-overview")
-  const rows = aud.locator("[data-slot=card]").filter({ has: aud.getByRole("heading", { name: /^Each machine, now/ }) }).locator("tbody tr")
+  const rows = aud.locator("[data-slot=card]").filter({ has: aud.getByRole("heading", { name: /^Current readings/ }) }).locator("tbody tr")
   await expect(rows.filter({ hasText: "client" }).first()).toContainText("in-band")
   await expect(aud.getByRole("button", { name: "Open client" })).toBeVisible()
   await evidence(aud, "18-telemetry-nodes")

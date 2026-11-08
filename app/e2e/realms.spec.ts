@@ -155,7 +155,7 @@ test("minting a sub-realm keeps the console up while the new realm's reads come 
   await expectNoOverlay(page)
   await expect(toast(page, "Sub-realm depot minted")).toBeVisible()
   await expect(isMobile(page) ? tabBar(page) : sidebar(page)).toBeVisible()
-  await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
+  await expect(page.getByRole("status").filter({ hasText: "Loading fleet data" })).toHaveCount(0)
 
   release()
   await expect(page.getByText("No nodes commissioned")).toBeVisible()

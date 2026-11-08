@@ -107,7 +107,7 @@ test("a user is told the record is an auditor's, with no figures from it", async
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
   await page.goto("/protect/renewals")
-  await expect(page.getByText("The renewal record requires the Auditor role")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
   await expect(page.getByRole("region", { name: "Last 24 hours" })).toHaveCount(0)
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && p.includes("/renewals"))).toEqual([])
 })

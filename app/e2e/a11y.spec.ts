@@ -42,7 +42,7 @@ test.describe("overlays @a11y", () => {
     await commissionToReview(form, "gateway-3")
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Commission and sign" }).click()
-    await expect(dialog(page, "gateway-3 is commissioned")).toBeVisible()
+    await expect(dialog(page, "gateway-3 commissioned")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
@@ -95,7 +95,7 @@ test.describe("overlays @a11y", () => {
   test("issuing a control credential, with console control off", async ({ page, expectAccessible }) => {
     await cliMode(page)
     await page.goto("/protect/realms/office")
-    await page.getByRole("button", { name: "Issue a control credential" }).click()
+    await page.getByRole("button", { name: "Issue control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("button", { name: "Next" }).click()
     await expect(form.getByRole("alert")).toBeVisible()
@@ -106,7 +106,7 @@ test.describe("overlays @a11y", () => {
     await form.getByRole("button", { name: "Next" }).click()
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Issue credential" }).click()
-    await expect(dialog(page, "Your credential for office")).toBeVisible()
+    await expect(dialog(page, "Control credential issued for office")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 

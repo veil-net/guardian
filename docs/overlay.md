@@ -362,7 +362,7 @@ $ sudo conflux enrol --manifest <realm>-control.b64 && rm <realm>-control.b64
 $ sudo conflux up --no-ipv4           # --lan-discovery no, if this network should not be searched
 
 # A block needs the realm to have seen the node: connect first.
-$ sudo conflux connect -to <AnchorID of the machine>
+$ sudo conflux connect -to <AnchorID of the node>
 $ sudo conflux block -target <AnchorID> -reason 'reported lost'
 $ sudo conflux unblock -target <AnchorID>
 $ sudo conflux taints -peer <AnchorID> -set finance      # Compartments

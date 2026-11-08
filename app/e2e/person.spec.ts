@@ -31,7 +31,7 @@ test("a person's account, their nodes, their certificates and what they did", as
   await profile.getByRole("button", { name: "About the Manager role" }).click()
   await expect(page.getByText("Commissions and revokes nodes, and issues certificates.")).toBeVisible()
 
-  // The nodes they own, and those they commissioned: gateway-2 was handed to them.
+  // The nodes they own, and those they commissioned: gateway-2 was transferred to them.
   const machines = region(page, "Nodes")
   await expect(machines).toContainText("4 owned · 3 commissioned")
   for (const name of ["bench-1", "bench-2", "bench-3", "gateway-2"]) await expect(opener(page, name)).toBeVisible()
@@ -112,8 +112,8 @@ test("a manager hands one of the person's nodes on, from their page @desktop", a
   await machines.getByRole("button", { name: "Edit owner of gateway-2" }).click()
   const form = machines.getByRole("form", { name: "Edit owner of gateway-2" })
   await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Rhea Okafor · r.okafor" })
-  await form.getByRole("button", { name: "Hand over" }).click()
-  await expect(toast(page, "gateway-2 handed to Rhea Okafor.")).toBeVisible()
+  await form.getByRole("button", { name: "Transfer" }).click()
+  await expect(toast(page, "Ownership of gateway-2 transferred to Rhea Okafor.")).toBeVisible()
   // Rhea commissioned it, so it leaves their list altogether.
   await expect(machines).toContainText("3 owned · 3 commissioned")
   await expect(opener(page, "gateway-2")).toHaveCount(0)

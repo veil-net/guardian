@@ -37,14 +37,14 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
   })
   for (const path of ["/overview", "/protect", "/protect/realms"]) {
     await page.goto(path)
-    const alert = banner(page, "Renewal with Traveller is failing.")
+    const alert = banner(page, "Upstream renewal with Traveller is failing.")
     await expect(alert, path).toBeVisible()
     await expect(alert, path).toContainText("dial tcp: i/o timeout")
   }
 
   await page.goto("/protect/nodes")
   await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()
-  await expect(banner(page, "Renewal with Traveller is failing.")).toHaveCount(0)
+  await expect(banner(page, "Upstream renewal with Traveller is failing.")).toHaveCount(0)
   // Signed with the root key this host holds, whatever Traveller says.
   await page.getByRole("button", { name: "Commission node" }).click()
   const form = dialog(page, "Commission a node")
@@ -53,7 +53,7 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
   await expect(dialog(page, "gateway-3 commissioned")).toBeVisible()
 })
 
-test("cut: said plainly rather than as a failure, and counted in days since it lapsed", async ({ page }) => {
+test("cut: said plainly rather than as a failure, and counted in days since it expired", async ({ page }) => {
   // An offline deployment past the credential it was handed: nothing renews it,
   // and nothing inside it stops.
   await guardianAs(page, {
@@ -64,7 +64,7 @@ test("cut: said plainly rather than as a failure, and counted in days since it l
     lastRenewalError: null,
   })
   await page.goto("/protect")
-  const alert = banner(page, "This tree is cut from the genesis tree.")
+  const alert = banner(page, "This realm tree is disconnected from the genesis tree.")
   await expect(alert).toBeVisible()
   await expect(alert).not.toHaveAttribute("data-variant", "destructive")
   await expect(destructive(page)).toHaveCount(0)
@@ -72,5 +72,5 @@ test("cut: said plainly rather than as a failure, and counted in days since it l
 
   await page.goto("/settings")
   await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Realm credential" }).click()
-  await expect(page.getByText(/16 Sep 2026 · \d+ days since it lapsed · cut from the genesis tree/)).toBeVisible()
+  await expect(page.getByText(/16 Sep 2026 · expired \d+ days ago · disconnected from the genesis tree/)).toBeVisible()
 })

@@ -58,7 +58,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await mint.getByRole("button", { name: "Mint sub-realm" }).click()
   await page.waitForURL(/\/protect\/realms\/[0-9a-f-]{36}$/)
   await expect(page.getByRole("heading", { level: 1, name: realmName })).toBeVisible()
-  await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
+  await expect(page.getByText("No nodes commissioned")).toBeVisible()
   await shot(page, "03-sub-realm")
 
   // Commission a member node into it and take the manifest, shown once.
@@ -71,7 +71,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await form.getByLabel(/Description/).fill("Commissioned by the live e2e suite.")
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByRole("button", { name: "Commission and sign" }).click()
-  const manifest = page.getByRole("dialog", { name: `${nodeName} is commissioned` })
+  const manifest = page.getByRole("dialog", { name: `${nodeName} commissioned` })
   await expect(manifest).toContainText("Shown once.")
   await shot(page, "04-manifest")
 
@@ -88,7 +88,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   expect(address.startsWith(cidr.split(".").slice(0, 3).join("."))).toBe(true)
   // Nodes renew against the API's own address, not the console's.
   expect(doc.renewalUrl).toMatch(new RegExp(`^${API_URL.replace(/[.]/g, "\\.")}/nodes/[0-9a-f-]{36}/credential$`))
-  await manifest.getByRole("button", { name: "I have stored it" }).click()
+  await manifest.getByRole("button", { name: "Done" }).click()
 
   // It is listed with a fresh credential and an address from the range: the
   // node window, or the sub-realm's delegation if that is shorter. Days left
@@ -103,10 +103,10 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await expect(row.getByRole("cell", { name: address, exact: true })).toHaveCount(1)
   await row.click()
   const sheet = page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name: nodeName }) })
-  await expect(sheet).toContainText("sealed · set at commissioning")
-  await expect(sheet).toContainText(/Never reported|Not heard from/)
+  await expect(sheet).toContainText("Sealed · set at commissioning")
+  await expect(sheet).toContainText(/No telemetry received yet|Not reporting/)
   await sheet.getByRole("tab", { name: "Renewals" }).click()
-  await expect(sheet).toContainText("Not renewed yet.")
+  await expect(sheet).toContainText("No renewals yet.")
   await shot(page, "05-node-sheet")
 
   // Revoke it: the API refuses its next renewal.
@@ -114,7 +114,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   const revoke = page.getByRole("dialog", { name: `Revoke ${nodeName}?` })
   await revoke.getByLabel(/to confirm/).fill(nodeName)
   await shot(page, "06-revoke")
-  await revoke.getByRole("button", { name: "Stop renewing" }).click()
+  await revoke.getByRole("button", { name: "Revoke node" }).click()
   await expect(sheet.getByText("Revoked", { exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(row).toContainText("Revoked")
@@ -122,7 +122,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 
   // The same node on the fleet-wide list, and in the renewal record's empty state.
   await openPage(page, "Protect", "Nodes")
-  await page.getByRole("searchbox", { name: "Search machines" }).fill(nodeName)
+  await page.getByRole("searchbox", { name: "Search nodes" }).fill(nodeName)
   await expect(page.locator("table tbody tr")).toContainText("Revoked")
   await shot(page, "08-nodes")
 
@@ -207,7 +207,7 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
 test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await signIn(page, "user")
   await openPage(page, "Protect", "Renewals")
-  await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
   await page.goto("/manage/certificates")
   await expect(page.getByText("Auditor role required")).toBeVisible()
   await page.goto("/manage")

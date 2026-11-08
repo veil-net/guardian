@@ -75,7 +75,7 @@ test("an admin reads where every machine in a realm sits, in one read", async ({
   await admin.goto(`/protect/access?realm=${office}`)
   const compartments = admin.locator("[data-slot=card]").filter({ has: admin.getByRole("heading", { name: /^Compartments/ }) })
   await expect(compartments.locator("tbody tr")).toHaveCount(rows.length)
-  await expect(admin.getByRole("table", { name: "Which machines in office can exchange data" })).toBeVisible()
+  await expect(admin.getByRole("table", { name: "Nodes in office that can exchange data" })).toBeVisible()
   await evidence(admin, "66-access")
 })
 

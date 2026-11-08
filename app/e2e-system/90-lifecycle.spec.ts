@@ -41,7 +41,7 @@ test("a machine rebuilt from its re-downloaded manifest is the same anchor at th
   const [download] = await Promise.all([mgr.waitForEvent("download"), dialog.getByRole("button", { name: "Download web.b64" }).click()])
   const manifest = readFileSync((await download.path())!, "utf8")
   await download.delete()
-  await dialog.getByRole("button", { name: "I have stored it" }).click()
+  await dialog.getByRole("button", { name: "Done" }).click()
 
   const old = new Machine("web")
   old.remove()
@@ -60,7 +60,7 @@ test("a revoked machine is refused its next renewal, and the record says why", a
   await mgr.getByRole("button", { name: "Open client" }).click()
   await sheet(mgr, "client").getByRole("button", { name: "Revoke" }).click()
   const dialog = mgr.getByRole("dialog", { name: "Revoke client?" })
-  const stop = dialog.getByRole("button", { name: "Stop renewing" })
+  const stop = dialog.getByRole("button", { name: "Revoke node" })
   await expect(stop).toBeDisabled()
   await dialog.getByLabel("Type client to confirm").fill("client")
   await evidence(mgr, "29-revoke")

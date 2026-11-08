@@ -60,7 +60,7 @@ test("turned off, the console acts on no machine and says where to act from", as
   await admin.getByRole("button", { name: "Open db" }).click()
   const db = admin.locator("[data-slot=sheet-content]").filter({ has: admin.getByRole("heading", { name: "db", exact: true }) })
   await expect(db).toContainText("Console control is off on this guardian")
-  await expect(db).toContainText("from conflux")
+  await expect(db).toContainText("from the conflux CLI")
   await expect(db.getByRole("button", { name: "Edit compartments", exact: true })).toHaveCount(0)
   // Whether the realm lets it in is on its Access tab, and lifting or laying a block is the CLI's.
   await db.getByRole("tab", { name: "Access" }).click()
@@ -76,7 +76,7 @@ test("an admin issues a control credential, and the operator blocks db from conf
   // The admin issues it in the console, for block alone.
   const admin = await as("sysadmin")
   await admin.goto(`/protect/realms/${realms.office}`)
-  await admin.getByRole("button", { name: "Issue a control credential" }).click()
+  await admin.getByRole("button", { name: "Issue control credential" }).click()
   const form = admin.getByRole("dialog", { name: "Control credential for office" })
   // Powers, then lifetime as offered, then the review that issues it.
   await form.getByRole("checkbox", { name: "Block" }).check()
@@ -89,7 +89,7 @@ test("an admin issues a control credential, and the operator blocks db from conf
   expect(answered.status(), "issued: 201 Created").toBe(201)
   const issued = (await answered.json()) as { anchorId: string; taint: string; powers: string[] }
   expect(issued.powers).toEqual(["block"])
-  const shown = admin.getByRole("dialog", { name: "Your credential for office" })
+  const shown = admin.getByRole("dialog", { name: "Control credential issued for office" })
   await expect(shown).toContainText(issued.anchorId)
   await expect(shown).toContainText("sudo conflux enrol --manifest office-control.b64")
   await evidence(admin, "97-control-credential")
@@ -102,7 +102,7 @@ test("an admin issues a control credential, and the operator blocks db from conf
   ])
   const manifest = await readFile((await download.path())!, "utf8")
   await download.delete()
-  await shown.getByRole("button", { name: "I have stored it" }).click()
+  await shown.getByRole("button", { name: "Done" }).click()
 
   await operator.start()
   operator.enrol(manifest, { api: null, up: ["--no-ipv4"] })

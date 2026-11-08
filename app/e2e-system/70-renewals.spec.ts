@@ -81,7 +81,7 @@ test("a user sees the fleet but not the renewal record", async ({ as }) => {
   const client = node("client")
   const usr = await as("usr")
   await openPage(usr, "Protect", "Renewals")
-  await expect(usr.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await expect(usr.getByText("Auditor role required")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).status).toBe(403)
 })

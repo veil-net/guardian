@@ -226,7 +226,7 @@ function Ask({
 
 /** The credential, once: the manifest to download, and the conflux commands with this realm's values in them. */
 function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }) {
-  const target = "<AnchorID of the machine>"
+  const target = "<AnchorID of the node>"
   const file = `${realmName}-control.b64`
 
   const orders = [

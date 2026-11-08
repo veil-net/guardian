@@ -147,7 +147,7 @@ test("a signer that keeps failing is said, and the console stays up to read the 
   await page.reload()
 
   await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
-  await expect(page.getByRole("alert").filter({ hasText: "The signer keeps failing." })).toBeVisible()
+  await expect(page.getByRole("alert").filter({ hasText: "Signer unavailable." })).toBeVisible()
   const health = page.locator("[data-slot=card]").filter({ hasText: "System health" })
   await expect(health.getByText("GET /health/ready · 503")).toBeVisible()
   await expect(health.getByRole("img", { name: "Down" })).toHaveCount(1)
