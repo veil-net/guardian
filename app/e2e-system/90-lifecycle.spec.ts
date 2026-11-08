@@ -92,7 +92,7 @@ test("a sub-realm is archived only once nothing in it is active", async ({ as })
   await admin.goto(`/protect/realms/${lab}`)
   await admin.getByRole("button", { name: "Archive" }).click()
   await admin.getByRole("dialog", { name: "Archive lab?" }).getByRole("button", { name: "Archive realm" }).click()
-  await expect(admin.locator("[data-slot=toast]").filter({ hasText: /Realm has 2 active node\(s\)/ })).toBeVisible()
+  await expect(admin.locator("[data-slot=toast]").filter({ hasText: /Realm has 2 active nodes\./ })).toBeVisible()
   await evidence(admin, "31-archive-refused")
   await admin.keyboard.press("Escape")
 

@@ -38,7 +38,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await expect(page.getByText(held.guardianName).first()).toBeVisible()
   // The realm credential is Protect's: the overlay and what it rests on.
   await openPage(page, "Protect")
-  await expect(page.getByText(`${held.pathLen} — read from the verified chain`)).toBeVisible()
+  await expect(page.getByText(`${held.pathLen} · from the verified chain`)).toBeVisible()
   await shot(page, "01-dashboard")
 
   await openPage(page, "Protect", "Realms")
