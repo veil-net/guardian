@@ -1,35 +1,79 @@
-import { dialog, expect, holdAnswers, tableRows, test, toast } from "./fixtures"
+import type { Page } from "@playwright/test"
+
+import { asRole, dialog, expect, holdAnswers, isMobile, test, toast } from "./fixtures"
 
 /**
- * The people who may sign in: listed with their role and state, created with a
- * temporary password shown once, and changed only within the API's rules —
- * never one's own account, never a protected one, never the last admin.
+ * The people who may sign in: listed with their role, state, last sign-in and
+ * lockout, created with a temporary password shown once, and changed only
+ * within the API's rules — never one's own account, never a protected one,
+ * never the last admin. Each row opens the person (person.spec.ts).
  */
-const row = (page: import("@playwright/test").Page, username: string) =>
-  page.getByRole("row", { name: username, exact: true })
+const row = (page: Page, username: string) => page.getByRole("row", { name: username, exact: true })
 
-test("lists every account with its role and state", async ({ page }) => {
+/** The people listed: the table's rows on a wide screen, the list's on a phone. */
+const people = (page: Page) => page.locator("main tbody tr, main ul[aria-label=People] > li").filter({ visible: true })
+
+/** One person as listed, whichever the screen shows. */
+const listed = (page: Page, username: string) => people(page).filter({ hasText: username })
+
+const JWREN = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0005"
+
+test("lists every person with their role, state, last sign-in, lockout and what they look after @desktop", async ({ page }) => {
   await page.goto("/manage/people")
   await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible()
-  await expect(tableRows(page).first()).toBeVisible()
+  await expect(people(page)).toHaveCount(6)
 
   await expect(row(page, "r.okafor")).toContainText("you")
-  await expect(row(page, "m.hale")).toContainText("guardian-manager")
-  await expect(row(page, "t.nguyen")).toContainText("Not signed in yet")
+  await expect(row(page, "r.okafor")).toContainText("Admin")
+  await expect(row(page, "m.hale")).toContainText("Manager")
+  await expect(row(page, "m.hale")).toContainText("2 Nov 2026")
+  await expect(row(page, "t.nguyen")).toContainText("Pending setup")
+  await expect(row(page, "t.nguyen")).toContainText("None recorded")
   await expect(row(page, "j.wren")).toContainText("Disabled")
-  await expect(row(page, "kc-break-glass")).toContainText("Protected")
+  await expect(row(page, "s.ibarra")).toContainText("Locked out")
+  await expect(row(page, "kc-break-glass")).toContainText("Keycloak only")
   await row(page, "kc-break-glass").getByRole("button", { name: "Why kc-break-glass is protected" }).click()
   await expect(page.getByText("holds realm-management realm-admin in Keycloak")).toBeVisible()
 
+  // The machines each answers for, and the certificates each issued.
+  const cells = (username: string) => row(page, username).getByRole("cell")
+  await expect(cells("r.okafor").nth(4)).toHaveText("13")
+  await expect(cells("r.okafor").nth(5)).toHaveText("16")
+  await expect(cells("m.hale").nth(4)).toHaveText("4")
+  await expect(cells("m.hale").nth(5)).toHaveText("8")
+
   // Nothing to do to one's own account, or to one guardian did not make.
   for (const username of ["r.okafor", "kc-break-glass"])
-    await expect(row(page, username).getByRole("button", { name: /^(Edit|More|Disable|Enable)/ })).toHaveCount(0)
+    await expect(row(page, username).getByRole("button", { name: /^(Edit|More|Disable|Enable|Unlock)/ })).toHaveCount(0)
 
-  // And the change record beneath.
-  await expect(page.getByText("r.okafor changed the role of m.hale")).toBeVisible()
+  // The record is Activity's page now, not this one's.
+  await expect(page.getByText("changed the role of", { exact: false })).toHaveCount(0)
 })
 
-test("creates an account and shows its temporary password once", async ({ page }) => {
+test("each row opens the person, by its name or anywhere on it @desktop", async ({ page }) => {
+  await page.goto("/manage/people")
+  await row(page, "m.hale").getByRole("link", { name: "Morgan Hale" }).click()
+  await expect(page).toHaveURL(/\/manage\/people\/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
+  await expect(page.getByRole("heading", { level: 1, name: "Morgan Hale" })).toBeVisible()
+
+  await page.goBack()
+  await row(page, "s.ibarra").getByRole("cell").nth(6).click()
+  await expect(page.getByRole("heading", { level: 1, name: "Sol Ibarra" })).toBeVisible()
+})
+
+test("a phone lists the people, each opening the person, where every change waits", async ({ page }) => {
+  test.skip(!isMobile(page), "a wide screen has the table")
+  await page.goto("/manage/people")
+  await expect(page.getByRole("table")).toBeHidden()
+  await expect(people(page)).toHaveCount(6)
+  await expect(listed(page, "s.ibarra")).toContainText("locked out")
+  await expect(listed(page, "t.nguyen")).toContainText("Pending setup")
+  await page.getByRole("link", { name: /^Open Jo Wren/ }).click()
+  await expect(page.getByRole("heading", { level: 1, name: "Jo Wren" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeVisible()
+})
+
+test("creates an account in steps and shows its temporary password once", async ({ page }) => {
   await page.goto("/manage/people")
   await page.getByRole("button", { name: "Create account" }).click()
   const form = dialog(page, "Create account")
@@ -46,10 +90,14 @@ test("creates an account and shows its temporary password once", async ({ page }
   await expect(form.getByRole("alert")).toHaveText("An account named m.hale already exists")
 
   await form.getByLabel("Username").fill("a.kim")
+  await form.getByLabel("First name").fill("Ari")
+  await form.getByLabel("Last name").fill("Kim")
   await next.click()
-  await form.getByRole("radio", { name: /^guardian-auditor/ }).check()
+  // The roles by their words, each with what it may do.
+  await expect(form.getByRole("radio", { name: /^Manager/ })).toBeVisible()
+  await form.getByRole("radio", { name: /^Auditor/ }).check()
   await next.click()
-  await expect(form.getByRole("definition").filter({ hasText: "guardian-auditor" })).toBeVisible()
+  await expect(form.getByRole("definition").filter({ hasText: "Auditor" })).toBeVisible()
   await form.getByRole("button", { name: "Create account" }).click()
 
   const shown = dialog(page, "Temporary password for a.kim")
@@ -58,9 +106,14 @@ test("creates an account and shows its temporary password once", async ({ page }
   await shown.getByRole("button", { name: "I have handed it over" }).click()
   await expect(shown).toBeHidden()
 
-  await expect(row(page, "a.kim")).toContainText("guardian-auditor")
-  await expect(row(page, "a.kim")).toContainText("Not signed in yet")
-  await expect(page.getByText("r.okafor created a.kim")).toBeVisible()
+  await expect(listed(page, "a.kim")).toContainText("Auditor")
+  await expect(listed(page, "a.kim")).toContainText("Pending setup")
+
+  // On the record, by the admin who did it.
+  await page.goto("/manage/activity")
+  await expect(page.locator("main tr, main li").filter({ visible: true }).filter({ hasText: "Created Ari Kim as an auditor" })).toContainText(
+    "Rhea Okafor"
+  )
 })
 
 test("a temporary password that lands after its dialog was closed is never shown", async ({ page }) => {
@@ -82,14 +135,13 @@ test("a temporary password that lands after its dialog was closed is never shown
   release()
   await expect(toast(page, "a.kim is created — reset their password to hand one over.")).toBeVisible()
   await expect(dialog(page, "Temporary password for a.kim")).toHaveCount(0)
-  await expect(row(page, "a.kim")).toContainText("Not signed in yet")
+  await expect(listed(page, "a.kim")).toContainText("Pending setup")
 })
 
 test("a reset password that lands after its dialog was closed is never shown", async ({ page }) => {
-  await page.goto("/manage/people")
+  await page.goto(`/manage/people/${JWREN}`)
   const release = await holdAnswers(page, "**/api/guardian/accounts/*/password", "POST")
-  await row(page, "j.wren").getByRole("button", { name: "More for j.wren" }).click()
-  await page.getByRole("menuitem", { name: "Reset password…" }).click()
+  await page.getByRole("button", { name: "Reset password…" }).click()
   const confirm = dialog(page, "Reset j.wren’s password?")
   await confirm.getByRole("button", { name: "Reset password" }).click()
   await expect(confirm.getByRole("button", { name: "Reset password" })).toBeDisabled()
@@ -101,24 +153,31 @@ test("a reset password that lands after its dialog was closed is never shown", a
   await expect(dialog(page, "Temporary password for j.wren")).toHaveCount(0)
 })
 
-test("changes a role, disables, resets and deletes", async ({ page }) => {
+test("changes a role, unlocks, disables, resets and deletes, each beside what it changes @desktop", async ({ page }) => {
   await page.goto("/manage/people")
   const act = async (username: string, item: string) => {
     await row(page, username).getByRole("button", { name: `More for ${username}` }).click()
     await page.getByRole("menuitem", { name: item }).click()
   }
 
-  // The role is changed in its cell.
+  // The role is changed in its cell, by its word; the value saved is Keycloak's role.
   await row(page, "m.hale").getByRole("button", { name: "Edit m.hale’s role" }).click()
   await row(page, "m.hale").getByLabel("Role for m.hale").selectOption("guardian-user")
   await row(page, "m.hale").getByRole("button", { name: "Save" }).click()
-  await expect(toast(page, "m.hale is now guardian-user")).toBeVisible()
-  await expect(row(page, "m.hale")).toContainText("guardian-user")
+  await expect(toast(page, "m.hale is now a user, from their next request.")).toBeVisible()
+  await expect(row(page, "m.hale").getByRole("cell").nth(1)).toHaveText("User")
+
+  // Unlocking waits beside the lockout, and asks nothing: it takes nothing away.
+  await row(page, "s.ibarra").getByRole("button", { name: "Unlock" }).click()
+  await expect(toast(page, "s.ibarra may sign in again.")).toBeVisible()
+  await expect(row(page, "s.ibarra")).not.toContainText("Locked out")
 
   // Disabling waits beside the state, and still asks.
   await row(page, "s.ibarra").getByRole("button", { name: "Disable" }).click()
   await dialog(page, "Disable s.ibarra?").getByRole("button", { name: "Disable account" }).click()
   await expect(row(page, "s.ibarra")).toContainText("Disabled")
+  // Clicking it opened the dialog, not the person.
+  await expect(page).toHaveURL(/\/manage\/people$/)
 
   await act("j.wren", "Reset password…")
   await dialog(page, "Reset j.wren’s password?").getByRole("button", { name: "Reset password" }).click()
@@ -132,58 +191,71 @@ test("changes a role, disables, resets and deletes", async ({ page }) => {
   await del.getByLabel("Type t.nguyen to confirm").fill("t.nguyen")
   await confirm.click()
   await expect(row(page, "t.nguyen")).toHaveCount(0)
-  await expect(page.getByText("r.okafor deleted t.nguyen")).toBeVisible()
+
+  // Each is on the record, in its words.
+  await page.goto("/manage/activity")
+  const record = page.getByRole("main").getByRole("table")
+  for (const line of [
+    "Changed the role of Morgan Hale: Manager → User",
+    "Unlocked Sol Ibarra",
+    "Disabled Sol Ibarra",
+    "Reset the password of Jo Wren",
+    "Deleted t.nguyen, a user",
+  ])
+    await expect(record.getByRole("row").filter({ hasText: line })).toContainText("Done")
 })
 
-/**
- * A change is recorded before Keycloak is asked, so the record can say how it
- * went: one Keycloak refused reads failed, and one the API never settled -- it
- * stopped while Keycloak was answering -- reads not confirmed. A change that
- * was done says nothing more than it always has.
- */
-test("the activity says which changes failed or were not confirmed", async ({ page }) => {
-  await page.route("**/api/guardian/accounts/events*", async (route) => {
-    const response = await route.fetch()
-    const page = (await response.json()) as { items: object[]; next: string | null }
-    await route.fulfill({
-      response,
-      json: {
-        ...page,
-        items: [
-          { id: "x1", at: "2026-11-03T06:20:00Z", actor: "r.okafor", action: "signed-out", target: "t.nguyen", outcome: "failed", details: {}, sourceAddr: "10.4.0.12" },
-          { id: "x2", at: "2026-11-03T06:12:00Z", actor: "r.okafor", action: "role-changed", target: "s.ibarra", outcome: "pending", details: { from: "guardian-auditor", to: "guardian-manager" }, sourceAddr: "10.4.0.12" },
-          ...page.items,
-        ],
-      },
-    })
-  })
+test("searches and filters the people, keeps the filter in the address, and says when nothing matches", async ({ page }) => {
   await page.goto("/manage/people")
+  await page.getByRole("searchbox", { name: "Search people" }).fill("hale")
+  await expect(people(page)).toHaveCount(1)
+  await expect(listed(page, "m.hale")).toBeVisible()
 
-  const activity = page.locator("main").getByRole("table").filter({ hasText: "When (UTC)" })
-  await expect(activity.getByRole("row").filter({ hasText: "signed out t.nguyen" })).toContainText("signed out t.nguyen · failed")
-  await expect(activity.getByRole("row").filter({ hasText: "changed the role of s.ibarra" })).toContainText(
-    "changed the role of s.ibarra · not confirmed",
-  )
-  await expect(activity.getByRole("row").filter({ hasText: "disabled j.wren" })).not.toContainText("·")
-
-  await page.getByRole("searchbox", { name: "Search activity" }).fill("failed")
-  await expect(activity.getByRole("row").filter({ hasText: "r.okafor" })).toHaveCount(1)
-})
-
-test("searches and filters the people, and says when nothing matches", async ({ page }) => {
-  await page.goto("/manage/people")
-  const people = page.locator("[data-slot=card]").filter({ hasText: "People" })
-  await page.getByRole("searchbox", { name: "Search accounts" }).fill("hale")
-  await expect(people.locator("tbody tr")).toHaveCount(1)
-  await expect(row(page, "m.hale")).toBeVisible()
-
-  await page.getByRole("searchbox", { name: "Search accounts" }).fill("")
-  await page.getByRole("tablist", { name: "Filter accounts" }).getByRole("tab", { name: "Disabled 1" }).click()
-  await expect(people.locator("tbody tr")).toHaveCount(1)
-  await expect(row(page, "j.wren")).toBeVisible()
+  await page.getByRole("searchbox", { name: "Search people" }).fill("")
+  await page.getByRole("tablist", { name: "Filter people" }).getByRole("tab", { name: "Disabled 1" }).click()
+  await expect(page).toHaveURL(/\/manage\/people\?filter=disabled$/)
+  await expect(people(page)).toHaveCount(1)
+  await expect(listed(page, "j.wren")).toBeVisible()
 
   await page.getByLabel("Role", { exact: true }).selectOption("guardian-admin")
-  await expect(people.getByText("No account matches.")).toBeVisible()
-  await people.getByRole("button", { name: "Clear filters" }).click()
-  await expect(people.locator("tbody tr")).toHaveCount(6)
+  await expect(page).toHaveURL(/\/manage\/people\?filter=disabled&role=guardian-admin$/)
+  await expect(page.getByText("No person matches.")).toBeVisible()
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await expect(people(page)).toHaveCount(6)
+  await expect(page).toHaveURL(/\/manage\/people$/)
+})
+
+test("a link opens the people on a filter and a role", async ({ page }) => {
+  await page.goto("/manage/people?filter=pending")
+  await expect(page.getByRole("tab", { name: "Pending setup 1" })).toHaveAttribute("aria-selected", "true")
+  await expect(people(page)).toHaveCount(1)
+  await expect(listed(page, "t.nguyen")).toBeVisible()
+
+  await page.goto("/manage/people?role=guardian-admin")
+  await expect(page.getByLabel("Role", { exact: true })).toHaveValue("guardian-admin")
+  await expect(people(page)).toHaveCount(2)
+})
+
+test.describe("who sees what", () => {
+  test("an auditor reads the people and changes nothing @desktop", async ({ page }) => {
+    await asRole(page, "auditor")
+    await page.goto("/manage/people")
+    await expect(row(page, "s.ibarra")).toContainText("Locked out")
+    await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0)
+    await expect(page.getByRole("main").getByRole("button", { name: /^(Edit|More for|Disable|Enable|Unlock)/ })).toHaveCount(0)
+  })
+
+  test("a manager reads them too, and changes nothing @desktop", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/manage/people")
+    await expect(row(page, "m.hale")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0)
+    await expect(page.getByRole("main").getByRole("button", { name: /^(Edit|More for|Disable|Enable|Unlock)/ })).toHaveCount(0)
+  })
+
+  test("a user is told the people are not theirs", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("/manage/people")
+    await expect(page.getByText("Accounts need guardian-auditor")).toBeVisible()
+  })
 })

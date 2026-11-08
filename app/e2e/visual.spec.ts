@@ -43,9 +43,12 @@ test.describe("screens @visual", () => {
     ["plan", "/discover/plan?realm=office"],
     ["endpoints", "/discover/endpoints"],
     ["reports", "/discover/reports?realm=office"],
-    ["certificates", "/manage/certificates"],
-    ["certificates-authorities", "/manage/certificates?tab=authorities"],
+    ["manage", "/manage"],
     ["people", "/manage/people"],
+    ["person", "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"],
+    ["certificates", "/manage/certificates"],
+    ["authorities", "/manage/authorities"],
+    ["activity", "/manage/activity"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
   ] as const
@@ -114,6 +117,16 @@ test.describe("screens @visual", () => {
     await expect(revoke).toContainText("Revocation is final.")
     await settle(page)
     await expect(revoke).toHaveScreenshot("certificate-revoke.png")
+  })
+
+  test("a person's role, in place @desktop", async ({ page }) => {
+    test.skip(isMobile(page), "a phone's list opens the person, where the edit is the same")
+    await page.goto("/manage/people")
+    const row = page.getByRole("row", { name: "s.ibarra", exact: true })
+    await row.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
+    await expect(row.getByRole("form", { name: "Edit s.ibarra’s role" })).toBeVisible()
+    await settle(page)
+    await expect(page.locator("main [data-slot=card]")).toHaveScreenshot("people-role.png")
   })
 
   test("issue certificate", async ({ page }) => {

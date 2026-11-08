@@ -37,7 +37,7 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   await evidence(admin, "33-change-role")
   await edit.getByRole("button", { name: "Save" }).click()
   await expect(edit).toHaveCount(0)
-  await expect(row(admin, "mgr")).toContainText("guardian-auditor")
+  await expect(row(admin, "mgr").getByRole("cell").nth(1)).toHaveText("Auditor")
   save((s) => {
     s.people.mgr.role = "guardian-auditor"
   })
@@ -123,17 +123,18 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   await evidence(fresh, "41-deleted-sign-in-refused")
   await fresh.context().close()
 
-  await admin.goto("/manage/people")
+  // Manage's Activity: every change, by whom, how it ended.
+  await admin.goto("/manage/activity?record=accounts")
+  const record = admin.getByRole("main").getByRole("table")
   for (const change of [
-    "sysadmin changed the role of mgr",
-    "sysadmin disabled aud",
-    "sysadmin enabled aud",
-    "sysadmin reset the password of usr",
-    "sysadmin deleted norole",
+    "Changed the role of Morgan Manager: Manager → Auditor",
+    "Disabled Avery Auditor",
+    "Enabled Avery Auditor",
+    "Reset the password of Uma User",
+    "Deleted norole",
   ]) {
-    await expect(admin.getByText(change)).toBeVisible()
+    await expect(record.getByRole("row").filter({ hasText: change }).first()).toContainText("Done")
   }
-  await expect(admin.getByText("guardian-manager → guardian-auditor")).toBeVisible()
   await evidence(admin, "42-account-activity")
   const events = (await call(admin, "GET", "/accounts/events")).body.items as {
     action: string
@@ -145,5 +146,5 @@ test("a deleted account cannot sign in, and every change is on the record", asyn
   expect(events.every((e) => e.actor === "sysadmin" && e.sourceAddr)).toBe(true)
   // Each was written before Keycloak was asked, and settled once it answered.
   expect(events.filter((e) => e.outcome !== "done")).toEqual([])
-  await expect(admin.getByText(/· (failed|not confirmed)$/)).toHaveCount(0)
+  await expect(record.getByText(/^(Failed|Not confirmed)$/)).toHaveCount(0)
 })

@@ -1,13 +1,14 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, test, toast } from "./fixtures"
+import { asRole, dialog, expect, test } from "./fixtures"
 
 /**
  * Certificate management over the fixture deployment: two authorities
  * (Northern Command, two tiers; Lab, one), 24 certificates — 20 valid, 3 of
  * them expiring, 2 revoked, 2 expired, 21 quantum-safe — and 6 endpoints, 3 of
  * which fail the post-quantum requirement. The endpoints are Discover's page
- * now (endpoints.spec.ts); the figure here leads there.
+ * now (endpoints.spec.ts), and the authorities Manage's own (authorities.spec.ts);
+ * the figures here lead there.
  */
 
 /** "Showing 1–10 of 24": how many rows the filters leave. */
@@ -37,14 +38,31 @@ test.describe("certificates", () => {
     const status = page.getByRole("tablist", { name: "Status" })
     for (const name of ["All 24", "Valid 20", "Expiring 3", "Revoked 2", "Expired 2"])
       await expect(status.getByRole("tab", { name, exact: true })).toBeVisible()
-    // The tabs are certificates and authorities: the endpoints moved to Discover.
-    await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab")).toHaveText(["Certificates", "Authorities"])
+    // No tabs of pages any more: the authorities are Manage's own page, the endpoints Discover's.
+    await expect(page.getByRole("tablist", { name: "View" })).toHaveCount(0)
+    // Each filter sits in the address, so a link opens it.
     await status.getByRole("tab", { name: "Expiring 3", exact: true }).click()
+    await expect(page).toHaveURL(/\/manage\/certificates\?status=expiring$/)
     await expect(showing(page, 3)).toBeVisible()
     await expect(opener(page, "nexus.office.example.gov")).toBeVisible()
 
     await page.getByRole("combobox", { name: "Key" }).selectOption("classical")
+    await expect(page).toHaveURL(/\/manage\/certificates\?status=expiring&key=classical$/)
     await expect(showing(page, 1)).toBeVisible()
+    await page.reload()
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page.getByRole("combobox", { name: "Key" })).toHaveValue("classical")
+  })
+
+  test("the figures lead to their lists", async ({ page }) => {
+    await page.goto("/manage/certificates")
+    const strip = page.getByRole("region", { name: "At a glance" })
+    await strip.getByRole("link", { name: "Expire within 30 days" }).click()
+    await expect(page).toHaveURL(/\/manage\/certificates\?status=expiring$/)
+    await expect(showing(page, 3)).toBeVisible()
+    await strip.getByRole("link", { name: "Issued and valid" }).click()
+    await expect(page).toHaveURL(/\/manage\/certificates\?status=valid$/)
+    await expect(showing(page, 20)).toBeVisible()
   })
 
   test("a serial, with or without its colons, finds its certificate", async ({ page }) => {
@@ -177,46 +195,6 @@ test.describe("certificates", () => {
   })
 })
 
-test.describe("authorities", () => {
-  test("each authority's tiers, counts and lists, and an admin publishes again", async ({ page }) => {
-    await page.goto("/manage/certificates?tab=authorities")
-    const nc = page.getByRole("region", { name: "Northern Command" })
-    await expect(nc.getByText("A root and an issuing CA under it · made", { exact: false })).toBeVisible()
-    await expect(nc.getByText("pqc throughout")).toBeVisible()
-    await expect(nc.getByText("signs the issuing CA and its own list")).toBeVisible()
-    await expect(nc.getByText("https://guardian.example.gov/ca/northern-command/ca.crl")).toBeVisible()
-    await nc.getByRole("button", { name: "Publish revocation list" }).click()
-    await expect(toast(page, "Northern Command: list 15 published.")).toBeVisible()
-  })
-
-  test("an admin edits the lifetimes in place", async ({ page }) => {
-    await page.goto("/manage/certificates?tab=authorities")
-    const lab = page.getByRole("region", { name: "Lab", exact: true })
-    await expect(lab.getByText("Issues for 30 days by default · lists valid 7 days")).toBeVisible()
-    await lab.getByRole("button", { name: "Edit lifetimes" }).click()
-    const form = lab.getByRole("form", { name: "Edit lifetimes" })
-    await form.getByRole("combobox").first().selectOption("90")
-    await form.getByRole("button", { name: "Save" }).click()
-    await expect(lab.getByText("Issues for 90 days by default · lists valid 7 days")).toBeVisible()
-  })
-
-  test("a new authority in steps", async ({ page }) => {
-    await page.goto("/manage/certificates?tab=authorities")
-    await page.getByRole("button", { name: "New authority" }).click()
-    const d = dialog(page, "New authority")
-    await d.getByRole("button", { name: "Next" }).click()
-    await expect(d.getByText("Give it a name, 48 characters at most.")).toBeVisible()
-    await d.getByLabel("Name", { exact: true }).fill("Southern Command")
-    await d.getByRole("button", { name: "Next" }).click()
-    await d.getByRole("button", { name: "Next" }).click()
-    await d.getByRole("button", { name: "Next" }).click()
-    await expect(d.getByText("Southern Command Root CA, then Southern Command Issuing CA")).toBeVisible()
-    await d.getByRole("button", { name: "Make the authority" }).click()
-    await expect(toast(page, "Southern Command made: Southern Command Issuing CA issues from now.")).toBeVisible()
-    await expect(page.getByRole("region", { name: "Southern Command" })).toBeVisible()
-  })
-})
-
 test.describe("who sees what", () => {
   test("an auditor reads it all and acts on nothing", async ({ page }) => {
     await asRole(page, "auditor")
@@ -237,7 +215,8 @@ test.describe("who sees what", () => {
     await expect(sheet(page).getByRole("button", { name: "Renew" })).toBeVisible()
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
     await page.keyboard.press("Escape")
-    await page.goto("/manage/certificates?tab=authorities")
+    // The authorities are an admin's to make and publish (authorities.spec.ts).
+    await page.goto("/manage/authorities")
     await expect(page.getByRole("button", { name: "New authority" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Publish revocation list" })).toHaveCount(0)
   })

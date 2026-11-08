@@ -173,6 +173,33 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[role=menu]")
   })
 
+  test("a person's role in place, the row's menu, and the change dialogs", async ({ page, expectAccessible }) => {
+    if (!isMobile(page)) {
+      await page.goto("/manage/people")
+      await page.getByRole("row", { name: "m.hale", exact: true }).getByRole("button", { name: "More for m.hale" }).click()
+      await expect(page.getByRole("menu")).toBeVisible()
+      await expectAccessible("[role=menu]")
+      await page.keyboard.press("Escape")
+    }
+
+    await page.goto("/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003")
+    const profile = page.getByRole("region", { name: "Profile", exact: true })
+    await profile.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
+    await expect(profile.getByRole("form", { name: "Edit s.ibarra’s role" })).toBeVisible()
+    await expectAccessible("main")
+    await page.keyboard.press("Escape")
+
+    await page.getByRole("button", { name: "Disable", exact: true }).click()
+    await expect(dialog(page, "Disable s.ibarra?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+    await expectNoOverlay(page)
+
+    await profile.getByRole("button", { name: "Delete…" }).click()
+    await expect(dialog(page, "Delete s.ibarra?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
   test("the user menu", async ({ page, expectAccessible }) => {
     await page.goto("/overview")
     await accountMenu(page)
@@ -193,6 +220,7 @@ test("rows that open a node keep their role, and open from their name @a11y", as
     ["/discover/inventory?tab=observers", "gateway-1"],
     ["/discover/inventory?q=10.20.0.12", "10.20.0.12:5432"],
     ["/discover?realm=office", "10.20.0.9:6514"],
+    ["/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002", "bench-3"],
   ] as const) {
     await page.goto(path)
     await expect(page.getByRole("button", { name: `Open ${node}` })).toBeVisible()

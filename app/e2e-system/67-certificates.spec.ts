@@ -27,7 +27,7 @@ test("the conflux this stack runs makes certificates", async ({ as }) => {
 
 test("an admin makes a two-tier ML-DSA authority in the console", async ({ as }) => {
   const adm = await as("sysadmin")
-  await adm.goto("/manage/certificates?tab=authorities")
+  await adm.goto("/manage/authorities")
   await adm.getByRole("button", { name: "New authority" }).click()
   const d = adm.getByRole("dialog", { name: "New authority" })
   await d.getByLabel("Name", { exact: true }).fill(AUTHORITY)
@@ -132,6 +132,12 @@ test("an auditor reads the record; a user is refused it, and offered no way to i
   expect(events.status).toBe(200)
   const actions = (events.body.items as { action: string }[]).map((e) => e.action)
   for (const a of ["authority-created", "issued", "revoked"]) expect(actions).toContain(a)
+  // And Manage's Activity says it, by whom.
+  await aud.goto("/manage/activity?record=certificates")
+  const record = aud.getByRole("main").getByRole("table")
+  await expect(record.getByRole("row").filter({ hasText: `Made the authority ${AUTHORITY}` })).toContainText("Done")
+  await expect(record.getByRole("row").filter({ hasText: `Revoked ${CN}` }).first()).toContainText("Done")
+  await expect(aud.getByRole("link", { name: "Certificates CSV" })).toHaveAttribute("href", "/api/guardian/pki/events.csv?")
 
   const usr = await as("usr")
   expect((await call(usr, "GET", "/pki/certificates")).status).toBe(403)

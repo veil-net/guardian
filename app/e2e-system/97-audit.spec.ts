@@ -116,4 +116,12 @@ test("accounts show each person's last sign-in, and an admin can let a locked-ou
     outcome: string
   }[]
   expect(events[0]).toMatchObject({ action: "unlocked", target: "aud", outcome: "done" })
+
+  // The console says the same: the last sign-in in People and on the person's page, the unlock on the record.
+  await admin.goto("/manage/people")
+  await expect(admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("cell").nth(3)).toHaveText(/^\d{1,2} \w{3} \d{4}/)
+  await admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("link").first().click()
+  await expect(admin.getByRole("region", { name: "Profile", exact: true })).toContainText(/Last sign-in\s*\d{1,2} \w{3} \d{2}:\d{2} UTC/)
+  await admin.goto("/manage/activity?record=accounts")
+  await expect(admin.getByRole("main").getByRole("row").filter({ hasText: "Unlocked Avery Auditor" }).first()).toContainText("Done")
 })
