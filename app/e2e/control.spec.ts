@@ -18,6 +18,9 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
   await page.goto("/protect/machines")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
+  // Whether its realm lets it in is on the sheet's Access tab, with the record of it.
+  await sheet.getByRole("tab", { name: "Access" }).click()
+  await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
   await sheet.getByRole("button", { name: "Block", exact: true }).click()
 
   const form = dialog(page, "Block ws-ops-02?")
@@ -31,15 +34,19 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
 
   await expect(toast(page, /ws-ops-02 blocked · reached \d+ members/)).toBeVisible()
   await expect(form).toBeHidden()
-  await expect(sheet.getByText("blocked", { exact: true })).toBeVisible()
+  await expect(sheet.getByText("Blocked", { exact: true })).toBeVisible()
   await expect(sheet).toContainText("“Laptop left in a taxi”")
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
+  // The record on its Access tab has it, newest first.
+  await expect(sheet.getByRole("region", { name: "What was done to it" }).getByRole("listitem").first()).toContainText(
+    "r.okafor blocked · done"
+  )
   await page.keyboard.press("Escape")
 
-  const filters = page.getByRole("tablist", { name: "Filter nodes" })
+  const filters = page.getByRole("tablist", { name: "Filter machines" })
   await filters.getByRole("tab", { name: "Blocked 2" }).click()
   await expect(tableRows(page)).toHaveCount(2)
-  await expect(tableRows(page).filter({ hasText: "ws-ops-02" })).toContainText("blocked")
+  await expect(tableRows(page).filter({ hasText: "ws-ops-02" })).toContainText("Blocked")
 
   await page.goto("/protect/realms/office")
   const blocks = page.locator("[data-slot=card]").filter({ has: page.getByText("Blocks", { exact: true }) })
@@ -73,9 +80,10 @@ test("revoking can block at once, rather than wait for the window", async ({ pag
   await confirm.getByRole("button", { name: "Stop renewing and block" }).click()
 
   await expect(toast(page, /ws-ops-03 revoked and blocked/)).toBeVisible()
-  await expect(sheet.getByText("revoked", { exact: true })).toBeVisible()
-  await expect(sheet.getByText("blocked", { exact: true })).toBeVisible()
+  await expect(sheet.getByText("Revoked", { exact: true })).toBeVisible()
+  await expect(sheet.getByText("Blocked", { exact: true })).toBeVisible()
   // Revoked, and still an admin's to unblock.
+  await sheet.getByRole("tab", { name: "Access" }).click()
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
   await expect(sheet.getByRole("button", { name: "Revoke" })).toHaveCount(0)
 })
@@ -83,6 +91,7 @@ test("revoking can block at once, rather than wait for the window", async ({ pag
 test("blocking a genesis node says what it is", async ({ page }) => {
   await page.goto("/protect/machines")
   await page.getByRole("button", { name: "Open genesis-2" }).click()
+  await nodeSheet(page, "genesis-2").getByRole("tab", { name: "Access" }).click()
   await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block", exact: true }).click()
   await expect(dialog(page, "Block genesis-2?")).toContainText("genesis-2 is a genesis node")
 })
@@ -92,6 +101,7 @@ test("an action that lands after its dialog was closed leaves whatever is open n
   await page.goto("/protect/machines")
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
+  await sheet.getByRole("tab", { name: "Access" }).click()
   await sheet.getByRole("button", { name: "Block", exact: true }).click()
   const form = dialog(page, "Block ws-ops-02?")
   await form.getByLabel("Reason").fill("Laptop left in a taxi")
@@ -205,12 +215,14 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
 
 test("a revoked node is neither moved nor given networks: it is blocked or left to lapse", async ({ page }) => {
   await page.goto("/protect/machines")
-  await page.getByRole("tablist", { name: "Filter nodes" }).getByRole("tab", { name: /^Revoked/ }).click()
+  await page.getByRole("tablist", { name: "Filter machines" }).getByRole("tab", { name: /^Revoked/ }).click()
   await page.getByRole("button", { name: "Open rugged-05" }).click()
   const sheet = nodeSheet(page, "rugged-05")
-  await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
+  await expect(sheet.getByRole("region", { name: "rugged-05 details" })).toContainText("Compartments")
   await expect(sheet.getByRole("button", { name: "Edit compartments" })).toHaveCount(0)
   await expect(sheet.getByRole("button", { name: "Edit networks" })).toHaveCount(0)
+  await sheet.getByRole("tab", { name: "Access" }).click()
+  await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
 })
 
 test.describe("with console control off", () => {
@@ -221,8 +233,11 @@ test.describe("with console control off", () => {
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await expect(sheet).toContainText("Console control is off on this guardian")
-    for (const name of ["Block", "Edit compartments", "Edit networks"])
-      await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("region", { name: "ws-ops-02 details" })).toContainText("office · as commissioned")
+    for (const name of ["Edit compartments", "Edit networks"]) await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0)
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Block", exact: true })).toHaveCount(0)
     // Revoking is not realm control, and stays — without the block beside it.
     await sheet.getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke ws-ops-02?").getByRole("checkbox", { name: "Also block it now" })).toHaveCount(0)

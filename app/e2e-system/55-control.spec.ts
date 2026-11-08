@@ -35,10 +35,13 @@ const echoes = () => echoesFrom(client, `${node("db").address!}:5432`)
 /** A set of compartments as the console says it. */
 const described = (taints: string[]) => (taints.length ? taints.join(", ") : "the realm’s default compartment")
 
-const openNode = async (page: Page, name: string) => {
+/** A machine's sheet, on its Overview, or on the tab named: Access holds the block. */
+const openNode = async (page: Page, name: string, tab?: "Access") => {
   await page.goto("/protect/machines")
   await page.getByRole("button", { name: `Open ${name}` }).click()
-  return sheet(page, name)
+  const opened = sheet(page, name)
+  if (tab) await opened.getByRole("tab", { name: tab }).click()
+  return opened
 }
 
 test("an admin blocks a running machine from the console, and the realm shuts it out", async ({ as }) => {
@@ -46,14 +49,14 @@ test("an admin blocks a running machine from the console, and the realm shuts it
   expect(echoes(), "client reaches db before the block").toBe(true)
 
   const admin = await as("sysadmin")
-  const db = await openNode(admin, "db")
+  const db = await openNode(admin, "db", "Access")
   await db.getByRole("button", { name: "Block", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Block db?" })
   await dialog.getByLabel("Reason").fill("system suite: shut out while it runs")
   await evidence(admin, "55-block-dialog")
   await dialog.getByRole("button", { name: "Block db" }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(db.getByText("blocked", { exact: true }).first()).toBeVisible()
+  await expect(db.getByText("Blocked", { exact: true }).first()).toBeVisible()
 
   // Every member treats db as an outsider now: client's echo stops, with db
   // still running and told nothing.
@@ -87,7 +90,7 @@ test("the action is on record, by whom, for an auditor", async ({ as }) => {
 test("unblocking lets it back in, and traffic resumes", async ({ as }) => {
   const { realms } = load()
   const admin = await as("sysadmin")
-  const db = await openNode(admin, "db")
+  const db = await openNode(admin, "db", "Access")
   await db.getByRole("button", { name: "Unblock", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Unblock db?" })
   await dialog.getByRole("button", { name: "Unblock db" }).click()

@@ -25,6 +25,7 @@ const PAGES = [
   { product: "Protect", page: "Machines", url: /\/protect\/machines$/, heading: "Machines" },
   { product: "Protect", page: "Realms", url: /\/protect\/realms$/, heading: "Realms" },
   { product: "Protect", page: "Telemetry", url: /\/protect\/telemetry$/, heading: "Telemetry" },
+  { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
   { product: "Protect", page: "Renewals", url: /\/protect\/renewals$/, heading: "Renewals" },
   { product: "Manage", url: /\/manage$/, heading: "Manage" },
   { product: "Manage", page: "People", url: /\/manage\/people$/, heading: "People" },
@@ -68,7 +69,6 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 
 test("a page the redesign has not reached yet is a route and nothing links to it", async ({ page }) => {
   for (const [path, heading, product] of [
-    ["/protect/access", "Access", "Protect"],
     ["/manage/authorities", "Authorities", "Manage"],
     ["/manage/activity", "Activity", "Manage"],
     ["/audit/tests", "Tests", "Audit"],
@@ -86,6 +86,13 @@ test("a page the redesign has not reached yet is a route and nothing links to it
   await expect(page.getByText("Discover's overview arrives with its redesign.")).toHaveCount(0)
   const discover = ["Inventory", "Migration plan", "TLS endpoints", "Reports"]
   await expect(productPages(page, "Discover").getByRole("link")).toHaveText(isMobile(page) ? discover : ["Overview", ...discover])
+  // So is Protect: Access is a page of its own, between Telemetry and Renewals.
+  await page.goto("/protect")
+  await expect(page.getByText("This page arrives with Protect's redesign.")).toHaveCount(0)
+  const protect = productPages(page, "Protect").getByRole("link")
+  await expect(protect).toHaveText(
+    [...(isMobile(page) ? [] : ["Overview"]), /^Machines/, "Realms", "Telemetry", "Access", /^Renewals/]
+  )
 })
 
 test("old addresses land where their pages live now", async ({ page }) => {
@@ -227,9 +234,11 @@ test("the jump list offers only what the role may do, and no page still to come"
   // An admin of a standalone guardian: every action, every product and page.
   for (const name of ["Commission node", "New sub-realm", "Create account", "Discover", "Audit", "Machines", "People"])
     await expect(palette.getByRole("option", { name, exact: true })).toBeVisible()
-  // Discover's pages are all real now: each is listed.
+  // Discover's pages and Protect's are all real now: each is listed.
   await palette.getByRole("combobox").fill("migration")
   await expect(palette.getByRole("option", { name: "Migration plan", exact: true })).toBeVisible()
+  await palette.getByRole("combobox").fill("access")
+  await expect(palette.getByRole("option", { name: "Access", exact: true })).toBeVisible()
   // A page still to come is not.
   await palette.getByRole("combobox").fill("evidence")
   await expect(palette.getByText("Nothing matches “evidence”.")).toBeVisible()

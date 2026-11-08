@@ -19,6 +19,8 @@ import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 
 const enc = encodeURIComponent
+/** How many of a realm's latest actions a summary reads. */
+const LATEST = 5
 const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
 
 /**
@@ -27,6 +29,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  *
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
+ *     ["realms", realmId, "control-events", {limit}]   its latest few, for a summary
  *     ["realms", realmId, "compartments"]              where every active node sits, by node id
  *     ["realms", realmId, "nodes", nodeId, "taints"]   where a node sits, for an admin
  *     ["realms", realmId, "nodes", nodeId, "subnets"]  what a node serves, as it says
@@ -34,6 +37,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
 const controlKeys = {
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
+  latest: (realmId: string) => [...controlKeys.events(realmId), { limit: LATEST }] as const,
   compartments: (realmId: string) => [...realmKeys.realm(realmId), "compartments"] as const,
   taints: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "taints"] as const,
   subnets: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "subnets"] as const,
@@ -110,11 +114,12 @@ function useBlockNode() {
           ...jsonBody({ reason, notAfter }),
         })
       ),
-    // What is in force is the realm's admin node's to say, and the record the API's.
+    // What is in force is the realm's admin node's to say, and the record the API's:
+    // the log and its latest page, which sits under it.
     onSettled: (_res, _error, { node }, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }),
-        client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: controlKeys.events(node.realm) }),
       ]),
   })
 }
@@ -129,7 +134,7 @@ function useUnblockNode() {
     onSettled: (_res, _error, node, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }),
-        client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: controlKeys.events(node.realm) }),
       ]),
   })
 }
@@ -151,6 +156,38 @@ function useControlEvents(realmId: string, enabled: boolean) {
     enabled,
     retry: retryUnlessAnswered,
   })
+}
+
+/** A realm's latest few actions, each with the realm it was taken in. */
+const latestEventsQuery = (realmId: string) =>
+  queryOptions({
+    queryKey: controlKeys.latest(realmId),
+    queryFn: async () =>
+      (await read<ApiPage<ApiControlEvent>>(await fetch(`${realmPath(realmId)}/control-events?limit=${LATEST}`))).items.map(
+        (e) => ({ ...e, realmId })
+      ),
+    retry: retryUnlessAnswered,
+  })
+
+function combineLatest(results: UseQueryResult<(ApiControlEvent & { realmId: string })[]>[]) {
+  return {
+    /** Every realm's latest, newest first, as many as one realm's page holds. */
+    data: results
+      .flatMap((r) => r.data ?? [])
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, LATEST),
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
+}
+
+/**
+ * The latest actions across the realms given, newest first: Protect's
+ * overview, which reads a few rather than every realm's whole record.
+ * `GET /realms/:id/control-events?limit=5` each. Requires auditor.
+ */
+function useLatestControlEvents(realmIds: string[], enabled: boolean) {
+  return useQueries({ queries: enabled ? realmIds.map(latestEventsQuery) : [], combine: combineLatest })
 }
 
 /** `GET /realms/:id/control-events.csv`: the realm's record over a period as a file, whole. */
@@ -204,7 +241,7 @@ function useMoveTaints() {
       )
     },
     onSettled: (_res, _error, { node }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+      client.invalidateQueries({ queryKey: controlKeys.events(node.realm) }),
   })
 }
 
@@ -237,7 +274,7 @@ function useSetSubnets() {
       read<ApiSubnets>(await fetch(`${nodePath(node)}/subnets`, { method: "PUT", ...jsonBody({ subnets }) })),
     onSuccess: (served, { node }, _result, { client }) => client.setQueryData(controlKeys.subnets(node.realm, node.id), served),
     onSettled: (_res, _error, { node }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+      client.invalidateQueries({ queryKey: controlKeys.events(node.realm) }),
   })
 }
 
@@ -263,7 +300,7 @@ function useIssueControlCredential() {
     // The answer carries the identity seed: gone from the mutation cache once the dialog lets go of it.
     gcTime: 0,
     onSettled: (_res, _error, { realmId }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(realmId), exact: true }),
+      client.invalidateQueries({ queryKey: controlKeys.events(realmId) }),
   })
 }
 
@@ -278,6 +315,7 @@ export {
   useBlockNode,
   useControlEvents,
   useIssueControlCredential,
+  useLatestControlEvents,
   useMoveTaints,
   useNodeCompartments,
   useNodeSubnets,

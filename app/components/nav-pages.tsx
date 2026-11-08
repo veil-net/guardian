@@ -113,13 +113,14 @@ export function useNavPages(): {
       },
       { title: "Realms", href: "/protect/realms" },
       { title: "Telemetry", href: "/protect/telemetry" },
+      { title: "Access", href: "/protect/access" },
       {
         title: "Renewals",
         href: "/protect/renewals",
         badge: g.can.audit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
     ],
-    later: [{ title: "Access", href: "/protect/access" }],
+    later: [],
   }
   const manage: NavProduct = {
     id: "manage",

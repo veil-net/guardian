@@ -25,14 +25,14 @@ type Overlay =
   | { kind: "new-authority" }
   | { kind: "watch-endpoint" }
 
-/** The tabs under a node's facts in its sheet. */
-type NodeTab = "metrics" | "flows"
+/** The tabs of a node's sheet, under its name and state. */
+type NodeTab = "overview" | "telemetry" | "flows" | "access" | "renewals"
 
 /** Cross-page UI: which node's sheet is open, which dialog, and what was dismissed. */
 interface UiState {
   /** The node whose sheet is open. */
   drawer: string | null
-  /** The tab it shows under the node's facts. */
+  /** The tab it shows. */
   drawerTab: NodeTab
   modal: Overlay | null
   bannerDismissed: boolean
@@ -63,13 +63,13 @@ interface UiState {
 
 const useUiStore = create<UiState>()((set, get) => ({
   drawer: null,
-  drawerTab: "metrics",
+  drawerTab: "overview",
   modal: null,
   bannerDismissed: false,
   certificate: null,
   openCertificate: (serial) => set({ certificate: serial }),
   closeCertificate: () => set({ certificate: null }),
-  openNode: (nodeId, tab = "metrics") => set({ drawer: nodeId, drawerTab: tab }),
+  openNode: (nodeId, tab = "overview") => set({ drawer: nodeId, drawerTab: tab }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
   closeNode: () => set({ drawer: null }),
   openModal: (modal) => set({ modal }),
@@ -85,7 +85,7 @@ const useUiStore = create<UiState>()((set, get) => ({
     return true
   },
   dismissBanner: () => set({ bannerDismissed: true }),
-  reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false, certificate: null }),
+  reset: () => set({ drawer: null, drawerTab: "overview", modal: null, bannerDismissed: false, certificate: null }),
 }))
 
 export { useUiStore, type NodeTab, type Overlay }

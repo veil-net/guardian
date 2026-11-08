@@ -4,16 +4,17 @@ import * as React from "react"
 import { ChevronRightIcon, DownloadIcon, LockIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { downloadCsv } from "@/components/console/csv"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import {
+  FigureStrip,
   Page,
   PageHeader,
   PanelHeader,
@@ -24,7 +25,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { ftime, getNow, short } from "@/lib/guardian/format"
+import { ago, ftime, getNow, short } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 import { useConsole, useRefreshRenewals } from "@/hooks/use-console"
 import type { RenewalRecord } from "@/lib/guardian/types"
@@ -68,7 +69,10 @@ function Renewals() {
         }}
       />
       {g.can.audit ? (
-        <RenewalRecordCard />
+        <>
+          <RenewalFigures />
+          <RenewalRecordCard />
+        </>
       ) : (
         <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
           <EmptyHeader className="max-w-md">
@@ -88,6 +92,29 @@ function Renewals() {
 }
 
 const ALL_REALMS = ""
+
+/** The last day at a glance: how many came back, how many were turned away, and the latest refusal. */
+function RenewalFigures() {
+  const g = useConsole()
+  const refused = g.renewals.find((r) => r.outcome === "refused")
+  const node = refused ? g.nodeById(refused.nodeId) : undefined
+  return (
+    <FigureStrip
+      label="The last day"
+      className="lg:grid-cols-3"
+      figures={[
+        { key: "renewed", label: "Renewed, 24 h", value: g.renewed24, note: `each for ${g.credDays} days` },
+        { key: "refused", label: "Refused, 24 h", value: g.refused24, tone: g.refused24 ? "bad" : "default", note: g.refused24 ? "their reasons are in the record" : "none turned away" },
+        {
+          key: "latest",
+          label: "Latest refusal",
+          value: node?.name ?? "—",
+          note: refused ? `${refused.reason} · ${ago(refused.at)}` : "nothing refused on record",
+        },
+      ]}
+    />
+  )
+}
 
 function RenewalRecordCard() {
   const g = useConsole()
@@ -129,9 +156,9 @@ function RenewalRecordCard() {
         title="Renewal record"
         meta={`${rows.length} entries · newest first`}
         action={
-          <Button variant="outline" onClick={exportCsv}>
+          <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
             <DownloadIcon data-icon="inline-start" />
-            Export
+            Export CSV
           </Button>
         }
       />
@@ -213,7 +240,10 @@ function RenewalRecordCard() {
                 </TableCell>
                 <TableCell className={cell}>{r.realm}</TableCell>
                 <TableCell className={cell}>
-                  <Badge variant={r.outcome === "refused" ? "destructive" : "secondary"}>{r.outcome}</Badge>
+                  <span className={cn("inline-flex items-center gap-1.5 font-medium", r.outcome === "refused" && toneText.bad)}>
+                    <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} className="size-2" />
+                    {r.outcome}
+                  </span>
                 </TableCell>
                 <TableCell className={cn(cell, "text-muted-foreground")}>{r.reason || "—"}</TableCell>
                 <TableCell className={cn(cell, "font-mono")}>{r.source}</TableCell>
@@ -242,22 +272,4 @@ function RenewalRecordCard() {
       <DataPager pager={pager} />
     </Card>
   )
-}
-
-/** Quotes what CSV needs quoted, and defuses a cell a spreadsheet would read as a formula. */
-function csvCell(v: string) {
-  const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
-function downloadCsv(file: string, rows: string[][]) {
-  const csv = rows.map((r) => r.map(csvCell).join(",")).join("\r\n")
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }))
-  const a = document.createElement("a")
-  a.href = url
-  a.download = file
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 0)
 }

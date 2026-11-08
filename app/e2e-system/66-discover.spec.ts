@@ -45,6 +45,13 @@ test("a machine is its commissioner's, and a manager hands it on with a record",
     to: { subject: aud.id, username: aud.username },
   })
 
+  // The console lists it under its new owner, from the address.
+  await mgr.goto(`/protect/machines?owner=${aud.id}`)
+  await expect(mgr.getByRole("combobox", { name: "Owner" })).toHaveValue(aud.id!)
+  await expect(mgr.locator("table tbody tr")).toHaveCount(1)
+  await expect(mgr.locator("table tbody tr")).toContainText("web")
+  await evidence(mgr, "66-machines-by-owner")
+
   // Nobody who is not an account answers for a machine.
   expect((await call(mgr, "PATCH", path, { owner: "00000000-0000-4000-8000-000000000000" })).status).toBe(404)
 
@@ -63,6 +70,13 @@ test("an admin reads where every machine in a realm sits, in one read", async ({
   const active = (await call(admin, "GET", `/realms/${office}/nodes?status=active`)).body as { id: string }[]
   expect(rows.map((r) => r.nodeId).sort()).toEqual(active.map((n) => n.id).sort())
   for (const r of rows) expect(Array.isArray(r.commissioned), r.name).toBe(true)
+
+  // Access draws the same read: each machine where it sits, and the grid of who reaches whom.
+  await admin.goto(`/protect/access?realm=${office}`)
+  const compartments = admin.locator("[data-slot=card]").filter({ has: admin.getByRole("heading", { name: /^Compartments/ }) })
+  await expect(compartments.locator("tbody tr")).toHaveCount(rows.length)
+  await expect(admin.getByRole("table", { name: "Which machines in office can exchange data" })).toBeVisible()
+  await evidence(admin, "66-access")
 })
 
 test("an auditor reads a realm's largest flows, and every realm's CBOM in one file", async ({ as }) => {

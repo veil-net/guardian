@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { expect, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { asRole, expect, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/protect/renewals")
@@ -38,4 +38,22 @@ test("searches the record, and a node name opens that node", async ({ page }) =>
   await page.getByRole("searchbox", { name: "Search renewals" }).fill("")
   await page.getByRole("button", { name: /rugged-05/ }).first().click()
   await expect(nodeSheet(page, "rugged-05")).toContainText("Reported lost in transit.")
+})
+
+test("the last day at a glance, and each outcome as a dot and its word", async ({ page }) => {
+  const day = page.getByRole("region", { name: "The last day" })
+  await expect(day).toContainText("Refused, 24 h4")
+  await expect(day).toContainText("Latest refusalrugged-05")
+  await expect(day).toContainText("node is revoked")
+  await expect(tableRows(page).first().locator("td").nth(3)).toHaveText("refused")
+})
+
+test("a user is told the record is an auditor's, with no figures from it", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (r) => asked.push(new URL(r.url()).pathname))
+  await asRole(page, "user")
+  await page.reload()
+  await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
+  await expect(page.getByRole("region", { name: "The last day" })).toHaveCount(0)
+  expect(asked.filter((p) => p.startsWith("/api/guardian/") && p.includes("/renewals"))).toEqual([])
 })

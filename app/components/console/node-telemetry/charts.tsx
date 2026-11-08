@@ -6,6 +6,7 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
 import type { ApiMetricChart, MetricUnit } from "@/lib/guardian/api-types"
 import { formatMetric, timeLabel } from "@/lib/guardian/metric-format"
+import { cn } from "cn"
 
 /**
  * The node panel's charts.
@@ -34,7 +35,18 @@ interface Row {
 }
 
 /** One history chart: a series, or two sharing the unit; a crosshair and a tooltip. */
-export function SeriesChart({ chart, start, end }: { chart: ApiMetricChart; start: number; end: number }) {
+export function SeriesChart({
+  chart,
+  start,
+  end,
+  className,
+}: {
+  chart: ApiMetricChart
+  start: number
+  end: number
+  /** Its height, where a card gives it more room than a panel's h-32. */
+  className?: string
+}) {
   const span = end - start
   const data = React.useMemo(() => {
     const rows = new Map<number, Row>()
@@ -53,7 +65,7 @@ export function SeriesChart({ chart, start, end }: { chart: ApiMetricChart; star
   const ticks = [0, 1, 2, 3].map((k) => Math.round(start + (span * k) / 3))
 
   return (
-    <ChartContainer config={config} className="aspect-auto h-32 w-full min-w-0">
+    <ChartContainer config={config} className={cn("aspect-auto h-32 w-full min-w-0", className)}>
       <LineChart data={data} margin={{ left: 0, right: 2, top: 12, bottom: 0 }}>
         <CartesianGrid vertical={false} />
         <XAxis

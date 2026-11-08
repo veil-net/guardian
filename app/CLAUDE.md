@@ -82,6 +82,7 @@ telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
+controlKeys.latest(realmId)          ["realms", realmId, "control-events", { limit }]
 controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
@@ -119,7 +120,9 @@ each document also has its own key. Hooks that compose several collections
 [`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
-`useRealmInventoryMachines`, and `useRealmInventories`, whose entries are a
+`useRealmHours` (each realm's hour summed slot by slot), `useLatestControlEvents`
+(each realm's latest page under the log's key), `useRealmInventoryMachines`,
+and `useRealmInventories`, whose entries are a
 one-realm read's own, so the Overview's sums and Discover's pages share one
 cache. `useScopedInventory` sums them into the one shape every Discover page
 draws, one realm or all.
@@ -137,7 +140,9 @@ come first; invalidation is for what the response does not contain.
   own key with `putEntry()` — immutably, and never into a map nobody has loaded.
 - **`onSettled` invalidates only what the API alone can say**, by its full key
   with `exact: true` — commissioning or revoking a node refetches that overlay
-  realm's telemetry and nothing else.
+  realm's telemetry and nothing else. A log invalidates its own prefix, which
+  holds the record and its latest page and nothing else: every control write
+  reaches `controlKeys.events(realmId)` that way.
 - Callbacks take the query client from their trailing `context`
   (`onSuccess(data, variables, onMutateResult, context)` → `context.client`), so
   the cache write lives in the mutation definition, never in a click handler.

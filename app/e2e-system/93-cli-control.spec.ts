@@ -61,6 +61,10 @@ test("turned off, the console acts on no machine and says where to act from", as
   const db = admin.locator("[data-slot=sheet-content]").filter({ has: admin.getByRole("heading", { name: "db", exact: true }) })
   await expect(db).toContainText("Console control is off on this guardian")
   await expect(db).toContainText("from conflux")
+  await expect(db.getByRole("button", { name: "Edit compartments", exact: true })).toHaveCount(0)
+  // Whether the realm lets it in is on its Access tab, and lifting or laying a block is the CLI's.
+  await db.getByRole("tab", { name: "Access" }).click()
+  await expect(db.getByRole("definition").filter({ hasText: /blocked/i })).toBeVisible()
   await expect(db.getByRole("button", { name: "Block", exact: true })).toHaveCount(0)
   await evidence(admin, "97-console-control-off")
 })
