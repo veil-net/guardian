@@ -97,7 +97,8 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
   a component never calls `useQuery`, `useMutation` or `useQueryClient`. A
   refresh button is a hook too (patterns.md, Table toolbar).
 - Copy follows rules.md, rule 6: one short visible line at most, the rest in an
-  `InfoTip`.
+  `InfoTip`; and patterns.md, Wording: the console's terms (node, host network,
+  no cryptography, Not reporting), sentence case, actions named by their verb.
 - Update the e2e specs that pinned moved copy or roles in the same change, in
   all three suites: `e2e/` (fixtures), `e2e-system/` (the sealed stack with real
   nodes, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns

@@ -61,6 +61,35 @@ the code is the reference, and this page says when to reach for which.
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
+## Wording
+
+The console is a security product read by operators, administrators and
+auditors. Its copy is precise, neutral and the same everywhere:
+
+- **Standard terms, one per concept**, in the title, column, filter, tooltip,
+  toast and aria-label alike. A conflux instance is a **node** (it may run in a
+  container), never a machine; the network it runs on is the **host network**;
+  the other is the **overlay**. Traffic with no cryptographic protocol has **no
+  cryptography**; a TLS NULL suite is a **NULL cipher suite**; never "in the
+  clear". A node that has sent nothing recently is **Not reporting**, its last
+  contact **Last seen**; what is not yet measured is **Unknown**.
+- **Sentence case** for every label, heading, button, tab and toast; capitals
+  only for proper nouns, the products (Overview, Discover, Protect, Manage,
+  Audit), standards and algorithms (TLS, ML-KEM, FIPS 203) and acronyms.
+- **Buttons name the action** ("Revoke node", "Create audit", "Export CSV");
+  labels are nouns. A secret that cannot be fetched again says "Shown once.
+  Copy it now; it cannot be retrieved later." and is acknowledged with
+  **Done**. A secret that can be fetched again (a node's manifest, logged)
+  says so instead.
+- **Facts, not narrative**: no personification ("guardian keeps it nowhere"),
+  idioms, rhetorical turns or first person. A confirmation says what will
+  happen and whether it can be undone; an empty state says what is missing and
+  the action that fills it; an error says what failed and what to do.
+- **A page a role may not read** says "Auditor role required" and that it is
+  available to the Auditor, Manager and Admin roles.
+- **Accessible names are copy**: aria-label, title and sr-only text follow the
+  same rules, and the specs select by them.
+
 ## Button roles
 
 | Role | Variant | Size | Examples |
@@ -187,6 +216,13 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   a button that removes it, and Clear filters clears them all. Below `lg` the
   facets open from a Filters button in the toolbar (`collapse`). Every facet
   sits in the address, as a comma-separated list.
+- **A table panel fits the window** from `md` up (`dataPanel` on the card,
+  `dataPanelBody` on what holds the table between the toolbar and the pager):
+  the toolbar, the column header row and the pager stay in place while rows
+  scroll inside, and a facet column beside it (`filterRail`) scrolls on its own,
+  never stretching the panel or the page. Nothing between the body and the
+  table scrolls on its own (no `overflow-x-auto` wrapper), or the header row
+  sticks to that instead. On a phone the page scrolls as a whole.
 
 ## Phone list
 
