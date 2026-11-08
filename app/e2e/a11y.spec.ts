@@ -1,4 +1,4 @@
-import { accountMenu, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, isMobile, nodeSheet, test } from "./fixtures"
+import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, isMobile, nodeSheet, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -197,6 +197,81 @@ test.describe("overlays @a11y", () => {
 
     await profile.getByRole("button", { name: "Delete…" }).click()
     await expect(dialog(page, "Delete s.ibarra?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("a test's sheet and its owner and deadline in place", async ({ page, expectAccessible }) => {
+    const title = "No traffic in the clear or below TLS 1.2"
+    await page.goto("/audit/tests?test=no-weak-transport")
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+    await sheet.getByRole("button", { name: `Edit owner of ${title}` }).click()
+    await expect(sheet.getByRole("form", { name: `Edit owner of ${title}` })).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+    await page.keyboard.press("Escape")
+    await sheet.getByRole("button", { name: `Edit deadline of ${title}` }).click()
+    await expect(sheet.getByRole("form", { name: `Edit deadline of ${title}` })).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+  })
+
+  test("a requirement's sheet", async ({ page, expectAccessible }) => {
+    await page.goto("/audit/controls?framework=soc2&control=CC6.1")
+    await expect(page.locator("[data-slot=sheet-content]").getByRole("list", { name: "Evidence" })).toBeVisible()
+    await expectAccessible("[data-slot=sheet-content]")
+  })
+
+  test("an evidence pack, step by step, and rotating the keys", async ({ page, expectAccessible }) => {
+    await page.goto("/audit/evidence")
+    await page.getByRole("button", { name: "Build evidence pack" }).click()
+    const form = dialog(page, "Build an evidence pack")
+    await expectAccessible("[data-slot=dialog-content]")
+    await form.getByRole("button", { name: "Next" }).click()
+    await expectAccessible("[data-slot=dialog-content]")
+    await form.getByRole("button", { name: "Next" }).click()
+    await expect(form.getByRole("link", { name: "Build and download pack" })).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+    await expectNoOverlay(page)
+
+    await page.getByRole("button", { name: "Rotate keys" }).click()
+    await expect(dialog(page, "Rotate the signing keys?")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("a review's decision in place, starting one and closing one", async ({ page, expectAccessible }) => {
+    await page.goto("/audit/reviews")
+    await page.getByRole("button", { name: "Edit decision for j.wren" }).click()
+    await expect(page.getByRole("form", { name: "Edit decision for j.wren" })).toBeVisible()
+    await expectAccessible("main")
+    await page.keyboard.press("Escape")
+
+    await page.getByRole("button", { name: "Start review" }).click()
+    await expect(dialog(page, "Start an access review")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
+  test("an audit: opening one, answering, removing an auditor, raising a request", async ({ page, expectAccessible }) => {
+    await page.goto("/audit/audits")
+    await page.getByRole("button", { name: "Open an audit" }).click()
+    await expect(dialog(page, "Open an audit")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+    await expectNoOverlay(page)
+
+    await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")
+    await page.getByRole("button", { name: "Answer", exact: true }).click()
+    await expect(page.getByRole("form", { name: "Edit answer to Break-glass account" })).toBeVisible()
+    await expectAccessible("main")
+    await page.keyboard.press("Escape")
+    await page.getByRole("button", { name: "Remove e.marsh" }).click()
+    await expect(dialog(page, /^Remove e\.marsh/)).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+
+    await asRole(page, "external-auditor")
+    await page.reload()
+    await page.getByRole("button", { name: "Raise a request" }).click()
+    await expect(dialog(page, "Raise a request")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 

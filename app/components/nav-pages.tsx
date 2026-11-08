@@ -33,12 +33,6 @@ export interface NavProduct {
   icon: React.ReactNode
   /** The pages it links to, its overview first. */
   pages: NavItem[]
-  /**
-   * Routes that exist with their name only, until the product's redesign
-   * brings their view. Nothing links to them: they are named here so the
-   * header and the route can say what they are.
-   */
-  later: NavItem[]
 }
 
 export interface Located {
@@ -46,11 +40,11 @@ export interface Located {
   page: NavItem | undefined
 }
 
-/** The page a path is, or sits under: a realm's own page is under Realms. */
+/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Auditors. */
 function locateIn(products: NavProduct[], pathname: string): Located {
   for (const product of products) {
     const page =
-      [...product.pages, ...product.later].find((p) => p.href === pathname) ??
+      product.pages.find((p) => p.href === pathname) ??
       product.pages.find((p) => p.href !== product.href && pathname.startsWith(`${p.href}/`))
     if (page || pathname === product.href || pathname.startsWith(`${product.href}/`)) return { product, page }
   }
@@ -70,7 +64,7 @@ export function useNavPages(): {
   deployment: NavProduct
   /** Where a path sits among the products this role may use. */
   locate: (pathname: string) => Located
-  /** Where a path sits among every product, for its name: the header's breadcrumb, a placeholder's title. */
+  /** Where a path sits among every product, for its name: the header's breadcrumb. */
   name: (pathname: string) => Located
 } {
   const g = useConsole()
@@ -81,7 +75,6 @@ export function useNavPages(): {
     href: "/overview",
     icon: <LayoutDashboardIcon />,
     pages: [{ title: "Overview", href: "/overview" }],
-    later: [],
   }
   const discover: NavProduct = {
     id: "discover",
@@ -96,7 +89,6 @@ export function useNavPages(): {
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
     ],
-    later: [],
   }
   const protect: NavProduct = {
     id: "protect",
@@ -120,7 +112,6 @@ export function useNavPages(): {
         badge: g.can.audit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
     ],
-    later: [],
   }
   const manage: NavProduct = {
     id: "manage",
@@ -135,7 +126,6 @@ export function useNavPages(): {
       { title: "Authorities", href: "/manage/authorities" },
       { title: "Activity", href: "/manage/activity" },
     ],
-    later: [],
   }
   const audit: NavProduct = {
     id: "audit",
@@ -143,11 +133,13 @@ export function useNavPages(): {
     tagline: "Evidence for your auditors",
     href: "/audit",
     icon: <ClipboardCheckIcon />,
-    pages: [{ title: "Overview", href: "/audit" }],
-    later: [
+    pages: [
+      { title: "Overview", href: "/audit" },
       { title: "Tests", href: "/audit/tests" },
       { title: "Controls", href: "/audit/controls" },
       { title: "Evidence", href: "/audit/evidence" },
+      { title: "Reviews", href: "/audit/reviews" },
+      { title: "Auditors", href: "/audit/audits" },
     ],
   }
   const deployment: NavProduct = {
@@ -160,7 +152,6 @@ export function useNavPages(): {
       { title: "Stack & compliance", href: "/deployment", icon: <LayersIcon /> },
       { title: "Settings", href: "/settings", icon: <SettingsIcon /> },
     ],
-    later: [],
   }
 
   const every = [overview, discover, protect, manage, audit, deployment]

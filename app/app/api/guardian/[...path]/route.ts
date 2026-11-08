@@ -15,6 +15,8 @@ import { randomToken, type Session } from "@/lib/server/session"
  */
 const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health", "conflux", "pki", "audit", "inventory"])
 const FIXTURE_COOKIE = "guardian_fixture"
+/** The tier a fixture session is tried as (`lib/server/console.ts`): the fixtures' audit area answers by it. */
+const FIXTURE_ROLE = "guardian_fixture_role"
 
 /**
  * The largest body forwarded: the API's own limit (Nest's default JSON body,
@@ -68,7 +70,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
     }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
-    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed)
+    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
+      role: request.cookies.get(FIXTURE_ROLE)?.value,
+    })
     // A file — an export, a conflux build — arrives as the API sends one: its own type and name.
     const res = answer.headers
       ? new NextResponse(String(answer.body), { status: answer.status, headers: answer.headers })

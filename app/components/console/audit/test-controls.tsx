@@ -1,0 +1,231 @@
+"use client"
+
+/**
+ * What changes on a test, beside the value it changes (rule 11): who answers
+ * for it and how many days it may stay wrong, an admin's, in place; and
+ * running every test now, a manager's.
+ */
+import * as React from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { PlayIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Spinner } from "@/components/ui/spinner"
+import { testSaid } from "@/components/console/audit/vocabulary"
+import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
+import { personName } from "@/components/console/manage/vocabulary"
+import { swap } from "@/components/console/motion"
+import { StatusDot } from "@/components/console/primitives"
+import { useAccounts } from "@/hooks/use-accounts"
+import { useConfigureAuditTest, useRunAuditTests } from "@/hooks/use-audit"
+import { useOperator } from "@/hooks/use-console"
+import type { ApiAuditTest } from "@/lib/guardian/api-types"
+import { fdate } from "@/lib/guardian/format"
+import { toneText } from "@/lib/guardian/tone"
+
+/** Who answers for a test: their username, and for an admin the pencil that turns it into the enabled people. */
+export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
+  const op = useOperator()
+  const accounts = useAccounts(op.can.realm)
+  const configure = useConfigureAuditTest()
+  const { editing, pencil, open, close } = useEditing()
+  const people = Object.values(accounts.data ?? {})
+    .filter((a) => a.enabled)
+    .sort((a, b) => personName(a).localeCompare(personName(b)))
+  const current = people.find((a) => a.username === test.owner)?.id ?? ""
+  const [owner, setOwner] = React.useState(current)
+  const [error, setError] = React.useState("")
+  const label = `owner of ${test.title}`
+
+  const cancel = () => {
+    setError("")
+    close()
+  }
+  async function save() {
+    if (owner === current) return cancel()
+    try {
+      const saved = await configure.mutateAsync({ id: test.id, owner: owner || null })
+      op.flash(saved.owner ? `${saved.owner} answers for “${test.title}”.` : `Nobody answers for “${test.title}” now.`)
+      cancel()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing ? (
+        <EditForm key="edit" label={label} onSubmit={save} onCancel={cancel} pending={configure.isPending} error={error} className={className}>
+          <NativeSelect
+            size="sm"
+            aria-label={`Owner of ${test.title}`}
+            value={owner}
+            autoFocus
+            onChange={(e) => {
+              setOwner(e.target.value)
+              setError("")
+            }}
+          >
+            <NativeSelectOption value="">Nobody</NativeSelectOption>
+            {people.map((a) => (
+              <NativeSelectOption key={a.id} value={a.id}>
+                {personName(a)} ({a.username})
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </EditForm>
+      ) : (
+        <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 items-center gap-1.5", className)}>
+          <span className={cn("truncate", test.owner ? "font-mono text-xs" : "text-xs text-muted-foreground")}>{test.owner ?? "Nobody"}</span>
+          {op.can.realm && (
+            <EditButton
+              ref={pencil}
+              label={label}
+              onClick={() => {
+                setOwner(current)
+                open()
+              }}
+            />
+          )}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
+}
+
+/** How many days a test may stay wrong, past which it reads overdue; an admin's pencil beside it. */
+export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
+  const op = useOperator()
+  const configure = useConfigureAuditTest()
+  const { editing, pencil, open, close } = useEditing()
+  const current = test.deadlineDays === null ? "" : String(test.deadlineDays)
+  const [days, setDays] = React.useState(current)
+  const [error, setError] = React.useState("")
+  const label = `deadline of ${test.title}`
+
+  const cancel = () => {
+    setError("")
+    close()
+  }
+  async function save() {
+    const next = days.trim()
+    if (next === current) return cancel()
+    const n = Number(next)
+    if (next && (!Number.isInteger(n) || n < 1 || n > 365)) return setError("A whole number of days, 1 to 365, or none.")
+    try {
+      await configure.mutateAsync({ id: test.id, deadlineDays: next ? n : null })
+      op.flash(next ? `“${test.title}” may stay wrong for ${n} day${n === 1 ? "" : "s"}.` : `“${test.title}” has no deadline now.`)
+      cancel()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing ? (
+        <EditForm
+          key="edit"
+          label={label}
+          onSubmit={save}
+          onCancel={cancel}
+          pending={configure.isPending}
+          error={error}
+          aside="Empty for none"
+          className={className}
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              inputMode="numeric"
+              aria-label={`Days ${test.title} may stay wrong`}
+              aria-invalid={error ? true : undefined}
+              value={days}
+              autoFocus
+              onChange={(e) => {
+                setDays(e.target.value)
+                setError("")
+              }}
+              className="h-7 w-20 font-mono"
+            />
+            <span className="text-xs text-muted-foreground">days</span>
+          </div>
+        </EditForm>
+      ) : (
+        <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5", className)}>
+          <span className={cn("text-xs", test.deadlineDays === null ? "text-muted-foreground" : "font-mono")}>
+            {test.deadlineDays === null ? "None" : `${test.deadlineDays} day${test.deadlineDays === 1 ? "" : "s"}`}
+          </span>
+          {test.overdue && <Overdue />}
+          {op.can.realm && (
+            <EditButton
+              ref={pencil}
+              label={label}
+              onClick={() => {
+                setDays(current)
+                open()
+              }}
+            />
+          )}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
+}
+
+/** Wrong for longer than its deadline allows: the dot and the word. */
+export function Overdue({ className }: { className?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", toneText.bad, className)}>
+      <StatusDot tone="bad" className="size-2" />
+      Overdue
+    </span>
+  )
+}
+
+/** Every test now, a manager's: the record follows, and each requirement's status with it. */
+export function RunTestsButton({ size = "default" }: { size?: "default" | "sm" }) {
+  const op = useOperator()
+  const run = useRunAuditTests()
+  if (!op.can.commission) return null
+  return (
+    <Button
+      size={size}
+      disabled={run.isPending}
+      focusableWhenDisabled
+      className="data-disabled:opacity-50"
+      onClick={() =>
+        run.mutate(undefined, {
+          onSuccess: (tests) => {
+            const failing = tests.filter((t) => t.status === "failing").length
+            const attention = tests.filter((t) => t.status === "attention").length
+            op.flash(`Every test ran: ${failing} failing, ${attention} ${attention === 1 ? "needs" : "need"} attention.`)
+          },
+          onError: (err) => op.flash(err.message),
+        })
+      }
+    >
+      {run.isPending ? <Spinner data-icon="inline-start" aria-hidden /> : <PlayIcon data-icon="inline-start" />}
+      {run.isPending ? "Running…" : "Run now"}
+    </Button>
+  )
+}
+
+/** A test's status as it reads in a row: the dot and the word, and since when. */
+export function TestStatusCell({ test }: { test: ApiAuditTest }) {
+  const said = testSaid(test.status)
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="inline-flex items-center gap-1.5">
+        <StatusDot tone={said.tone} className="size-2" />
+        <span className={cn(said.tone === "bad" && toneText.bad)}>{said.word}</span>
+      </span>
+      {test.since && test.status !== "passing" && (
+        <span className="text-xs text-muted-foreground">since {fdate(test.since)}</span>
+      )}
+    </span>
+  )
+}

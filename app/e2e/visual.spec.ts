@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test"
 
-import { accountMenu, cliMode, dialog, expect, isMobile, nodeSheet, settle, test } from "./fixtures"
+import { accountMenu, asRole, cliMode, dialog, expect, isMobile, nodeSheet, settle, test } from "./fixtures"
 
 /**
  * An edit form in the sheet, with its tab scrolled the one way every run: as
@@ -49,6 +49,13 @@ test.describe("screens @visual", () => {
     ["certificates", "/manage/certificates"],
     ["authorities", "/manage/authorities"],
     ["activity", "/manage/activity"],
+    ["audit", "/audit"],
+    ["audit-tests", "/audit/tests"],
+    ["audit-controls", "/audit/controls"],
+    ["audit-evidence", "/audit/evidence"],
+    ["audit-reviews", "/audit/reviews"],
+    ["audits", "/audit/audits"],
+    ["audit-workspace", "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
   ] as const
@@ -117,6 +124,44 @@ test.describe("screens @visual", () => {
     await expect(revoke).toContainText("Revocation is final.")
     await settle(page)
     await expect(revoke).toHaveScreenshot("certificate-revoke.png")
+  })
+
+  test("a test's sheet", async ({ page }) => {
+    await page.goto("/audit/tests?test=everyone-has-an-authenticator")
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet).toContainText("Has not set up an authenticator")
+    await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
+    await settle(page)
+    await expect(sheet).toHaveScreenshot("audit-test-sheet.png")
+  })
+
+  test("a requirement's sheet", async ({ page }) => {
+    await page.goto("/audit/controls?framework=soc2&control=CC6.3")
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet.getByRole("list", { name: "Evidence" })).toBeVisible()
+    await settle(page)
+    await expect(sheet).toHaveScreenshot("audit-control-sheet.png")
+  })
+
+  test("an evidence pack, reviewed", async ({ page }) => {
+    await page.goto("/audit/evidence")
+    await page.getByRole("button", { name: "Build evidence pack" }).click()
+    const form = dialog(page, "Build an evidence pack")
+    await form.getByRole("button", { name: "Next" }).click()
+    await form.getByLabel("From").fill("2026-01-01")
+    await form.getByLabel("To", { exact: true }).fill("2026-06-30")
+    await form.getByRole("button", { name: "Next" }).click()
+    await expect(form.getByRole("link", { name: "Build and download pack" })).toBeVisible()
+    await settle(page)
+    await expect(form).toHaveScreenshot("audit-pack.png")
+  })
+
+  test("an outside auditor's console", async ({ page }) => {
+    await asRole(page, "external-auditor")
+    await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")
+    await expect(page.getByRole("heading", { level: 1, name: "SOC 2 Type II · FY2026" })).toBeVisible()
+    await settle(page)
+    await expect(page).toHaveScreenshot("outside-audit.png", { fullPage: true })
   })
 
   test("a person's role, in place @desktop", async ({ page }) => {

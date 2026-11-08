@@ -39,6 +39,15 @@ test("an admin reviews everyone's access but their own, and the review says who 
   expect(closed.status).toBe(200)
   expect(closed.body).toMatchObject({ status: "closed", closedBy: "sysadmin", noIndependentReviewer: true })
   expect((closed.body.rows as Row[]).find((r) => r.accountId === own.accountId)?.decision).toBeNull()
+
+  // The console says the same: closed by its starter alone, saying so, their own row undecided.
+  await admin.goto(`/audit/reviews?review=${review.id}`)
+  const card = admin.locator("[data-slot=card]").filter({ has: admin.getByRole("heading", { name: /^System suite review/ }) })
+  await expect(card).toContainText("closed by sysadmin")
+  await expect(card.getByText("No independent reviewer")).toBeVisible()
+  await expect(card.getByRole("row", { name: "sysadmin", exact: true })).toContainText("Undecided")
+  await expect(card.getByRole("row", { name: "aud", exact: true })).toContainText(/Keep.*still needed/)
+  await expect(card.getByRole("button", { name: /^(Close review|Edit decision)/ })).toHaveCount(0)
 })
 
 test("an auditor reads reviews and their file, and changes none", async ({ as }) => {
@@ -57,4 +66,9 @@ test("an auditor reads reviews and their file, and changes none", async ({ as })
   expect((await file.text()).split("\r\n")[0]).toMatch(/^username,role,enabled,pending,/)
 
   expect((await call(auditor, "POST", `/audit/reviews/${review.id}/close`, {})).status).toBe(403)
+
+  // Its console reads it, with its CSV, and offers no change.
+  await auditor.goto(`/audit/reviews?review=${review.id}`)
+  await expect(auditor.getByRole("link", { name: "Review CSV" })).toHaveAttribute("href", `/api/guardian/audit/reviews/${review.id}/review.csv`)
+  await expect(auditor.getByRole("button", { name: /^(Start review|Close review|Edit decision)/ })).toHaveCount(0)
 })

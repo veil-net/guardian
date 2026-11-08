@@ -27,6 +27,12 @@ export const ROLE_LADDER = [
   { id: "guardian-user", what: "deploys machines it is handed" },
 ] as const
 
+/**
+ * The role an auditor from outside holds, apart from the ladder: it reaches
+ * the audits an admin admits its account to, and nothing else.
+ */
+export const EXTERNAL_AUDITOR = "guardian-external-auditor"
+
 /** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
 export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
@@ -94,7 +100,10 @@ export interface Deployment {
 
 /** The signed-in person, as the token says. */
 export interface Session {
-  role: Role
+  /** The highest role of the ladder held; none for an outside auditor. */
+  role: Role | null
+  /** Holds guardian-external-auditor and no role of the ladder: the console is its audits alone. */
+  externalAuditor?: boolean
   name: string
   username: string
   initials: string

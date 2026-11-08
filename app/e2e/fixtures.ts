@@ -16,9 +16,11 @@ export async function guardianAs(page: Page, change: Record<string, unknown>) {
 /**
  * The fixture console signed in as another tier: the session's role comes from
  * the `guardian_fixture_role` cookie, which only the fixture mode reads. Call it
- * before the first navigation.
+ * before the first navigation. `external-auditor` is an outside auditor's
+ * account (Eve Marsh, e.marsh), holding guardian-external-auditor alone, which
+ * the fixtures' audit area answers as the API answers one.
  */
-export async function asRole(page: Page, role: "user" | "auditor" | "manager" | "admin") {
+export async function asRole(page: Page, role: "user" | "auditor" | "manager" | "admin" | "external-auditor") {
   const url = base.info().project.use.baseURL ?? "http://localhost:3210"
   await page.context().addCookies([{ name: "guardian_fixture_role", value: role, url }])
 }

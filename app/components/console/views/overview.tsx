@@ -24,6 +24,7 @@ import {
   StatusDot,
   type Figure,
 } from "@/components/console/primitives"
+import { testsHref } from "@/components/console/audit/vocabulary"
 import { peopleHref, pendingWord, personHref } from "@/components/console/manage/vocabulary"
 import { useNavPages, type NavProduct, type ProductId } from "@/components/nav-pages"
 import { useAccounts } from "@/hooks/use-accounts"
@@ -32,7 +33,7 @@ import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, rankedServices, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
 import type { InventoryRisk } from "@/lib/guardian/api-types"
-import { daysLeft } from "@/lib/guardian/format"
+import { daysLeft, fdate } from "@/lib/guardian/format"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
 
 /**
@@ -126,7 +127,7 @@ interface Attention {
 
 const SEVERITY: Record<Tone, number> = { bad: 0, warn: 1, default: 2, ok: 3, muted: 4 }
 /** Within a severity, the fleet first: a machine is what an operator acts on soonest. */
-const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2 }
+const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2, Audit: 3 }
 
 /** Each product's summary and what needs attention, from the reads the role may make. */
 function useOverview(): { areas: Area[]; attention: Attention[] } {
@@ -511,6 +512,18 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
         { label: "Known gaps", value: gaps },
       ],
     })
+
+    // A test wrong for longer than its owner's deadline allows: each leads to the test.
+    for (const t of ran.filter((x) => x.overdue))
+      attention.push({
+        key: `test:${t.id}`,
+        tone: "bad",
+        product: "Audit",
+        title: `“${t.title}” is overdue`,
+        sub: `${t.status === "failing" ? "Failing" : "Needing attention"}${t.since ? ` since ${fdate(t.since)}` : ""}, past its ${t.deadlineDays}-day deadline${t.owner ? `; ${t.owner} answers for it` : ""}.`,
+        action: "Open test",
+        href: testsHref({ test: t.id }),
+      })
   }
 
   attention.sort((a, b) => SEVERITY[a.tone] - SEVERITY[b.tone] || PRODUCT_ORDER[a.product] - PRODUCT_ORDER[b.product])

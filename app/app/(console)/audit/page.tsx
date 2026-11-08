@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 
-import { ProductHomeView } from "@/components/console/views/later"
+import { AuditOverviewView } from "@/components/console/views/audit-overview"
 
 export const metadata: Metadata = { title: "Audit" }
 
 export default function AuditPage() {
-  return <ProductHomeView product="audit" />
+  return <AuditOverviewView />
 }

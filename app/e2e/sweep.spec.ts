@@ -1,4 +1,4 @@
-import { expect, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
+import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
 
 /**
  * Every route: its heading, its tab title, no sideways scroll, white text on the
@@ -51,8 +51,16 @@ const ROUTES = [
   { path: "/manage/activity?record=certificates", heading: "Activity", title: "Activity · Guardian" },
   { path: "/audit", heading: "Audit", title: "Audit · Guardian" },
   { path: "/audit/tests", heading: "Tests", title: "Tests · Guardian" },
+  { path: "/audit/tests?status=failing&framework=soc2", heading: "Tests", title: "Tests · Guardian" },
   { path: "/audit/controls", heading: "Controls", title: "Controls · Guardian" },
+  { path: "/audit/controls?framework=nist-800-53&status=failing", heading: "Controls", title: "Controls · Guardian" },
+  { path: "/audit/audits/nope", heading: "Audit not found", title: "Audit · Guardian" },
   { path: "/audit/evidence", heading: "Evidence", title: "Evidence · Guardian" },
+  { path: "/audit/evidence?from=2026-01-01&to=2026-06-30&realm=office&kind=log", heading: "Evidence", title: "Evidence · Guardian" },
+  { path: "/audit/reviews", heading: "Access reviews", title: "Access reviews · Guardian" },
+  { path: "/audit/reviews?review=5f1c0a2e-0000-4000-8000-00000000b001", heading: "Access reviews", title: "Access reviews · Guardian" },
+  { path: "/audit/audits", heading: "Audits", title: "Audits · Guardian" },
+  { path: "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001", heading: "SOC 2 Type II · FY2026", title: "Audit · Guardian" },
   { path: "/deployment", heading: "Stack & compliance", title: "Stack & compliance · Guardian" },
   { path: "/settings", heading: "Settings", title: "Settings · Guardian" },
 ]
@@ -60,6 +68,29 @@ const ROUTES = [
 test.describe("every route @sweep", () => {
   for (const r of ROUTES) {
     test(r.path, async ({ page, expectAccessible }) => {
+      // An audit no one may read is not found, as the API answers it.
+      if (r.heading === "Audit not found") expectRefusal(page, 404)
+      await page.goto(r.path)
+      await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
+      await expect(page).toHaveTitle(r.title)
+      expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+      expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
+      await expectAccessible()
+    })
+  }
+})
+
+/** The outside auditor's console: its audits, and each one; any other address leads to them. */
+const OUTSIDE = [
+  { path: "/audit/audits", heading: "Audits", title: "Audits · Guardian" },
+  { path: "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001", heading: "SOC 2 Type II · FY2026", title: "Audit · Guardian" },
+  { path: "/overview", heading: "Audits", title: "Audits · Guardian" },
+]
+
+test.describe("an outside auditor's every route @sweep", () => {
+  for (const r of OUTSIDE) {
+    test(r.path, async ({ page, expectAccessible }) => {
+      await asRole(page, "external-auditor")
       await page.goto(r.path)
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Jump anywhere: a page, a realm, a node, a person, or an action the
+ * Jump anywhere: a page, a realm, a node, a person, an audit, or an action the
  * operator's role may take, by name, from ⌘K or Ctrl+K anywhere in the console,
  * or the box in the header. It only moves the operator: a node opens its sheet
  * where they are, a person their page, an action the flow its page opens, and
@@ -9,16 +9,18 @@
  */
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { CornerDownLeftIcon, CornerDownRightIcon, NetworkIcon, PlusIcon, SearchIcon, ServerIcon, UserIcon } from "lucide-react"
+import { ClipboardCheckIcon, CornerDownLeftIcon, CornerDownRightIcon, NetworkIcon, PlusIcon, SearchIcon, ServerIcon, UserIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
 import { useNavPages } from "@/components/nav-pages"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
+import { auditHref } from "@/components/console/audit/vocabulary"
 import { personHref, personName } from "@/components/console/manage/vocabulary"
 import { slide } from "@/components/console/motion"
 import { useAccounts } from "@/hooks/use-accounts"
+import { useAudits } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 
 interface Entry {
@@ -26,7 +28,7 @@ interface Entry {
   title: string
   /** What tells it apart: an address, a range. */
   sub?: string
-  group: "Pages" | "Realms" | "Nodes" | "People" | "Actions"
+  group: "Pages" | "Realms" | "Nodes" | "People" | "Audits" | "Actions"
   run: () => void
 }
 
@@ -80,8 +82,9 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   const g = useConsole()
   const router = useRouter()
   const { products, deployment } = useNavPages()
-  // The people are an auditor's to read: a user's palette lists none.
+  // The people and the audits are an auditor's to read: a user's palette lists none.
   const accounts = useAccounts(g.can.audit)
+  const audits = useAudits(g.can.audit)
   const [query, setQuery] = React.useState("")
   const [active, setActive] = React.useState(0)
   const id = React.useId()
@@ -129,6 +132,13 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       group: "People" as const,
       run: go(personHref(a.id)),
     })),
+    ...(audits.data ?? []).map((a) => ({
+      id: `audit:${a.id}`,
+      title: a.name,
+      sub: a.status === "open" ? "open" : "closed",
+      group: "Audits" as const,
+      run: go(auditHref(a.id)),
+    })),
     ...(g.can.commission && commissionRealm
       ? [{ id: "commission", title: "Commission node", group: "Actions" as const, run: then(() => g.openModal({ kind: "commission", realmId: commissionRealm })) }]
       : []),
@@ -147,6 +157,15 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.realm && g.deployment.identityMode !== "brokered"
       ? [{ id: "new-account", title: "Create account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-account" })) }]
       : []),
+    ...(g.can.audit
+      ? [{ id: "evidence-pack", title: "Build evidence pack", group: "Actions" as const, run: then(() => g.openModal({ kind: "evidence-pack" })) }]
+      : []),
+    ...(g.can.realm
+      ? [
+          { id: "start-review", title: "Start access review", group: "Actions" as const, run: then(() => g.openModal({ kind: "start-review" })) },
+          { id: "new-audit", title: "Open an audit", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-audit" })) },
+        ]
+      : []),
   ]
 
   // With nothing typed: the pages and the actions. Typed: whatever matches, nodes and people included.
@@ -154,11 +173,13 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   const matches = (e: Entry) => `${e.title} ${e.sub ?? ""}`.toLowerCase().includes(q)
   const nodes = q ? all.filter((e) => e.group === "Nodes" && matches(e)).slice(0, NODES_SHOWN) : []
   const people = q ? all.filter((e) => e.group === "People" && matches(e)).slice(0, NODES_SHOWN) : []
+  const auditsShown = q ? all.filter((e) => e.group === "Audits" && matches(e)).slice(0, NODES_SHOWN) : []
   const shown = [
     ...all.filter((e) => e.group === "Pages" && (!q || matches(e))),
     ...(q ? all.filter((e) => e.group === "Realms" && matches(e)) : []),
     ...nodes,
     ...people,
+    ...auditsShown,
     ...all.filter((e) => e.group === "Actions" && (!q || matches(e))),
   ]
   const at = Math.min(active, Math.max(0, shown.length - 1))
@@ -180,14 +201,14 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     }
   }
 
-  const groups = (["Pages", "Realms", "Nodes", "People", "Actions"] as const)
+  const groups = (["Pages", "Realms", "Nodes", "People", "Audits", "Actions"] as const)
     .map((name) => ({ name, entries: shown.flatMap((e, i) => (e.group === name ? [{ e, i }] : [])) }))
     .filter((x) => x.entries.length)
 
   return (
     <>
       <DialogTitle className="sr-only">Search or jump to</DialogTitle>
-      <DialogDescription className="sr-only">A page, a realm, a node, a person or an action, by name.</DialogDescription>
+      <DialogDescription className="sr-only">A page, a realm, a node, a person, an audit or an action, by name.</DialogDescription>
       <div className="flex items-center gap-2.5 border-b px-4">
         <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input
@@ -237,6 +258,8 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
                     <ServerIcon />
                   ) : e.group === "People" ? (
                     <UserIcon />
+                  ) : e.group === "Audits" ? (
+                    <ClipboardCheckIcon />
                   ) : (
                     <PlusIcon />
                   )}

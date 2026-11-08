@@ -12,7 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { useConsole } from "@/hooks/use-console"
+import { useSessionStore } from "@/stores/session"
 
 /** Where every tab of this console records the last time somebody used it. */
 const ACTIVITY_KEY = "guardian:activity"
@@ -40,13 +40,14 @@ const WARN_MS = 60_000
  * the button, Escape, or any activity at all -- starts the clock again.
  */
 export function IdleSignOut() {
-  const g = useConsole()
+  // The session alone, not the fleet: an outside auditor's console has it too.
+  const idleSeconds = useSessionStore((s) => s.session.idleSeconds)
+  const live = useSessionStore((s) => s.mode === "live")
   const router = useRouter()
   const form = React.useRef<HTMLFormElement>(null)
   const stayButton = React.useRef<HTMLButtonElement>(null)
-  const idleMs = g.session.idleSeconds * 1000
+  const idleMs = idleSeconds * 1000
   const warnMs = Math.min(WARN_MS, idleMs / 2)
-  const live = g.live
 
   /** What is left before the sign-out while the warning is up, else null. */
   const [left, setLeft] = React.useState<number | null>(null)
