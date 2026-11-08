@@ -18,24 +18,24 @@ serve are done from conflux, and those edits disappear from the console.
 | Realm page title | sub-realm name | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline text, beside the title |
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
 | Realm page header | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
-| Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `Steps` dialog |
+| Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
 | Node sheet (Overview), Machines and realm tables, a person's Machines, Owner | who answers for the machine | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked machine keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
 | Node sheet (Overview), Compartments; Access, each machine's compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
 | Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the machine |
 | Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
-| Machines, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `Steps` dialog |
-| Access and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `Steps` dialog |
+| Machines, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
+| Access and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
 | People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save |
 | People table, Status; a person's page, beside the state | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
 | People table, Last sign-in; a person's Profile, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |
 | People table, row menu; a person's Profile | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu, or the Profile's buttons; reset and delete confirm |
-| People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `Steps` dialog |
-| Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `Steps` dialog; a key made here handed over once |
+| People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `StepsForm` dialog |
+| Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `StepsForm` dialog; a key made here handed over once |
 | Certificate sheet, header; Manage overview, Certificates to renew | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
 | Certificate sheet, header | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, type the name to confirm |
-| Authorities page | new authority | `POST /pki/authorities` | `useCreateAuthority` | admin | `Steps` dialog |
+| Authorities page | new authority | `POST /pki/authorities` | `useCreateAuthority` | admin | `StepsForm` dialog |
 | Authority card | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
 | Authority card, Revocation list | lifetimes (issues for, lists valid) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
 | Authority card | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
@@ -43,12 +43,12 @@ serve are done from conflux, and those edits disappear from the console.
 | Tests page and a test's sheet, Owner | who answers for a test | `PATCH /audit/tests/:id { owner }` | `useConfigureAuditTest` | admin; an enabled account, or nobody | inline select of the enabled people, Save |
 | Tests page and a test's sheet, Deadline | the days it may stay wrong, past which it reads overdue | `PATCH /audit/tests/:id { deadlineDays }` | `useConfigureAuditTest` | admin; 1 to 365 days, or none | inline number, empty for none, Save |
 | Tests page header | run every test now | `POST /audit/tests/run` | `useRunAuditTests` | manager | primary button, no confirm: it takes nothing away |
-| Evidence page, Audit overview, a requirement's sheet, the palette | build a signed pack | `GET /audit/packs/new?from&to&frameworks&realms` | `packHref` (a link, never a fetch) | auditor | `Steps` dialog whose last action, Build and download pack, is the link |
+| Evidence page, Audit overview, a requirement's sheet, the palette | build a signed pack | `GET /audit/packs/new?from&to&frameworks&realms` | `packHref` (a link, never a fetch) | auditor | `StepsForm` dialog whose last action, Build and download pack, is the link |
 | Evidence page, Signing keys | rotate the keys | `POST /audit/signing-keys/rotate` | `useRotateSigningKeys` | admin | outline button; a confirm that says the old keys stay listed and earlier packs still check |
 | Reviews page, the palette | start an access review | `POST /audit/reviews` | `useStartReview` | admin | dialog: an optional title and period |
 | A review, each account's Decision | keep, change or remove, with a note | `PATCH /audit/reviews/:id/items/:accountId` | `useDecideReviewItem` | admin; an open review; never one's own row; an admin's row not by the starter while another admin is enabled | inline radios and note, Save decision; a refused pencil stays, disabled, with the API's words |
 | A review's header | close it | `POST /audit/reviews/:id/close` | `useCloseReview` | admin; every other row decided; not the starter while another admin is enabled | button beside the CSV, disabled with the reason; a confirm that says what closing means, and when it closes with no independent reviewer |
-| Auditors page, the palette | open an audit | `POST /audit/audits` | `useCreateAudit` | admin | `Steps` dialog: name and frameworks, period, review |
+| Auditors page, the palette | open an audit | `POST /audit/audits` | `useCreateAudit` | admin | `StepsForm` dialog: name and frameworks, period, review |
 | An audit, Members | admit an outside auditor; remove one | `POST /audit/audits/:id/members`, `DELETE …/members/:subject` | `useAuditMember` | admin; an enabled account holding guardian-external-auditor; an open audit | a select of those accounts and Admit (disabled with the reason when there is none); Remove, destructive, with a confirm |
 | An audit, its requests | raise one; accept or reject an answer | `POST /audit/audits/:id/requests`, `…/requests/:r/decision` | `useAuditRequest` | the audit's own outside auditors; accept or reject only an answered request | dialog (title and what is asked); Accept and Reject on the request, disabled with the reason until it is answered |
 | An audit, its requests | answer, pointing at evidence; comment | `POST …/requests/:r/answer`, `…/comments` | `useAuditRequest` | answer: manager; comment: manager or the audit's own auditors; an open audit | inline answer with the evidence it points at, Send answer; inline comment |

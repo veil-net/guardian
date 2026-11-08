@@ -74,7 +74,7 @@ spinner, table, tabs, textarea, toast, tooltip.
   a node's state is always the dot plus word, a credential is always the meter,
   "Commission node" is always the primary action at the page header's end.
 - Build from `components/console/primitives.tsx` (`Page`, `PageHeader`,
-  `PanelHeader`, `StatTile`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
+  `PanelHeader`, `FigureStrip`, `KeyFigure`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
   table classes) and the composites in patterns.md. A one-off style for one page
   is a sign the primitive needs extending instead.
 - Every control maps to a hook in `hooks/` that calls a real route
@@ -127,7 +127,7 @@ events). A pending button shows a `Spinner` and says what it is doing
 ## 8. Complex flows are steps
 
 Any flow with more than one group of decisions, or more than four fields, is a
-`Steps` flow (patterns.md): one group per step, a progress header, Back and
+`StepsForm` flow (patterns.md): one group per step, a progress header, Back and
 Next, a review step that lists every choice with a way back to change it, and
 the final button named for what it does ("Commission and sign"). Each step
 validates before Next. Commissioning a node, minting a sub-realm,
