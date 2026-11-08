@@ -62,7 +62,7 @@ test("a manager issues with a key made here, and takes the key away once", async
   const d = mgr.getByRole("dialog", { name: "Issue certificate" })
   await d.getByText("Generate a key pair").click()
   await d.getByLabel("PKCS#12 passphrase").fill("system suite passphrase")
-  await d.getByLabel("Again").fill("system suite passphrase")
+  await d.getByLabel("Confirm passphrase").fill("system suite passphrase")
   await d.getByRole("button", { name: "Next" }).click()
   await d.getByLabel("Common name").fill(CN)
   await d.getByRole("button", { name: "Next" }).click()
@@ -70,7 +70,7 @@ test("a manager issues with a key made here, and takes the key away once", async
   await d.getByRole("button", { name: "Next" }).click()
   await d.getByRole("button", { name: "Issue certificate" }).click()
 
-  const done = mgr.getByRole("dialog", { name: "Issued" })
+  const done = mgr.getByRole("dialog", { name: "Certificate issued" })
   const download = mgr.waitForEvent("download")
   await done.getByRole("button", { name: `Download ${CN}.p12` }).click()
   expect((await download).suggestedFilename()).toBe(`${CN}.p12`)
