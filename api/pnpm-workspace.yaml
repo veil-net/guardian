@@ -29,11 +29,12 @@ allowBuilds:
 # would also force a dev-only package across a major (minimatch, glob).
 overrides:
   body-parser@>=2.0.0 <2.4.0: ^2.4.0
-  brace-expansion@>=2.0.0 <2.1.7: ^2.1.7
   esbuild@<=0.24.2: ^0.25.0
   fast-uri@>=3.0.0 <3.1.9: ^3.1.9
+  glob@>=9.0.0 <=14.0.1: ^14.0.2
   js-yaml@>=3.0.0 <3.15.2: ^3.15.2
   js-yaml@>=4.0.0 <4.3.2: ^4.3.2
+  minimatch@>=7.0.0 <11.0.1: ^11.0.1
   multer@>=2.0.0 <2.5.0: ^2.5.0
   proxy-addr@>=1.1.0 <2.0.8: ^2.0.8
   qs@>=2.2.5 <6.16.0: ^6.16.0
