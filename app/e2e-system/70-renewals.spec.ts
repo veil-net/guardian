@@ -65,7 +65,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   // Loaded afresh: the page this auditor opened before the renewal still holds the record as it was.
   await aud.goto("/protect/renewals")
   const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })
-  await expect(record.first()).toContainText("renewed")
+  await expect(record.first()).toContainText("Renewed")
   await evidence(aud, "26-renewals")
 
   // The realm's whole record as the API's file: one realm chosen, its link.
