@@ -136,7 +136,12 @@ ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-m
 
 - e2e prerequisites (`blocker()` in `api/test/support/deployment.ts`): `secrets/`
   populated, the `guardian_{pg,kc,ca}tls` volumes staged (`./setup.sh --no-start`
-  does both), Docker, the CI pair in `bin/`, and a conflux checkout whose
+  does both; on a host with no deployment, write `secrets/guardian_credential`
+  from `ci/tree/guardian.credentials` and `secrets/.env` from
+  `ci/system/system.env` without its `COMPOSE_*`, `GUARDIAN_IMAGE_NAMESPACE`,
+  `GUARDIAN_VOLUME_PREFIX` and `GUARDIAN_SYSTEM_RUN` lines, then
+  `./setup.sh --no-start --conflux <the conflux built in step 3>`), Node 26 on the
+  host (a host on 22 can take `/usr/local/bin/node` out of `node:26-trixie-slim`), Docker, the CI pair in `bin/`, and a conflux checkout whose
   `bin/conflux` carries that pair (`CONFLUX_SRC`, default `../conflux`;
   `ci/conflux-build.sh` puts it there): the image is built from it as a local
   conflux, as `setup.sh --conflux` builds one. The suite runs on an `--internal`
@@ -234,7 +239,11 @@ intercepting proxy Node 24's fetch crashes in undici's proxy agent (an assertion
 in the base, so build against a scratch image `FROM` the stock base with the CA
 copied in and `NODE_EXTRA_CA_CERTS` set, passed as `--build-arg NODE_BASE=…`
 together with `--network host --build-arg HTTPS_PROXY=…` (the Dockerfile is never
-edited for it). Failing that, `--build-arg CONFLUX_CHANNEL=local` with
+edited for it). Keycloak's BC-FIPS jars come from Maven Central the same way: a
+Debian base at the Dockerfile's digest with the CA in
+`/usr/local/share/ca-certificates/`, as `DEBIAN_BASE` -- in the shell for
+`setup.sh` (compose passes it on only when set) and for `test:e2e`, which reads
+`NODE_BASE` and `DEBIAN_BASE` from the environment for the images it builds. Failing that, `--build-arg CONFLUX_CHANNEL=local` with
 `api/conflux-local/conflux` in place proves the same staging checks, and CI's
 `image-api` is the channel build.
 Add `--build-arg NODE_BASE=guardian/node-fips:<v>` only if that image already

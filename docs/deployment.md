@@ -366,6 +366,17 @@ Docker Hub's; it never builds one, so a deployment can be timed. On the host tha
 built it, the local name (`--tag guardian/node-fips:24.22.2`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
+**Behind a proxy that inspects TLS**, the image builds fetch over a connection
+whose certificate is the proxy's, which no stock base trusts. Give the builds
+bases that do, rather than editing a Dockerfile: an image `FROM` the stock base
+with the proxy's CA added -- `NODE_EXTRA_CA_CERTS` set to it for Node, the
+certificate in `/usr/local/share/ca-certificates/` for Debian, which Keycloak's
+build stages pick up when they install `ca-certificates`. Name them in the shell
+that runs setup: `NODE_BASE` for the API and the console (or in `secrets/.env`),
+`DEBIAN_BASE` for Keycloak's Debian stages, which compose passes on only when it
+is set, leaving the Dockerfile's pinned digest otherwise. The images still check
+every jar and release they fetch against the digests they carry.
+
 ### conflux and the anchor pair
 
 Nothing anchor-related is built or copied in by hand. The API image takes

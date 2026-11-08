@@ -106,6 +106,12 @@ services:
   keycloak:
     build:
       context: ./keycloak
+      args:
+        # Its Debian stages' base, only when the shell names one: behind a
+        # proxy that inspects TLS, a base that trusts the proxy's CA (see
+        # docs/deployment.md). Unset, it is left to the Dockerfile's pinned
+        # digest -- a name with no value passes nothing.
+        DEBIAN_BASE:
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.2
     <<: *hardening
     logging: *logging

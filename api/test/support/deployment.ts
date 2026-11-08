@@ -109,6 +109,12 @@ const COLLECTOR_IMAGE = image('collector');
 const PROMETHEUS_IMAGE = image('prometheus');
 
 const NODE_BASE = process.env.NODE_BASE ?? 'node:26-trixie-slim';
+/**
+ * Keycloak's Debian stages' base, when one is given: behind a proxy that
+ * inspects TLS, a base that trusts its CA, as `NODE_BASE` is for the API. Left
+ * to the Dockerfile's pinned default otherwise.
+ */
+const DEBIAN_BASE = process.env.DEBIAN_BASE;
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -660,10 +666,17 @@ export async function deploy(): Promise<Deployment> {
     for (const [tag, dir] of [
       [COLLECTOR_IMAGE, 'collector'],
       [PROMETHEUS_IMAGE, 'prometheus'],
-      [KC_IMAGE, 'keycloak'],
     ]) {
       docker('build', '-q', '-t', tag, join(ROOT, dir));
     }
+    docker(
+      'build',
+      '-q',
+      ...(DEBIAN_BASE ? ['--build-arg', `DEBIAN_BASE=${DEBIAN_BASE}`] : []),
+      '-t',
+      KC_IMAGE,
+      join(ROOT, 'keycloak'),
+    );
 
     // --- the traveller stub -------------------------------------------------
     //
