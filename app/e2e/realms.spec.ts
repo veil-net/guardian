@@ -93,6 +93,9 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await form.getByRole("button", { name: "Mint sub-realm" }).click()
 
   await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
+  // The dialog closes as any does, over the new realm's page: its review's own
+  // "Edit name" is gone before the page's is asked for.
+  await expect(form).toBeHidden()
   await expect(toast(page, "Minted depot")).toBeVisible()
   await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
   // The header names where it is, beneath Protect's Realms.
