@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 
 import { BASE } from "./env"
+import { CALL_ROOM, noted, room } from "./pace"
 
 /**
  * The operator routes as a signed-in page reaches them: through the BFF, with
@@ -10,6 +11,9 @@ import { BASE } from "./env"
 // The API's answers, read as each spec needs them; their shapes are the console's types' to hold.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function call(page: Page, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  // page.request raises no request event on the page's context: noted here (pace.ts).
+  await room(CALL_ROOM)
+  noted()
   const response = await page.request.fetch(`/api/guardian${path}`, {
     method,
     data: body,
