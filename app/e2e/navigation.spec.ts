@@ -30,6 +30,8 @@ const PAGES = [
   { product: "Manage", url: /\/manage$/, heading: "Manage" },
   { product: "Manage", page: "People", url: /\/manage\/people$/, heading: "People" },
   { product: "Manage", page: "Certificates", url: /\/manage\/certificates$/, heading: "Certificates" },
+  { product: "Manage", page: "Authorities", url: /\/manage\/authorities$/, heading: "Authorities" },
+  { product: "Manage", page: "Activity", url: /\/manage\/activity$/, heading: "Activity" },
   { product: "Audit", url: /\/audit$/, heading: "Audit" },
 ]
 
@@ -69,8 +71,6 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 
 test("a page the redesign has not reached yet is a route and nothing links to it", async ({ page }) => {
   for (const [path, heading, product] of [
-    ["/manage/authorities", "Authorities", "Manage"],
-    ["/manage/activity", "Activity", "Manage"],
     ["/audit/tests", "Tests", "Audit"],
     ["/audit/controls", "Controls", "Audit"],
     ["/audit/evidence", "Evidence", "Audit"],
@@ -93,6 +93,15 @@ test("a page the redesign has not reached yet is a route and nothing links to it
   await expect(protect).toHaveText(
     [...(isMobile(page) ? [] : ["Overview"]), /^Machines/, "Realms", "Telemetry", "Access", /^Renewals/]
   )
+  // And Manage: its overview, and Authorities and Activity as pages of their own.
+  await page.goto("/manage")
+  await expect(page.getByText("Manage's overview arrives with its redesign.")).toHaveCount(0)
+  const manage = ["People", "Certificates", "Authorities", "Activity"]
+  await expect(productPages(page, "Manage").getByRole("link")).toHaveText(isMobile(page) ? manage : ["Overview", ...manage])
+  for (const path of ["/manage/authorities", "/manage/activity"]) {
+    await page.goto(path)
+    await expect(page.getByText("This page arrives with Manage's redesign.")).toHaveCount(0)
+  }
 })
 
 test("old addresses land where their pages live now", async ({ page }) => {
@@ -106,8 +115,9 @@ test("old addresses land where their pages live now", async ({ page }) => {
     ["/inventory", "/discover/inventory"],
     ["/accounts", "/manage/people"],
     ["/certificates", "/manage/certificates"],
-    // The TLS endpoints were a tab of Certificates.
+    // The TLS endpoints and the authorities were tabs of Certificates.
     ["/manage/certificates?tab=endpoints", "/discover/endpoints?tab=endpoints"],
+    ["/manage/certificates?tab=authorities", "/manage/authorities?tab=authorities"],
   ]) {
     const res = await page.request.get(from, { maxRedirects: 0 })
     expect(res.status(), from).toBe(308)
@@ -239,6 +249,11 @@ test("the jump list offers only what the role may do, and no page still to come"
   await expect(palette.getByRole("option", { name: "Migration plan", exact: true })).toBeVisible()
   await palette.getByRole("combobox").fill("access")
   await expect(palette.getByRole("option", { name: "Access", exact: true })).toBeVisible()
+  // A person opens their page, and Manage's pages are all there.
+  await palette.getByRole("combobox").fill("authorities")
+  await expect(palette.getByRole("option", { name: "Authorities", exact: true })).toBeVisible()
+  await palette.getByRole("combobox").fill("hale")
+  await expect(palette.getByRole("option", { name: /^Morgan Hale/ })).toBeVisible()
   // A page still to come is not.
   await palette.getByRole("combobox").fill("evidence")
   await expect(palette.getByText("Nothing matches “evidence”.")).toBeVisible()

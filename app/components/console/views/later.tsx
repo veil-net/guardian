@@ -20,9 +20,9 @@ export function LaterView({ href }: { href: string }) {
 
 /**
  * A product's overview until its redesign brings one: its name, one line
- * saying so, and on a phone the product's own pages.
+ * saying so, and on a phone the product's own pages. Audit's, until its own.
  */
-export function ProductHomeView({ product: id }: { product: Exclude<ProductId, "overview" | "discover" | "protect" | "deployment"> }) {
+export function ProductHomeView({ product: id }: { product: Exclude<ProductId, "overview" | "discover" | "protect" | "manage" | "deployment"> }) {
   const { name } = useNavPages()
   const product = name(`/${id}`).product
   const title = product?.title ?? ""

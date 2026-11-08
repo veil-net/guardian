@@ -1,0 +1,423 @@
+"use client"
+
+/**
+ * Manage's record, said one way wherever it shows: what was done to accounts
+ * and certificates (the API's two logs), and on a person's page their sign-ins
+ * as Keycloak keeps them, changes made around guardian in Keycloak's own
+ * console, and the machines they commissioned or revoked. Each entry names who
+ * did it, what, how it ended and where from; a person or a certificate it names
+ * leads to them.
+ */
+import * as React from "react"
+import Link from "next/link"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { endpointName, REASON_LABEL } from "@/components/console/certificates/vocabulary"
+import { personHref, personName, roleSaid, roleWord } from "@/components/console/manage/vocabulary"
+import { StatusDot } from "@/components/console/primitives"
+import { useAccounts } from "@/hooks/use-accounts"
+import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
+import { useConsole } from "@/hooks/use-console"
+import type {
+  ApiAccount,
+  ApiAccountAction,
+  ApiAccountEvent,
+  ApiAuthority,
+  ApiCertificate,
+  ApiKeycloakChange,
+  ApiPkiEvent,
+  ApiSignIn,
+} from "@/lib/guardian/api-types"
+import { ftime } from "@/lib/guardian/format"
+import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { ConfluxNode } from "@/lib/guardian/types"
+
+export type RecordKind = "Account" | "Certificate" | "Sign-in" | "Keycloak" | "Protect"
+
+export interface Outcome {
+  word: string
+  tone: Tone
+}
+
+export interface ActivityEntry {
+  key: string
+  at: string
+  record: RecordKind
+  /** Who did it, by username; null when guardian did it itself (a probe, a first serving). */
+  actor: string | null
+  /** What was done, a sentence starting with its verb; a person or certificate it names is a link. */
+  what: React.ReactNode
+  /** The same in plain words, for a search. */
+  words: string
+  outcome: Outcome
+  /** Why it failed, in the API's words, under the sentence. */
+  problem?: string | null
+  from: string | null
+}
+
+const DONE: Outcome = { word: "Done", tone: "ok" }
+const FAILED: Outcome = { word: "Failed", tone: "bad" }
+
+/** What a record's lines need to name people, certificates and authorities. */
+export interface ActivityContext {
+  person: (username: string) => ApiAccount | undefined
+  cert: (serial: string) => ApiCertificate | undefined
+  authority: (id: string) => ApiAuthority | undefined
+  openCertificate: (serial: string) => void
+  openNode: (id: string) => void
+}
+
+/** The people, certificates and authorities the role may read, by what a record names them by. */
+export function useActivityContext(): ActivityContext {
+  const g = useConsole()
+  const accounts = useAccounts(g.can.audit)
+  const certs = useCertificates({ enabled: g.can.audit, poll: false })
+  const authorities = useAuthorities({ enabled: g.can.audit, poll: false })
+  const byUsername = new Map(Object.values(accounts.data ?? {}).map((a) => [a.username, a]))
+  return {
+    person: (username) => byUsername.get(username),
+    cert: (serial) => certs.data?.[serial],
+    authority: (id) => authorities.data?.[id],
+    openCertificate: g.openCertificate,
+    openNode: (id) => g.openNode(id),
+  }
+}
+
+/** A person or a certificate named in a line: underlined, as a link in running text must be to be told apart. */
+const link = "text-primary underline underline-offset-4 outline-none focus-visible:decoration-2 dark:text-sidebar-primary"
+
+/** A person a record names: their name, leading to their page, or their username once they are gone. */
+function Person({ username, ctx }: { username: string; ctx: ActivityContext }) {
+  const a = ctx.person(username)
+  if (!a) return <span className="font-mono">{username}</span>
+  return (
+    <Link href={personHref(a.id)} className={link}>
+      {personName(a)}
+    </Link>
+  )
+}
+
+/** Who did it, as a table's Who says it. */
+export function Actor({ username, ctx }: { username: string | null; ctx: ActivityContext }) {
+  if (!username) return <span className="text-muted-foreground">guardian</span>
+  const a = ctx.person(username)
+  return a ? <span>{personName(a)}</span> : <span className="font-mono">{username}</span>
+}
+
+const actorWords = (username: string | null, ctx: ActivityContext) => {
+  if (!username) return "guardian"
+  const a = ctx.person(username)
+  return a ? `${personName(a)} ${username}` : username
+}
+
+/** A thing a record names that opens where it is: a certificate's sheet, a machine's. */
+function Opens({ name, onOpen, label }: { name: string; onOpen: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={`${label} ${name}`}
+      onClick={(e) => {
+        e.stopPropagation()
+        onOpen()
+      }}
+      className={cn("font-mono", link)}
+    >
+      {name}
+    </button>
+  )
+}
+
+const ACCOUNT_VERB: Record<ApiAccountAction, string> = {
+  created: "Created",
+  "role-changed": "Changed the role of",
+  disabled: "Disabled",
+  enabled: "Enabled",
+  "password-reset": "Reset the password of",
+  deleted: "Deleted",
+  "signed-out": "Signed out",
+  unlocked: "Unlocked",
+}
+
+/**
+ * How Keycloak answered: the record is written before Keycloak is asked, so one
+ * it refused stays as failed, and one the API never settled -- it stopped while
+ * Keycloak was answering -- as not confirmed.
+ */
+const ACCOUNT_OUTCOME: Record<ApiAccountEvent["outcome"], Outcome> = {
+  done: DONE,
+  failed: FAILED,
+  pending: { word: "Not confirmed", tone: "muted" },
+}
+
+/** What changed beyond the action: the role before and after, the role it was made or removed with. */
+function accountDetail(e: ApiAccountEvent) {
+  if (e.action === "role-changed") return `: ${roleWord(e.details.from)} → ${roleWord(e.details.to)}`
+  if (e.action === "created") return e.details.role ? ` as ${roleSaid(e.details.role)}` : " with no role"
+  if (e.action === "deleted") return e.details.role ? `, ${roleSaid(e.details.role)}` : ""
+  if (e.action === "signed-out") return " everywhere"
+  return ""
+}
+
+export function accountEntry(e: ApiAccountEvent, ctx: ActivityContext): ActivityEntry {
+  const target = ctx.person(e.target)
+  const detail = accountDetail(e)
+  return {
+    key: `account:${e.id}`,
+    at: e.at,
+    record: "Account",
+    actor: e.actor,
+    what: (
+      <>
+        {ACCOUNT_VERB[e.action]} <Person username={e.target} ctx={ctx} />
+        {detail}
+      </>
+    ),
+    words: `${actorWords(e.actor, ctx)} ${ACCOUNT_VERB[e.action]} ${e.target} ${target ? personName(target) : ""}${detail} ${ACCOUNT_OUTCOME[e.outcome].word}`,
+    outcome: ACCOUNT_OUTCOME[e.outcome],
+    from: e.sourceAddr,
+  }
+}
+
+/** One line of the certificate service's record, across every certificate and authority. */
+export function pkiEntry(e: ApiPkiEvent, ctx: ActivityContext): ActivityEntry {
+  const d = e.details as Record<string, string | number | undefined>
+  const cert = e.serial ? ctx.cert(e.serial) : undefined
+  const certName = cert?.commonName ?? e.serial ?? "a certificate"
+  const certNode = cert ? (
+    <Opens name={cert.commonName} label="Open certificate" onOpen={() => ctx.openCertificate(cert.serial)} />
+  ) : (
+    <span className="font-mono">{certName}</span>
+  )
+  const authority = (e.authorityId ? ctx.authority(e.authorityId)?.name : undefined) ?? (d.name ? String(d.name) : null)
+  const where = d.host ? endpointName({ host: String(d.host), port: Number(d.port) }) : "an endpoint"
+  const said = (node: React.ReactNode, words: string) => ({ node, words })
+  const line = (() => {
+    switch (e.action) {
+      case "issued":
+        return said(
+          <>
+            Issued {certNode}
+            {d.keyOrigin === "generated" ? " with a key made here" : ""}
+          </>,
+          `Issued ${certName}${d.keyOrigin === "generated" ? " with a key made here" : ""}`
+        )
+      case "renewed":
+        return said(<>Renewed {certNode}</>, `Renewed ${certName}`)
+      case "revoked": {
+        const why = d.reason ? `, ${REASON_LABEL[String(d.reason)] ?? d.reason}` : ""
+        return said(
+          <>
+            Revoked {certNode}
+            {why}
+          </>,
+          `Revoked ${certName}${why}`
+        )
+      }
+      case "authority-created":
+        return said(<>Made the authority {authority ?? ""}</>, `Made the authority ${authority ?? ""}`)
+      case "authority-changed":
+        return said(<>Changed the authority {authority ?? ""}</>, `Changed the authority ${authority ?? ""}`)
+      case "crl-published": {
+        const text = `Published ${authority ? `${authority}’s` : "a"} revocation list${d.number !== undefined ? ` ${d.number}` : ""}`
+        return said(text, text)
+      }
+      case "endpoint-added":
+        return said(<>Began watching <span className="font-mono">{where}</span></>, `Began watching ${where}`)
+      case "endpoint-removed":
+        return said(<>Stopped watching <span className="font-mono">{where}</span></>, `Stopped watching ${where}`)
+      case "served":
+        return said(
+          <>
+            Saw {certNode} served on <span className="font-mono">{where}</span>
+          </>,
+          `Saw ${certName} served on ${where}`
+        )
+      case "probe-held":
+        return said(<>Probed <span className="font-mono">{where}</span>: it holds</>, `Probed ${where}: it holds`)
+      case "probe-failed":
+        return said(
+          <>
+            Probed <span className="font-mono">{where}</span>: it fails{d.problem ? `, ${String(d.problem)}` : ""}
+          </>,
+          `Probed ${where}: it fails ${d.problem ?? ""}`
+        )
+      case "probe-unreachable":
+        return said(<>Probed <span className="font-mono">{where}</span>: no answer</>, `Probed ${where}: no answer`)
+      default:
+        return said(e.action, e.action)
+    }
+  })()
+  const outcome = e.outcome === "failed" ? FAILED : DONE
+  return {
+    key: `pki:${e.id}`,
+    at: e.at,
+    record: "Certificate",
+    actor: e.actor,
+    what: line.node,
+    words: `${actorWords(e.actor, ctx)} ${line.words} ${outcome.word} ${e.message ?? ""}`,
+    outcome,
+    problem: e.outcome === "failed" ? (e.message ?? "conflux refused") : null,
+    from: e.sourceAddr,
+  }
+}
+
+/** Keycloak's word for a refused sign-in, as a person reads it. */
+const SIGN_IN_ERROR: Record<string, string> = {
+  invalid_user_credentials: "wrong password or code",
+  user_temporarily_disabled: "locked out",
+  user_disabled: "account disabled",
+  user_not_found: "no such person",
+  invalid_authenticator: "wrong code",
+}
+
+/** A sign-in, a refusal or a sign-out, as Keycloak recorded it. */
+export function signInEntry(s: ApiSignIn): ActivityEntry {
+  const refused = s.type.endsWith("_ERROR") || !!s.error
+  const what =
+    s.type === "LOGIN"
+      ? "Signed in"
+      : s.type === "LOGOUT"
+        ? "Signed out"
+        : refused
+          ? `Sign-in refused${s.error ? `: ${SIGN_IN_ERROR[s.error] ?? s.error.replaceAll("_", " ")}` : ""}`
+          : s.type.toLowerCase().replaceAll("_", " ")
+  const outcome: Outcome = refused ? { word: "Refused", tone: "bad" } : DONE
+  return {
+    key: `sign-in:${s.id}`,
+    at: s.at,
+    record: "Sign-in",
+    actor: s.username,
+    what,
+    words: `${s.username ?? ""} ${what} ${outcome.word} ${s.ipAddress ?? ""}`,
+    outcome,
+    from: s.ipAddress,
+  }
+}
+
+const OPERATION: Record<string, string> = { CREATE: "Created", UPDATE: "Changed", DELETE: "Deleted", ACTION: "Acted on" }
+
+/**
+ * A change made in Keycloak's own console, around guardian, to this person's
+ * account or by them. Those guardian made itself (its service account's) are
+ * left out: guardian's own record already says them, in its words.
+ */
+export function keycloakEntry(c: ApiKeycloakChange, a: Pick<ApiAccount, "id">): ActivityEntry | null {
+  if (c.actor?.startsWith("service-account-")) return null
+  const theirs = c.resourcePath === `users/${a.id}` || !!c.resourcePath?.startsWith(`users/${a.id}/`)
+  const what = `${OPERATION[c.operation] ?? c.operation} ${theirs ? "this account" : (c.resourcePath ?? (c.resourceType ?? "").toLowerCase())} in Keycloak itself`
+  return {
+    key: `keycloak:${c.id}`,
+    at: c.at,
+    record: "Keycloak",
+    actor: c.actor,
+    what,
+    words: `${c.actor ?? ""} ${what}`,
+    outcome: c.error ? FAILED : DONE,
+    problem: c.error,
+    from: c.ipAddress,
+  }
+}
+
+/** The machines a person commissioned and revoked, from each machine's own facts. */
+export function machineEntries(
+  nodes: (ConfluxNode & { realmName: string })[],
+  a: Pick<ApiAccount, "id" | "username">,
+  ctx: ActivityContext
+): ActivityEntry[] {
+  const theirs = (by: string | null) => by === a.id || by === a.username
+  return nodes.flatMap((n) => {
+    const name = <Opens name={n.name} label="Open machine" onOpen={() => ctx.openNode(n.id)} />
+    const out: ActivityEntry[] = []
+    if (theirs(n.issuedBy))
+      out.push({
+        key: `commissioned:${n.id}`,
+        at: n.issuedAt,
+        record: "Protect",
+        actor: a.username,
+        what: (
+          <>
+            Commissioned {name} in {n.realmName}
+          </>
+        ),
+        words: `Commissioned ${n.name} in ${n.realmName}`,
+        outcome: DONE,
+        from: null,
+      })
+    if (n.revokedAt && theirs(n.revokedBy))
+      out.push({
+        key: `revoked:${n.id}`,
+        at: n.revokedAt,
+        record: "Protect",
+        actor: a.username,
+        what: <>Revoked {name}</>,
+        words: `Revoked ${n.name}`,
+        outcome: DONE,
+        from: null,
+      })
+    return out
+  })
+}
+
+export const newestFirst = (x: ActivityEntry, y: ActivityEntry) => y.at.localeCompare(x.at) || y.key.localeCompare(x.key)
+
+/** How it ended, as the dot and the word. */
+export function OutcomeMark({ outcome, className }: { outcome: Outcome; className?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 text-xs whitespace-nowrap", outcome.tone !== "ok" && toneText[outcome.tone], className)}>
+      <StatusDot tone={outcome.tone} className="size-2" />
+      {outcome.word}
+    </span>
+  )
+}
+
+/** Which record a line is from, in a word. */
+export function RecordBadge({ record, className }: { record: RecordKind; className?: string }) {
+  return (
+    <Badge variant="outline" className={cn("shrink-0 font-normal", className)}>
+      {record}
+    </Badge>
+  )
+}
+
+/** When, who and where from, in one quiet line under what was done. */
+export function entryMeta(e: ActivityEntry, ctx: ActivityContext, { who = true }: { who?: boolean } = {}) {
+  const a = e.actor ? ctx.person(e.actor) : undefined
+  return [`${ftime(e.at)} UTC`, who && (a ? personName(a) : (e.actor ?? "guardian")), e.from && `from ${e.from}`].filter(Boolean).join(" · ")
+}
+
+/**
+ * A short run of the record, newest first: each line's record, what was done
+ * with who and when under it, and how it ended. An overview's and a person's.
+ */
+export function ActivityList({
+  entries,
+  ctx,
+  label,
+  self,
+}: {
+  entries: ActivityEntry[]
+  ctx: ActivityContext
+  label: string
+  /** The person whose page it is: their own lines leave their name out. */
+  self?: string
+}) {
+  return (
+    <ol aria-label={label}>
+      {entries.map((e) => (
+        <li key={e.key} className="flex items-start gap-3 border-b px-4 py-2.5 last:border-b-0">
+          <RecordBadge record={e.record} className="mt-0.5 max-sm:hidden" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm wrap-anywhere">{e.what}</span>
+            {e.problem && <span className={cn("block text-xs", toneText.bad)}>{e.problem}</span>}
+            <span className="block text-xs text-muted-foreground">
+              <span className="sm:hidden">{e.record} · </span>
+              {entryMeta(e, ctx, { who: !self || e.actor !== self })}
+            </span>
+          </span>
+          <OutcomeMark outcome={e.outcome} className="mt-0.5 shrink-0" />
+        </li>
+      ))}
+    </ol>
+  )
+}

@@ -16,6 +16,8 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
+import { accountKeys } from "@/hooks/use-accounts"
+import { pkiKeys } from "@/hooks/use-certificates"
 import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
@@ -346,6 +348,11 @@ export function useRefreshRenewals() {
 /** What one realm's nodes report, read again on the operator's ask: in-band and from Prometheus. */
 export function useRefreshTelemetry(realmId: string) {
   return useRefresh([telemetryKeys.telemetry(realmId), telemetryKeys.hour(realmId), nodeKeys.nodes(realmId)])
+}
+
+/** Manage's two records, accounts' and certificates', read again on the operator's ask: every page loaded so far. */
+export function useRefreshManageRecords() {
+  return useRefresh([accountKeys.events, pkiKeys.events])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

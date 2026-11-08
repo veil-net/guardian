@@ -439,7 +439,7 @@ export function StackCard({ className }: { className?: string }) {
 }
 
 /** Why a machine needs someone, worst first; null when it does not. */
-function careOf({ n, t }: Reading): { tone: Tone; why: string; rank: number } | null {
+export function careOf({ n, t }: Reading): { tone: Tone; why: string; rank: number } | null {
   if (n.days < 0) return { tone: "bad", why: `Credential expired ${plural(-n.days, "day")} ago; it renews on its next start`, rank: 0 }
   if (n.block) return { tone: "bad", why: `Blocked: “${n.block.reason}”`, rank: 1 }
   if (n.days <= 7) return { tone: "warn", why: `Credential runs out in ${plural(n.days, "day")} · last renewed ${n.renewedAgo}`, rank: 2 }

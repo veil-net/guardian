@@ -132,11 +132,10 @@ export function useNavPages(): {
       { title: "Overview", href: "/manage" },
       { title: "People", href: "/manage/people" },
       { title: "Certificates", href: "/manage/certificates" },
-    ],
-    later: [
       { title: "Authorities", href: "/manage/authorities" },
       { title: "Activity", href: "/manage/activity" },
     ],
+    later: [],
   }
   const audit: NavProduct = {
     id: "audit",

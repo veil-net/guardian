@@ -16,12 +16,13 @@ import { load, person, save } from "./support/state"
 // Each test builds on the one before: after a failure, the rest are skipped.
 test.describe.configure({ mode: "serial" })
 
+// Each role as the console words it: the table, the choice and the record.
 const PEOPLE = [
-  { username: "mgr", first: "Morgan", last: "Manager", role: "guardian-manager" },
-  { username: "aud", first: "Avery", last: "Auditor", role: "guardian-auditor" },
-  { username: "usr", first: "Uma", last: "User", role: "guardian-user" },
-  { username: "norole", first: "Noor", last: "Nobody", role: null },
-  { username: "admin2", first: "Ada", last: "Second", role: "guardian-admin" },
+  { username: "mgr", first: "Morgan", last: "Manager", role: "guardian-manager", word: "Manager", said: "as a manager" },
+  { username: "aud", first: "Avery", last: "Auditor", role: "guardian-auditor", word: "Auditor", said: "as an auditor" },
+  { username: "usr", first: "Uma", last: "User", role: "guardian-user", word: "User", said: "as a user" },
+  { username: "norole", first: "Noor", last: "Nobody", role: null, word: "No role", said: "with no role" },
+  { username: "admin2", first: "Ada", last: "Second", role: "guardian-admin", word: "Admin", said: "as an admin" },
 ] as const
 
 const row = (page: Page, username: string) => page.getByRole("row", { name: username, exact: true })
@@ -112,7 +113,7 @@ test("an admin makes everybody else in the console, each shown a password once",
     await dialog.getByLabel("Last name").fill(p.last)
     // Person, then role, then the review that creates it.
     await dialog.getByRole("button", { name: "Next" }).click()
-    await dialog.getByRole("radio", { name: new RegExp(`^${p.role ?? "No role"}`) }).check()
+    await dialog.getByRole("radio", { name: new RegExp(`^${p.word}`) }).check()
     if (p.username === "mgr") await evidence(page, "03-create-account")
     await dialog.getByRole("button", { name: "Next" }).click()
     await dialog.getByRole("button", { name: "Create account" }).click()
@@ -128,13 +129,18 @@ test("an admin makes everybody else in the console, each shown a password once",
     await shown.getByRole("button", { name: "I have handed it over" }).click()
     await expect(shown).toBeHidden()
 
-    await expect(row(page, p.username)).toContainText("Not signed in yet")
-    await expect(row(page, p.username)).toContainText(p.role ?? "no role")
+    await expect(row(page, p.username)).toContainText("Pending setup")
+    await expect(row(page, p.username)).toContainText(p.word)
   }
-
-  // Recorded, by the admin who did it.
-  for (const p of PEOPLE) await expect(page.getByText(`sysadmin created ${p.username}`)).toBeVisible()
   await evidence(page, "05-accounts-created")
+
+  // Recorded, by the admin who did it, on Manage's Activity.
+  await openPage(page, "Manage", "Activity")
+  const record = page.getByRole("main").getByRole("table")
+  for (const p of PEOPLE) {
+    await expect(record.getByRole("row").filter({ hasText: `Created ${p.first} ${p.last} ${p.said}` })).toContainText("Done")
+  }
+  await evidence(page, "05-accounts-created-record")
   const ids = await call(page, "GET", "/accounts")
   save((s) => {
     for (const a of ids.body.accounts) if (s.people[a.username]) s.people[a.username].id = a.id
@@ -178,10 +184,10 @@ test("everybody signs in for the first time, into what their role shows", async 
     await expect(page.getByText(p.role).first()).toBeVisible()
   }
 
-  // And the page says so: nobody is "not signed in yet" any more.
+  // And the page says so: nobody has setup to finish any more.
   const admin = await as("sysadmin")
   await admin.goto("/manage/people")
-  for (const p of PEOPLE) await expect(row(admin, p.username)).not.toContainText("Not signed in yet")
+  for (const p of PEOPLE) await expect(row(admin, p.username)).not.toContainText("Pending setup")
 })
 
 test("an auditor reads the accounts and changes none; a user does not see them", async ({ as }) => {
@@ -190,6 +196,12 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(row(aud, "mgr")).toBeVisible()
   await expect(aud.getByRole("button", { name: "Create account" })).toHaveCount(0)
   await expect(aud.getByRole("button", { name: /^Change / })).toHaveCount(0)
+  await expect(aud.getByRole("main").getByRole("button", { name: /^(Edit|More for|Disable|Enable|Unlock)/ })).toHaveCount(0)
+  // A person's page too: read, and nothing to change.
+  await row(aud, "mgr").getByRole("link", { name: "Morgan Manager" }).click()
+  await expect(aud.getByRole("heading", { level: 1, name: "Morgan Manager" })).toBeVisible()
+  await expect(aud.getByRole("region", { name: "Profile", exact: true })).toContainText("Manager")
+  await expect(aud.getByRole("button", { name: /^(Edit|Disable|Reset|Sign out|Delete)/ })).toHaveCount(0)
   await evidence(aud, "07-accounts-auditor-read-only")
   expect((await call(aud, "POST", "/accounts", { username: "x3", firstName: "A", lastName: "B", role: null })).status).toBe(403)
   expect((await call(aud, "GET", "/accounts/events")).status).toBe(200)

@@ -13,7 +13,9 @@ Five rules, and nothing else talks to the API:
    order is the record, and nothing looks an entry up by id. The API hands a log
    out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
    whose `select: pageItems` flattens the pages into that array, and its
-   `.csv` is a link (`…CsvHref`), never a fetch.
+   `.csv` is a link (`…CsvHref`), never a fetch. Two logs shown as one
+   (Manage's Activity) are merged only down to the oldest entry read of a log
+   that has more; the next page is that log's `fetchNextPage`.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -36,7 +38,8 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
-`hooks/use-console.ts` composes them for the pages and only reads.
+`hooks/use-console.ts` composes them for the pages and only reads (and holds
+the refreshes that span resources, such as `useRefreshManageRecords`).
 
 The request is written where it is used, in full: path, method, body.
 

@@ -134,6 +134,14 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
   await shot(page, "10-telemetry")
 
+  // Their own page in Manage, from the account menu: the node they commissioned and revoked is on its record.
+  await page.locator("[data-slot=sidebar-container]").getByRole("button", { name: /test-admin/ }).click()
+  await page.getByRole("menuitem", { name: "Your page" }).click()
+  const activity = page.getByRole("region", { name: "Activity", exact: true })
+  await expect(activity).toContainText(`Commissioned ${nodeName}`)
+  await expect(activity).toContainText(`Revoked ${nodeName}`)
+  await shot(page, "10-your-page")
+
   // Archive the sub-realm; its record stays, listed as archived.
   await page.goto("/protect/realms")
   await page.locator("main").getByRole("link", { name: new RegExp(`^${realmName}`) }).click()
@@ -163,6 +171,12 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await expect(page.getByText(/entries · newest first/)).toBeVisible()
   await openPage(page, "Protect", "Realms")
   await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
+  // Manage: its overview and the record, read; nobody made or changed from here.
+  await openPage(page, "Manage")
+  await expect(page.getByRole("heading", { level: 1, name: "Manage", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0)
+  await openPage(page, "Manage", "Activity")
+  await expect(page.getByRole("link", { name: "Accounts CSV" })).toBeVisible()
   // Certificates: read, never issued from here.
   await openPage(page, "Manage", "Certificates")
   await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
@@ -184,6 +198,8 @@ test("a user sees the fleet but not the renewal record", async ({ page }) => {
   await expect(page.getByText("The renewal record needs guardian-auditor")).toBeVisible()
   await page.goto("/manage/certificates")
   await expect(page.getByText("Certificates need guardian-auditor")).toBeVisible()
+  await page.goto("/manage")
+  await expect(page.getByText("Manage needs guardian-auditor")).toBeVisible()
   await page.goto("/discover")
   await expect(page.getByText("Discover needs guardian-auditor")).toBeVisible()
   await shot(page, "15-user")

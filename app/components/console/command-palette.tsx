@@ -1,21 +1,24 @@
 "use client"
 
 /**
- * Jump anywhere: a page, a realm, a node, or an action the operator's role may
- * take, by name, from ⌘K or Ctrl+K anywhere in the console, or the box in the
- * header. It only moves the operator: a node opens its sheet where they are, an
- * action opens the flow its page opens, and nothing here calls the API.
+ * Jump anywhere: a page, a realm, a node, a person, or an action the
+ * operator's role may take, by name, from ⌘K or Ctrl+K anywhere in the console,
+ * or the box in the header. It only moves the operator: a node opens its sheet
+ * where they are, a person their page, an action the flow its page opens, and
+ * nothing here calls a route the pages do not.
  */
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { CornerDownLeftIcon, CornerDownRightIcon, NetworkIcon, PlusIcon, SearchIcon, ServerIcon } from "lucide-react"
+import { CornerDownLeftIcon, CornerDownRightIcon, NetworkIcon, PlusIcon, SearchIcon, ServerIcon, UserIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
 import { useNavPages } from "@/components/nav-pages"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
+import { personHref, personName } from "@/components/console/manage/vocabulary"
 import { slide } from "@/components/console/motion"
+import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 
 interface Entry {
@@ -23,11 +26,11 @@ interface Entry {
   title: string
   /** What tells it apart: an address, a range. */
   sub?: string
-  group: "Pages" | "Realms" | "Nodes" | "Actions"
+  group: "Pages" | "Realms" | "Nodes" | "People" | "Actions"
   run: () => void
 }
 
-/** Nodes listed for a search: enough to find one, few enough to read. */
+/** Nodes or people listed for a search: enough to find one, few enough to read. */
 const NODES_SHOWN = 8
 
 export function CommandPalette() {
@@ -77,6 +80,8 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   const g = useConsole()
   const router = useRouter()
   const { products, deployment } = useNavPages()
+  // The people are an auditor's to read: a user's palette lists none.
+  const accounts = useAccounts(g.can.audit)
   const [query, setQuery] = React.useState("")
   const [active, setActive] = React.useState(0)
   const id = React.useId()
@@ -117,6 +122,13 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       group: "Nodes" as const,
       run: then(() => g.openNode(n.id)),
     })),
+    ...Object.values(accounts.data ?? {}).map((a) => ({
+      id: `person:${a.id}`,
+      title: personName(a),
+      sub: a.username,
+      group: "People" as const,
+      run: go(personHref(a.id)),
+    })),
     ...(g.can.commission && commissionRealm
       ? [{ id: "commission", title: "Commission node", group: "Actions" as const, run: then(() => g.openModal({ kind: "commission", realmId: commissionRealm })) }]
       : []),
@@ -126,6 +138,9 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.commission
       ? [{ id: "issue-certificate", title: "Issue certificate", group: "Actions" as const, run: then(() => g.openModal({ kind: "issue-certificate" })) }]
       : []),
+    ...(g.can.realm
+      ? [{ id: "new-authority", title: "New authority", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-authority" })) }]
+      : []),
     ...(g.can.commission
       ? [{ id: "watch-endpoint", title: "Watch an endpoint", group: "Actions" as const, run: then(() => g.openModal({ kind: "watch-endpoint" })) }]
       : []),
@@ -134,14 +149,16 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       : []),
   ]
 
-  // With nothing typed: the pages and the actions. Typed: whatever matches, nodes included.
+  // With nothing typed: the pages and the actions. Typed: whatever matches, nodes and people included.
   const q = query.trim().toLowerCase()
   const matches = (e: Entry) => `${e.title} ${e.sub ?? ""}`.toLowerCase().includes(q)
   const nodes = q ? all.filter((e) => e.group === "Nodes" && matches(e)).slice(0, NODES_SHOWN) : []
+  const people = q ? all.filter((e) => e.group === "People" && matches(e)).slice(0, NODES_SHOWN) : []
   const shown = [
     ...all.filter((e) => e.group === "Pages" && (!q || matches(e))),
     ...(q ? all.filter((e) => e.group === "Realms" && matches(e)) : []),
     ...nodes,
+    ...people,
     ...all.filter((e) => e.group === "Actions" && (!q || matches(e))),
   ]
   const at = Math.min(active, Math.max(0, shown.length - 1))
@@ -163,14 +180,14 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     }
   }
 
-  const groups = (["Pages", "Realms", "Nodes", "Actions"] as const)
+  const groups = (["Pages", "Realms", "Nodes", "People", "Actions"] as const)
     .map((name) => ({ name, entries: shown.flatMap((e, i) => (e.group === name ? [{ e, i }] : [])) }))
     .filter((x) => x.entries.length)
 
   return (
     <>
       <DialogTitle className="sr-only">Search or jump to</DialogTitle>
-      <DialogDescription className="sr-only">A page, a realm, a node or an action, by name.</DialogDescription>
+      <DialogDescription className="sr-only">A page, a realm, a node, a person or an action, by name.</DialogDescription>
       <div className="flex items-center gap-2.5 border-b px-4">
         <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input
@@ -212,7 +229,17 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
                   <motion.span aria-hidden layoutId={`${id}-active`} transition={slide} className="absolute inset-0 bg-muted" />
                 )}
                 <span aria-hidden className="relative text-muted-foreground [&_svg]:size-4">
-                  {e.group === "Pages" ? <CornerDownRightIcon /> : e.group === "Realms" ? <NetworkIcon /> : e.group === "Nodes" ? <ServerIcon /> : <PlusIcon />}
+                  {e.group === "Pages" ? (
+                    <CornerDownRightIcon />
+                  ) : e.group === "Realms" ? (
+                    <NetworkIcon />
+                  ) : e.group === "Nodes" ? (
+                    <ServerIcon />
+                  ) : e.group === "People" ? (
+                    <UserIcon />
+                  ) : (
+                    <PlusIcon />
+                  )}
                 </span>
                 <span className="relative min-w-0 truncate">{e.title}</span>
                 {e.sub && <span className="relative ml-auto truncate pl-3 font-mono text-xs text-muted-foreground">{e.sub}</span>}

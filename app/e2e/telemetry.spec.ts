@@ -89,10 +89,12 @@ test("a phone lists the largest flows, each with its size", async ({ page }) => 
 })
 
 test("a user reads the realm's telemetry, and never its flows", async ({ page }) => {
+  await asRole(page, "user")
+  // Leave the admin's page first, so nothing it asked is counted as the user's.
+  await page.goto("about:blank")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await asRole(page, "user")
-  await page.reload()
+  await page.goto("/protect/telemetry")
   await expect(page.getByRole("region", { name: "guardian realm now" })).toBeVisible()
   await expect(flows(page)).toHaveCount(0)
   expect(asked.filter((p) => p.endsWith("/flows"))).toEqual([])

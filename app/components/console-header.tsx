@@ -8,6 +8,7 @@ import { useMotionValueEvent, useScroll } from "motion/react"
 
 import { CommandPalette } from "@/components/console/command-palette"
 import { useNavPages } from "@/components/nav-pages"
+import { personName } from "@/components/console/manage/vocabulary"
 import { AccountMenu } from "@/components/nav-user"
 import {
   Breadcrumb,
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/breadcrumb"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -31,9 +33,13 @@ export function ConsoleHeader() {
   const { name } = useNavPages()
   const { product, page } = name(pathname)
 
-  // An overlay realm's own page sits beneath Realms.
+  // An overlay realm's own page sits beneath Realms, and a person's beneath People.
   const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
   const realm = realmId ? g.realmById(realmId) : undefined
+  const personId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]
+  const accounts = useAccounts(g.can.audit && !!personId)
+  const person = personId ? accounts.data?.[personId] : undefined
+  const beneath = realm ? g.realmView(realm).title : person ? personName(person) : personId ? "Person" : null
   // The suite's home and the deployment's pages stand alone; a product's pages sit beneath it.
   const grouped = product && product.id !== "overview" && product.id !== "deployment"
 
@@ -67,7 +73,7 @@ export function ConsoleHeader() {
               <BreadcrumbSeparator />
             </>
           )}
-          {realm && page && (
+          {beneath && page && (
             <>
               <BreadcrumbItem>
                 <BreadcrumbLink render={<Link href={page.href} />}>{page.title}</BreadcrumbLink>
@@ -76,7 +82,7 @@ export function ConsoleHeader() {
             </>
           )}
           <BreadcrumbItem className="min-w-0">
-            <BreadcrumbPage className="truncate">{realm ? g.realmView(realm).title : (page?.title ?? "")}</BreadcrumbPage>
+            <BreadcrumbPage className="truncate">{beneath ?? page?.title ?? ""}</BreadcrumbPage>
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>

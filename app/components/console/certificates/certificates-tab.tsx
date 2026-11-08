@@ -26,13 +26,13 @@ import {
 } from "@/components/console/certificates/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { useAddressParams } from "@/components/console/discover/scope"
 import {
+  FigureStrip,
   Meter,
   RowOpenButton,
   rowOpenProps,
   Segmented,
-  StatGrid,
-  StatTile,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -48,6 +48,30 @@ type StatusFilter = "all" | CertStatus
 type KeyFilter = "any" | "pqc" | "classical"
 
 const STATUSES: StatusFilter[] = ["all", "valid", "expiring", "revoked", "expired"]
+const KEYS: KeyFilter[] = ["any", "pqc", "classical"]
+
+/** What the Certificates page's address holds: its status, key and authority, so a link opens any of them. */
+export interface CertificatesParams {
+  status: StatusFilter
+  key: KeyFilter
+  authority: string
+}
+
+/** The Certificates page with these choices: what a link to it says. */
+export function certificatesHref(p: Partial<CertificatesParams>) {
+  const q = new URLSearchParams()
+  if (p.status && p.status !== "all") q.set("status", p.status)
+  if (p.key && p.key !== "any") q.set("key", p.key)
+  if (p.authority && p.authority !== "all") q.set("authority", p.authority)
+  const s = q.toString()
+  return `/manage/certificates${s ? `?${s}` : ""}`
+}
+
+const parse = (sp: URLSearchParams): CertificatesParams => ({
+  status: STATUSES.find((s) => s === sp.get("status")) ?? "all",
+  key: KEYS.find((k) => k === sp.get("key")) ?? "any",
+  authority: sp.get("authority") || "all",
+})
 
 /** A filter's test: "valid" counts what has not lapsed or been revoked, expiring among it. */
 const inStatus = (f: StatusFilter, c: ApiCertificate) =>
@@ -72,44 +96,45 @@ export function CertificateStats({
   const failing = probed.filter((e) => e.outcome !== "holds").length
   const soonest = expiring[0]
   return (
-    <StatGrid>
-      <StatTile
-        label="Issued and valid"
-        value={
-          <>
-            {live.length} <span className="text-sm font-medium">of {certs.length}</span>
-          </>
-        }
-        note={`under ${authorities.length} authorit${authorities.length === 1 ? "y" : "ies"}`}
-      />
-      <StatTile
-        label="Expire within 30 days"
-        value={expiring.length}
-        tone={expiring.length ? "bad" : "default"}
-        note={soonest ? `soonest ${soonest.commonName.split(".").slice(0, 2).join(".")}, in ${daysLeft(soonest.notAfter)} days` : "none"}
-      />
-      <StatTile
-        label="Quantum-safe authentication"
-        info={{ label: "About quantum-safe authentication", text: "ML-DSA from the root to the leaf: nothing in the chain a quantum computer could forge." }}
-        value={
-          <>
-            {safe} <span className="text-sm font-medium">of {certs.length}</span>
-          </>
-        }
-        note={<Meter value={certs.length ? (safe / certs.length) * 100 : 0} tone="ok" label="Quantum-safe share" className="mt-1" />}
-      />
-      <StatTile
-        label="Endpoints that fail post-quantum"
-        value={
-          <>
-            {failing} <span className="text-sm font-medium">of {probed.length}</span>
-          </>
-        }
-        tone={failing ? "bad" : "default"}
-        note="probed · see endpoints"
-        href={onEndpoints}
-      />
-    </StatGrid>
+    <FigureStrip
+      label="At a glance"
+      className="sm:grid-cols-2 lg:grid-cols-4"
+      figures={[
+        {
+          key: "valid",
+          label: "Issued and valid",
+          value: live.length,
+          of: `of ${certs.length}`,
+          note: `under ${authorities.length} authorit${authorities.length === 1 ? "y" : "ies"}`,
+          href: certificatesHref({ status: "valid" }),
+        },
+        {
+          key: "expiring",
+          label: "Expire within 30 days",
+          value: expiring.length,
+          tone: expiring.length ? "warn" : "default",
+          note: soonest ? `soonest ${soonest.commonName.split(".").slice(0, 2).join(".")}, in ${daysLeft(soonest.notAfter)} days` : "none",
+          href: certificatesHref({ status: "expiring" }),
+        },
+        {
+          key: "safe",
+          label: "Quantum-safe authentication",
+          info: { label: "About quantum-safe authentication", text: "ML-DSA from the root to the leaf: nothing in the chain a quantum computer could forge." },
+          value: safe,
+          of: `of ${certs.length}`,
+          children: <Meter value={certs.length ? (safe / certs.length) * 100 : 0} tone="ok" label="Quantum-safe share" className="mt-1" />,
+        },
+        {
+          key: "endpoints",
+          label: "Endpoints that fail post-quantum",
+          value: failing,
+          of: `of ${probed.length}`,
+          tone: failing ? "bad" : "default",
+          note: "probed · see endpoints",
+          href: onEndpoints,
+        },
+      ]}
+    />
   )
 }
 
@@ -118,9 +143,9 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
   const g = useConsole()
   const refresh = useRefreshCertificates()
   const [query, setQuery] = React.useState("")
-  const [status, setStatus] = React.useState<StatusFilter>("all")
-  const [key, setKey] = React.useState<KeyFilter>("any")
-  const [authority, setAuthority] = React.useState("all")
+  const [params, set] = useAddressParams(parse, certificatesHref)
+  const { status, key } = params
+  const authority = authorities.some((a) => a.id === params.authority) ? params.authority : "all"
 
   const q = query.trim().toLowerCase()
   const narrowedBy = (c: ApiCertificate) =>
@@ -136,9 +161,7 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
   const narrowed = status !== "all" || key !== "any" || authority !== "all" || q !== ""
   const clear = () => {
     setQuery("")
-    setStatus("all")
-    setKey("any")
-    setAuthority("all")
+    set({ status: "all", key: "any", authority: "all" })
   }
 
   return (
@@ -150,20 +173,20 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
           listClassName="max-sm:w-full"
           label="Status"
           value={status}
-          onValueChange={setStatus}
+          onValueChange={(s) => set({ status: s })}
           items={STATUSES.map((s) => ({
             value: s,
             label: s === "all" ? "All" : STATUS_LABEL[s],
             count: pool.filter((c) => inStatus(s, c)).length,
           }))}
         />
-        <NativeSelect size="sm" aria-label="Key" value={key} onChange={(e) => setKey(e.target.value as KeyFilter)}>
+        <NativeSelect size="sm" aria-label="Key" value={key} onChange={(e) => set({ key: e.target.value as KeyFilter })}>
           <NativeSelectOption value="any">Any key</NativeSelectOption>
           <NativeSelectOption value="pqc">Quantum-safe keys</NativeSelectOption>
           <NativeSelectOption value="classical">Classical keys</NativeSelectOption>
         </NativeSelect>
         {authorities.length > 1 && (
-          <NativeSelect size="sm" aria-label="Authority" value={authority} onChange={(e) => setAuthority(e.target.value)}>
+          <NativeSelect size="sm" aria-label="Authority" value={authority} onChange={(e) => set({ authority: e.target.value })}>
             <NativeSelectOption value="all">All authorities</NativeSelectOption>
             {authorities.map((a) => (
               <NativeSelectOption key={a.id} value={a.id}>
@@ -294,7 +317,7 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
 }
 
 /** One certificate on a phone: the whole row opens it. */
-function CertificateListItem({ c, onOpen }: { c: ApiCertificate; onOpen: () => void }) {
+export function CertificateListItem({ c, onOpen }: { c: ApiCertificate; onOpen: () => void }) {
   return (
     <button
       type="button"

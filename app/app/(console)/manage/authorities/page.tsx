@@ -1,9 +1,9 @@
 import type { Metadata } from "next"
 
-import { LaterView } from "@/components/console/views/later"
+import { AuthoritiesView } from "@/components/console/views/authorities"
 
 export const metadata: Metadata = { title: "Authorities" }
 
 export default function AuthoritiesPage() {
-  return <LaterView href="/manage/authorities" />
+  return <AuthoritiesView />
 }

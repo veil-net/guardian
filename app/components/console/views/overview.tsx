@@ -24,7 +24,7 @@ import {
   StatusDot,
   type Figure,
 } from "@/components/console/primitives"
-import { pendingWord } from "@/components/console/views/accounts"
+import { peopleHref, pendingWord, personHref } from "@/components/console/manage/vocabulary"
 import { useNavPages, type NavProduct, type ProductId } from "@/components/nav-pages"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useAuditCatalogue, useAuditTests } from "@/hooks/use-audit"
@@ -387,7 +387,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
     const safe = live.filter((c) => c.keyClass === "pqc").length
     const soon = certs.filter((c) => c.status === "expiring").sort((a, b) => a.notAfter.localeCompare(b.notAfter))
     const authorityCount = Object.keys(authorities.data ?? {}).length
-    const peopleNote = [pending.length && `${pending.length} not signed in yet`, disabled.length && `${disabled.length} disabled`]
+    const peopleNote = [pending.length && `${pending.length} pending setup`, disabled.length && `${disabled.length} disabled`]
       .filter(Boolean)
       .join(" · ")
     areas.push({
@@ -453,9 +453,9 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
         key: "people",
         tone: "warn",
         product: "Manage",
-        title: `${pending.length} people have not signed in yet`,
+        title: `${pending.length} people have setup to finish`,
         action: "Open people",
-        href: "/manage/people",
+        href: peopleHref({ filter: "pending" }),
       })
     else
       for (const a of pending)
@@ -463,10 +463,10 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
           key: `account:${a.id}`,
           tone: "warn",
           product: "Manage",
-          title: `${`${a.firstName} ${a.lastName}`.trim() || a.username} has not signed in yet`,
+          title: `${`${a.firstName} ${a.lastName}`.trim() || a.username} has setup to finish`,
           sub: `At their first sign-in: ${a.pending.map(pendingWord).join(", ")}.`,
-          action: "Open people",
-          href: "/manage/people",
+          action: "Open person",
+          href: personHref(a.id),
         })
   }
 
