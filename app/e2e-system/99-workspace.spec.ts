@@ -16,7 +16,8 @@ const NAME = "extaud"
 
 test("an outside auditor's account reaches nothing until admitted to an audit", async ({ as }) => {
   const admin = await as("sysadmin")
-  const made = await call(admin, "POST", "/accounts", { username: NAME, firstName: "Ext", lastName: "Auditor" })
+  // No role of the ladder, said outright: the API takes a missing role as a mistake, not as none.
+  const made = await call(admin, "POST", "/accounts", { username: NAME, firstName: "Ext", lastName: "Auditor", role: null })
   expect(made.status).toBe(201)
   save((s) => {
     s.people[NAME] = { username: NAME, password: made.body.temporaryPassword as string, role: null, id: made.body.account.id as string }
