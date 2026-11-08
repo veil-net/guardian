@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -204,7 +206,22 @@ function setup(
   /** What Keycloak had been asked by the time each record was written. */
   const askedBefore: number[] = [];
   const store = { fails: false };
+  /** Running machines each account owns, as `nodes` would count them. */
+  const machines: Record<string, number> = {};
+  const dialect = new PgDialect();
   const db = {
+    select: () => ({
+      from: () => ({
+        where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+          const asked = dialect
+            .sqlToQuery(cond)
+            .params.find(
+              (p): p is string => typeof p === 'string' && p in machines,
+            );
+          return Promise.resolve([{ owned: asked ? machines[asked] : 0 }]);
+        },
+      }),
+    }),
     insert: () => ({
       values: (row: Record<string, unknown>) => {
         if (store.fails) {
@@ -265,6 +282,7 @@ function setup(
     keycloak,
     recorded,
     askedBefore,
+    machines,
     store,
     revocations,
     service,
@@ -733,6 +751,24 @@ describe('AccountsService', () => {
       await service.remove(other, actor);
       expect(keycloak.users.has(other)).toBe(false);
       expect(keycloak.users.has(adminId)).toBe(true);
+    });
+
+    it('refuses to delete an account that still owns a running machine, until it is handed on', async () => {
+      const { keycloak, service, actor, recorded, machines } = setup();
+      const mgr = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      machines[mgr] = 2;
+
+      await expect(service.remove(mgr, actor)).rejects.toThrow(
+        new ConflictException(
+          'mgr still owns 2 running machines. Hand them to someone else first (Machines, Owner), then delete the account.',
+        ),
+      );
+      expect(keycloak.users.has(mgr)).toBe(true);
+      expect(recorded).toHaveLength(0);
+
+      machines[mgr] = 0;
+      await service.remove(mgr, actor);
+      expect(keycloak.users.has(mgr)).toBe(false);
     });
 
     it('in brokered mode, locks a federated account and nothing else', async () => {

@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
@@ -28,7 +28,7 @@ import {
   TokenRevocations,
 } from '../auth/token-revocations';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { accountEvents, type AccountAction } from '../database/schema';
+import { accountEvents, nodes, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
   toAccountEventView,
@@ -305,11 +305,37 @@ export class AccountsService {
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
       }
+      await this.assertOwnsNoMachines(id, user.username);
 
       await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
         this.keycloak.deleteUser(id),
       );
     });
+  }
+
+  /**
+   * Refuses to delete an account that still answers for a running machine.
+   * Every machine has an owner who is an enabled person (`ownerFor`), and an
+   * account deleted from under its machines would leave them answering to
+   * nobody, with nothing to say who should. Its machines are handed on first
+   * -- a manager's `PATCH /realms/:r/nodes/:id { owner }`, recorded -- and
+   * then it goes. A revoked machine keeps its owner as a record, and holds up
+   * nothing.
+   */
+  private async assertOwnsNoMachines(
+    id: string,
+    username: string,
+  ): Promise<void> {
+    const [{ owned }] = await this.db
+      .select({ owned: sql<number>`count(*)::int` })
+      .from(nodes)
+      .where(and(eq(nodes.ownerSubject, id), eq(nodes.status, 'active')));
+    if (owned > 0) {
+      throw new ConflictException(
+        `${username} still owns ${owned === 1 ? 'a running machine' : `${owned} running machines`}. ` +
+          'Hand them to someone else first (Machines, Owner), then delete the account.',
+      );
+    }
   }
 
   /**

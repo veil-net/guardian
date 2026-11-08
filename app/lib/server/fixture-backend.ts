@@ -887,6 +887,13 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "DELETE") {
         standaloneOnly()
         keepAnAdmin(acct)
+        // As the API refuses it: an account deleted from under its running machines would leave them answering to nobody.
+        const owned = nodes.filter((n) => n.status === "active" && n.owner.subject === acct.id).length
+        if (owned)
+          throw new Refusal(
+            409,
+            `${acct.username} still owns ${owned === 1 ? "a running machine" : `${owned} running machines`}. Hand them to someone else first (Machines, Owner), then delete the account.`
+          )
         accounts.splice(accounts.indexOf(acct), 1)
         record("deleted", acct.username, { role: acct.role })
         return null

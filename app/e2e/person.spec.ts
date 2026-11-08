@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { accountMenu, asRole, dialog, expect, isMobile, nodeSheet, test, toast } from "./fixtures"
+import { accountMenu, asRole, dialog, expect, expectRefusal, isMobile, nodeSheet, test, toast } from "./fixtures"
 
 /**
  * One person's page: their account and every change an admin may make to it,
@@ -91,6 +91,18 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   await del.getByRole("button", { name: "Delete account" }).click()
   await expect(page).toHaveURL(/\/manage\/people$/)
   await expect(toast(page, "s.ibarra is deleted.")).toBeVisible()
+})
+
+test("an account that still owns running machines is not deleted, and says why", async ({ page }) => {
+  // The API's 409, which the browser logs as a failed request.
+  expectRefusal(page, 409)
+  await page.goto(`/manage/people/${HALE}`)
+  await region(page, "Profile").getByRole("button", { name: "Delete…" }).click()
+  const del = dialog(page, "Delete m.hale?")
+  await del.getByLabel("Type m.hale to confirm").fill("m.hale")
+  await del.getByRole("button", { name: "Delete account" }).click()
+  await expect(del).toContainText("m.hale still owns 4 running machines. Hand them to someone else first (Machines, Owner), then delete the account.")
+  await expect(page).toHaveURL(new RegExp(`/manage/people/${HALE}$`))
 })
 
 test("a manager hands one of the person's machines on, from their page @desktop", async ({ page }) => {

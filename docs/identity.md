@@ -198,6 +198,10 @@ those records have been read both read as unknown.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
+- **Delete an account that still owns a running machine.** Every machine
+  answers to an enabled person; a manager hands it on first (Machines, Owner,
+  recorded), then the account goes. A revoked machine keeps its owner as a
+  record and holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
