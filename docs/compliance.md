@@ -41,7 +41,11 @@ The architecture, images, and control implementations are identical across all
 three. Switching jurisdiction is one line in `secrets/.env` (`GUARDIAN_PROFILE`)
 and a `setup.sh` run, which holds both realms, guardian's and master's, to the
 new profile's lockout, password, session and event settings and its banner,
-with no re-import and so no account lost.
+with no re-import and so no account lost. It does that signed in as
+`bootstrap-admin`; with that account disabled, as it should be once a
+break-glass administrator exists, setup names each setting that changed, with
+its new value, and a Keycloak administrator sets it in both realms
+([deployment](deployment.md#upgrades)).
 
 ## Control mapping
 
@@ -58,19 +62,19 @@ with no re-import and so no account lost.
 
 | Control | Implementation | Where |
 |---|---|---|
-| AC-2 | Account lifecycle in Keycloak, managed standalone from the console's People page by admins: create with a role and a forced first-sign-in password change and TOTP enrolment, change role, disable, reset, delete. A change applies at the holder's next request — their earlier tokens are refused — and disabling ends their sessions. Brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here, and the console creates and re-roles nobody. Outside auditors hold `guardian-external-auditor`, a role outside the ladder granted in Keycloak, never by guardian; it opens only the audits an admin admits them to, for those audits' period, and membership is recorded, removal included | `brokered.json`, `api/src/accounts/` |
+| AC-2 | Account lifecycle in Keycloak, managed standalone from the console's People page by admins: create with a role and a forced first-sign-in password change and TOTP enrolment, change role, disable, reset, delete. A change applies at the holder's next request — their earlier tokens are refused — and disabling ends their sessions. Brokered mode propagates upstream changes on every login (`syncMode=FORCE`), so an upstream revocation takes effect here, and the console creates and re-roles nobody. Outside auditors hold `guardian-external-auditor`, a role outside the ladder, which `setup.sh` creates and keeps holding no role and held by none, granted in Keycloak, never by guardian; it opens only the audits an admin admits them to, for those audits' period, and membership is recorded, removal included | `brokered.json`, `api/src/accounts/` |
 | AC-2(4) | Every account change made through the console is recorded, before Keycloak is asked, with the admin who made it, the account, the role before and after, the source address and how Keycloak answered (`account_events`); a change that cannot be recorded is not made; Keycloak's admin events record the same changes as the service account's | `api/src/accounts/`, realm `adminEventsEnabled` |
 | AC-2(j) | Access review: auditors read every account, its role and status, and the change record, and write nothing. A periodic review is recorded: every account as it stood, each row's decision by whom and when, nobody deciding their own and an admin's row and the closing left to a different admin -- or, with none, closed saying so -- and it goes into the evidence | `api/src/accounts/accounts.controller.ts`, `api/src/audit/reviews/` |
 | AC-3 | `JwtAuthGuard` (global, deny-by-default with explicit `@Public()`) + `RolesGuard` reading the `guardian_roles` claim | `api/src/auth/` |
 | AC-3 / AC-5 | Four tiers as **Keycloak composite realm roles**, `admin ⊃ manager ⊃ auditor ⊃ user`. A route declares the lowest tier that may reach it; the hierarchy lives in the identity provider rather than being expanded in application code, so there is one description of it | `keycloak/realms/*.json`, `api/src/auth/roles.ts` |
 | AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, as are block, unblock and moving a node's compartments; the node write surface — commissioning, manifests, revocation, what a node serves, a CLI control credential — is `manager`. Certificates follow the same line: issuing and renewing (which lapse on their own) and probing are `manager`; revoking a certificate (final) and everything about an authority are `admin`; auditors read them all and change nothing | `docs/identity.md#where-they-bite`, [certificates.md](certificates.md#who-may-do-what) |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
-| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding exactly one API route — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
+| AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding the API one route that acts — machine renewal — and four public reads of the certificate authorities' distribution point — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
 | AC-6 | Machine callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
-| AC-6 | The API's two Keycloak service accounts hold what each needs and no more: `guardian-accounts` four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), `guardian-audit` `view-events` alone, which reads Keycloak's records and nothing else; each client one scope, `kc-admin-api`, so its tokens are good for Keycloak's admin API and carry no profile or role claims; all re-asserted by every `setup.sh` run, which creates `guardian-audit` where a realm imported before it lacks it; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
+| AC-6 | The API's two Keycloak service accounts hold what each needs and no more: `guardian-accounts` four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), `guardian-audit` `view-events` alone, which reads Keycloak's records and nothing else; each client one scope, `kc-admin-api`, so its tokens are good for Keycloak's admin API and carry no profile or role claims; all re-asserted by every `setup.sh` run that can sign in as `bootstrap-admin`, which creates `guardian-audit` where a realm imported before it lacks it, and named for an administrator to set when it cannot; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
-| AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run. The console shows which accounts are locked out, and an admin lets one in again, recorded in `account_events` as `unlocked` | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`), `api/src/accounts/` |
-| AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
+| AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run, or, with `bootstrap-admin` disabled, by an administrator setting what setup names. The console shows which accounts are locked out, and an admin lets one in again, recorded in `account_events` as `unlocked` | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`), `api/src/accounts/` |
+| AC-8 | The profile's system-use notice on Keycloak's sign-in page, in both realms — guardian's and master's, where Keycloak's own administrators sign in — before anything is asked. The sign-in form, and in brokered mode the agency's sign-in, appear only once the person ticks that they consent, at every sign-in that reaches the page. Setup refuses a banner turned on with no text and holds both realms to the profile on every run, or, with `bootstrap-admin` disabled, names a changed banner for an administrator to set. An open SSO session signs in again without the page, its notice accepted when it began; smartcard sign-in would pass no page at all — see [its gap](#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) | `keycloak/themes/guardian/`, `profiles/*.env`, `setup.sh` |
 | AC-11 / AC-12 | Session idle and max lifespans, from the profile. Keycloak enforces both, and the console enforces the idle one too: it polls, a poll can refresh the token, and to Keycloak a refreshed token is a session in use — so the console signs out after the idle period Keycloak gave the sign-in with no key, click, scroll, touch or return to the window in any of its tabs, and warns a minute before with a way to stay (WCAG 2.2.1). The session cookie carries no lifetime of its own; the session behind it ends with its refresh token, a refusal from Keycloak, or that sign-out | `profiles/*.env`, `app/components/console/idle-sign-out.tsx` |
 
 ### Audit and accountability
@@ -324,8 +328,10 @@ Guardian is in development and keeps one migration, the initial schema,
 regenerated with every schema change. An upgrade that changes the schema starts the
 guardian database over: the realm root returns from the mounted credential and
 accounts are Keycloak's, but every sub-realm, node, renewal record, account and
-control event, the post-quantum inventory, and the telemetry secret are lost, and the
-fleet is commissioned again. See [deployment.md](deployment.md#upgrades).
+control event, the post-quantum inventory, the audit area's records and signing keys,
+and the telemetry secret are lost, and the fleet is commissioned again. A pack handed
+out before then checks only against the keys saved before the reset. See
+[deployment.md](deployment.md#upgrades).
 
 **Against:** CP-10 (recovery and reconstitution) and CM-3 (change control), for a
 deployment that must carry its records across a release.
@@ -368,10 +374,15 @@ read by people.
 Three things follow from the API changing accounts, and reading Keycloak's
 records, itself rather than an operator doing it in Keycloak's console.
 
-- **`account_events` and `keycloak_events` are not append-only at the
-  database.** The API's database role owns the tables, so the process that
-  writes a record could also rewrite one. pgaudit records every write to them,
-  which is what an assessor checks.
+- **Guardian's audit records are not append-only at the database.**
+  `account_events` and `keycloak_events`, and every other record that only
+  grows -- `control_events`, `pki_events`, `node_renewals`, `evidence_packs`,
+  `evidence_downloads`, `access_reviews` and `access_review_items`,
+  `audit_test_transitions`, `audit_members`, `audit_requests`,
+  `audit_request_comments`, and `signing_keys`, retired but never deleted --
+  are owned by the API's database role, so the process that writes a record
+  could also rewrite one. pgaudit records every write to them, which is what an
+  assessor checks.
 - **Token revocation is in the API's memory**, seeded from `account_events` at
   start. Two API instances would each refuse only the changes made through
   them — the same single-instance assumption as the throttle.
@@ -381,10 +392,12 @@ records, itself rather than an operator doing it in Keycloak's console.
   container; `guardian-audit`'s, taken, reads Keycloak's records and nothing
   else.
 
-**Contained by:** pgaudit on the table; a single API instance by design; the
+**Contained by:** pgaudit on the tables; a single API instance by design; the
 secret's entropy and placement.
 **Against:** AU-9 (protection of audit information), AC-2(4).
-**To close:** a `REVOKE UPDATE, DELETE` on the table for a separate writer role;
+**To close:** a `REVOKE UPDATE, DELETE` on those tables for a separate writer
+role, with what a record may still change -- a pack settling, a review's
+decisions, a request's answer -- written as rows of its own;
 a shared revocation store if the API is ever scaled out; a caddy rule refusing
 `/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`
 and `guardian-audit` from outside the stack.
@@ -480,33 +493,6 @@ checked by `conflux cert`, and inherit what it does not do.
 implementation. **To close:** an OCSP responder in conflux; the module's certificate;
 an HTTP distribution point where a site wants one.
 
-## Evidence to collect
-
-`pnpm run test:e2e` in `api/` produces a transcript for the access control
-claims above — deny-by-default, role enforcement, audience binding and signature
-tampering, asserted against the deployed API with tokens a live Keycloak signed,
-rather than against mocks. Capture its output for the package.
-
-`pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
-Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
-empty database, runs on the CI tree's credential (`ci/tree/`) with an `anchord`
-pinned to that tree, and drives the
-whole surface **over the HTTP routes through the real `RolesGuard`**: credential
-ingestion, sub-realm minting, node commissioning, manifest issuance, machine
-renewal without a session, and revocation. It publishes nothing and labels
-everything, so a killed run leaves nothing behind.
-
-The rest an assessor will ask for:
-
-1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1` on the FIPS base (`0` on stock Node)
-2. `/opt/openssl/bin/openssl list -providers` inside each Node container on the FIPS base → FIPS provider present
-3. Keycloak startup log showing strict FIPS mode
-4. `SHOW ssl;` in Postgres → `on`; a plaintext connection attempt → rejected
-5. Realm export showing the active password policy and session timeouts
-6. pgaudit output for a privileged action
-7. SBOM per image, with digests matching what is deployed
-8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)
-
 ### 19. Keycloak's sign-in records are kept past its expiry, and not for master
 
 Guardian reads the guardian realm's sign-ins and admin changes into
@@ -559,3 +545,29 @@ must sit in a hardware module or with a separate custodian.
 **To close:** signing through an HSM or a key the deployer holds apart from the
 stack.
 
+## Evidence to collect
+
+`pnpm run test:e2e` in `api/` produces a transcript for the access control
+claims above — deny-by-default, role enforcement, audience binding and signature
+tampering, asserted against the deployed API with tokens a live Keycloak signed,
+rather than against mocks. Capture its output for the package.
+
+`pnpm run test:e2e` in `api/` brings up the deployment's own images -- Postgres,
+Keycloak in strict FIPS, and the API with a real `anchord` inside it -- from an
+empty database, runs on the CI tree's credential (`ci/tree/`) with an `anchord`
+pinned to that tree, and drives the
+whole surface **over the HTTP routes through the real `RolesGuard`**: credential
+ingestion, sub-realm minting, node commissioning, manifest issuance, machine
+renewal without a session, and revocation. It publishes nothing and labels
+everything, so a killed run leaves nothing behind.
+
+The rest an assessor will ask for:
+
+1. `docker compose exec api node -e "console.log(require('crypto').getFips())"` → `1` on the FIPS base (`0` on stock Node)
+2. `/opt/openssl/bin/openssl list -providers` inside each Node container on the FIPS base → FIPS provider present
+3. Keycloak startup log showing strict FIPS mode
+4. `SHOW ssl;` in Postgres → `on`; a plaintext connection attempt → rejected
+5. Realm export showing the active password policy and session timeouts
+6. pgaudit output for a privileged action
+7. SBOM per image, with digests matching what is deployed
+8. Clean start on a FIPS-mode host — see [fips.md](fips.md#containers-do-not-inherit-host-crypto)

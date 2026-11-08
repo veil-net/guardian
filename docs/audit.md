@@ -119,8 +119,11 @@ part way, which also ends the download without its last bytes.
 
 **The keys** are made at first boot, their private halves sealed. `POST
 /audit/signing-keys/rotate` (admin) retires the keys in use and makes new ones;
-a retired key stays listed, so last year's pack still checks. What the signature
-does and does not show, and who could sign, is [gap 20](compliance.md).
+a retired key stays listed, so last year's pack still checks -- until a schema
+change starts the database over and every key with it: keep the keys
+(`GET /audit/signing-keys`) with the packs they signed before an upgrade does
+([deployment](deployment.md#upgrades)). What the signature does and does not
+show, and who could sign, is [gap 20](compliance.md).
 
 **Packs hold personal information** -- people, roles, the addresses they signed in
 from. They are made for an auditor; keep them as you keep the rest of your audit

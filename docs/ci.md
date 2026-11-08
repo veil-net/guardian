@@ -118,7 +118,7 @@ The same scripts run locally:
 ```console
 $ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
-$ ci/run.sh node:26-trixie-slim api pnpm exec jest    # the unit suite, on bin/ and ci/tree/
+$ ci/run.sh node:26-trixie-slim api pnpm test         # the unit suite, on bin/ and ci/tree/
 $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/
 ```
 
@@ -128,9 +128,11 @@ which is what a deployment builds.
 
 ## The self-hosted runner
 
-Every job runs on the organisation's self-hosted runner, labelled `Docker`, which outlives the
-job. So nothing a job writes in the checkout is root's (every container runs as the runner's
-user), the anchor pair and the conflux build are kept between runs (`GUARDIAN_CI_CACHE`, by
-default `~/.cache/guardian-ci`), and the system suite takes a lock per host, since two runs
-side by side would contend for its machines. No job runs a fork's pull request: the machine
-survives the job, holds a Docker socket, and can mint a token that reads anchor.
+Every `ci.yml` job runs on the organisation's self-hosted runner, labelled `Docker`, which
+outlives the job. So nothing a job writes in the checkout is root's (every container runs as
+the runner's user), the anchor pair and the conflux build are kept between runs
+(`GUARDIAN_CI_CACHE`, by default `~/.cache/guardian-ci`), and the system suite takes a lock per
+host, since two runs side by side would contend for its machines. No job runs a fork's pull
+request: the machine survives the job, holds a Docker socket, and can mint a token that reads
+anchor. `branch-flow.yml` and `back-merge.yml` run on GitHub's `ubuntu-latest` instead, not
+on this runner.

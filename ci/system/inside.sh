@@ -14,7 +14,8 @@
 #      the same conflux (setup.sh --conflux).
 #   5. The runner leaves the default bridge for the stack's `outside` network,
 #      so it too has no way off the host, and the specs run.
-#   6. Always: logs collected and redacted, then everything torn down.
+#   6. Always: logs collected, and they and the report redacted, then everything
+#      torn down.
 set -euo pipefail
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -46,8 +47,11 @@ finish() {
       docker exec "$id" journalctl -u conflux --no-pager 2>&1
     } >"${ARTIFACTS}/logs/machine-${name}.log"
   done
-  # The junit report too: it carries what each test printed.
-  python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log "${ARTIFACTS}/junit.xml"
+  # And everything Playwright wrote beside them, which goes into the same upload:
+  # the junit and HTML reports and test-results/, which carry what each test
+  # printed and how each failure read.
+  python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log \
+    "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results"
 
   # Out of the stack's network first: compose cannot remove a network a
   # container is still on.
@@ -148,6 +152,9 @@ say "The suite"
 [ -z "${SYSTEM_EVIDENCE:-}" ] || mkdir -p "$SYSTEM_EVIDENCE"
 export SYSTEM_RUN="$RUN" SYSTEM_TREE="$TREE" SYSTEM_STATE="$STATE" SYSTEM_NETWORK="$NETWORK" \
   SYSTEM_MACHINE_IMAGE="${RUN}/machine:run" SYSTEM_ARTIFACTS="$ARTIFACTS"
+# No snapshot of a failing test's page for the report's "copy prompt": the
+# pages carry manifests, identity seeds and temporary passwords.
+export PLAYWRIGHT_NO_COPY_PROMPT=1
 cd "${TREE}/app"
 args=(-c playwright.system.config.ts)
 [ -z "${GREP}" ] || args+=(--grep "$GREP")

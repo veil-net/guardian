@@ -321,13 +321,13 @@ from the host there, beside the credential:
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
 | `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
-| `postgres_superuser_password` … `inventory_token` | ten generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
+| `postgres_superuser_password` … `inventory_token` | eleven generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
 | `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
 | `test-users.env` | only with `--seed-test-users` |
 | `first-admin.env` | only with `--first-admin`: that admin's temporary password, 0400 |
-| `<name>.<time>.bak` | only after `--force`: each secret, and the settings, it replaced |
+| `<name>.<time>.bak` | what was replaced: after `--force`, each secret, the settings and `test-users.env`; and a `first-admin.env` an earlier `--first-admin` wrote, once another account is made |
 
 From the first run on, `secrets/.env` is the configuration and `.env.example`
 is not read again. **To change a setting, edit `secrets/.env` and run
@@ -429,7 +429,8 @@ the updater.
    comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
    `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`, and
    `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`. Links `./.env` to it for compose
-3. Generates ten secrets under `./secrets/` (never environment variables —
+3. Generates eleven secrets under `./secrets/`, and from one of them the API's
+   database URL (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
@@ -472,11 +473,18 @@ the updater.
    client scope, without which Keycloak's admin API refuses its tokens; its
    service account holds exactly
    `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
-   sign in through guardian's login theme with the profile's banner; and the
-   master realm holds the profile's lockout, password, session and event
-   settings. Each is changed only when it differs. With `--first-admin <name>` it then creates
-   that guardian admin, if there is no account by that name, with a temporary
-   password in `./secrets/first-admin.env` (0400) — never printed
+   sign in through guardian's login theme with the profile's banner; both
+   realms, master and guardian, hold the profile's lockout, password, session
+   and event settings; the `guardian-audit` client exists with the secret in
+   `./secrets/`, its service account holding exactly `view-events` and its
+   client exactly `kc-admin-api`; and the `guardian-external-auditor` role
+   exists, holding no role and held by none. Each is changed only when it
+   differs, and each step stands alone: one that fails is named with what
+   Keycloak said and what to set by hand, and the rest still run. With
+   `--first-admin <name>` it also creates that guardian admin, if there is no
+   account by that name, with a temporary password in
+   `./secrets/first-admin.env` (0400) — never printed; a file an earlier run
+   left there is kept beside it as `first-admin.env.<time>.bak`
 
 It is idempotent. Re-running after a profile change re-renders only the realm.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
@@ -554,7 +562,7 @@ come back with it.
 1. Standalone: run `./setup.sh --first-admin <name>` once, and sign in to the
    app as that admin with the temporary password in `./secrets/first-admin.env`
    — Keycloak has it set up a one-time code and choose a new password, then
-   delete the file. Everyone after it is made in the console's **Accounts**
+   delete the file. Everyone after it is made on the console's **People**
    page ([identity.md](identity.md#accounts-in-the-console)). Brokered: the
    agency identity provider holds the accounts, and its groups the roles
 2. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
@@ -563,8 +571,9 @@ come back with it.
 3. **Create the real break-glass admin in the master realm, verify it works,
    disable `bootstrap-admin`** — see [identity.md](identity.md#break-glass).
    Setup signs in as `bootstrap-admin` to keep Keycloak in line (step 9 above),
-   so with it disabled a later change of address or account-management client
-   is applied by hand; setup says what to set
+   so with it disabled a later change of address, account-management secret,
+   login banner or profile setting is applied by hand; setup names each one
+   and what to set
 4. Point audit shipping at your SIEM
 5. Exercise the break-glass path with the IdP unreachable
 
@@ -690,8 +699,13 @@ recreates the roles and databases the first start already made, so psql's
 > `./secrets/`, and applies to Keycloak what its realm, imported once, does not
 > take from a re-render: the app client's address, the account-management
 > client's secret, scope and service account's roles, the login theme and banner,
-> and the master realm's policy. With `bootstrap-admin` disabled that last step is
-> done by hand, and setup names each setting.
+> the lockout, password, session and event settings of both realms, master and
+> guardian, the `guardian-audit` client, and the `guardian-external-auditor`
+> role. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
+> each of these that this run changed — the address, a secret it drew, the
+> banner, each profile setting with its new value — for a Keycloak administrator
+> to set by hand, and on a run that draws `guardian-audit`'s secret it names
+> that client and the role too, since it cannot see whether Keycloak has them.
 >
 > **Keycloak 26.8.2** makes its admin API refuse any token without the
 > `kc-admin-api` scope. A realm imported before it has that scope but not on
@@ -707,6 +721,14 @@ recreates the roles and databases the first start already made, so psql's
 > secret in `./secrets/keycloak_audit_client_secret`. With `bootstrap-admin`
 > disabled, setup says what to create by hand; until it exists the sign-in
 > records answer 503 and accounts show no last sign-in.
+>
+> **The `guardian-external-auditor` role** is the outside auditor's
+> ([audit](audit.md#the-auditor-workspace)). A realm imported before it existed
+> has no such role, and setup creates it; one where it was given associated
+> roles, or made one of another role's, setup puts back outside the ladder. With
+> `bootstrap-admin` disabled, an admin creates it in Keycloak's admin console,
+> realm guardian, Realm roles, with no associated roles; until it exists no
+> outside auditor can be admitted to an audit.
 
 > ### A schema change starts guardian's database over
 >
@@ -736,29 +758,50 @@ recreates the roles and databases the first start already made, so psql's
 >
 >
 > **Keep the records first.** The logs -- account, control and certificate events,
-> every renewal attempt, and Keycloak's records past its own 90 days -- go with the database, so take them out before it goes. Save
-> each one's whole period as CSV: signed in to the console, open its `.csv` route with no
-> range under `https://<GUARDIAN_HOST>/api/guardian/` -- `accounts/events.csv`,
+> every renewal attempt, and Keycloak's records past its own 90 days -- and the
+> audit area's -- evidence packs and their signing keys, access reviews, audit
+> tests' history, audits with their members, requests and comments -- go with the
+> database, so take them out before it goes. Signed in to the console, open each
+> under `https://<GUARDIAN_HOST>/api/guardian/`. The logs, each one's whole period
+> as CSV, its `.csv` route with no range -- `accounts/events.csv`,
 > `pki/events.csv`, and for each realm `realms/<id>/control-events.csv` and
 > `realms/<id>/renewals/history.csv`, and Keycloak's records as guardian keeps
 > them, `audit/sign-ins.csv?type=` for each kind and `audit/keycloak-changes.csv`
-> ([architecture](architecture.md#records-any-period-a-page-at-a-time)). Then dump the
-> tables as they stand:
+> ([architecture](architecture.md#records-any-period-a-page-at-a-time)). The audit
+> area's as it answers them -- `audit/signing-keys`, every key's public half,
+> retired ones included; `audit/packs`, and for each pack
+> `audit/packs/<id>/manifest.json`; for each access review
+> `audit/reviews/<id>/review.csv`; and for each audit `audit/audits/<id>`
+> ([audit](audit.md)). Then dump the tables as they stand:
 >
 > ```bash
 > docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
->   -t account_events -t control_events -t pki_events -t node_renewals -t keycloak_events \
+>   -t account_events -t control_events -t pki_events -t node_renewals \
+>   -t keycloak_events -t audit_state \
+>   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
+>   -t audit_test_transitions -t audit_test_settings \
+>   -t audits -t audit_members -t audit_requests -t audit_request_comments \
 >   | gzip > guardian-records-$(date -u +%F).sql.gz
 > ```
 >
 > The dump is a copy to keep, under the custody of your other audit records; it is
-> not loaded back, since the new schema may differ. The CSVs are what an auditor reads.
+> not loaded back, since the new schema may differ. `signing_keys` is left out of
+> it: beside each public half it holds the private one, sealed, which belongs with
+> nothing but the deployment; the public halves are what `audit/signing-keys`
+> answered. The CSVs and those answers are what an auditor reads.
+>
+> **Signed packs outlive their keys.** The keys are made again at the API's next
+> start, so a pack handed out before the reset no longer matches any key
+> `GET /audit/signing-keys` lists, and its signature can be checked only against
+> the keys saved above. An auditor holding packs should keep each with the keys
+> that signed it before the upgrade.
 >
 > **What it costs:** the realm root comes back from the credential, and people's
 > accounts are Keycloak's, so both stay. Everything else guardian held is gone —
 > every sub-realm, node, renewal record, account and control event, the
 > post-quantum inventory's ninety days, every certificate authority with what it
-> issued (relying parties then trust new roots), and the telemetry secret — so every machine
+> issued (relying parties then trust new roots), the audit area's records and its
+> signing keys, and the telemetry secret — so every machine
 > in the fleet is commissioned again, and the inventory starts empty and fills as
 > their observers report. The `inventory_flows` table is such a change, and with it
 > comes the `inventory_token` secret, which compose will not start without and

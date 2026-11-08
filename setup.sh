@@ -134,8 +134,8 @@ Options:
                        stack is up. Its temporary password is written to
                        ./secrets/first-admin.env, never printed; Keycloak makes
                        it set up a one-time code and choose a new password at
-                       first sign-in. Everyone after it is made by an admin in
-                       the console's Accounts page.
+                       first sign-in. Everyone after it is made by an admin on
+                       the console's People page.
   --seed-test-users    Seed one local account per operator tier -- test-admin,
                        test-manager, test-auditor, test-user -- so each tier can
                        actually be signed in as. Standalone mode only, and NOT
@@ -1712,7 +1712,9 @@ if [ "$SEED_TEST_USERS" = "1" ]; then
   # The passwords are kept once written, like every other secret here: a
   # Keycloak that has imported its realm ignores a re-seed, so fresh ones would
   # only make ./secrets/test-users.env stop matching the accounts it describes.
-  # --force draws new ones.
+  # --force draws new ones, keeping the file it replaces beside it as it keeps
+  # every secret.
+  [ "$FORCE" -eq 0 ] || keep_replaced "${SECRETS}/test-users.env"
   SEEDED="$(python3 - "$RENDERED" "${SECRETS}/test-users.env" "$FORCE" <<'SEEDPY'
 import json, os, secrets, string, sys
 
@@ -1841,6 +1843,25 @@ then
   BANNER_MOVED=1
 fi
 
+# The profile's lockout, password rules, session lifetimes and events, which
+# the same reconcile holds both realms to, and which ones moved since the realm
+# last rendered, each as it now is: a Keycloak administrator is told them when
+# that cannot run.
+POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
+  waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
+  ssoSessionIdleTimeout ssoSessionMaxLifespan eventsEnabled eventsExpiration adminEventsEnabled
+  adminEventsDetailsEnabled passwordPolicy"
+POLICY_MOVED=""
+if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
+  POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
+import json, sys
+old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+show = lambda v: v if isinstance(v, str) else json.dumps(v)
+print(", ".join("%s=%s" % (k, show(new.get(k))) for k in sys.argv[3].split() if old.get(k) != new.get(k)))
+MOVED
+)"
+fi
+
 if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
   rm -f "$RENDERED"
   skip "secrets/realms/${REALM_TEMPLATE} (unchanged)"
@@ -1878,18 +1899,26 @@ fi
 # reaches it through the admin CLI instead, as the bootstrap admin, on every run
 # -- idempotently, each step saying whether it changed anything:
 #
-#   - the app's client names the current address. Only its URLs name it --
+#   - app: the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
 #     sign-in failing with "invalid redirect_uri".
-#   - guardian-accounts holds the secret in ./secrets/, its service account
-#     exactly view-users, query-users, manage-users and view-clients, and its
-#     client exactly the kc-admin-api scope: a secret --force drew is set, and a
-#     role or scope somebody added by hand is taken away.
-#   - with --first-admin, that account exists.
-#   - guardian-audit exists -- made here in a realm imported before it did --
-#     with the secret in ./secrets/, its service account exactly view-events,
-#     and its client exactly the kc-admin-api scope. Last, and on its own, so
-#     a failure there costs that step alone.
+#   - accounts: guardian-accounts holds the secret in ./secrets/, its service
+#     account exactly view-users, query-users, manage-users and view-clients,
+#     and its client exactly the kc-admin-api scope: a secret --force drew is
+#     set, and a role or scope somebody added by hand is taken away.
+#   - banner_guardian, banner_master: both realms sign in through guardian's
+#     theme, with the profile's banner.
+#   - master_policy, guardian_policy: both realms hold the profile's lockout,
+#     password rules, session lifetimes and events.
+#   - first_admin: with --first-admin, that account exists.
+#   - audit: guardian-audit exists -- made here in a realm imported before it
+#     did -- with the secret in ./secrets/, its service account exactly
+#     view-events, and its client exactly the kc-admin-api scope.
+#   - external_role: guardian-external-auditor exists, outside the ladder.
+#
+# Each step runs on its own, so a failure costs that step alone: it prints
+# <step>=failed, and what it said on stderr as "<step>! <line>". Only signing
+# in stops the run, which then prints "signin! <line>" and fails.
 #
 # Secrets reach the container through the environment and kcadm through stdin,
 # never a command line. kcadm cannot read the BCFKS truststore (it does not
@@ -1898,7 +1927,7 @@ fi
 reconcile_keycloak() {
   local banner
   # BANNER, BANNER_TITLE and BANNER_TEXT, as the rendered realm has them.
-  banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'BANNER'
+  banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$POLICY_KEYS" <<'BANNER'
 import json, shlex, sys
 realm = json.load(open(sys.argv[1], encoding="utf-8"))
 attributes = {k: realm.get("attributes", {}).get(k, "")
@@ -1912,11 +1941,7 @@ print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
 # them. Less the password's forced expiry: setup signs in there itself, with
 # no person to choose a new one.
 import re
-keys = ("bruteForceProtected", "permanentLockout", "maxFailureWaitSeconds",
-        "minimumQuickLoginWaitSeconds", "waitIncrementSeconds",
-        "quickLoginCheckMilliSeconds", "maxDeltaTimeSeconds", "failureFactor",
-        "ssoSessionIdleTimeout", "ssoSessionMaxLifespan", "eventsEnabled",
-        "eventsExpiration", "adminEventsEnabled", "adminEventsDetailsEnabled")
+keys = [k for k in sys.argv[2].split() if k != "passwordPolicy"]
 master = {k: realm[k] for k in keys if k in realm}
 policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswordChange\(\d+\)\s*and\s*", "",
                 realm.get("passwordPolicy", ""))
@@ -1953,222 +1978,314 @@ BANNER
          -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
-set -euo pipefail
+# No errexit here: each step below has its own (run), and a failure costs that
+# step alone.
+set -uo pipefail
+shopt -s inherit_errexit
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
-trap 'rm -f /tmp/kcadm.config' EXIT
+trap 'rm -f /tmp/kcadm.config /tmp/kcadm.err' EXIT
 # The two passwords through kcadm's own environment variables, never its
 # arguments: a process's arguments are readable by every user on the host, the
 # container's processes included. Nor does the truststore's go into the config.
 export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"
-kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null
-kc config credentials --server https://localhost:8443/auth --realm master \
-  --user "$KC_ADMIN" >/dev/null 2>&1
+
+# Signing in is what every step needs, so it alone stops the run, saying what
+# Keycloak answered -- less kcadm's own "Logging into" line.
+if ! { kc config truststore /opt/keycloak/tls/truststore.p12 \
+       && kc config credentials --server https://localhost:8443/auth --realm master --user "$KC_ADMIN"; } \
+     >/dev/null 2>/tmp/kcadm.err; then
+  while IFS= read -r line; do
+    case "$line" in "Logging into "*) ;; *) printf 'signin! %s\n' "$line" ;; esac
+  done </tmp/kcadm.err
+  exit 1
+fi
+
+# run STEP COMMAND...: the command in a subshell with errexit of its own, so its
+# first failure ends it, and then STEP=failed and what it said on stderr. Run
+# as a plain command, never as `( … ) || …`: bash ignores errexit inside
+# anything whose status is tested, and the step would carry on past a failure.
+run() {
+  ( set -e; "${@:2}" ) 2>/tmp/kcadm.err
+  [ "$?" -eq 0 ] && return 0
+  echo "$1=failed"
+  while IFS= read -r line; do printf '%s! %s\n' "$1" "$line"; done </tmp/kcadm.err
+}
+
+field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
+
+# A client's id in realm guardian, or a failure naming it.
+client_id() {
+  local id
+  id="$(kc get clients -r guardian -q "clientId=$1" --fields id --format csv --noquotes)"
+  [ -n "$id" ] || { echo "realm guardian has no $1 client: it was imported from another template" >&2; return 1; }
+  echo "$id"
+}
+
+# A client's service account holding exactly these realm-management roles:
+# service_roles CLIENT "ROLE..." RECORD.
+service_roles() {
+  local sa="service-account-$1" want="$2" have role changed=0
+  have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
+    --fields name --format csv --noquotes | tr '\n' ' ')"
+  for role in $want; do
+    case " $have " in *" $role "*) ;; *)
+      kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
+      changed=1 ;;
+    esac
+  done
+  for role in $have; do
+    case " $want " in *" $role "*) ;; *)
+      kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
+      changed=1 ;;
+    esac
+  done
+  [ "$changed" -eq 1 ] && echo "$3=set" || echo "$3=unchanged"
+}
+
+# A client's default scopes: kc-admin-api, and no other: admin_scope ID RECORD.
+# Keycloak's admin API takes only a token carrying it (26.8.2 on); a realm
+# imported earlier has the scope, made by Keycloak's upgrade, but given to its
+# own admin clients alone. Plain bash: Keycloak's image has no awk.
+admin_scope() {
+  local scopes have scope="" sid sname changed=0
+  scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+  while IFS=, read -r sid sname; do
+    [ "$sname" = kc-admin-api ] && scope="$sid"
+  done <<< "$scopes"
+  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2; return 1; }
+  have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
+  while IFS=, read -r sid sname; do
+    [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
+    kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
+    changed=1
+  done <<< "$have"
+  case "$have" in *",kc-admin-api"*) ;; *)
+    kc update "clients/$1/default-client-scopes/${scope}" -r guardian
+    changed=1 ;;
+  esac
+  [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
+}
 
 # The app's client, at the current address.
-id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
-[ -n "$id" ]
-if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
-  echo "app=unchanged"
-else
-  kc update "clients/${id}" -r guardian \
-    -s "rootUrl=${APP_URL}" \
-    -s "redirectUris=[\"${APP_URL}/api/auth/callback/*\"]" \
-    -s "webOrigins=[\"${APP_URL}\"]" \
-    -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
-  echo "app=updated"
-fi
-
-# guardian-accounts, which the realm template carries.
-id="$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)"
-if [ -z "$id" ]; then
-  echo "realm guardian has no guardian-accounts client: it was imported from another template" >&2
-  exit 1
-elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
-  printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-  echo "accounts_client=secret"
-else
-  echo "accounts_client=unchanged"
-fi
-
-# Its service account: these four realm-management roles, and no others.
-sa="service-account-guardian-accounts"
-want="view-users query-users manage-users view-clients"
-have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
-  --fields name --format csv --noquotes | tr '\n' ' ')"
-changed=0
-for role in $want; do
-  case " $have " in *" $role "*) ;; *)
-    kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
-    changed=1 ;;
-  esac
-done
-for role in $have; do
-  case " $want " in *" $role "*) ;; *)
-    kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
-    changed=1 ;;
-  esac
-done
-[ "$changed" -eq 1 ] && echo "accounts_roles=set" || echo "accounts_roles=unchanged"
-
-# Its client scope: kc-admin-api, and no other default. Keycloak's admin API
-# takes only a token carrying it (26.8.2 on); a realm imported earlier has the
-# scope, made by Keycloak's upgrade, but given to its own admin clients alone.
-# Plain bash: Keycloak's image has no awk.
-scope=""
-while IFS=, read -r sid sname; do
-  [ "$sname" = kc-admin-api ] && scope="$sid"
-done <<< "$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
-if [ -z "$scope" ]; then
-  echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2
-  exit 1
-fi
-changed=0
-have="$(kc get "clients/${id}/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
-while IFS=, read -r sid sname; do
-  [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
-  kc delete "clients/${id}/default-client-scopes/${sid}" -r guardian
-  changed=1
-done <<< "$have"
-case "$have" in *",kc-admin-api"*) ;; *)
-  kc update "clients/${id}/default-client-scopes/${scope}" -r guardian
-  changed=1 ;;
-esac
-[ "$changed" -eq 1 ] && echo "accounts_scope=set" || echo "accounts_scope=unchanged"
-
-# The login theme and its system-use notice (AC-8), in both realms anybody signs
-# in to: guardian's, and master's, where Keycloak's own administrators do.
-# Merged into what each realm holds, because a realm update drops every custom
-# attribute it is not given -- guardian's acr.loa.map among them.
-field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
-for realm in guardian master; do
-  if [ "$(field "$realm" loginTheme)" = guardian ] \
-     && [ "$(field "$realm" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
-     && [ "$(field "$realm" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
-    echo "banner_${realm}=unchanged"
+step_app() {
+  local id
+  id="$(client_id guardian-app)"
+  if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
+    echo "app=unchanged"
   else
-    printf '%s' "$BANNER" | kc update "realms/${realm}" --merge -f - >/dev/null
-    echo "banner_${realm}=set"
+    kc update "clients/${id}" -r guardian \
+      -s "rootUrl=${APP_URL}" \
+      -s "redirectUris=[\"${APP_URL}/api/auth/callback/*\"]" \
+      -s "webOrigins=[\"${APP_URL}\"]" \
+      -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
+    echo "app=updated"
   fi
-done
+}
 
-# The master realm held to the profile's lockout, password rules, session
-# lifetimes and events (AC-7, IA-5, AC-11/12, AU-2): set when any one differs.
-master_moved=0
-while IFS='=' read -r key want; do
-  [ -n "$key" ] || continue
-  [ "$(field master "$key")" = "$want" ] || master_moved=1
-done <<<"$MASTER_CHECK"
-if [ "$master_moved" -eq 1 ]; then
-  printf '%s' "$MASTER" | kc update realms/master --merge -f - >/dev/null
-  echo "master_policy=set"
-else
-  echo "master_policy=unchanged"
-fi
+# guardian-accounts, which the realm template carries: its secret, its service
+# account's four roles, its one scope.
+step_accounts() {
+  local id
+  id="$(client_id guardian-accounts)"
+  if [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
+    printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "accounts_client=secret"
+  else
+    echo "accounts_client=unchanged"
+  fi
+  service_roles guardian-accounts "view-users query-users manage-users view-clients" accounts_roles
+  admin_scope "$id" accounts_scope
+}
 
-# And guardian's realm to the same (its password policy whole), so a profile
-# changed after the first start applies where operators sign in too, with no
-# re-import and so no account lost.
-own_moved=0
-while IFS='=' read -r key want; do
-  [ -n "$key" ] || continue
-  [ "$(field guardian "$key")" = "$want" ] || own_moved=1
-done <<<"$OWN_CHECK"
-if [ "$own_moved" -eq 1 ]; then
-  printf '%s' "$OWN" | kc update realms/guardian --merge -f - >/dev/null
-  echo "guardian_policy=set"
-else
-  echo "guardian_policy=unchanged"
-fi
+# The login theme and its system-use notice (AC-8), in a realm anybody signs in
+# to: guardian's, and master's, where Keycloak's own administrators do. Merged
+# into what the realm holds, because a realm update drops every custom attribute
+# it is not given -- guardian's acr.loa.map among them.
+step_banner() {
+  if [ "$(field "$1" loginTheme)" = guardian ] \
+     && [ "$(field "$1" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
+     && [ "$(field "$1" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
+    echo "banner_$1=unchanged"
+  else
+    printf '%s' "$BANNER" | kc update "realms/$1" --merge -f - >/dev/null
+    echo "banner_$1=set"
+  fi
+}
 
-# The first admin, if asked for and not there yet. The default required action
-# adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
-if [ -n "$FIRST_ADMIN" ]; then
+# A realm held to the profile's lockout, password rules, session lifetimes and
+# events (AC-7, IA-5, AC-11/12, AU-2), set when any one differs: master, where
+# the bootstrap and break-glass administrators sign in, and guardian's own, so
+# a profile changed after the first start applies where operators sign in too,
+# with no re-import and so no account lost. step_policy REALM CHECK JSON.
+step_policy() {
+  local key want moved=0
+  while IFS='=' read -r key want; do
+    [ -n "$key" ] || continue
+    [ "$(field "$1" "$key")" = "$want" ] || moved=1
+  done <<<"$2"
+  if [ "$moved" -eq 1 ]; then
+    printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
+    echo "$1_policy=set"
+  else
+    echo "$1_policy=unchanged"
+  fi
+}
+
+# The first admin, if not there yet. The default required action adds
+# CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD. An account made
+# but left without its password or role is taken away again, so the next run
+# makes it whole rather than finding it there.
+step_first_admin() {
+  local uid
   uid="$(kc get users -r guardian -q "username=${FIRST_ADMIN}" -q exact=true --fields id --format csv --noquotes)"
   if [ -n "$uid" ]; then
     echo "first_admin=exists"
-  else
-    uid="$(printf '{"username":"%s","enabled":true,"requiredActions":["CONFIGURE_TOTP","UPDATE_PASSWORD"]}' \
-      "$FIRST_ADMIN" | kc create users -r guardian -f - -i)"
-    printf '{"type":"password","value":"%s","temporary":true}' "$FIRST_ADMIN_PW" \
-      | kc update "users/${uid}/reset-password" -r guardian -f - >/dev/null
-    kc add-roles -r guardian --uid "$uid" --rolename guardian-admin
-    echo "first_admin=created"
+    return 0
   fi
-fi
+  uid="$(printf '{"username":"%s","enabled":true,"requiredActions":["CONFIGURE_TOTP","UPDATE_PASSWORD"]}' \
+    "$FIRST_ADMIN" | kc create users -r guardian -f - -i)"
+  if ! { printf '{"type":"password","value":"%s","temporary":true}' "$FIRST_ADMIN_PW" \
+           | kc update "users/${uid}/reset-password" -r guardian -f - >/dev/null \
+         && kc add-roles -r guardian --uid "$uid" --rolename guardian-admin; }; then
+    kc delete "users/${uid}" -r guardian || true
+    return 1
+  fi
+  echo "first_admin=created"
+}
 
 # guardian-audit, the API's reader of Keycloak's own records. A realm imported
 # before it existed lacks it, and Keycloak imports a realm once, so it is made
-# here. Run as a script of its own, with errexit of its own: what failed is
-# said (audit_client=failed), and every step above has already happened.
-if ! bash -euo pipefail -s <<'AUDIT'
-kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
-id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
-if [ -z "$id" ]; then
-  printf '{"clientId":"guardian-audit","name":"Guardian API (audit records)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
-    "$AUDIT_SECRET" | kc create clients -r guardian -f - >/dev/null
+# here.
+step_audit() {
+  local id
   id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
-  [ -n "$id" ]
-  echo "audit_client=created"
-elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$AUDIT_SECRET" ]; then
-  printf '{"secret":"%s"}' "$AUDIT_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-  echo "audit_client=secret"
-else
-  echo "audit_client=unchanged"
-fi
+  if [ -z "$id" ]; then
+    printf '{"clientId":"guardian-audit","name":"Guardian API (audit records)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
+      "$AUDIT_SECRET" | kc create clients -r guardian -f - >/dev/null
+    id="$(client_id guardian-audit)"
+    echo "audit_client=created"
+  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$AUDIT_SECRET" ]; then
+    printf '{"secret":"%s"}' "$AUDIT_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "audit_client=secret"
+  else
+    echo "audit_client=unchanged"
+  fi
+  service_roles guardian-audit view-events audit_roles
+  admin_scope "$id" audit_scope
+}
 
-# Its service account: view-events, and nothing else.
-sa="service-account-guardian-audit"
-have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
-  --fields name --format csv --noquotes | tr '\n' ' ')"
-changed=0
-case " $have " in *" view-events "*) ;; *)
-  kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename view-events
-  changed=1 ;;
-esac
-for role in $have; do
-  [ "$role" = view-events ] && continue
-  kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
-  changed=1
+# guardian-external-auditor, the outside auditor's realm role, outside the
+# ladder: it holds no role, and no role holds it -- a ladder role holding it
+# would hand it to every holder of that tier. A realm imported before it
+# existed lacks it; one where it was given composites, or put into one, is put
+# back.
+step_external_role() {
+  local role=guardian-external-auditor held roles name client container holder composite members changed=0
+  if ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
+    kc create roles -r guardian -s "name=${role}" -s composite=false \
+      -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' >/dev/null
+    echo "external_role=created"
+    return 0
+  fi
+  held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
+  while IFS=, read -r name client container; do
+    [ -n "$name" ] || continue
+    if [ "$client" = true ]; then
+      kc remove-roles -r guardian --rname "$role" --cid "$container" --rolename "$name"
+    else
+      kc remove-roles -r guardian --rname "$role" --rolename "$name"
+    fi
+    changed=1
+  done <<< "$held"
+  roles="$(kc get roles -r guardian --fields name,composite --format csv --noquotes)"
+  while IFS=, read -r holder composite; do
+    [ "$composite" = true ] && [ "$holder" != "$role" ] || continue
+    members="$(kc get "roles/${holder}/composites/realm" -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+    case " $members " in *" $role "*)
+      kc remove-roles -r guardian --rname "$holder" --rolename "$role"
+      changed=1 ;;
+    esac
+  done <<< "$roles"
+  [ "$changed" -eq 1 ] && echo "external_role=set" || echo "external_role=unchanged"
+}
+
+run app step_app
+run accounts step_accounts
+for realm in guardian master; do
+  run "banner_${realm}" step_banner "$realm"
 done
-[ "$changed" -eq 1 ] && echo "audit_roles=set" || echo "audit_roles=unchanged"
-
-# Its client scope: kc-admin-api, and no other default.
-scope=""
-while IFS=, read -r sid sname; do
-  [ "$sname" = kc-admin-api ] && scope="$sid"
-done <<< "$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
-[ -n "$scope" ]
-changed=0
-have="$(kc get "clients/${id}/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
-while IFS=, read -r sid sname; do
-  [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
-  kc delete "clients/${id}/default-client-scopes/${sid}" -r guardian
-  changed=1
-done <<< "$have"
-case "$have" in *",kc-admin-api"*) ;; *)
-  kc update "clients/${id}/default-client-scopes/${scope}" -r guardian
-  changed=1 ;;
-esac
-[ "$changed" -eq 1 ] && echo "audit_scope=set" || echo "audit_scope=unchanged"
-
-# guardian-external-auditor, the outside auditor's realm role: outside the
-# ladder, no composite. A realm imported before it existed lacks it.
-if kc get roles/guardian-external-auditor -r guardian >/dev/null 2>&1; then
-  echo "external_role=unchanged"
-else
-  kc create roles -r guardian -s name=guardian-external-auditor -s composite=false \
-    -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else' >/dev/null
-  echo "external_role=created"
+run master_policy step_policy master "$MASTER_CHECK" "$MASTER"
+run guardian_policy step_policy guardian "$OWN_CHECK" "$OWN"
+if [ -n "$FIRST_ADMIN" ]; then
+  run first_admin step_first_admin
 fi
-AUDIT
-then
-  echo "audit_client=failed"
-fi
+run audit step_audit
+run external_role step_external_role
 KCADM
 }
 
-# What an admin does in Keycloak when setup cannot make guardian-audit itself.
-AUDIT_BY_HAND="could not make sure Keycloak has the guardian-audit client with this run's secret -- usually because the bootstrap admin has been disabled, as it should be. Until it does, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
+# What a Keycloak administrator does by hand for a step setup could not do.
+APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+ACCOUNTS_BY_HAND="Until it is right, the console's People page answers 503, or that Keycloak refused the client. In Keycloak's admin console, realm guardian, Clients, guardian-accounts: Credentials: the client secret is the contents of ./secrets/keycloak_accounts_client_secret; Service accounts roles: realm-management view-users, query-users, manage-users and view-clients, and nothing else; Client scopes: kc-admin-api the only Default. See docs/identity.md#accounts-in-the-console."
+BANNER_BY_HAND="Until a Keycloak administrator puts it there, the sign-in pages show the old one, or none. See docs/deployment.md#the-login-banner."
+POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
+ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
+
+# reconcile_keycloak's output, a line each: a step's result (app=updated), or
+# what a failed step said on stderr (audit! <line>).
+got() { grep -qxF -- "$1" <<<"$RECONCILED"; }
+reported() { grep -qE "^$1(_[a-z]+)?=" <<<"$RECONCILED"; }
+joined() { local line out=""; while IFS= read -r line; do [ -z "$line" ] || out="${out:+${out}; }${line}"; done; printf '%s' "$out"; }
+said() {
+  local out
+  out="$(sed -n "s/^$1! //p" <<<"$RECONCILED" | joined)"
+  printf '%s' "${out:-it gave no reason}"
+}
+
+# Each step's result: what changed, and for a step that failed, what it said
+# and what a Keycloak administrator does instead.
+report_reconciled() {
+  got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
+  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} ($(said app)). ${APP_BY_HAND}"
+  got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
+  got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
+  got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
+  got accounts=failed && warn "could not hold Keycloak's guardian-accounts client to its secret, service account roles and scope ($(said accounts)). ${ACCOUNTS_BY_HAND}"
+  if got banner_guardian=set || got banner_master=set; then
+    if [ "$BANNER_ON" -eq 1 ]; then
+      info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
+    else
+      info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
+    fi
+  fi
+  for realm in guardian master; do
+    got "banner_${realm}=failed" && warn "could not put the ${PROFILE} login banner on Keycloak's ${realm} realm ($(said "banner_${realm}")). ${BANNER_BY_HAND}"
+  done
+  for realm in master guardian; do
+    got "${realm}_policy=set" && info "held Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events"
+    got "${realm}_policy=failed" && warn "could not hold Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events ($(said "${realm}_policy")). ${POLICY_BY_HAND}"
+  done
+  got audit_client=created && info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian"
+  got audit_client=secret && info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret"
+  got audit_roles=set && info "set guardian-audit's service account to view-events alone"
+  got audit_scope=set && info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires"
+  got audit=failed && warn "could not make sure Keycloak has the guardian-audit client with this run's secret ($(said audit)). ${AUDIT_BY_HAND}"
+  got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
+  got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
+  got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
+  # Written only when this run made the account; a file an earlier one wrote is
+  # kept beside it, as --force keeps what it replaces.
+  if got first_admin=created; then
+    keep_replaced "${SECRETS}/first-admin.env"
+    (umask 377 && printf '# The first guardian admin, created by setup.sh --first-admin. A temporary\n# password: Keycloak asks for a one-time code setup and a new password at\n# first sign-in. Delete this file once that is done.\nFIRST_ADMIN_USERNAME=%s\nFIRST_ADMIN_PASSWORD=%s\n' \
+      "$FIRST_ADMIN" "$FIRST_ADMIN_PW" > "${SECRETS}/first-admin.env")
+    info "created ${FIRST_ADMIN}, a guardian admin; its temporary password is in ./secrets/first-admin.env"
+  fi
+  got first_admin=exists && skip "${FIRST_ADMIN} (exists)"
+  got first_admin=failed && die "could not create ${FIRST_ADMIN} ($(said first_admin)); run setup again once that is put right."
+  return 0
+}
 
 APP_URL_MOVED=0
 if [ -n "$PRIOR_APP_URL" ] && [ "$PRIOR_APP_URL" != "$GUARDIAN_APP_URL" ]; then
@@ -2224,47 +2341,46 @@ print("".join(chars))')"
   fi
 
   # Checked against Keycloak itself rather than the last secrets/.env, which a
-  # run that failed after writing it would have already moved on. Quiet when the
-  # bootstrap admin is gone and nothing needed it.
-  if RECONCILED="$(reconcile_keycloak 2>/dev/null)"; then
-    case "$RECONCILED" in *app=updated*) info "re-pointed Keycloak's guardian-app client at https://${HOST}" ;; esac
-    case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
-    case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
-    case "$RECONCILED" in *accounts_scope=set*) info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
-    case "$RECONCILED" in *audit_client=created*) info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian" ;; esac
-    case "$RECONCILED" in *audit_client=secret*) info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret" ;; esac
-    case "$RECONCILED" in *audit_roles=set*) info "set guardian-audit's service account to view-events alone" ;; esac
-    case "$RECONCILED" in *audit_scope=set*) info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires" ;; esac
-    case "$RECONCILED" in *audit_client=failed*) warn "$AUDIT_BY_HAND" ;; esac
-    case "$RECONCILED" in *external_role=created*) info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation" ;; esac
-    case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
-    case "$RECONCILED" in *guardian_policy=set*) info "held Keycloak's guardian realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
-    case "$RECONCILED" in
-      *banner_guardian=set*|*banner_master=set*)
-        if [ "$BANNER_ON" -eq 1 ]; then
-          info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
-        else
-          info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
-        fi ;;
-    esac
-    case "$RECONCILED" in
-      *first_admin=created*)
-        rm -f "${SECRETS}/first-admin.env"
-        (umask 377 && printf '# The first guardian admin, created by setup.sh --first-admin. A temporary\n# password: Keycloak asks for a one-time code setup and a new password at\n# first sign-in. Delete this file once that is done.\nFIRST_ADMIN_USERNAME=%s\nFIRST_ADMIN_PASSWORD=%s\n' \
-          "$FIRST_ADMIN" "$FIRST_ADMIN_PW" > "${SECRETS}/first-admin.env")
-        info "created ${FIRST_ADMIN}, a guardian admin; its temporary password is in ./secrets/first-admin.env" ;;
-      *first_admin=exists*) skip "${FIRST_ADMIN} (exists)" ;;
-    esac
+  # run that failed after writing it would have already moved on.
+  if RECONCILED="$(reconcile_keycloak 2>&1)"; then
+    report_reconciled
   else
-    [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
-    [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
-    [ "$BANNER_MOVED" -eq 0 ] || warn "could not put the login banner on Keycloak's sign-in pages -- usually because the bootstrap admin has been disabled, as it should be. Until a Keycloak administrator does, they show the old one, or none. See docs/deployment.md#the-login-banner."
-    [ "$AUDIT_SECRET_NEW" -eq 0 ] || warn "$AUDIT_BY_HAND"
-    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not give Keycloak's guardian-accounts client the secret this run drew -- usually because the bootstrap admin has been disabled, as it should be. Until it has it the console's Accounts page answers 503. In Keycloak's admin console, realm guardian, Clients, guardian-accounts, Credentials: set the client secret to the contents of ./secrets/keycloak_accounts_client_secret. See docs/identity.md#accounts-in-the-console."
+    # The run stopped -- signing in failed, almost always -- so what got through
+    # is reported, and each thing this run needed of Keycloak that did not is
+    # left to a Keycloak administrator. Quiet when nothing needed it: with the
+    # bootstrap admin disabled, as it should be, that is every ordinary run.
+    report_reconciled
+    WHY="$(sed -n 's/^signin! //p' <<<"$RECONCILED" | joined)"
+    if [ -n "$WHY" ]; then
+      NOT_SIGNED_IN="setup could not sign in to Keycloak as ${KC_BOOTSTRAP_ADMIN_USERNAME} (${WHY}) -- usually because that account has been disabled, as it should be"
+    else
+      WHY="$({ grep -vE '^[a-z_]+(=|! )' <<<"$RECONCILED" || true; } | joined)"
+      NOT_SIGNED_IN="setup could not run Keycloak's admin CLI in its container (${WHY:-no answer})"
+    fi
+    [ "$APP_URL_MOVED" -eq 0 ] || reported app \
+      || warn "Keycloak's guardian-app client still names ${PRIOR_APP_URL}: ${NOT_SIGNED_IN}. ${APP_BY_HAND}"
+    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || reported accounts \
+      || warn "Keycloak's guardian-accounts client does not have the secret this run drew: ${NOT_SIGNED_IN}. ${ACCOUNTS_BY_HAND}"
+    [ "$BANNER_MOVED" -eq 0 ] || { reported banner_guardian && reported banner_master; } \
+      || warn "the login banner changed, and Keycloak's sign-in pages do not show it: ${NOT_SIGNED_IN}. ${BANNER_BY_HAND}"
+    [ -z "$POLICY_MOVED" ] || { reported master_policy && reported guardian_policy; } \
+      || warn "the ${PROFILE} profile changed ${POLICY_MOVED}, and Keycloak's master and guardian realms keep what they had: ${NOT_SIGNED_IN}. ${POLICY_BY_HAND}"
+    # Neither can be seen without signing in, so both are named on a run that
+    # drew guardian-audit's secret: the first, --force, or the first run on a
+    # deployment older than guardian-audit.
+    if [ "$AUDIT_SECRET_NEW" -eq 1 ]; then
+      reported audit \
+        || warn "Keycloak may have no guardian-audit client with this run's secret: ${NOT_SIGNED_IN}. ${AUDIT_BY_HAND}"
+      reported external_role \
+        || warn "Keycloak may have no guardian-external-auditor role, outside the ladder, as a realm imported before the role existed has none: ${NOT_SIGNED_IN}. ${ROLE_BY_HAND}"
+    fi
+    [ -z "$FIRST_ADMIN" ] || reported first_admin \
+      || die "could not create ${FIRST_ADMIN}: ${NOT_SIGNED_IN}, in which case there is an admin already and they can create ${FIRST_ADMIN} on the console's People page."
   fi
 else
   [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
   [ "$BANNER_MOVED" -eq 0 ] || warn "the login banner changed. A Keycloak that has imported its realm keeps showing the old one, or none; run setup again without --no-start and it is put on its sign-in pages once the stack is up."
+  [ -z "$POLICY_MOVED" ] || warn "the ${PROFILE} profile changed ${POLICY_MOVED}. A Keycloak that has imported its realm keeps what it had, in master and guardian; run setup again without --no-start and both are held to it once the stack is up."
 fi
 
 # --------------------------------------------------------------------------
@@ -2275,7 +2391,7 @@ if [ "$SEED_TEST_USERS" = "1" ]; then
 elif [ -n "$FIRST_ADMIN" ]; then
   OPERATORS="${FIRST_ADMIN}, the first admin -- see step 2"
 else
-  OPERATORS="made by an admin in the console's Accounts page"
+  OPERATORS="made by an admin on the console's People page"
 fi
 cat <<EOF
 
@@ -2297,7 +2413,7 @@ $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build -
 $([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to the app as the first guardian admin$([ -n "$FIRST_ADMIN" ] && printf ', %s, with the\n     temporary password in ./secrets/first-admin.env' "$FIRST_ADMIN" || printf ' -- ./setup.sh\n     --first-admin <name> makes one, with a temporary password in\n     ./secrets/first-admin.env'). Passwords are not
      printed here, because terminal scrollback, session recordings and CI logs
-     all keep them. Everyone after it is made in the console's Accounts page.
+     all keep them. Everyone after it is made on the console's People page.
 
 ${Y}  3. Rotate immediately.${N} The bootstrap admin
      ('${KC_BOOTSTRAP_ADMIN_USERNAME}', ./secrets/keycloak_bootstrap_password)
