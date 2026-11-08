@@ -106,8 +106,8 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
 
   await aud.goto("/discover?window=24h")
   await expect(aud.getByLabel("Realm")).toHaveValue("all")
-  // office's machines reported in 65: the sum has pairs in it.
-  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* service pairs? quantum-safe/)
+  // office's nodes reported in 65: the sum has pairs in it.
+  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* cryptographic service pairs? (is|are) quantum-safe/)
   await expect(aud.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", href)
   await evidence(aud, "66-discover-overview")
 

@@ -5,7 +5,7 @@ import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, te
  * accent, and no accessibility violations.
  */
 const ROUTES = [
-  { path: "/login", heading: "Welcome back", title: "Sign in · Guardian" },
+  { path: "/login", heading: "Sign in", title: "Sign in · Guardian" },
   { path: "/overview", heading: "Overview", title: "Overview · Guardian" },
   { path: "/discover", heading: "Discover", title: "Discover · Guardian" },
   { path: "/discover?realm=office", heading: "Discover", title: "Discover · Guardian" },
@@ -22,9 +22,9 @@ const ROUTES = [
   { path: "/discover/reports", heading: "Reports", title: "Reports · Guardian" },
   { path: "/discover/reports?realm=office", heading: "Reports", title: "Reports · Guardian" },
   { path: "/protect", heading: "Protect", title: "Protect · Guardian" },
-  { path: "/protect/nodes", heading: "Machines", title: "Machines · Guardian" },
-  { path: "/protect/nodes?filter=expiring", heading: "Machines", title: "Machines · Guardian" },
-  { path: "/protect/nodes?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002&realm=lab", heading: "Machines", title: "Machines · Guardian" },
+  { path: "/protect/nodes", heading: "Nodes", title: "Nodes · Guardian" },
+  { path: "/protect/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },
+  { path: "/protect/nodes?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002&realm=lab", heading: "Nodes", title: "Nodes · Guardian" },
   { path: "/protect/realms", heading: "Realms", title: "Realms · Guardian" },
   { path: "/protect/realms/g", heading: "Guardian realm", title: "Overlay realm · Guardian" },
   { path: "/protect/realms/office", heading: "office", title: "Overlay realm · Guardian" },

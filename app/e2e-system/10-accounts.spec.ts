@@ -126,7 +126,7 @@ test("an admin makes everybody else in the console, each shown a password once",
     save((s) => {
       s.people[p.username] = { username: p.username, password: temporary, role: p.role }
     })
-    await shown.getByRole("button", { name: "I have handed it over" }).click()
+    await shown.getByRole("button", { name: "Done" }).click()
     await expect(shown).toBeHidden()
 
     await expect(row(page, p.username)).toContainText("Pending setup")
@@ -176,7 +176,7 @@ test("everybody signs in for the first time, into what their role shows", async 
     const page = await as(p.username)
     expect(person(p.username).totp, `${p.username} enrolled a code`).toBeTruthy()
     if (p.role === null) {
-      await expect(page.getByRole("heading", { name: "norole has no role yet" })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "No role assigned to norole" })).toBeVisible()
       await evidence(page, "06-no-role")
       continue
     }
@@ -216,7 +216,7 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
   await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
   await usr.goto("/manage/people")
-  await expect(usr.getByText("Accounts need guardian-auditor")).toBeVisible()
+  await expect(usr.getByText("Auditor role required")).toBeVisible()
   await evidence(usr, "08-accounts-user-locked")
   expect((await call(usr, "GET", "/accounts")).status).toBe(403)
 })

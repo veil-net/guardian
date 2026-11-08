@@ -71,6 +71,6 @@ test("an admin names who answers for a test and how long it may stay wrong; an a
   const row = auditor.getByRole("row", { name: "No renewal refused in the last day", exact: true })
   await expect(row).toContainText("sysadmin")
   await expect(row).toContainText("7 days")
-  await expect(auditor.getByRole("button", { name: /^(Run now|Edit )/ })).toHaveCount(0)
+  await expect(auditor.getByRole("button", { name: /^(Run tests|Edit )/ })).toHaveCount(0)
   await evidence(auditor, "99-tests-owner")
 })

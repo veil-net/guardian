@@ -91,7 +91,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
   const shown = admin.getByRole("dialog", { name: "Temporary password for usr" })
   const temporary = (await shown.getByRole("status", { name: "Temporary password" }).textContent())!.trim()
   await evidence(admin, "38-reset-password")
-  await shown.getByRole("button", { name: "I have handed it over" }).click()
+  await shown.getByRole("button", { name: "Done" }).click()
   expect(temporary).toMatch(/^\S{20}$/)
 
   expect((await call(usr, "GET", "/realms")).status).toBe(401)
@@ -111,7 +111,7 @@ test("a reset signs the person out, and their next sign-in asks for a new passwo
 
 test("a deleted account cannot sign in, and every change is on the record", async ({ as, browser }) => {
   const admin = await as("sysadmin")
-  await act(admin, "norole", "Delete…")
+  await act(admin, "norole", "Delete account…")
   const dialog = admin.getByRole("dialog", { name: "Delete norole?" })
   await dialog.getByLabel("Type norole to confirm").fill("norole")
   await evidence(admin, "40-delete")

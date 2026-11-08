@@ -54,7 +54,7 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
   // Its console is its audits alone: none yet, and nothing of the fleet.
   await outsider.goto("/overview")
   await expect(outsider).toHaveURL(/\/audit\/audits$/)
-  await expect(outsider.getByText("You are in no audit yet: an admin admits your account to one.")).toBeVisible()
+  await expect(outsider.getByText("You are not a member of any audit. An admin can admit your account.")).toBeVisible()
   await expect(outsider.locator("[data-slot=sidebar-container]")).toHaveCount(0)
   await evidence(outsider, "99-workspace-empty")
 })
@@ -66,7 +66,7 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   const other = (await call(admin, "POST", "/audit/audits", { name: "Not theirs", frameworks: ["iso27001"], ...window })).body as { id: string }
   // Admitted from the console, as an admin would; the API's answers below check it took.
   await admin.goto(`/audit/audits/${audit.id}`)
-  await admin.getByLabel("Admit an auditor").selectOption({ label: NAME })
+  await admin.getByLabel("Admit external auditor").selectOption({ label: NAME })
   await admin.getByRole("button", { name: "Admit", exact: true }).click()
   await expect(admin.getByRole("list", { name: "Members" })).toContainText(NAME)
   await evidence(admin, "99-workspace-admitted")

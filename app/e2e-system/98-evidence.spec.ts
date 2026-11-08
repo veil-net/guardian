@@ -93,7 +93,7 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
 
   // The console's record of it: complete, by whom, its manifest and ES384 signature as links, and the key it lists.
   await auditor.goto("/audit/evidence")
-  const packCard = auditor.locator("[data-slot=card]").filter({ has: auditor.getByRole("heading", { name: "Packs", exact: true }) })
+  const packCard = auditor.locator("[data-slot=card]").filter({ has: auditor.getByRole("heading", { name: "Evidence packs", exact: true }) })
   const row = packCard.getByRole("row").filter({ has: auditor.locator(`a[href="/api/guardian/audit/packs/${manifest.pack}/manifest.json"]`) })
   await expect(row).toContainText("Complete")
   await expect(row).toContainText("by mgr")
@@ -103,6 +103,6 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   // rotated the keys once by now, so the one it retired is listed beside it.
   const signer = auditor.getByRole("list", { name: "Signing keys" }).getByRole("listitem").filter({ hasText: es384.id })
   await expect(signer.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
-  await expect(signer).toContainText("In use")
+  await expect(signer).toContainText("Active")
   await evidence(auditor, "98-pack-verified")
 })

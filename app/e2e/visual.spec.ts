@@ -31,14 +31,14 @@ test.describe("screens @visual", () => {
     ["realms", "/protect/realms"],
     ["realm-office", "/protect/realms/office"],
     ["realm-field", "/protect/realms/field"],
-    ["machines", "/protect/nodes"],
+    ["nodes", "/protect/nodes"],
     ["renewals", "/protect/renewals"],
     ["telemetry", "/protect/telemetry"],
     ["telemetry-office", "/protect/telemetry?realm=office"],
     ["access", "/protect/access"],
     ["inventory", "/discover/inventory"],
     ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
-    ["inventory-machines", "/discover/inventory?tab=observers"],
+    ["inventory-observers", "/discover/inventory?tab=observers"],
     ["inventory-empty", "/discover/inventory?realm=lab"],
     ["plan", "/discover/plan?realm=office"],
     ["endpoints", "/discover/endpoints"],
@@ -101,7 +101,7 @@ test.describe("screens @visual", () => {
     await page.goto("/discover/inventory?q=10.20.0.12")
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     const sheet = dialog(page, "10.20.0.12:5432")
-    await expect(sheet).toContainText("Seen by")
+    await expect(sheet).toContainText("Observed by")
     await settle(page)
     await expect(sheet).toHaveScreenshot("inventory-sheet.png")
     await page.keyboard.press("Escape")
@@ -130,7 +130,7 @@ test.describe("screens @visual", () => {
     await page.goto("/audit/tests?test=everyone-has-an-authenticator")
     const sheet = page.locator("[data-slot=sheet-content]")
     await expect(sheet).toContainText("Has not set up an authenticator")
-    await expect(sheet.getByRole("list", { name: "What it found" })).toBeVisible()
+    await expect(sheet.getByRole("list", { name: "Exceptions" })).toBeVisible()
     await settle(page)
     await expect(sheet).toHaveScreenshot("audit-test-sheet.png")
   })
@@ -146,7 +146,7 @@ test.describe("screens @visual", () => {
   test("an evidence pack, reviewed", async ({ page }) => {
     await page.goto("/audit/evidence")
     await page.getByRole("button", { name: "Build evidence pack" }).click()
-    const form = dialog(page, "Build an evidence pack")
+    const form = dialog(page, "Build evidence pack")
     await form.getByRole("button", { name: "Next" }).click()
     await form.getByLabel("From").fill("2026-01-01")
     await form.getByLabel("To", { exact: true }).fill("2026-06-30")
@@ -177,7 +177,7 @@ test.describe("screens @visual", () => {
   test("issue certificate", async ({ page }) => {
     await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
-    const issue = dialog(page, "Issue a certificate")
+    const issue = dialog(page, "Issue certificate")
     await expect(issue).toContainText("Upload a signing request")
     await settle(page)
     await expect(issue).toHaveScreenshot("certificate-issue.png")
