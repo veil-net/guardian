@@ -64,7 +64,7 @@ test.describe("screens @visual", () => {
     test(name, async ({ page }) => {
       await page.goto(path)
       // The Overview and Discover read their records after the fleet: every summary in, before the picture.
-      await expect(page.getByRole("status").filter({ hasText: /^(Reading|Working out) / })).toHaveCount(0)
+      await expect(page.getByRole("status").filter({ hasText: /^(Loading|Querying|Calculating) / })).toHaveCount(0)
       await settle(page)
       await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
     })
@@ -291,7 +291,7 @@ test.describe("screens @visual", () => {
 
   test("navigation", async ({ page }) => {
     await page.goto("/overview")
-    await expect(page.getByRole("status").filter({ hasText: /^Reading / })).toHaveCount(0)
+    await expect(page.getByRole("status").filter({ hasText: /^Loading / })).toHaveCount(0)
     await accountMenu(page)
     await settle(page)
     await expect(page).toHaveScreenshot("user-menu.png")

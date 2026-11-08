@@ -128,6 +128,6 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
   // The plan is worked out in the browser, from the same reads.
   await aud.goto("/discover/plan?window=24h")
   await expect(aud.getByRole("heading", { level: 1, name: "Migration plan" })).toBeVisible()
-  await expect(aud.getByRole("status").filter({ hasText: "Working out the plan" })).toHaveCount(0)
+  await expect(aud.getByRole("status").filter({ hasText: "Loading plan" })).toHaveCount(0)
   await evidence(aud, "66-discover-plan")
 })
