@@ -366,8 +366,10 @@ trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
 the one hop in front of it, replaces whatever `X-Forwarded-For` a client sent
 with the address it saw. So the record is the node's own address as the edge
 observed it, never one the client claimed — and the per-address renewal throttle
-counts by it too. Nothing derives a decision from it beyond the throttle; it is
-read by people.
+counts by it too. Behind a Cloudflare tunnel it is the address Cloudflare's edge
+observed, from `CF-Connecting-IP`, which caddy believes only on the tunnel's own
+listener (8444, published nowhere), never on 443. Nothing derives a decision
+from it beyond the throttle; it is read by people.
 
 ### 13. Account management runs as service accounts, from one API instance
 

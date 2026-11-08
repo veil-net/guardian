@@ -229,7 +229,8 @@ With `direct`, the default, it is not started:
    TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct` again
    and re-running removes the tunnel.
 3. In the dashboard, give the tunnel one public hostname, `GUARDIAN_HOST`, to
-   the service `https://caddy:8443`, with these TLS settings:
+   the service `https://caddy:8444` -- caddy's door for the tunnel, which no
+   port publishes -- with these TLS settings:
 
 | Setting | Value | Why |
 |---|---|---|
@@ -240,7 +241,10 @@ Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
 
 The route lives in the dashboard, not in this repository, so no edit here fixes
-it if it stops pointing at `https://caddy:8443`. What changes behind it:
+it if it stops pointing at `https://caddy:8444`. A tunnel set up before that door
+existed points at `https://caddy:8443`, which still works, but every record then
+keeps cloudflared's address rather than the client's: move the route to 8444.
+What changes behind it:
 
 - **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
   Cloudflare's certificate, and sees each request in the clear before the
@@ -258,12 +262,14 @@ it if it stops pointing at `https://caddy:8443`. What changes behind it:
   `GUARDIAN_HOST_IP` changed, or before manifests carried the CA, keeps what it
   had until that file is edited or the node is re-enrolled. setup.sh warns when
   the endpoint changes.
-- **Every request arrives from the tunnel.** caddy, Keycloak and the API see the
-  `cloudflared` container's address rather than the client's, which is in
-  Cloudflare's `CF-Connecting-IP` header. Nothing here reads that header yet, so
-  audit records carry the tunnel's address. Operators do not share a throttle
-  for it: the API counts each operator's requests by their own token, and only
-  a request without one by its address.
+- **Every request arrives from the tunnel**, and the client's address with it,
+  in the `CF-Connecting-IP` header Cloudflare's edge writes. caddy believes that
+  header on 8444 alone, the listener only containers on the stack's networks
+  reach, and passes the address on as `X-Forwarded-For`, so the API's records
+  (renewals, account changes, control actions) and Keycloak's sign-ins keep the
+  client's address. On the published 443, where anybody can send that header,
+  it is ignored. The API counts each operator's requests by their own token,
+  so operators behind the tunnel do not share a throttle either.
 - **443 stays published** on `GUARDIAN_BIND_ADDR`, and has to be reachable at
   `GUARDIAN_HOST_IP` — through a port forward, where the host is behind NAT.
   setup.sh refuses a loopback one.

@@ -1,4 +1,6 @@
-# The one door into this stack, on the host's 443.
+# The one door into this stack, on the host's 443 -- and, never published, the
+# Cloudflare tunnel's own on 8444, which believes the client address the tunnel
+# brings (the second site, at the end).
 #
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
 #   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
@@ -48,6 +50,16 @@
 		# HTTP/2 for gRPC. HTTP/3 would want UDP 443, which is not published.
 		protocols h1 h2
 	}
+	# The Cloudflare tunnel's own door (the second site below). Never published:
+	# only a container on the stack's networks reaches it, and the one meant to is
+	# cloudflared. So a request here carries the client's address in
+	# CF-Connecting-IP, which Cloudflare's edge writes, and this listener alone
+	# believes it; on 443, where anybody can send that header, it is ignored.
+	servers :{$CADDY_TUNNEL_PORT:8444} {
+		protocols h1 h2
+		trusted_proxies static private_ranges
+		client_ip_headers Cf-Connecting-Ip
+	}
 	log {
 		output stdout
 		format json
@@ -77,7 +89,7 @@
 	}
 }
 
-{$GUARDIAN_HOST} {$GUARDIAN_HOST_IP} {
+(routes) {
 	import tls-{$GUARDIAN_TLS:internal}
 
 	header -Server
@@ -86,6 +98,7 @@
 	handle @keycloak {
 		# Keycloak keeps its own TLS inside the stack, from the stack's CA.
 		reverse_proxy https://keycloak:8443 {
+			header_up X-Forwarded-For {client_ip}
 			transport http {
 				tls_trust_pool file /etc/caddy/ca/ca.crt
 				tls_server_name keycloak
@@ -98,7 +111,9 @@
 		path_regexp ^/nodes/[0-9a-fA-F-]{36}/credential$
 	}
 	handle @renewal {
-		reverse_proxy http://api:3001
+		reverse_proxy http://api:3001 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	# Where every certificate this guardian issues says its issuer's list is:
@@ -108,15 +123,37 @@
 		path_regexp ^/ca/[a-z0-9]+(-[a-z0-9]+)*/(ca\.crl|root\.crl|chain\.pem|root\.pem)$
 	}
 	handle @ca {
-		reverse_proxy http://api:3001
+		reverse_proxy http://api:3001 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	@otlp path /opentelemetry.proto.collector.*
 	handle @otlp {
-		reverse_proxy h2c://collector:4317
+		reverse_proxy h2c://collector:4317 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
-		reverse_proxy http://app:3000
+		reverse_proxy http://app:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
+}
+
+# What a proxy is told the client was: the address caddy saw, or on the tunnel's
+# listener the one CF-Connecting-IP names -- {client_ip} either way, replacing
+# whatever X-Forwarded-For the request arrived with. The API and Keycloak trust
+# exactly this one hop, so it is what their records keep.
+
+{$GUARDIAN_HOST} {$GUARDIAN_HOST_IP} {
+	import routes
+}
+
+# The tunnel's door: the same routes, for GUARDIAN_HOST only. Point the tunnel's
+# public hostname at https://caddy:8444 and every record keeps the client's
+# address rather than cloudflared's (docs/deployment.md).
+https://{$GUARDIAN_HOST}:{$CADDY_TUNNEL_PORT:8444} {
+	import routes
 }
