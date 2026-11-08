@@ -129,6 +129,7 @@ describe('ConfluxUpdater', () => {
       confluxDir: join(dir, 'state'),
       confluxApi: github.api,
       confluxDownloads: github.downloads,
+      confluxRetry: { attempts: 2, baseMs: 1 },
     };
     mkdirSync(config.confluxDir);
 

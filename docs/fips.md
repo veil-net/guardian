@@ -128,9 +128,16 @@ than not having one.
 
 ## Keeping the Node surface small
 
-The Node layer's cryptographic surface is **three operations**: TLS, JWT
-signature verification, and AES-256-GCM sealing of the handful of secrets this
-deployment holds at rest. All three run inside the validated provider.
+The Node layer's cryptographic surface is **four operations**: TLS, JWT
+signature verification, AES-256-GCM sealing of the handful of secrets this
+deployment holds at rest, and signing evidence packs' manifests
+(`api/src/audit/evidence/signing.service.ts`) with keys the API makes at first
+boot and seals — ECDSA P-384 always, ML-DSA-87 where the runtime has it —
+beside the SHA-256 and random bytes they and the conflux checks use. On the
+FIPS base all of it runs inside the validated provider, which has no ML-DSA, so
+packs there carry the ECDSA signature alone. On the stock base ML-DSA-87 runs in
+OpenSSL's default provider, outside any validated module
+([gap 20](compliance.md#20-evidence-packs-are-signed-by-keys-guardian-itself-holds)).
 
 That is deliberate. Keycloak owns every credential, so the API never hashes a
 password, never runs a KDF, never stores a user key. Password hashing — the
@@ -139,8 +146,9 @@ approved and PBKDF2 is the only sanctioned option — happens entirely inside
 Keycloak, where BC-FIPS handles it.
 
 A small surface is what makes this auditable. "Our Node services do TLS, verify
-signatures and seal with AES-GCM, all through a validated provider" is a
-sentence an assessor can check.
+signatures, seal with AES-GCM and sign evidence with ECDSA, all through a
+validated provider, and sign it with ML-DSA only where none is" is a sentence an
+assessor can check.
 
 ## What is not in the Node layer at all
 

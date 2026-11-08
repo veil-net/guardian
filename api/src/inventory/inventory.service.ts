@@ -40,6 +40,7 @@ import {
   inventoryView,
   machinesView,
   serviceDetail,
+  type CoverageScope,
   type Scope,
 } from './inventory.view';
 import { observedFlows } from './otlp.logs';
@@ -258,7 +259,10 @@ export class InventoryService
   // --- out -----------------------------------------------------------------
 
   async inventory(realmId: string, q: InventoryQuery): Promise<InventoryView> {
-    const { scope } = await this.scope(realmId, q);
+    const [, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q, true),
+    ]);
     return inventoryView(scope, q);
   }
 
@@ -267,7 +271,10 @@ export class InventoryService
     id: string,
     q: InventoryQuery,
   ): Promise<ServiceDetail> {
-    const { scope } = await this.scope(realmId, q);
+    const [, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q),
+    ]);
     const detail = /^[0-9a-f]{32}$/.test(id)
       ? serviceDetail(scope, q, id)
       : null;
@@ -276,7 +283,10 @@ export class InventoryService
   }
 
   async machines(realmId: string, q: InventoryQuery): Promise<MachineView[]> {
-    const { scope } = await this.scope(realmId, q);
+    const [, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q, true),
+    ]);
     return machinesView(scope, q);
   }
 
@@ -284,25 +294,31 @@ export class InventoryService
     realmId: string,
     q: InventoryQuery,
   ): Promise<{ realm: RealmRow; bom: CycloneDx }> {
-    const { realm, scope } = await this.scope(realmId, q);
-    return { realm, bom: cbom(scope, q, { id: realm.id, name: realm.name }) };
+    const [realm, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q),
+    ]);
+    return { realm, bom: cbom(scope, q, realm) };
   }
 
   /**
    * Every active realm's CBOM in one (`mergeBoms`): the "all realms" view an
    * inventory tool hands over, the root realm's name naming the deployment.
+   * The realms are read at once, each from the row the listing gave.
    */
   async allRealmsCbom(q: InventoryQuery): Promise<CycloneDx> {
     const realms = await this.realms.findAll('active');
-    const boms: { realm: RealmRow; bom: CycloneDx }[] = [];
-    for (const realm of realms) boms.push(await this.cbom(realm.id, q));
+    const boms = await Promise.all(
+      realms.map(async (realm) => ({
+        realm: { id: realm.id, name: realm.name },
+        bom: cbom(await this.scope(realm.id, q), q, realm),
+      })),
+    );
     const root = realms.find((r) => r.parentRealmId === null) ?? realms[0];
     return mergeBoms(
-      boms.map(({ realm, bom }) => ({
-        realm: { id: realm.id, name: realm.name },
-        bom,
-      })),
+      boms,
       { name: root?.name ?? 'guardian', at: new Date() },
+      q,
     );
   }
 
@@ -310,23 +326,33 @@ export class InventoryService
     realmId: string,
     q: InventoryQuery,
   ): Promise<{ realm: RealmRow; csv: string }> {
-    const { realm, scope } = await this.scope(realmId, q);
+    const [realm, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q),
+    ]);
     return { realm, csv: csv(scope, q) };
   }
 
   /**
-   * What every route reads, scoped as the realm's telemetry is: the realm
-   * (404 if it is not one), its active nodes, and their rows last seen in the
-   * window — both sources, since coverage and machines count either.
+   * What every route reads, scoped as the realm's telemetry is: the realm's
+   * active nodes, and their rows last seen in the window -- both sources,
+   * since coverage and machines count either. With `newest`, each node's
+   * newest row whatever the window as well, which only coverage and the
+   * machines say. The realm itself (its 404) is the caller's to read, beside
+   * this.
    */
+  private scope(realmId: string, q: InventoryQuery): Promise<Scope>;
+  private scope(
+    realmId: string,
+    q: InventoryQuery,
+    newest: true,
+  ): Promise<CoverageScope>;
   private async scope(
     realmId: string,
     q: InventoryQuery,
-  ): Promise<{ realm: RealmRow; scope: Scope }> {
-    const [realm, active] = await Promise.all([
-      this.realms.findOne(realmId),
-      this.nodes.findAll(realmId, 'active'),
-    ]);
+    newest = false,
+  ): Promise<Scope | CoverageScope> {
+    const active = await this.nodes.roster(realmId, 'active');
     const now = Date.now();
     const since = now - WINDOWS[q.window];
     const ids = active.map((n) => n.id);
@@ -344,34 +370,37 @@ export class InventoryService
                   gte(inventoryFlows.lastSeen, new Date(since)),
                 ),
               ),
-            this.db
-              .select({
-                nodeId: inventoryFlows.nodeId,
-                at: max(inventoryFlows.lastSeen),
-              })
-              .from(inventoryFlows)
-              .where(inArray(inventoryFlows.nodeId, ids))
-              .groupBy(inventoryFlows.nodeId),
+            newest
+              ? this.db
+                  .select({
+                    nodeId: inventoryFlows.nodeId,
+                    at: max(inventoryFlows.lastSeen),
+                  })
+                  .from(inventoryFlows)
+                  .where(inArray(inventoryFlows.nodeId, ids))
+                  .groupBy(inventoryFlows.nodeId)
+              : [],
           ]);
 
+    const scope: Scope = {
+      nodes: active.map((n) => ({
+        id: n.id,
+        name: n.name,
+        realmId: n.realmId,
+        flows: n.flows,
+      })),
+      rows,
+      now,
+      since,
+    };
+    if (!newest) return scope;
     return {
-      realm,
-      scope: {
-        nodes: active.map((n) => ({
-          id: n.id,
-          name: n.name,
-          realmId: n.realmId,
-          flows: n.flows,
-        })),
-        rows,
-        lastRecord: new Map(
-          last
-            .filter((l) => l.at !== null)
-            .map((l) => [l.nodeId, new Date(l.at!)]),
-        ),
-        now,
-        since,
-      },
+      ...scope,
+      lastRecord: new Map(
+        last
+          .filter((l) => l.at !== null)
+          .map((l) => [l.nodeId, new Date(l.at!)]),
+      ),
     };
   }
 }

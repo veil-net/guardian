@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, expectRefusal, isMobile, test, toast } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, holdAnswers, isMobile, test, toast } from "./fixtures"
 
 /**
  * The auditor workspace over the fixture deployment: SOC 2's audit, open, with
@@ -58,6 +58,29 @@ test("an admin opens an audit in steps; none is admitted without an outside audi
   await expect(admit).toBeDisabled()
   await admit.locator("xpath=..").hover()
   await expect(page.locator("[data-slot=tooltip-content]")).toContainText("No enabled account holds guardian-external-auditor: grant it in Keycloak first.")
+})
+
+test("an audit opened after its dialog was closed leaves the admin where they are", async ({ page }) => {
+  const release = await holdAnswers(page, "**/api/guardian/audit/audits", "POST")
+  await page.goto("/audit/audits")
+  await page.getByRole("button", { name: "Open an audit" }).click()
+  const form = dialog(page, "Open an audit")
+  await form.getByLabel("Name").fill("CPS 230 review 2026")
+  await form.getByRole("checkbox", { name: "CPS 230" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("From").fill("2026-01-01")
+  await form.getByLabel("To", { exact: true }).fill("2026-12-31")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Open audit" }).click()
+  await expect(form.getByRole("button", { name: "Opening…" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
+  release()
+  // Opened, and listed, but nobody is taken to it from a dialog they closed.
+  await expect(toast(page, "CPS 230 review 2026 is open: admit its auditors from its page.")).toBeVisible()
+  await expect(page.locator("main")).toContainText("CPS 230 review 2026")
+  await expect(page).toHaveURL(/\/audit\/audits$/)
 })
 
 test("an admin removes an outside auditor after a confirm that says what it means; the record keeps them", async ({ page }) => {

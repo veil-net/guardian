@@ -11,7 +11,7 @@
 #                     around the pair pinned to the CI tree (ci/conflux-build.sh)
 #   --credential FILE the realm credential, one that can delegate (default
 #                     ci/tree/guardian.credentials, the CI tree's: docs/ci.md)
-#   --artifacts DIR   where the report and the redacted logs go (default ./system-report)
+#   --artifacts DIR   where the report and the logs go, both redacted (default ./system-report)
 #   --keep            leave the stack and machines up afterwards, to look at
 #   --evidence        save screenshots of the key pages (sensitive fields masked) to ARTIFACTS/evidence
 #   --grep PATTERN    run only the matching tests (their projects' dependencies run too)

@@ -73,8 +73,8 @@ test("a revoked machine is refused its next renewal, and the record says why", a
   const client = node("client")
   const aud = await as("aud")
   await eventually("the refusal is recorded", async () => {
-    const { body } = await call(aud, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)
-    return (body as { outcome: string; reason: string | null }[]).some((r) => r.outcome === "refused" && /revoked/.test(r.reason ?? ""))
+    const { body } = await call(aud, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)
+    return (body.items as { outcome: string; reason: string | null }[]).some((r) => r.outcome === "refused" && /revoked/.test(r.reason ?? ""))
   }, 60_000)
   await aud.goto("/protect/renewals")
   await aud.getByRole("tab", { name: "Refused" }).click()

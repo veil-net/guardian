@@ -76,6 +76,7 @@ export class AuditTestsService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(AuditTestsService.name);
+  private first?: NodeJS.Timeout;
   private timer?: NodeJS.Timeout;
   private running?: Promise<Latest>;
 
@@ -90,7 +91,11 @@ export class AuditTestsService
 
   onApplicationBootstrap(): void {
     // A first run once the stack has settled, then hourly.
-    setTimeout(() => void this.run().catch(() => undefined), 60_000).unref();
+    this.first = setTimeout(
+      () => void this.run().catch(() => undefined),
+      60_000,
+    );
+    this.first.unref();
     this.timer = setInterval(
       () => void this.run().catch(() => undefined),
       HOUR,
@@ -98,8 +103,11 @@ export class AuditTestsService
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  /** No run starts after this, and one under way finishes before the pool is drained. */
+  async onApplicationShutdown(): Promise<void> {
+    clearTimeout(this.first);
     clearInterval(this.timer);
+    await this.running?.catch(() => undefined);
   }
 
   /** One run of every test. One at a time; a caller during a run shares it. */
@@ -197,50 +205,60 @@ export class AuditTestsService
 
   private async runOnce(): Promise<Latest> {
     const g = await this.gather();
-    const before = await this.latest();
     const results: Latest['results'] = {};
-    for (const test of CATALOGUE.tests) {
-      let r: TestResult;
-      try {
-        r = CHECKS[test.id](g);
-      } catch (error) {
-        r = {
-          status: 'attention',
-          total: 0,
-          items: [
-            {
-              label: test.title,
-              detail: `Could not run: ${(error as Error).message}`,
-            },
-          ],
+    // What a run compares with is the record the last one stored, read and
+    // written under one lock: two runs at once -- the hourly one and Run now --
+    // store one change once, and a write that fails leaves the record whole.
+    const latest = await this.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${STATE_KEY}))`,
+      );
+      const before = await this.latest(tx);
+      const changes: (typeof auditTestTransitions.$inferInsert)[] = [];
+      for (const test of CATALOGUE.tests) {
+        let r: TestResult;
+        try {
+          r = CHECKS[test.id](g);
+        } catch (error) {
+          r = {
+            status: 'attention',
+            total: 0,
+            items: [
+              {
+                label: test.title,
+                detail: `Could not run: ${(error as Error).message}`,
+              },
+            ],
+          };
+        }
+        const previous = before?.results[test.id];
+        const changed = previous?.status !== r.status;
+        if (changed)
+          changes.push({
+            testId: test.id,
+            at: g.now,
+            status: r.status,
+            total: r.total,
+            found: r.items.length,
+          });
+        results[test.id] = {
+          ...r,
+          found: r.items.length,
+          items: r.items.slice(0, ITEMS_KEPT),
+          since: changed ? g.now.toISOString() : previous.since,
         };
       }
-      const previous = before?.results[test.id];
-      const changed = previous?.status !== r.status;
-      if (changed) {
-        await this.db.insert(auditTestTransitions).values({
-          testId: test.id,
-          at: g.now,
-          status: r.status,
-          total: r.total,
-          found: r.items.length,
+      if (changes.length) await tx.insert(auditTestTransitions).values(changes);
+      const stored: Latest = { checkedAt: g.now.toISOString(), results };
+      await tx
+        .insert(auditState)
+        .values({ key: STATE_KEY, value: { ...stored } })
+        .onConflictDoUpdate({
+          target: auditState.key,
+          set: { value: { ...stored }, updatedAt: new Date() },
         });
-      }
-      results[test.id] = {
-        ...r,
-        found: r.items.length,
-        items: r.items.slice(0, ITEMS_KEPT),
-        since: changed || !previous ? g.now.toISOString() : previous.since,
-      };
-    }
-    const latest: Latest = { checkedAt: g.now.toISOString(), results };
-    await this.db
-      .insert(auditState)
-      .values({ key: STATE_KEY, value: { ...latest } })
-      .onConflictDoUpdate({
-        target: auditState.key,
-        set: { value: { ...latest }, updatedAt: new Date() },
-      });
+      return stored;
+    });
     const failing = Object.values(results).filter(
       (r) => r.status === 'failing',
     ).length;
@@ -312,41 +330,47 @@ export class AuditTestsService
         ),
       );
 
-    const services: Gathered['services'] = [];
-    let blocks: Gathered['blocks'] = [];
-    for (const realm of activeRealms) {
-      const view = await this.inventory
-        .inventory(realm.id, {
-          window: '7d',
-          source: 'interfaces',
-          policy: 'nist',
-        })
-        .catch(() => null);
-      for (const s of view?.services ?? []) {
-        services.push({
-          realm: realm.name,
-          server: s.server,
-          port: s.port,
-          risk: s.risk,
-          tlsVersion: s.tlsVersion,
-          protocol: s.protocol,
-          reason: s.riskReason,
-        });
-      }
-      if (blocks) {
-        try {
-          for (const b of await this.control.blocks(realm.id))
-            blocks.push({ realm: realm.name, block: b });
-        } catch {
-          blocks = null;
-        }
-      }
-    }
+    // Every realm at once: one admin node not answering holds up nobody. A
+    // realm whose services or blocks could not be read leaves the whole list
+    // unread, never shorter: a check over it says so rather than passing.
+    const perRealm = await Promise.all(
+      activeRealms.map(async (realm) => {
+        const [view, realmBlocks] = await Promise.all([
+          this.inventory
+            .inventory(realm.id, {
+              window: '7d',
+              source: 'interfaces',
+              policy: 'nist',
+            })
+            .catch(() => null),
+          this.control.blocks(realm.id).catch(() => null),
+        ]);
+        return { realm, view, realmBlocks };
+      }),
+    );
+    const services: Gathered['services'] = perRealm.some((r) => !r.view)
+      ? null
+      : perRealm.flatMap(({ realm, view }) =>
+          view!.services.map((s) => ({
+            realm: realm.name,
+            server: s.server,
+            port: s.port,
+            risk: s.risk,
+            tlsVersion: s.tlsVersion,
+            protocol: s.protocol,
+            reason: s.riskReason,
+          })),
+        );
+    const blocks: Gathered['blocks'] = perRealm.some((r) => !r.realmBlocks)
+      ? null
+      : perRealm.flatMap(({ realm, realmBlocks }) =>
+          realmBlocks!.map((block) => ({ realm: realm.name, block })),
+        );
 
     const [certificates, authorities, endpoints] = await Promise.all([
-      this.pki.certificates().catch(() => []),
-      this.pki.authorities().catch(() => []),
-      this.endpoints.list().catch(() => []),
+      this.pki.certificates().catch(() => null),
+      this.pki.authorities().catch(() => null),
+      this.endpoints.list().catch(() => null),
     ]);
 
     return {
@@ -368,8 +392,10 @@ export class AuditTestsService
     };
   }
 
-  private async latest(): Promise<Latest | null> {
-    const [row] = await this.db
+  private async latest(
+    db: Pick<Database, 'select'> = this.db,
+  ): Promise<Latest | null> {
+    const [row] = await db
       .select({ value: auditState.value })
       .from(auditState)
       .where(eq(auditState.key, STATE_KEY));
@@ -398,7 +424,7 @@ export class AuditTestsService
       since: r?.since ?? null,
       checkedAt: latest?.checkedAt ?? null,
       total: r?.total ?? 0,
-      found: r?.found ?? r?.items.length ?? 0,
+      found: r?.found ?? 0,
       owner: settings?.ownerUsername ?? null,
       deadlineDays: settings?.deadlineDays ?? null,
       overdue: r

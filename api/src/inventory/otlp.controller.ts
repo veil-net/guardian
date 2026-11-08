@@ -33,7 +33,7 @@ import { OtlpTokenGuard } from './otlp.guard';
  */
 @Controller('otlp')
 @Public()
-@SkipThrottle()
+@SkipThrottle({ default: true, address: true })
 export class OtlpController {
   constructor(private readonly inventory: InventoryService) {}
 

@@ -96,3 +96,18 @@ export const tierLabel = (tier: string | null) => tier ?? "no tier"
 /** Clamp a ratio to a bar width in percent, never quite empty. */
 export const barPct = (value: number, of: number, floor = 0) =>
   Math.max(floor, Math.min(100, (value / of) * 100))
+
+/** A count with its noun: "1 machine", "3 machines", or the plural given ("2 people"). */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * A dynamic route's segment as an id: Next hands it over percent-encoded, and
+ * a malformed one is left as it came, to show as not found.
+ */
+export function decodeSegment(s: string) {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}

@@ -30,6 +30,12 @@
 /bin/
 /conflux-ci/
 
+# anchor's and conflux's sources, which CI checks out into the workspace to build
+# that pair and conflux (ci/anchor-pair.sh, ci/conflux-build.sh): never guardian's,
+# and never copied into the system suite's tree.
+/.anchor-src/
+/.conflux-src/
+
 # A conflux given to setup.sh --conflux, copied here for the API image's build.
 /api/conflux-local/
 

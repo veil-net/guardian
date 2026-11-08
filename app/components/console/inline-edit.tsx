@@ -21,6 +21,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { swap } from "@/components/console/motion"
+import { Blocked } from "@/components/console/primitives"
 
 /**
  * The pencil beside a value, named for what it edits. `disabled` is why the
@@ -42,14 +43,11 @@ export function EditButton({
 }) {
   if (disabled)
     return (
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-          <Button type="button" variant="ghost" size="icon-xs" aria-label={`Edit ${label}`} disabled className={cn("text-muted-foreground", className)}>
-            <PencilIcon />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{disabled}</TooltipContent>
-      </Tooltip>
+      <Blocked reason={disabled}>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label={`Edit ${label}`} disabled className={cn("text-muted-foreground", className)}>
+          <PencilIcon />
+        </Button>
+      </Blocked>
     )
   return (
     <Tooltip>

@@ -104,6 +104,8 @@ export interface Session {
   role: Role | null
   /** Holds guardian-external-auditor and no role of the ladder: the console is its audits alone. */
   externalAuditor?: boolean
+  /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */
+  subject: string
   name: string
   username: string
   initials: string

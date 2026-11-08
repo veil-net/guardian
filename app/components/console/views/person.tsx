@@ -46,6 +46,7 @@ import {
 import { NodeListItem } from "@/components/console/node-list"
 import {
   FactFlow,
+  linkText,
   Loading,
   Note,
   Page,
@@ -53,12 +54,11 @@ import {
   PanelHeader,
   RowOpenButton,
   rowOpenProps,
-  TableRows,
   tableCell,
   tableHead,
   tableHeadRow,
+  TableRows,
 } from "@/components/console/primitives"
-import { linkText } from "@/components/console/protect/overview-panels"
 import { OwnerEdit } from "@/components/console/protect/owner"
 import { CredentialMeter, machinesHref, machineState, StateMark } from "@/components/console/protect/vocabulary"
 import { useAccountEvents, useAccounts } from "@/hooks/use-accounts"

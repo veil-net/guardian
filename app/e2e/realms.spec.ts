@@ -1,4 +1,4 @@
-import { dialog, expect, expectNoOverlay, guardianAs, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, expectNoOverlay, guardianAs, holdAnswers, isMobile, sidebar, tabBar, tableRows, test, toast } from "./fixtures"
 
 test("the tree shows the guardian realm over its sub-realms", async ({ page }) => {
   await page.goto("/protect/realms")
@@ -93,6 +93,9 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await form.getByRole("button", { name: "Mint sub-realm" }).click()
 
   await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
+  // The dialog closes as any does, over the new realm's page: its review's own
+  // "Edit name" is gone before the page's is asked for.
+  await expect(form).toBeHidden()
   await expect(toast(page, "Minted depot")).toBeVisible()
   await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
   // The header names where it is, beneath Protect's Realms.
@@ -132,6 +135,30 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await again.getByRole("button", { name: "Next" }).click()
   await again.getByRole("button", { name: "Mint sub-realm" }).click()
   await expect(page).toHaveURL(/\/protect\/realms\/depot-2$/)
+})
+
+test("minting a sub-realm keeps the console up while the new realm's reads come in", async ({ page }) => {
+  // The new realm's own reads -- its machines, its renewals -- held: the console must not wait on them.
+  const release = await holdAnswers(page, "**/api/guardian/realms/depot/**")
+  await page.goto("/protect/realms")
+  await page.getByRole("button", { name: "New sub-realm" }).click()
+  const form = dialog(page, "New sub-realm")
+  await form.getByLabel("Name", { exact: true }).fill("depot")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Address range", { exact: true }).fill("10.40.0.0/24")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Mint sub-realm" }).click()
+
+  // The dialog closes as any does and the new realm opens, in the console as it stood: the shell, not its skeleton.
+  await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
+  await expect(page.getByRole("heading", { level: 1, name: "depot", exact: true })).toBeVisible()
+  await expectNoOverlay(page)
+  await expect(toast(page, "Minted depot")).toBeVisible()
+  await expect(isMobile(page) ? tabBar(page) : sidebar(page)).toBeVisible()
+  await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
+
+  release()
+  await expect(page.getByText("Nothing commissioned yet")).toBeVisible()
 })
 
 test("the guardian realm cannot be renamed or archived", async ({ page }) => {

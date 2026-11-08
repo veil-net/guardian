@@ -149,9 +149,6 @@ export const dayAfter = (day: string) => {
   return d.toISOString().replace(".000Z", "Z")
 }
 
-/** An instant as a date input's day. */
-export const dayOf = (iso: string) => iso.slice(0, 10)
-
 /** An exclusive end as the last day it covers. */
 export const lastDayOf = (iso: string) => {
   const d = new Date(iso)

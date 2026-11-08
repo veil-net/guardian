@@ -1,11 +1,13 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { DownloadIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ClassTag } from "@/components/console/certificates/vocabulary"
@@ -19,7 +21,6 @@ import {
   FigureList,
   Loading,
   Meter,
-  softBadge,
   StatusDot,
   tableCell,
   tableHead,
@@ -27,7 +28,6 @@ import {
   thumbTrigger,
 } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
-import { MetricsTab } from "@/components/console/node-telemetry/metrics-tab"
 import { Note } from "@/components/console/node-telemetry/note"
 import { OwnerEdit } from "@/components/console/protect/owner"
 import { machineState, REACH_SAID, StateMark } from "@/components/console/protect/vocabulary"
@@ -37,21 +37,21 @@ import { useControlEvents } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
+import { useRenewalHistory } from "@/hooks/use-renewals"
 import { daysLeft, fdate, ftime } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
+import type { RenewalRecord } from "@/lib/guardian/types"
 import type { NodeTab } from "@/stores/ui"
 import { cn } from "cn"
 
-export function RoleBadge({ role }: { role: NodeView["role"] }) {
-  return role === "genesis" ? (
-    <Badge variant="secondary" className={softBadge}>
-      genesis
-    </Badge>
-  ) : (
-    <Badge variant="outline">member</Badge>
-  )
-}
+/**
+ * Its history is charted with recharts, which nothing else on most pages
+ * needs: loaded when the Telemetry tab first opens, not with every page.
+ */
+const MetricsTab = dynamic(() => import("@/components/console/node-telemetry/metrics-tab").then((m) => m.MetricsTab), {
+  loading: () => <Loading label="Reading its telemetry…" lines={4} />,
+})
 
 /**
  * One machine: its name and state always in view, then its tabs, each
@@ -61,7 +61,8 @@ export function RoleBadge({ role }: { role: NodeView["role"] }) {
  */
 export function NodeSheet() {
   const g = useConsole()
-  const [shownId] = useLatest(g.state.drawer)
+  // Kept while the sheet animates closed, and let go of once it has: its read goes with it.
+  const [shownId, forget] = useLatest(g.state.drawer)
   const listed = shownId ? g.nodeById(shownId) : undefined
   // Its own key, seeded from its overlay realm's map, so the sheet never opens empty.
   const node = useNode(listed?.realm, listed?.id).data ?? listed
@@ -71,7 +72,11 @@ export function NodeSheet() {
   const phone = useIsMobile()
 
   return (
-    <Sheet open={g.state.drawer !== null} onOpenChange={(open) => !open && g.closeNode()}>
+    <Sheet
+      open={g.state.drawer !== null}
+      onOpenChange={(open) => !open && g.closeNode()}
+      onOpenChangeComplete={(open) => !open && forget()}
+    >
       <SheetContent
         side={phone ? "bottom" : "right"}
         initialFocus={tabRef}
@@ -381,13 +386,9 @@ function AccessTab({ n }: { n: NodeView }) {
   )
 }
 
-type Renewal = ReturnType<typeof useConsole>["renewals"][number]
-
-/** Its last renewal, and every one before it the realm's record holds. */
+/** Its renewals: an auditor's and up read the record, a user when it last renewed. */
 function RenewalsTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  const line = (r: Renewal) => (r.outcome === "renewed" ? `renewed · ${g.credDays} days` : `refused · ${r.reason}`)
-
   if (!g.can.audit) {
     return (
       <p className="text-xs text-muted-foreground">
@@ -395,7 +396,18 @@ function RenewalsTab({ n }: { n: NodeView }) {
       </p>
     )
   }
-  const renewals = g.renewals.filter((r) => r.nodeId === n.id)
+  return <RenewalRecordOf n={n} />
+}
+
+/** Its last renewal, and every one before it on its realm's record, newest first, a page at a time. */
+function RenewalRecordOf({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const record = useRenewalHistory(n.realm, { node: n.id }, g.can.audit)
+  const renewals = record.data ?? []
+  const line = (r: RenewalRecord) => (r.outcome === "renewed" ? `renewed · ${g.credDays} days` : `refused · ${r.reason}`)
+
+  if (record.isPending) return <Loading label="Reading its renewals…" lines={4} />
+  if (record.error) return <Note>{record.error.message}</Note>
   if (!renewals.length) {
     return <p className="text-xs text-muted-foreground">Not renewed yet. It will come back on its timer after conflux up.</p>
   }
@@ -433,6 +445,22 @@ function RenewalsTab({ n }: { n: NodeView }) {
           ))}
         </TableBody>
       </Table>
+      {record.hasNextPage && (
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          Older attempts are on the record, past what has been read.
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto data-disabled:opacity-50"
+            disabled={record.isFetchingNextPage}
+            focusableWhenDisabled
+            onClick={() => void record.fetchNextPage()}
+          >
+            {record.isFetchingNextPage && <Spinner data-icon="inline-start" aria-hidden />}
+            {record.isFetchingNextPage ? "Reading…" : "Read older"}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

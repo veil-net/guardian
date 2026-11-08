@@ -8,12 +8,11 @@ import {
   Patch,
   Post,
   Query,
-  Req,
 } from '@nestjs/common';
-import type { Request } from 'express';
 
 import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentActor, type Actor } from '../common/actor';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -21,10 +20,8 @@ import {
   ListNodesDto,
   UpdateNodeDto,
   toNodeView,
-  toRenewalView,
   type CommissionedNodeView,
   type NodeView,
-  type RenewalView,
 } from './conflux-node.dto';
 import { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeService } from './conflux-node.service';
@@ -127,20 +124,13 @@ export class ConfluxNodeController {
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateNodeDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<NodeView> {
     // The node's 404 before Keycloak is asked anything about the account.
     await this.nodes.findOne(realmId, id);
     const owner = await this.accounts.ownerFor(body.owner);
 
-    return toNodeView(
-      await this.nodes.setOwner(realmId, id, owner, {
-        subject: user.subject,
-        username: user.username ?? null,
-        sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-      }),
-    );
+    return toNodeView(await this.nodes.setOwner(realmId, id, owner, actor));
   }
 
   /**
@@ -169,38 +159,6 @@ export class ConfluxNodeController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<{ manifest: string }> {
     return { manifest: await this.nodes.manifest(realmId, id) };
-  }
-
-  /**
-   * A node's renewal history, most recent first.
-   *
-   * **`auditor`, which is the tier this route exists for** — and, through the
-   * composites, every tier above it. It is the record of what a machine has
-   * actually been doing, as opposed to what it was authorised to do.
-   * Commissioning and revocation already carry the Keycloak subject that
-   * performed them; this is the other half, and without it a node refused every
-   * minute for a week and a node renewing normally look identical through one
-   * timestamp.
-   *
-   * Not `user`. Somebody deploying a machine needs to know whether it came up,
-   * which telemetry answers; the refusal reasons, the source addresses and the
-   * attempts of every other machine in the realm are an audit surface rather
-   * than an operational one.
-   *
-   * It carries the refusal reasons, which the machine itself is never told —
-   * every refusal answers with the same status and the same body so that a
-   * token holder learns nothing from it. The operator is the one who needs to
-   * know why.
-   */
-  @Get(':id/renewals')
-  @Roles(GuardianRole.Auditor)
-  async renewals(
-    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-  ): Promise<RenewalView[]> {
-    const rows = await this.nodes.renewals(realmId, id);
-
-    return rows.map(toRenewalView);
   }
 
   @Delete(':id')

@@ -42,6 +42,29 @@ const empty = (): Gathered => ({
 });
 
 describe('the audit tests', () => {
+  it('never passes on a source it could not read: services, endpoints, certificates and authorities unread are attention', () => {
+    const unread = {
+      ...empty(),
+      services: null,
+      endpoints: null,
+      certificates: null,
+      authorities: null,
+    };
+    for (const id of [
+      'no-weak-transport',
+      'endpoints-hold-pqc',
+      'certificates-on-quantum-safe-keys',
+      'revocation-lists-current',
+      'no-expired-certificate',
+      'authorities-sign-with-ml-dsa',
+    ] as const) {
+      expect({ id, status: CHECKS[id](unread).status }).toEqual({
+        id,
+        status: 'attention',
+      });
+    }
+  });
+
   it('has a check for every test the catalogue names, and every one passes on nothing', () => {
     expect(Object.keys(CHECKS).sort()).toEqual(
       CATALOGUE.tests.map((t) => t.id).sort(),

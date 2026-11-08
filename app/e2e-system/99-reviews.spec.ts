@@ -2,9 +2,11 @@ import { call } from "./support/bff"
 import { expect, test } from "./support/fixtures"
 
 /**
- * An access review on the people every spec before this one made: started by
- * the one admin there is, every row decided but its own, closed by that admin
- * alone -- and saying so -- and then in the evidence an auditor downloads.
+ * An access review on the people every spec before this one made, two admins
+ * among them: sysadmin starts it and decides every row it may, admin2 decides
+ * sysadmin's and closes it, and admin2's own row -- which only the starter is
+ * left to decide, and may not -- stays open, the review saying it had no
+ * independent reviewer. Then in the evidence an auditor downloads.
  */
 
 test.describe.configure({ mode: "serial" })
@@ -16,36 +18,47 @@ interface Row {
   decision: string | null
 }
 
-test("an admin reviews everyone's access but their own, and the review says who closed it", async ({ as }) => {
+test("two admins review everyone's access, neither their own, and the review says what nobody could decide", async ({ as }) => {
   const admin = await as("sysadmin")
   const started = await call(admin, "POST", "/audit/reviews", { title: "System suite review" })
   expect(started.status).toBe(201)
   const review = started.body as { id: string; status: string; rows: Row[] }
   expect(review.status).toBe("open")
   const own = review.rows.find((r) => r.username === "sysadmin")!
-  expect(review.rows.map((r) => r.username)).toEqual(expect.arrayContaining(["sysadmin", "aud", "usr"]))
+  const second = review.rows.find((r) => r.username === "admin2")!
+  expect(review.rows.map((r) => r.username)).toEqual(expect.arrayContaining(["sysadmin", "admin2", "aud", "usr"]))
 
-  // Not your own row; and closing waits for every other.
-  expect((await call(admin, "PATCH", `/audit/reviews/${review.id}/items/${own.accountId}`, { decision: "keep" })).status).toBe(409)
+  // Not your own row, nor -- as the starter -- another admin's; and the
+  // starter does not close it while another admin is there to.
+  const at = (r: Row) => `/audit/reviews/${review.id}/items/${r.accountId}`
+  expect((await call(admin, "PATCH", at(own), { decision: "keep" })).status).toBe(409)
+  expect((await call(admin, "PATCH", at(second), { decision: "keep" })).status).toBe(409)
   expect((await call(admin, "POST", `/audit/reviews/${review.id}/close`, {})).status).toBe(409)
 
-  for (const r of review.rows.filter((x) => x.accountId !== own.accountId)) {
-    const decided = await call(admin, "PATCH", `/audit/reviews/${review.id}/items/${r.accountId}`, { decision: "keep", note: "still needed" })
+  for (const r of review.rows.filter((x) => x !== own && x !== second)) {
+    const decided = await call(admin, "PATCH", at(r), { decision: "keep", note: "still needed" })
     expect(decided.status, r.username).toBe(200)
   }
-  // The one admin there is closes it, their own row undecided, and the review
-  // says there was no independent reviewer.
-  const closed = await call(admin, "POST", `/audit/reviews/${review.id}/close`, { note: "Annual review" })
-  expect(closed.status).toBe(200)
-  expect(closed.body).toMatchObject({ status: "closed", closedBy: "sysadmin", noIndependentReviewer: true })
-  expect((closed.body.rows as Row[]).find((r) => r.accountId === own.accountId)?.decision).toBeNull()
 
-  // The console says the same: closed by its starter alone, saying so, their own row undecided.
-  await admin.goto(`/audit/reviews?review=${review.id}`)
-  const card = admin.locator("[data-slot=card]").filter({ has: admin.getByRole("heading", { name: /^System suite review/ }) })
-  await expect(card).toContainText("closed by sysadmin")
+  // admin2 decides the starter's row, not its own, and closes it.
+  const other = await as("admin2")
+  expect((await call(other, "PATCH", at(second), { decision: "keep" })).status).toBe(409)
+  expect((await call(other, "PATCH", at(own), { decision: "keep", note: "the first admin" })).status).toBe(200)
+  const closed = await call(other, "POST", `/audit/reviews/${review.id}/close`, { note: "Annual review" })
+  expect(closed.status).toBe(200)
+  expect(closed.body).toMatchObject({ status: "closed", closedBy: "admin2", noIndependentReviewer: true })
+  const rows = closed.body.rows as Row[]
+  expect(rows.find((r) => r.accountId === second.accountId)?.decision).toBeNull()
+  expect(rows.find((r) => r.accountId === own.accountId)?.decision).toBe("keep")
+  // Closed is closed: nobody decides a row of it after.
+  expect((await call(admin, "PATCH", at(own), { decision: "remove" })).status).toBe(409)
+
+  // The console says the same: closed by admin2, saying so, admin2's row undecided.
+  await other.goto(`/audit/reviews?review=${review.id}`)
+  const card = other.locator("[data-slot=card]").filter({ has: other.getByRole("heading", { name: /^System suite review/ }) })
+  await expect(card).toContainText("closed by admin2")
   await expect(card.getByText("No independent reviewer")).toBeVisible()
-  await expect(card.getByRole("row", { name: "sysadmin", exact: true })).toContainText("Undecided")
+  await expect(card.getByRole("row", { name: "admin2", exact: true })).toContainText("Undecided")
   await expect(card.getByRole("row", { name: "aud", exact: true })).toContainText(/Keep.*still needed/)
   await expect(card.getByRole("button", { name: /^(Close review|Edit decision)/ })).toHaveCount(0)
 })

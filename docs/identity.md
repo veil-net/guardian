@@ -167,7 +167,7 @@ EOF
 ## Accounts in the console
 
 Standalone, the people who may sign in are made and changed in the console's
-**Accounts** page, by admins. Auditors read it — who holds which role, who has
+**People** page (Manage), by admins. Auditors read it — who holds which role, who has
 not finished signing in for the first time, who is disabled, and every change
 and who made it — which is the access review, and so do managers and admins,
 whose roles include the auditor's. Users do not see it.
@@ -198,6 +198,10 @@ those records have been read both read as unknown.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
+- **Delete an account that still owns a running machine.** Every machine
+  answers to an enabled person; a manager hands it on first (Machines, Owner,
+  recorded), then the account goes. A revoked machine keeps its owner as a
+  record and holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
@@ -240,9 +244,13 @@ recorded `pending` first, and a record that cannot be written refuses the change
 (503) with Keycloak untouched. Once Keycloak answers it is settled: `done`, timed
 to the moment the change took effect, or `failed`, with the error still
 reaching the admin who asked. Tokens issued before it are refused either way: a
-change that failed half way has still changed something. A creation is recorded
-once Keycloak has made the account, since only then has it a subject; it revokes
-nothing.
+change that failed half way has still changed something. A change that takes
+access away -- disabling, a password reset, a sign-out, a deletion -- refuses them
+before Keycloak is asked as well, once the record is written, so an old token
+stops at once however long Keycloak takes; a role change refuses them only once
+Keycloak has answered, so the refresh it causes fetches the new role. A creation
+is recorded once Keycloak has made the account, since only then has it a
+subject; it revokes nothing.
 
 ## Keycloak's own records
 
@@ -326,7 +334,8 @@ account holding no tier of the ladder. It is granted in Keycloak -- or by an
 identity-provider mapper the deployer adds in brokered mode -- never by guardian,
 which lists such an account (`externalAuditor`) and leaves the role alone. Both
 realm templates carry it, and `./setup.sh` creates it in a realm imported before
-it existed.
+it existed and keeps it outside the ladder: it takes any role added to it out,
+and takes it out of any role it was added to.
 
 ### They are a ladder, and Keycloak holds it
 
@@ -390,8 +399,11 @@ renewal route either, and none is needed: the machine renews itself over the
 
 ## Machines are not people, and are authenticated somewhere else entirely
 
-One route in this API is `@Public()` to the session guard: where a commissioned
-machine comes back for a fresh credential. It has no session, no Keycloak
+One route in this API that changes anything is `@Public()` to the session guard:
+where a commissioned machine comes back for a fresh credential. The others are
+the health probes, the certificate authorities' distribution point (`/ca/`,
+published files, read-only) and the collector's OTLP ingestion, which caddy
+does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak
 subject, and routinely an expired credential.
 
 `@Public()` is **not the same as unauthenticated.** It is public to

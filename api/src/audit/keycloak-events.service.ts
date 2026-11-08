@@ -96,8 +96,10 @@ export class KeycloakEventsService
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  /** No read starts after this, and one under way finishes before the pool is drained. */
+  async onApplicationShutdown(): Promise<void> {
     clearInterval(this.timer);
+    await this.running?.catch(() => undefined);
   }
 
   /** One read of both records. Never throws: how it went is the state it returns. */

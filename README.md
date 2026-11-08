@@ -22,7 +22,7 @@ api               NestJS 12 — OIDC resource server; overlay realms and nodes
                   compartments, networks -- for ten minutes when asked
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
 collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
-prometheus 3.15   the anchor_* metrics, under anchor's own names
+prometheus 3.16   the anchor_* metrics, under anchor's own names
 ```
 
 ## Documentation
@@ -125,7 +125,7 @@ Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
 
 ```bash
-ci/run.sh node:26-trixie-slim api pnpm exec jest
+ci/run.sh node:26-trixie-slim api pnpm test
 ci/run.sh node:26-trixie-slim app pnpm lint
 ```
 
@@ -173,7 +173,7 @@ Run it yourself — [api/README.md](api/README.md) has the prerequisites:
 
 ```bash
 cd api
-pnpm exec jest      # unit, including cases against the pinned anchord
+pnpm test           # unit, including cases against the pinned anchord
 pnpm test:e2e       # the whole stack, and conflux, against real containers
 ```
 

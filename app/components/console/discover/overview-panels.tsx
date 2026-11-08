@@ -15,7 +15,6 @@ import { safePct, TrendChart } from "@/components/console/inventory/charts"
 import { KeyExchange, WhoMustChange } from "@/components/console/inventory/connections"
 import {
   inventoryHref,
-  linkText,
   protocolGroup,
   protocolLabel,
   RISK_SHORT,
@@ -31,6 +30,7 @@ import {
   Eyebrow,
   FigureList,
   KeyFigure,
+  linkText,
   Loading,
   MixBar,
   MixLegend,
@@ -45,7 +45,7 @@ import {
 } from "@/components/console/primitives"
 import type { ScopedChange, ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { ApiCertificate, ApiEndpoint, InventoryRisk } from "@/lib/guardian/api-types"
-import { ago } from "@/lib/guardian/format"
+import { ago, plural } from "@/lib/guardian/format"
 import { riskTone, toneText, type Tone } from "@/lib/guardian/tone"
 
 /**
@@ -59,7 +59,6 @@ import { riskTone, toneText, type Tone } from "@/lib/guardian/tone"
 const MIX: InventoryRisk[] = ["safe", "medium", "high", "critical", "unassessed"]
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /** The inventory over `scope`, narrowed as `p` says. */
 const toInventory = (scope: DiscoverScope, p: Partial<InventoryParams> = {}) =>
@@ -67,7 +66,7 @@ const toInventory = (scope: DiscoverScope, p: Partial<InventoryParams> = {}) =>
 
 function PanelLink({ href, children }: { href: string; children: React.ReactNode }) {
   return (
-    <Link href={href} className={cn(linkText, "text-sm")}>
+    <Link href={href} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
       {children}
     </Link>
   )
@@ -186,8 +185,9 @@ export function CoverageCard({ inv, scope }: { inv: ScopedInventory; scope: Disc
 export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
   const s = inv.summary
   const atRisk = s.critical + s.high
-  const unclear = inv.services.filter((x) => x.blocker === "unclear").length
-  const ready = inv.services.filter((x) => x.blocker === "client" && x.serverReady).length
+  // From the summary, which counts every pair, not the 1,000 a realm lists.
+  const unclear = s.blockedUnclear
+  const ready = s.serverReady
   const bar = (key: "server" | "client" | "unclear", value: number, tone: Tone) => ({
     key,
     name: WHO_LABEL[key],

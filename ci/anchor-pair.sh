@@ -46,6 +46,10 @@ if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd
       docker build -q ${GUARDIAN_CI_DOCKER_BUILD_ARGS:-} -t "$image" - >/dev/null
   fi
   echo "anchor-pair: building anchor ${commit:0:12} for linux/amd64, pinned to ${pin}, in ${image}"
+  # make release builds anchoradmin beside the pair, into ANCHOR_SRC's release/, and in CI
+  # that checkout sits inside guardian's workspace. It is removed whatever the build does:
+  # anchoradmin never enters guardian (rules.md, Rule 15).
+  trap 'rm -f "${SRC}"/release/anchoradmin-*' EXIT
   # GENESIS_DIR is read, never written: the pin is there, so make mints nothing.
   # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_ARGS is a list of arguments
   docker run --rm --user "$(id -u):$(id -g)" \
@@ -61,6 +65,7 @@ if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd
   # in place, and drops its own.
   staged="$(mktemp -d "${kept}.new.XXXXXX")"
   cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${staged}/"
+  rm -f "${SRC}"/release/anchoradmin-*
   [ -x "${kept}/anchord-linux-amd64" ] && [ -x "${kept}/anchorctl-linux-amd64" ] || rm -rf "$kept"
   mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
 else

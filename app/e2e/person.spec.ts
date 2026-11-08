@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { accountMenu, asRole, dialog, expect, isMobile, nodeSheet, test, toast } from "./fixtures"
+import { accountMenu, asRole, dialog, expect, expectRefusal, isMobile, nodeSheet, test, toast } from "./fixtures"
 
 /**
  * One person's page: their account and every change an admin may make to it,
@@ -93,6 +93,18 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   await expect(toast(page, "s.ibarra is deleted.")).toBeVisible()
 })
 
+test("an account that still owns running machines is not deleted, and says why", async ({ page }) => {
+  // The API's 409, which the browser logs as a failed request.
+  expectRefusal(page, 409)
+  await page.goto(`/manage/people/${HALE}`)
+  await region(page, "Profile").getByRole("button", { name: "Delete…" }).click()
+  const del = dialog(page, "Delete m.hale?")
+  await del.getByLabel("Type m.hale to confirm").fill("m.hale")
+  await del.getByRole("button", { name: "Delete account" }).click()
+  await expect(del).toContainText("m.hale still owns 4 running machines. Hand them to someone else first (Machines, Owner), then delete the account.")
+  await expect(page).toHaveURL(new RegExp(`/manage/people/${HALE}$`))
+})
+
 test("a manager hands one of the person's machines on, from their page @desktop", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto(`/manage/people/${HALE}`)
@@ -143,6 +155,23 @@ test("the account menu leads to one's own page, and the palette to anyone's", as
   await palette.getByRole("combobox").fill("ibarra")
   await palette.getByRole("option", { name: /Sol Ibarra/ }).click()
   await expect(page).toHaveURL(new RegExp(`/manage/people/${IBARRA}$`))
+})
+
+test("the account menu leads to one's own page without reading the people, on a page that shows none", async ({ page }) => {
+  // `GET /accounts` costs the API a Keycloak read per person: only a page that shows people asks it.
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/guardian/accounts") asked.push(r.url())
+  })
+  await page.goto("/protect/realms")
+  await expect(page.getByRole("heading", { level: 1, name: "Realms", exact: true })).toBeVisible()
+  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your page" })
+  await expect(yours).toHaveAttribute("href", `/manage/people/${RHEA}`)
+  expect(asked).toEqual([])
+  // Her page shows people, and reads them.
+  await yours.click()
+  await expect(page.getByRole("heading", { level: 1, name: "Rhea Okafor" })).toBeVisible()
+  expect(asked.length).toBeGreaterThan(0)
 })
 
 test("a user has no page of people, and no menu item to one", async ({ page }) => {

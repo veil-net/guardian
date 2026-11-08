@@ -175,7 +175,7 @@ export class InBandTelemetry
     await Promise.allSettled(
       this.adminNodes.observing().map(async ({ realm, client }) => {
         try {
-          const nodes = await this.nodes.findAll(realm.id);
+          const nodes = await this.nodes.roster(realm.id);
           const active = nodes.filter((node) => node.status === 'active');
           await Promise.all(
             active.map((node) => this.ask(client, node.id, node.anchorId)),

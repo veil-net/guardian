@@ -58,7 +58,7 @@ const CHECK_EVERY_MS = 60 * 60 * 1000;
 /** How long the signer has to come up on a new anchord before it is put back. */
 const START_WITHIN_MS = 120_000;
 
-/** How long GitHub has to answer for the channel. */
+/** How long GitHub has to answer for the channel, its tries again included (`RetryPolicy`). */
 const ASK_WITHIN_MS = 30_000;
 
 /** How long a release has to download and pass its checks: seven builds and a sum. */
@@ -249,6 +249,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         channel,
         api: this.config.confluxApi,
         etag: this.etag,
+        retry: this.config.confluxRetry,
         signal: AbortSignal.any([
           this.stop.signal,
           AbortSignal.timeout(ASK_WITHIN_MS),
@@ -280,6 +281,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         channel,
         dir,
         downloads: this.config.confluxDownloads,
+        retry: this.config.confluxRetry,
         signal: AbortSignal.any([
           this.stop.signal,
           AbortSignal.timeout(STAGE_WITHIN_MS),

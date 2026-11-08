@@ -8,12 +8,13 @@ import { getNow, p2 } from "@/lib/guardian/format"
 import type { RenewalRecord } from "@/lib/guardian/types"
 import { pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
+import { useRefresh } from "@/hooks/use-refresh"
 
 /**
  * Every time a machine came back for a fresh credential, a realm at a time.
  *
- *     ["realms", realmId, "renewals"]                           each node's latest, in one overlay realm
- *     ["realms", realmId, "renewals", "history", {from, to}]    the whole record over a period
+ *     ["realms", realmId, "renewals"]                                 the last day at a glance
+ *     ["realms", realmId, "renewals", "history", {from, to, node}]    the whole record over a period, or one node's
  *
  * One request per realm, not per node: a page load used to send one for every
  * node, all to one throttled route from one address, and an auditor with a
@@ -21,22 +22,28 @@ import { realmKeys } from "@/hooks/use-realms"
  */
 const renewalKeys = {
   renewals: (realmId: string) => [...realmKeys.realm(realmId), "renewals"] as const,
-  history: (realmId: string, range: RecordRange) =>
-    [...realmKeys.realm(realmId), "renewals", "history", range] as const,
+  history: (realmId: string, filter: RenewalFilter) =>
+    [...realmKeys.realm(realmId), "renewals", "history", filter] as const,
 }
 
+/** A period of the record, and one node's alone when `node` names it. */
+type RenewalFilter = RecordRange & { node?: string }
+
 const enc = encodeURIComponent
+const HOUR = 3_600_000
 
 /**
  * `GET /realms/:id/renewals/history`: a realm's whole record over a period,
- * newest first, two hundred at a time. Requires auditor.
+ * every node's or one node's, newest first, two hundred at a time. Requires
+ * auditor.
  */
-function useRenewalHistory(realmId: string, range: RecordRange, enabled: boolean) {
+function useRenewalHistory(realmId: string, filter: RenewalFilter, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: renewalKeys.history(realmId, range),
+    queryKey: renewalKeys.history(realmId, filter),
     queryFn: async ({ pageParam }) => {
-      const q = new URLSearchParams({ ...range, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
-      return read<ApiPage<ApiRealmRenewal>>(await fetch(`/api/guardian/realms/${enc(realmId)}/renewals/history?${q}`))
+      const q = new URLSearchParams({ ...filter, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
+      const page = await read<ApiPage<ApiRealmRenewal>>(await fetch(`/api/guardian/realms/${enc(realmId)}/renewals/history?${q}`))
+      return { items: page.items.map((r) => renewalFromApi(r.nodeId, r)), next: page.next }
     },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next,
@@ -47,54 +54,85 @@ function useRenewalHistory(realmId: string, range: RecordRange, enabled: boolean
 }
 
 /** `GET /realms/:id/renewals/history.csv`: the record over a period as a file, whole. */
-const renewalsCsvHref = (realmId: string, range: RecordRange = {}) =>
-  `/api/guardian/realms/${enc(realmId)}/renewals/history.csv?${new URLSearchParams({ ...range })}`
+const renewalsCsvHref = (realmId: string, filter: RenewalFilter = {}) =>
+  `/api/guardian/realms/${enc(realmId)}/renewals/history.csv?${new URLSearchParams({ ...filter })}`
 
-/** `GET /realms/:id/renewals`: each node's latest fifty. Requires auditor. */
+/** `GET /realms/:id/renewals`, as the API answers it. */
+interface ApiRenewalSummary {
+  hours: RenewalHour[]
+  lastRefusal: ApiRealmRenewal | null
+  latest: ApiRealmRenewal[]
+}
+
+/** One hour of a realm's last day: when it began, and how its renewals went. */
+interface RenewalHour {
+  at: string
+  renewed: number
+  refused: number
+}
+
+/** One realm's last day: each hour, counted by the API, its latest refusal, and each node's latest attempt. */
+interface RenewalSummary {
+  hours: RenewalHour[]
+  lastRefusal: RenewalRecord | null
+  latest: RenewalRecord[]
+}
+
+/** `GET /realms/:id/renewals`: a realm's last day at a glance. Requires auditor. */
 const renewalsQuery = (realmId: string) =>
   queryOptions({
     queryKey: renewalKeys.renewals(realmId),
-    queryFn: async () =>
-      (await read<ApiRealmRenewal[]>(await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/renewals`))).map(
-        (r) => renewalFromApi(r.nodeId, r)
-      ),
+    queryFn: async (): Promise<RenewalSummary> => {
+      const s = await read<ApiRenewalSummary>(await fetch(`/api/guardian/realms/${enc(realmId)}/renewals`))
+      return {
+        hours: s.hours,
+        lastRefusal: s.lastRefusal ? renewalFromApi(s.lastRefusal.nodeId, s.lastRefusal) : null,
+        latest: s.latest.map((r) => renewalFromApi(r.nodeId, r)),
+      }
+    },
     retry: retryUnlessAnswered,
   })
 
-/** The last 24 hours of the renewal record, by hour, oldest first. */
-function byHour(renewals: RenewalRecord[]) {
-  const end = getNow()
-  const start = end - 24 * 3_600_000
-  const buckets = Array.from({ length: 24 }, (_, i) => {
-    const at = new Date(start + (i + 1) * 3_600_000)
-    return { hour: `${p2(at.getUTCHours())}:00`, renewed: 0, refused: 0 }
+const newestFirst = (a: RenewalRecord, b: RenewalRecord) => b.at.localeCompare(a.at)
+
+/**
+ * Every realm's last day by hour, summed slot by slot, oldest first, each
+ * named by the hour it ends in. The API counted them; nothing is counted here.
+ */
+function byHour(summaries: RenewalSummary[]) {
+  const first = summaries[0]?.hours
+  return Array.from({ length: 24 }, (_, i) => {
+    const begins = first?.[i] ? Date.parse(first[i].at) : getNow() - (24 - i) * HOUR
+    const sum = (outcome: "renewed" | "refused") => summaries.reduce((n, s) => n + (s.hours[i]?.[outcome] ?? 0), 0)
+    return { hour: `${p2(new Date(begins + HOUR).getUTCHours())}:00`, renewed: sum("renewed"), refused: sum("refused") }
   })
-  for (const r of renewals) {
-    const t = new Date(r.at).getTime()
-    if (t <= start || t > end) continue
-    buckets[Math.min(23, Math.floor((t - start) / 3_600_000))][r.outcome]++
-  }
-  return buckets
 }
 
 /**
- * Every realm's record in one, and its last day by hour. Counted here rather
- * than by the pages, so it is counted once when the record changes, not by
- * every reader at every render.
+ * Every realm's last day in one: each node's latest attempt, newest first
+ * (`data`), the latest refusal, and the day by hour. Combined here rather than
+ * by the pages, so it is done once when a summary changes, not by every
+ * reader at every render.
  */
-function combineRenewals(results: UseQueryResult<RenewalRecord[]>[]) {
-  const data = results.flatMap((r) => r.data ?? []).sort((a, b) => b.at.localeCompare(a.at))
+function combineRenewals(results: UseQueryResult<RenewalSummary>[]) {
+  const summaries = results.flatMap((r) => (r.data ? [r.data] : []))
   return {
-    data,
-    byHour: byHour(data),
+    data: summaries.flatMap((s) => s.latest).sort(newestFirst),
+    lastRefusal: summaries.flatMap((s) => (s.lastRefusal ? [s.lastRefusal] : [])).sort(newestFirst)[0] ?? null,
+    byHour: byHour(summaries),
     pending: results.some((r) => r.isPending),
     error: results.find((r) => r.error)?.error ?? null,
   }
 }
 
-/** The renewal record of every node in the overlay realms given, newest first. */
+/** The last day of renewals in the overlay realms given: each node's latest attempt, newest first. */
 function useRenewals(realmIds: string[], enabled: boolean) {
   return useQueries({ queries: enabled ? realmIds.map(renewalsQuery) : [], combine: combineRenewals })
 }
 
-export { renewalKeys, renewalsCsvHref, renewalsQuery, useRenewalHistory, useRenewals }
+/** The Renewals page's reads, again on the operator's ask: each realm's last day, and every page of its record read so far. */
+function useRefreshRenewalRecord(realmIds: string[]) {
+  return useRefresh(realmIds.flatMap((id) => [renewalKeys.renewals(id), renewalKeys.history(id, {})]))
+}
+
+export { renewalKeys, renewalsCsvHref, renewalsQuery, useRefreshRenewalRecord, useRenewalHistory, useRenewals }

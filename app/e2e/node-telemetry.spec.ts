@@ -28,9 +28,10 @@ test("shows the machine's facts, then its telemetry as gauges", async ({ page })
   // Latency as a mean with its spread, and a labelled counter with its reasons.
   await expect(sheet.getByText(/^mean of \d+ · /).first()).toBeVisible()
   await expect(sheet.getByRole("region", { name: "Drops & errors" }).getByRole("listitem").first()).toBeVisible()
-  // A meter only where anchor gives a limit: punch successes, out of attempts.
-  await expect(sheet.getByRole("progressbar", { name: "Punch successes of attempts" })).toBeVisible()
-  await expect(sheet.getByRole("region", { name: "Connectivity" }).getByRole("progressbar")).toHaveCount(0)
+  // No tile is a fraction of another: anchor counts a punch success at both
+  // ends and an attempt only where it started, so one is not out of the other.
+  await expect(sheet.getByText("Punch successes", { exact: true })).toBeVisible()
+  await expect(sheet.getByRole("progressbar")).toHaveCount(0)
 })
 
 test("follows the gauges with the OTLP history, one measure per chart, over a chosen range", async ({ page }) => {
@@ -98,4 +99,14 @@ test("its access and the record of it, and its renewals, each on a tab", async (
   await sheet.getByRole("tab", { name: "Renewals" }).click()
   await expect(sheet).toContainText("Last renewal")
   await expect(sheet.locator("tbody tr").first()).toContainText("renewed · 90 days")
+})
+
+test("its renewals are its own whole record, not its latest attempt alone", async ({ page }) => {
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
+  // Renewed every thirty days since it was commissioned in June: four, all on one page.
+  await expect(sheet.locator("tbody tr")).toHaveCount(4)
+  await expect(sheet.getByRole("button", { name: "Read older" })).toHaveCount(0)
 })

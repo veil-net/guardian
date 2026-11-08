@@ -121,6 +121,13 @@ function putCertificate(client: QueryClient, cert: ApiCertificate) {
   return client.invalidateQueries({ queryKey: pkiKeys.certificate(cert.serial), exact: true })
 }
 
+/**
+ * The record, read again: every write below adds to `pki_events`, which no
+ * answer carries. A probe adds only when what it found changed, which the API
+ * alone knows.
+ */
+const recorded = (client: QueryClient) => client.invalidateQueries({ queryKey: pkiKeys.events, exact: true })
+
 /** `POST /pki/requests`: what a signing request asks for, before anything is issued for it. */
 function useInspectRequest() {
   return useMutation({
@@ -150,11 +157,12 @@ function useIssueCertificate() {
       read<ApiIssued>(await fetch(`${PKI}/certificates`, { method: "POST", ...jsonBody(ask) })),
     gcTime: 0,
     onSuccess: ({ certificate }, _ask, _result, { client }) => putCertificate(client, certificate),
-    // Its authority's counts, and the endpoint it is now watched on.
+    // Its authority's counts, the endpoint it is now watched on, and the record.
     onSettled: (_res, _error, _ask, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: pkiKeys.authorities, exact: true }),
         client.invalidateQueries({ queryKey: pkiKeys.endpoints, exact: true }),
+        recorded(client),
       ]),
   })
 }
@@ -172,6 +180,7 @@ function useRenewCertificate() {
         client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }),
         client.invalidateQueries({ queryKey: pkiKeys.certificate(serial), exact: true }),
         client.invalidateQueries({ queryKey: pkiKeys.authorities, exact: true }),
+        recorded(client),
       ]),
   })
 }
@@ -183,7 +192,7 @@ function useRevokeCertificate() {
       read<ApiCertificate>(await fetch(`${serialPath(serial)}/revoke`, { method: "POST", ...jsonBody({ reason }) })),
     onSuccess: (cert, _ask, _result, { client }) => putCertificate(client, cert),
     onSettled: (_res, _error, _ask, _result, { client }) =>
-      client.invalidateQueries({ queryKey: pkiKeys.authorities, exact: true }),
+      Promise.all([client.invalidateQueries({ queryKey: pkiKeys.authorities, exact: true }), recorded(client)]),
   })
 }
 
@@ -204,6 +213,7 @@ function useCreateAuthority() {
     mutationFn: async (ask: AuthorityAsk) =>
       read<ApiAuthority>(await fetch(`${PKI}/authorities`, { method: "POST", ...jsonBody(ask) })),
     onSuccess: (a, _ask, _result, { client }) => putEntry(client, pkiKeys.authorities, pkiKeys.authority(a.id), a),
+    onSettled: (_res, _error, _ask, _result, { client }) => recorded(client),
   })
 }
 
@@ -213,6 +223,7 @@ function useUpdateAuthority() {
     mutationFn: async ({ id, ...change }: { id: string; purpose?: string | null; leafDays?: number; crlDays?: number }) =>
       read<ApiAuthority>(await fetch(`${PKI}/authorities/${enc(id)}`, { method: "PATCH", ...jsonBody(change) })),
     onSuccess: (a, _ask, _result, { client }) => putEntry(client, pkiKeys.authorities, pkiKeys.authority(a.id), a),
+    onSettled: (_res, _error, _ask, _result, { client }) => recorded(client),
   })
 }
 
@@ -221,6 +232,7 @@ function usePublishCrl() {
   return useMutation({
     mutationFn: async (id: string) => read<ApiAuthority>(await fetch(`${PKI}/authorities/${enc(id)}/crl`, { method: "POST" })),
     onSuccess: (a, _id, _result, { client }) => putEntry(client, pkiKeys.authorities, pkiKeys.authority(a.id), a),
+    onSettled: (_res, _error, _id, _result, { client }) => recorded(client),
   })
 }
 
@@ -232,7 +244,7 @@ function useWatchEndpoint() {
     onSuccess: (e, _ask, _result, { client }) => putEntry(client, pkiKeys.endpoints, pkiKeys.endpoint(e.id), e),
     // What it serves now counts against a certificate.
     onSettled: (_res, _error, _ask, _result, { client }) =>
-      client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }),
+      Promise.all([client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }), recorded(client)]),
   })
 }
 
@@ -250,7 +262,7 @@ function useUnwatchEndpoint() {
       client.removeQueries({ queryKey: pkiKeys.endpoint(id), exact: true })
     },
     onSettled: (_res, _error, _id, _result, { client }) =>
-      client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }),
+      Promise.all([client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }), recorded(client)]),
   })
 }
 
@@ -260,7 +272,10 @@ function useProbeEndpoint() {
     mutationFn: async (id: string) => read<ApiEndpoint>(await fetch(`${PKI}/endpoints/${enc(id)}/probe`, { method: "POST" })),
     onSuccess: (e, _id, _result, { client }) => putEntry(client, pkiKeys.endpoints, pkiKeys.endpoint(e.id), e),
     onSettled: (e, _error, _id, _result, { client }) =>
-      e?.served ? client.invalidateQueries({ queryKey: pkiKeys.certificate(e.served.serial), exact: true }) : undefined,
+      Promise.all([
+        e?.served ? client.invalidateQueries({ queryKey: pkiKeys.certificate(e.served.serial), exact: true }) : undefined,
+        recorded(client),
+      ]),
   })
 }
 
@@ -270,7 +285,7 @@ function useProbeAll() {
     mutationFn: async () => read<ApiEndpoint[]>(await fetch(`${PKI}/endpoints/probe`, { method: "POST" })),
     onSuccess: (list, _vars, _result, { client }) => client.setQueryData(pkiKeys.endpoints, byId(list)),
     onSettled: (_res, _error, _vars, _result, { client }) =>
-      client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }),
+      Promise.all([client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }), recorded(client)]),
   })
 }
 

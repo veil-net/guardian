@@ -7,11 +7,10 @@ import { AuthorityCards } from "@/components/console/certificates/authorities-ta
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { FigureStrip, Loading, Note, Page, PageHeader, type StripFigure } from "@/components/console/primitives"
-import { plural } from "@/components/console/protect/vocabulary"
 import { Unavailable } from "@/components/console/views/certificates"
 import { useAuthorities } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 
 /**
  * The authorities that sign what this guardian issues: each one's tiers and

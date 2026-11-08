@@ -12,6 +12,7 @@ import type { Request } from 'express';
 
 import { Public } from '../auth/decorators';
 import { parseMachineToken } from '../auth/machine.token';
+import { sourceAddrOf } from '../common/actor';
 import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -26,9 +27,11 @@ import { ConfluxNodeService } from './conflux-node.service';
  * person, and — routinely — an expired credential. Putting it beside routes that
  * are session-authenticated would invite somebody to assume it was.
  *
- * It is one of two `@Public()` routes in this API that are not health probes
- * (the other is the collector's OTLP ingestion, `inventory/otlp.controller.ts`,
- * held to its own bearer), and `@Public()` is **not the same as
+ * It is one of three `@Public()` routes in this API that are not health
+ * probes -- the others are the collector's OTLP ingestion
+ * (`inventory/otlp.controller.ts`, held to its own bearer) and the certificate
+ * authorities' distribution point (`pki/pki.public.controller.ts`, published
+ * files only) -- and `@Public()` is **not the same as
  * unauthenticated**: the bearer presented is
  * checked in the service, in constant time, against a per-node secret sealed in
  * the database. What it is public *to* is `JwtAuthGuard`, which knows only about
@@ -97,8 +100,11 @@ export class ConfluxNodeMachineController {
     // X-Forwarded-For a client sent, so this is the node's own address -- and
     // the one the throttle above counts per, rather than caddy's for the whole
     // fleet.
-    const sourceAddr = request.ip ?? request.socket.remoteAddress ?? null;
-
-    return this.nodes.renew(nodeId, secret, body.anchorId, sourceAddr);
+    return this.nodes.renew(
+      nodeId,
+      secret,
+      body.anchorId,
+      sourceAddrOf(request),
+    );
   }
 }

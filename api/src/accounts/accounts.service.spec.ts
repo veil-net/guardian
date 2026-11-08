@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -7,7 +9,8 @@ import type { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { GuardianRole } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Database } from '../database/database.module';
-import { AccountsService, type Actor } from './accounts.service';
+import type { Actor } from '../common/actor';
+import { AccountsService } from './accounts.service';
 import type {
   KeycloakAdmin,
   KeycloakRole,
@@ -203,7 +206,22 @@ function setup(
   /** What Keycloak had been asked by the time each record was written. */
   const askedBefore: number[] = [];
   const store = { fails: false };
+  /** Running machines each account owns, as `nodes` would count them. */
+  const machines: Record<string, number> = {};
+  const dialect = new PgDialect();
   const db = {
+    select: () => ({
+      from: () => ({
+        where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+          const asked = dialect
+            .sqlToQuery(cond)
+            .params.find(
+              (p): p is string => typeof p === 'string' && p in machines,
+            );
+          return Promise.resolve([{ owned: asked ? machines[asked] : 0 }]);
+        },
+      }),
+    }),
     insert: () => ({
       values: (row: Record<string, unknown>) => {
         if (store.fails) {
@@ -264,6 +282,7 @@ function setup(
     keycloak,
     recorded,
     askedBefore,
+    machines,
     store,
     revocations,
     service,
@@ -574,6 +593,58 @@ describe('AccountsService', () => {
       );
     });
 
+    it('refuses an old token before Keycloak is asked to take access away, and a role change only after', async () => {
+      const { keycloak, revocations, service, actor } = setup();
+      const before = Math.floor(Date.now() / 1000) - 1;
+      const refusedWhenAsked: Record<string, boolean> = {};
+      const asked = (what: string, id: string) =>
+        (refusedWhenAsked[what] ??= revocations.refuses(id, before));
+      const { setEnabled, setTemporaryPassword, deleteUser, logout } = keycloak;
+      const { removeRealmRoles } = keycloak;
+      keycloak.setEnabled = (id, enabled) => {
+        asked('disabled', id);
+        return setEnabled(id, enabled);
+      };
+      keycloak.setTemporaryPassword = (id, value) => {
+        asked('password-reset', id);
+        return setTemporaryPassword(id, value);
+      };
+      keycloak.deleteUser = (id) => {
+        asked('deleted', id);
+        return deleteUser(id);
+      };
+      keycloak.logout = (id) => {
+        asked('logout', id);
+        return logout(id);
+      };
+      keycloak.removeRealmRoles = (id, roles) => {
+        asked('role-changed', id);
+        return removeRealmRoles(id, roles);
+      };
+
+      const disabled = keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+      const reset = keycloak.add('usr', { realm: [GuardianRole.User] });
+      const deleted = keycloak.add('old', { realm: [GuardianRole.User] });
+      const signedOut = keycloak.add('away', { realm: [GuardianRole.User] });
+      const reroled = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+
+      await service.update(disabled, { enabled: false }, actor);
+      await service.resetPassword(reset, actor);
+      await service.remove(deleted, actor);
+      delete refusedWhenAsked.logout;
+      await service.signOut(signedOut, actor);
+      await service.update(reroled, { role: GuardianRole.User }, actor);
+
+      expect(refusedWhenAsked).toEqual({
+        disabled: true,
+        'password-reset': true,
+        deleted: true,
+        logout: true,
+        'role-changed': false,
+      });
+      expect(revocations.refuses(reroled, before)).toBe(true);
+    });
+
     it('refuses the token and records the change even when ending the sessions fails', async () => {
       const { keycloak, recorded, revocations, service, actor } = setup();
       const before = Math.floor(Date.now() / 1000) - 1;
@@ -680,6 +751,24 @@ describe('AccountsService', () => {
       await service.remove(other, actor);
       expect(keycloak.users.has(other)).toBe(false);
       expect(keycloak.users.has(adminId)).toBe(true);
+    });
+
+    it('refuses to delete an account that still owns a running machine, until it is handed on', async () => {
+      const { keycloak, service, actor, recorded, machines } = setup();
+      const mgr = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      machines[mgr] = 2;
+
+      await expect(service.remove(mgr, actor)).rejects.toThrow(
+        new ConflictException(
+          'mgr still owns 2 running machines. Hand them to someone else first (Machines, Owner), then delete the account.',
+        ),
+      );
+      expect(keycloak.users.has(mgr)).toBe(true);
+      expect(recorded).toHaveLength(0);
+
+      machines[mgr] = 0;
+      await service.remove(mgr, actor);
+      expect(keycloak.users.has(mgr)).toBe(false);
     });
 
     it('in brokered mode, locks a federated account and nothing else', async () => {

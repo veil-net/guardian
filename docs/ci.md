@@ -118,19 +118,24 @@ The same scripts run locally:
 ```console
 $ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
-$ ci/run.sh node:26-trixie-slim api pnpm exec jest    # the unit suite, on bin/ and ci/tree/
+$ ci/run.sh node:26-trixie-slim api pnpm test         # the unit suite, on bin/ and ci/tree/
 $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/
 ```
 
 The deployment path is checked beside the tree, not under it: `image-api` builds the API image
 from the channel's real conflux release, verified by its digests and its lockdown `anchorctl`,
-which is what a deployment builds.
+which is what a deployment builds. It reads the release first, as setup does (the SHA-256 of
+its `SHA256SUMS`, `curl --retry` asking again on a 5xx), and passes it as `CONFLUX_RELEASE`;
+the image's own fetches are tried again too, so a bad minute at GitHub's release downloads
+does not fail the job.
 
 ## The self-hosted runner
 
-Every job runs on the organisation's self-hosted runner, labelled `Docker`, which outlives the
-job. So nothing a job writes in the checkout is root's (every container runs as the runner's
-user), the anchor pair and the conflux build are kept between runs (`GUARDIAN_CI_CACHE`, by
-default `~/.cache/guardian-ci`), and the system suite takes a lock per host, since two runs
-side by side would contend for its machines. No job runs a fork's pull request: the machine
-survives the job, holds a Docker socket, and can mint a token that reads anchor.
+Every `ci.yml` job runs on the organisation's self-hosted runner, labelled `Docker`, which
+outlives the job. So nothing a job writes in the checkout is root's (every container runs as
+the runner's user), the anchor pair and the conflux build are kept between runs
+(`GUARDIAN_CI_CACHE`, by default `~/.cache/guardian-ci`), and the system suite takes a lock per
+host, since two runs side by side would contend for its machines. No job runs a fork's pull
+request: the machine survives the job, holds a Docker socket, and can mint a token that reads
+anchor. `branch-flow.yml` and `back-merge.yml` run on GitHub's `ubuntu-latest` instead, not
+on this runner.

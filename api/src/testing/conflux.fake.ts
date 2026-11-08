@@ -115,18 +115,25 @@ export async function confluxStandIn(): Promise<{
   api: string;
   downloads: string;
   publish: (release: FakeRelease) => void;
+  /** The next `count` requests, whatever they ask, answer `status`: GitHub having a bad minute. */
+  failNext: (count: number, status?: number) => void;
   /** Every request, as `METHOD path [if-none-match]`. */
   requests: string[];
   close: () => Promise<void>;
 }> {
   const releases = new Map<string, FakeRelease>();
   const requests: string[] = [];
+  const failing = { count: 0, status: 504 };
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://stand-in');
     requests.push(
       `${req.method} ${url.pathname} ${req.headers['if-none-match'] ?? ''}`.trim(),
     );
+    if (failing.count > 0) {
+      failing.count--;
+      return void res.writeHead(failing.status).end('Gateway Timeout');
+    }
 
     const tagMatch =
       /^\/repos\/veil-net\/conflux\/releases\/tags\/([^/]+)$/.exec(
@@ -173,6 +180,10 @@ export async function confluxStandIn(): Promise<{
     api: `${base}/repos/veil-net/conflux`,
     downloads: `${base}/download`,
     publish: (release) => releases.set(release.tag, release),
+    failNext: (count, status = 504) => {
+      failing.count = count;
+      failing.status = status;
+    },
     requests,
     close: () =>
       new Promise<void>((resolve) => {

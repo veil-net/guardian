@@ -17,8 +17,7 @@ import {
   testSaid,
 } from "@/components/console/audit/vocabulary"
 import { InfoTip } from "@/components/console/info-tip"
-import { FactFlow, Loading, Note } from "@/components/console/primitives"
-import { linkText } from "@/components/console/protect/overview-panels"
+import { FactFlow, linkText, Loading, Note } from "@/components/console/primitives"
 import { useAuditCatalogue, useAuditTest, useAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -38,7 +37,7 @@ export function TestSheet({ open, onClose }: { open: string | null; onClose: () 
   const detail = useAuditTest(shown ?? "", op.can.audit && !!shown)
   const tests = useAuditTests(op.can.audit)
   // The list's entry carries an owner or deadline just saved; the detail follows it.
-  const listed = tests.data?.find((t) => t.id === shown)
+  const listed = shown ? tests.data?.[shown] : undefined
   const phone = useIsMobile()
   const body = React.useRef<HTMLDivElement>(null)
 

@@ -97,6 +97,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     session: {
       role,
       ...(outsider ? { externalAuditor: true } : {}),
+      subject: user.subject,
       name: user.username,
       username: user.username,
       initials: initials(user.username),

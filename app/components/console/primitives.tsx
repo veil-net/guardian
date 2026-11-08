@@ -8,13 +8,13 @@
 import * as React from "react"
 import Link from "next/link"
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
-import { ArrowUpRightIcon } from "lucide-react"
 import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
 import { enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
@@ -57,14 +57,24 @@ export function PageHeader({
   )
 }
 
+/**
+ * A control the role may use but the state forbids, with the reason in a
+ * tooltip on a wrapper that takes focus, since a disabled button takes no
+ * pointer. With no reason, the control alone.
+ */
+export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
+  if (!reason) return children
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span tabIndex={0} className={cn("inline-flex", className)} />}>{children}</TooltipTrigger>
+      <TooltipContent>{reason}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 /** The small label over a stat, a list or a section. */
 export function Eyebrow({ className, ...props }: React.ComponentProps<"div">) {
   return <div className={cn("text-xs font-medium text-muted-foreground", className)} {...props} />
-}
-
-/** A row of stat tiles, each its own card, arriving one after another. */
-export function StatGrid({ className, ...props }: HTMLMotionProps<"div">) {
-  return <motion.div {...stagger} className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)} {...props} />
 }
 
 const MotionLink = motion.create(Link)
@@ -72,95 +82,6 @@ const MotionLink = motion.create(Link)
 /** A link that opens something whole (a realm's card), lifting under the pointer. */
 export function LiftLink(props: React.ComponentProps<typeof MotionLink>) {
   return <MotionLink {...lift} {...props} />
-}
-
-export function StatTile({
-  label,
-  value,
-  note,
-  tone = "default",
-  href,
-  size = "default",
-  info,
-}: {
-  label: string
-  value: React.ReactNode
-  note?: React.ReactNode
-  tone?: Tone
-  /** The list behind the figure, which the tile then leads to. */
-  href?: string
-  size?: "default" | "sm"
-  /** What the figure counts, behind the mark beside its label. */
-  info?: { label: string; text: React.ReactNode }
-}) {
-  const figure = (
-    <>
-      <span
-        className={cn(
-          "font-mono font-semibold tracking-tight",
-          size === "sm" ? "text-xl" : "text-2xl",
-          toneText[tone]
-        )}
-      >
-        {value}
-      </span>
-      {note && <span className="text-xs text-muted-foreground">{note}</span>}
-    </>
-  )
-  const body = (
-    <>
-      <Eyebrow>{label}</Eyebrow>
-      {figure}
-    </>
-  )
-  const cls = "relative flex flex-col gap-1 rounded-xl bg-card p-4 text-left ring-1 ring-foreground/10"
-  const leads =
-    "group/tile outline-none transition-shadow hover:shadow-md hover:ring-primary/40 focus-visible:ring-2 focus-visible:ring-ring dark:hover:ring-sidebar-primary/40"
-  const arrow = (
-    <ArrowUpRightIcon
-      aria-hidden
-      className="absolute top-3.5 right-3.5 size-4 text-primary opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100 group-has-[a:focus-visible]/tile:opacity-100 dark:text-sidebar-primary"
-    />
-  )
-  if (info) {
-    // A button cannot sit inside a link, so the tile's link is its label,
-    // stretched over the whole card, and the mark sits above it.
-    return (
-      <motion.div
-        {...staggerItem}
-        {...(href ? lift : {})}
-        className={cn(cls, href && leads, href && "has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring")}
-      >
-        <span className="flex items-center gap-1.5">
-          {href ? (
-            <Link href={href} className="text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0">
-              {label}
-            </Link>
-          ) : (
-            <Eyebrow>{label}</Eyebrow>
-          )}
-          <InfoTip label={info.label} className="z-10">
-            {info.text}
-          </InfoTip>
-        </span>
-        {figure}
-        {href && arrow}
-      </motion.div>
-    )
-  }
-  if (!href)
-    return (
-      <motion.div {...staggerItem} className={cls}>
-        {body}
-      </motion.div>
-    )
-  // It leads somewhere, so it lifts under the pointer and the arrow says where.
-  return (
-    <MotionLink href={href} {...staggerItem} {...lift} className={cn(cls, leads)}>
-      {body}
-      {arrow}
-    </MotionLink>
-  )
 }
 
 export interface StripFigure {
@@ -498,6 +419,13 @@ export function Meter({
     </ProgressPrimitive.Root>
   )
 }
+
+/**
+ * A link in running text or a panel header ("All nodes"), as the console draws
+ * one: the accent, underlined under the pointer or keyboard focus. A call site
+ * sets another size or weight beside it.
+ */
+export const linkText = "text-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
 
 /** A badge in the accent's tint, for a mark that is good news or a role: genesis, root key held here. */
 export const softBadge = "bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary"

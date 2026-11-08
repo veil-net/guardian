@@ -23,9 +23,9 @@ import { ManifestFile } from "@/components/console/manifest-file"
 import { InfoTip, LabelWithInfo } from "@/components/console/info-tip"
 import { Eyebrow, Note, PanelHeader } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
+import { useOnce } from "@/hooks/use-latest"
 import { useIssueControlCredential } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import { useLatest } from "@/hooks/use-latest"
 import type { ApiControlCredential } from "@/lib/guardian/api-types"
 import { ftime } from "@/lib/guardian/format"
 
@@ -69,48 +69,21 @@ export function ControlCredentialCard({ r }: { r: RealmView }) {
 /** Asks for a control credential, then hands it over once: the manifest, and the commands to use it. */
 export function ControlCredentialDialog() {
   const g = useConsole()
-  const modal = g.state.modal
-  const mine = modal?.kind === "control-credential" ? modal : null
-  const [shown, forget] = useLatest(mine)
-  const realm = shown ? g.realmById(shown.realmId) : undefined
-  // Kept with the opening it was issued in, and shown only there: a dialog
-  // closed by another taking its place (from the command palette, say) gets no
-  // onOpenChange, so this is also forgotten once any close has finished.
-  const [held, setHeld] = React.useState<{ for: NonNullable<typeof mine>; c: ApiControlCredential } | null>(null)
-  const issued = held && held.for === shown ? held.c : null
-  // The dialog open now. A credential that lands after its dialog was closed,
-  // or reopened for another realm, is dropped: it lapses unused, and is never
-  // shown under a name it was not issued for.
-  const open = React.useRef(mine)
-  React.useEffect(() => {
-    open.current = mine
-  }, [mine])
+  // Kept with the opening it was issued in, and shown only there. A credential
+  // that lands after its dialog was closed, or reopened for another realm, is
+  // dropped: it lapses unused, and is never shown under a name it was not issued for.
+  const once = useOnce<{ kind: "control-credential"; realmId: string }, ApiControlCredential>("control-credential")
+  const realm = once.shown ? g.realmById(once.shown.realmId) : undefined
+  const issued = once.done
 
   return (
-    <Dialog
-      open={mine !== null}
-      onOpenChange={(o) => {
-        if (o) return
-        g.closeModal()
-        setHeld(null)
-      }}
-      onOpenChangeComplete={(o) => {
-        if (o) return
-        setHeld(null)
-        forget()
-      }}
-    >
+    <Dialog {...once.dialog}>
       <DialogContent className={issued ? "max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" : stepsDialog}>
         {realm &&
           (issued ? (
             <Issued c={issued} realmName={realm.name} />
           ) : (
-            <Ask
-              key={realm.id}
-              realmId={realm.id}
-              realmName={realm.name}
-              onIssued={(c) => mine && open.current === mine && setHeld({ for: mine, c })}
-            />
+            <Ask key={realm.id} realmId={realm.id} realmName={realm.name} onIssued={once.hold} />
           ))}
       </DialogContent>
     </Dialog>

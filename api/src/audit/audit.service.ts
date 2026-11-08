@@ -53,6 +53,11 @@ export class AuditService {
     @Inject(DRIZZLE) private readonly db: Database,
   ) {}
 
+  /** Whether Keycloak's records are read here at all: the `guardian-audit` client exists. */
+  get configured(): boolean {
+    return this.events.configured;
+  }
+
   async signIns(
     range: Range,
     filter: SignInFilter = {},

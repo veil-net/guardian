@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
+import { throttlers } from './common/throttle';
 import accountsConfig from './accounts/accounts.config';
 import auditConfig from './audit/audit.config';
 import { AuditModule } from './audit/audit.module';
@@ -43,7 +44,10 @@ import { RealmControlModule } from './realm-control/realm-control.module';
       cache: true,
     }),
     /**
-     * A ceiling on every route, and a tighter one on the machine route.
+     * A ceiling on every route, and a tighter one on the machine route: per
+     * operator on the routes they reach with a token, per address on the rest,
+     * and a flood ceiling per address on them all (`common/throttle.ts`).
+     * Each is counted per route.
      *
      * Global because the alternative is remembering to decorate each new route
      * that ever becomes reachable without a session. The two reachable today
@@ -59,7 +63,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
      * of these behind a load balancer would want a shared store, and would want
      * several other things first.
      */
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+    ThrottlerModule.forRoot(throttlers()),
 
     DatabaseModule,
     CryptoModule,

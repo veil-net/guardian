@@ -8,11 +8,13 @@ import {
   IsIP,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
 } from 'class-validator';
 
-import type { NodeRenewalRow, NodeRow } from '../database/schema';
+import { RangeQueryDto } from '../common/paging';
+import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
 
 const NAME = /^[A-Za-z0-9 _-]+$/;
 
@@ -149,10 +151,9 @@ export class ListNodesDto {
   @IsIn(['active', 'revoked'])
   status?: 'active' | 'revoked';
 
-  /** Only the machines this account owns: a Keycloak `sub`. */
+  /** Only the machines this account owns: a Keycloak `sub`, a UUID. */
   @IsOptional()
-  @IsString()
-  @Length(1, 255)
+  @IsUUID()
   owner?: string;
 }
 
@@ -164,12 +165,19 @@ export class ListNodesDto {
 export class UpdateNodeDto {
   /**
    * The account that answers for this machine from now on: a Keycloak `sub`,
-   * as `GET /accounts` lists it. An enabled person, never a service account.
+   * a UUID, as `GET /accounts` lists it. An enabled person, never a service
+   * account. Checked as a UUID before it reaches a Keycloak path.
    */
-  @IsString()
-  @Length(1, 255)
+  @IsUUID()
   @trim()
   owner!: string;
+}
+
+/** `?from&to&limit&cursor`, and `node` for one node's renewals alone. */
+export class RenewalHistoryQueryDto extends RangeQueryDto {
+  @IsOptional()
+  @IsUUID()
+  node?: string;
 }
 
 /**
@@ -227,7 +235,36 @@ export interface NodeView {
   owner: { subject: string; username: string | null };
 }
 
-export function toNodeView(row: NodeRow): NodeView {
+/**
+ * The columns a `NodeView` is built from, and all a listing reads: none of
+ * the sealed ones, and not the chain, which is tens of kilobytes a node.
+ */
+export const nodeViewColumns = {
+  id: nodes.id,
+  realmId: nodes.realmId,
+  name: nodes.name,
+  description: nodes.description,
+  anchorId: nodes.anchorId,
+  role: nodes.role,
+  publicAddr: nodes.publicAddr,
+  address: nodes.address,
+  notAfter: nodes.notAfter,
+  exports: nodes.exports,
+  flows: nodes.flows,
+  status: nodes.status,
+  issuedBy: nodes.issuedBy,
+  issuedAt: nodes.issuedAt,
+  revokedBy: nodes.revokedBy,
+  revokedAt: nodes.revokedAt,
+  lastRenewedAt: nodes.lastRenewedAt,
+  ownerSubject: nodes.ownerSubject,
+  ownerUsername: nodes.ownerUsername,
+};
+
+/** A node as a listing reads it: see `nodeViewColumns`. */
+export type NodeViewRow = Pick<NodeRow, keyof typeof nodeViewColumns>;
+
+export function toNodeView(row: NodeViewRow): NodeView {
   return {
     id: row.id,
     realmId: row.realmId,
@@ -292,6 +329,23 @@ export interface RenewalView {
 /** A renewal in a realm-wide record: which node it was, as well. */
 export interface RealmRenewalView extends RenewalView {
   nodeId: string;
+}
+
+/** One hour of a realm's last day: when it began, and how its renewals went. */
+export interface RenewalHour {
+  at: string;
+  renewed: number;
+  refused: number;
+}
+
+/** `GET /realms/:realmId/renewals`: the realm's last day at a glance. */
+export interface RealmRenewalSummary {
+  /** The last 24 hours, an hour at a time, oldest first, counted in Postgres. */
+  hours: RenewalHour[];
+  /** The latest refusal in those 24 hours, or null. */
+  lastRefusal: RealmRenewalView | null;
+  /** Every node's latest attempt, revoked nodes' included, newest first. */
+  latest: RealmRenewalView[];
 }
 
 export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {

@@ -99,5 +99,9 @@ test("a pack verifies: every file by its hash, the manifest by openssl, the key 
   await expect(row).toContainText("by mgr")
   await expect(row).toContainText("SOC 2, ISO 27001")
   await expect(row.locator(`a[href="/api/guardian/audit/packs/${manifest.pack}/signatures/es384"]`)).toBeVisible()
-  await expect(auditor.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
+  // The key that signed it is listed, and in use. The role matrix (80-roles) has
+  // rotated the keys once by now, so the one it retired is listed beside it.
+  const signer = auditor.getByRole("list", { name: "Signing keys" }).getByRole("listitem").filter({ hasText: es384.id })
+  await expect(signer.getByLabel("ES384 key fingerprint")).toHaveText(es384.id)
+  await expect(signer).toContainText("In use")
 })

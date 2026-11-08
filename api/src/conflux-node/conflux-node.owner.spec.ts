@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import { AccountsService } from '../accounts/accounts.service';
 import type { KeycloakAdmin } from '../accounts/keycloak-admin.client';
@@ -14,7 +16,7 @@ import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import type { RealmService } from '../realm/realm.service';
 import { ConfluxNodeController } from './conflux-node.controller';
-import { toNodeView } from './conflux-node.dto';
+import { ListNodesDto, toNodeView, UpdateNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -150,6 +152,24 @@ describe('a node’s owner', () => {
       subject: 'sub-commissioner',
       username: 'rhea',
     });
+  });
+
+  it('is named by its Keycloak id, and nothing that is not a UUID reaches a Keycloak path', async () => {
+    for (const owner of ['.', '..', '../users', 'rhea', '']) {
+      expect(
+        await validate(plainToInstance(UpdateNodeDto, { owner })),
+      ).not.toEqual([]);
+      expect(
+        await validate(plainToInstance(ListNodesDto, { owner })),
+      ).not.toEqual([]);
+    }
+    const id = '0b6c1a5e-0000-4000-8000-0000000000cc';
+    expect(
+      await validate(plainToInstance(UpdateNodeDto, { owner: id })),
+    ).toEqual([]);
+    expect(
+      await validate(plainToInstance(ListNodesDto, { owner: id })),
+    ).toEqual([]);
   });
 
   it('is a manager’s to change', () => {

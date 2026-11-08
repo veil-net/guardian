@@ -108,7 +108,7 @@ function Tests() {
   const [query, setQuery] = React.useState("")
   const { status, framework } = params
 
-  const all = [...(tests.data ?? [])].sort((a, b) => testOrder(a) - testOrder(b) || a.title.localeCompare(b.title))
+  const all = Object.values(tests.data ?? {}).sort((a, b) => testOrder(a) - testOrder(b) || a.title.localeCompare(b.title))
   const ofFramework = all.filter((t) => inFramework(catalogue.data, t, framework))
   const q = query.trim().toLowerCase()
   const rows = ofFramework

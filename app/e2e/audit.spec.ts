@@ -39,6 +39,21 @@ test("each framework's requirements by their tests, each leading to its controls
   await expect(page.getByRole("tab", { name: "ISO 27001", exact: true })).toHaveAttribute("aria-selected", "true")
 })
 
+test("a framework whose requirements no test has reached says so, not that its tests pass", async ({ page }) => {
+  // A fresh stack: no test has run yet, so every requirement is untested.
+  await page.route("**/api/guardian/audit/catalogue", async (route) => {
+    const response = await route.fetch()
+    const catalogue = (await response.json()) as { frameworks: { controls: { status: string }[] }[] }
+    for (const f of catalogue.frameworks) for (const c of f.controls) c.status = "untested"
+    await route.fulfill({ response, json: catalogue })
+  })
+  await page.goto("/audit")
+  const strip = page.getByRole("region", { name: "Frameworks" })
+  const figure = strip.locator("div").filter({ has: page.getByRole("link", { name: "SOC 2", exact: true }) })
+  await expect(figure).toContainText("Untested")
+  await expect(strip).not.toContainText("Their tests pass")
+})
+
 test("how the tests stand, worst first, each leading to the test", async ({ page }) => {
   await page.goto("/audit")
   const tests = card(page, "Tests")
@@ -51,6 +66,8 @@ test("how the tests stand, worst first, each leading to the test", async ({ page
   await expect(look.first()).toContainText("1 of 17 · since 27 Oct 2026")
   await expect(look.nth(5)).toContainText("Everyone who can sign in has an authenticator")
   await expect(look.last()).toContainText("2 more to look at")
+  // Every test, worst first: what it counts is failing, needing attention and not yet run alike.
+  await expect(look.last().getByRole("link")).toHaveAttribute("href", "/audit/tests")
 
   await look.first().getByRole("link").click()
   await expect(page).toHaveURL(/\/audit\/tests\?test=no-expired-machine-credential$/)

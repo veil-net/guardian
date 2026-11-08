@@ -256,7 +256,11 @@ export interface ApiRenewal {
   presentedAnchorId: string | null
 }
 
-/** One renewal in an overlay realm's record (`GET /realms/:id/renewals`). */
+/**
+ * One attempt in an overlay realm's record, and whose: each node's latest and
+ * the latest refusal in its last day (`GET /realms/:id/renewals`), and a page
+ * of the whole record, or one node's (`GET /realms/:id/renewals/history`).
+ */
 export interface ApiRealmRenewal extends ApiRenewal {
   nodeId: string
 }
@@ -397,7 +401,6 @@ export interface ApiRealmFlows {
   prometheus: "ok" | "down" | "none"
   window: string
   flows?: ApiRealmFlow[]
-  total?: number
 }
 
 /** `GET /realms/:id/telemetry/hour`: a realm's last hour, summed across its nodes. */
@@ -485,6 +488,10 @@ export interface ApiInventory {
     unassessed: number
     blockedByServer: number
     blockedByClient: number
+    /** At critical or high risk, neither end shown to be the one behind. */
+    blockedUnclear: number
+    /** Blocked by the client alone, the server already quantum-safe. Over every pair, not the listed. */
+    serverReady: number
   }
   /** Worst risk first, then the most recently seen; at most 1000. */
   services: ApiInventoryService[]

@@ -33,7 +33,6 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   auditHref,
   dayAfter,
@@ -48,7 +47,7 @@ import {
 } from "@/components/console/audit/vocabulary"
 import { EditForm } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
-import { Note } from "@/components/console/primitives"
+import { Blocked, Note } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
 import { auditEvidenceHref, auditPackHref, useAuditCatalogue, useAuditMember, useAuditRequest, useCreateAudit } from "@/hooks/use-audit"
@@ -74,16 +73,6 @@ export const auditorOf = (a: ApiAuditDetail, op: { externalAuditor: boolean; ses
 
 /** Why nothing may be written to an audit just now, or null. */
 export const closedReason = (a: ApiAuditDetail) => (a.status === "open" ? null : "That audit is closed: it is read, not written.")
-
-/** A button the state forbids, with the reason in its tooltip on a wrapper that takes focus. */
-export function Blocked({ reason, children }: { reason: string; children: React.ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>{children}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 // --- opening an audit -------------------------------------------------------
 
@@ -135,9 +124,10 @@ function NewAuditForm() {
     const asked = useUiStore.getState().modal
     try {
       const audit = await create.mutateAsync({ name: name.trim(), frameworks, from: dayStart(from)!, to: dayAfter(to)! })
-      closeModalIf(asked)
+      // Taken to it only from the dialog that opened it: an answer that lands
+      // after that was closed leaves the operator where they went since.
+      if (closeModalIf(asked)) router.push(auditHref(audit.id))
       op.flash(`${audit.name} is open: admit its auditors from its page.`)
-      router.push(auditHref(audit.id))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }

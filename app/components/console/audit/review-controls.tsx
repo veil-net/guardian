@@ -2,11 +2,12 @@
 
 /**
  * Access reviews as the API keeps them, its separation of duties said before
- * anyone acts: nobody decides their own row; an admin's row, and closing, are
- * for an admin other than the one who started the review -- unless there is no
- * other enabled admin, when the starter decides and closes, and the review
- * records that there was no independent reviewer. A decision changes nothing:
- * People does that, and records it.
+ * anyone acts: nobody decides their own row, and the admin who started the
+ * review decides no admin's. Closing is for an admin other than the starter,
+ * or the starter when no other admin is enabled now, once every row some admin
+ * may decide is decided. A row nobody may decide stays undecided, and a review
+ * closed by its starter or with such a row records that it had no independent
+ * reviewer. A decision changes nothing: People does that, and records it.
  */
 import * as React from "react"
 import { useRouter } from "next/navigation"
@@ -31,35 +32,64 @@ import { dayAfter, dayStart, DECISION_WHAT, DECISION_WORD, DECISIONS, reviewsHre
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
 import { Note } from "@/components/console/primitives"
+import { useAccounts } from "@/hooks/use-accounts"
 import { useCloseReview, useDecideReviewItem, useStartReview } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiReviewDetail, ApiReviewItem } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 
-/** An enabled admin other than the one who started it, as the review saw them: its starter is among them. */
-export const otherAdmins = (r: ApiReviewDetail) => r.rows.filter((x) => x.role === "guardian-admin" && x.enabled).length > 1
+/**
+ * The enabled admins there are now, by username, as the API counts them: one
+ * disabled since the review began decides nothing, and one made since may.
+ * The review's own rows until the people are read.
+ */
+export function useAdminsNow(r: ApiReviewDetail): string[] {
+  const g = useConsole()
+  const accounts = useAccounts(g.can.realm && r.status === "open")
+  const people: Pick<ApiReviewItem, "username" | "role" | "enabled">[] = accounts.data ? Object.values(accounts.data) : r.rows
+  return people.filter((a) => a.enabled && a.role === "guardian-admin").map((a) => a.username)
+}
 
 /** Why `me` may not decide this row, in the API's words, or null when they may. */
 export function refusalToDecide(r: ApiReviewDetail, row: ApiReviewItem, me: string): string | null {
   if (row.username === me) return "That is your own account: another admin reviews it."
-  if (row.role === "guardian-admin" && r.startedBy === me && otherAdmins(r))
+  if (row.role === "guardian-admin" && r.startedBy === me)
     return `${row.username} is an admin: an admin other than the one who started the review decides it.`
   return null
 }
 
+/** Whether any of `admins` may decide this row: not its holder, and for an admin's row not the starter. */
+export const decidable = (r: ApiReviewDetail, row: ApiReviewItem, admins: string[]) =>
+  admins.some((a) => a !== row.username && !(row.role === "guardian-admin" && a === r.startedBy))
+
 /**
- * Whether `me` may close the review now: refused by the API's rule, or by rows
- * still undecided; `alone` when the starter closes it with no other admin.
+ * Whether `me` may close the review now, in the API's words: refused when
+ * another admin could close it instead, or while a row some admin may decide
+ * is undecided. `undecided` is what would stay so, and `noIndependentReviewer`
+ * whether the review would record that.
  */
-export function closing(r: ApiReviewDetail, me: string): { refused: string | null; alone: boolean; open: number } {
-  const alone = r.startedBy === me && !otherAdmins(r)
-  if (r.startedBy === me && !alone) return { refused: "An admin other than the one who started the review closes it.", alone, open: 0 }
-  const open = r.rows.filter((x) => !x.decision && !(alone && x.username === me)).length
-  return { refused: open ? `${open} account${open === 1 ? " is" : "s are"} still to be decided.` : null, alone, open }
+export function closing(r: ApiReviewDetail, me: string, admins: string[]) {
+  const undecided = r.rows.filter((x) => !x.decision)
+  const noIndependentReviewer = r.startedBy === me || undecided.length > 0
+  if (r.startedBy === me && admins.some((a) => a !== r.startedBy))
+    return { refused: "An admin other than the one who started the review closes it.", undecided: undecided.length, noIndependentReviewer }
+  const open = undecided.filter((x) => decidable(r, x, admins)).length
+  return { refused: open ? `${open} account${open === 1 ? " is" : "s are"} still to be decided.` : null, undecided: undecided.length, noIndependentReviewer }
 }
 
 /** A row's decision, its word and who made it, and for an admin who may the pencil that decides it in place. */
-export function DecisionEdit({ review, row, className }: { review: ApiReviewDetail; row: ApiReviewItem; className?: string }) {
+export function DecisionEdit({
+  review,
+  row,
+  admins,
+  className,
+}: {
+  review: ApiReviewDetail
+  row: ApiReviewItem
+  /** The enabled admins now (`useAdminsNow`): whether anyone may decide this row. */
+  admins: string[]
+  className?: string
+}) {
   const g = useConsole()
   const decide = useDecideReviewItem()
   const { editing, pencil, open, close } = useEditing()
@@ -142,7 +172,7 @@ export function DecisionEdit({ review, row, className }: { review: ApiReviewDeta
                 {row.note ? ` · ${row.note}` : ""}
               </span>
             )}
-            {editable && refused && <span className="text-xs text-muted-foreground">{row.username === g.session.username ? "Yours: another admin decides it" : "Another admin decides it"}</span>}
+            {editable && refused && <span className="text-xs text-muted-foreground">{whoDecides(review, row, admins, g.session.username)}</span>}
           </span>
           {editable && (
             <EditButton
@@ -160,6 +190,12 @@ export function DecisionEdit({ review, row, className }: { review: ApiReviewDeta
       )}
     </AnimatePresence>
   )
+}
+
+/** Who decides a row this admin may not: another admin, or nobody, when it stays undecided. */
+function whoDecides(r: ApiReviewDetail, row: ApiReviewItem, admins: string[], me: string) {
+  const who = decidable(r, row, admins) ? "another admin decides it" : "no other admin may decide it, so it stays undecided"
+  return row.username === me ? `Yours: ${who}` : `${who.charAt(0).toUpperCase()}${who.slice(1)}`
 }
 
 /** Starting a review, an admin's: every account as it stands now, with what bears on keeping it. */
@@ -238,21 +274,32 @@ function StartForm() {
   )
 }
 
-/** Closing a review for good, with what that means, and the gap named when no other admin could review. */
-export function CloseReviewDialog({ review, open, onOpenChange }: { review: ApiReviewDetail; open: boolean; onOpenChange: (open: boolean) => void }) {
+/** Closing a review for good, with what that means, and the gap named when it will have had no independent reviewer. */
+export function CloseReviewDialog({
+  review,
+  admins,
+  open,
+  onOpenChange,
+}: {
+  review: ApiReviewDetail
+  admins: string[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">{open && <CloseForm review={review} done={() => onOpenChange(false)} />}</DialogContent>
+      <DialogContent className="sm:max-w-md">{open && <CloseForm review={review} admins={admins} done={() => onOpenChange(false)} />}</DialogContent>
     </Dialog>
   )
 }
 
-function CloseForm({ review, done }: { review: ApiReviewDetail; done: () => void }) {
+function CloseForm({ review, admins, done }: { review: ApiReviewDetail; admins: string[]; done: () => void }) {
   const g = useConsole()
   const closeReview = useCloseReview()
   const [note, setNote] = React.useState("")
   const [error, setError] = React.useState("")
-  const { alone } = closing(review, g.session.username)
+  const me = g.session.username
+  const { noIndependentReviewer, undecided } = closing(review, me, admins)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -275,10 +322,13 @@ function CloseForm({ review, done }: { review: ApiReviewDetail; done: () => void
           People changes: do what the decisions ask there.
         </DialogDescription>
       </DialogHeader>
-      {alone && (
+      {noIndependentReviewer && (
         <Note className="text-foreground">
-          No other admin is enabled, so you close it yourself: your own row stays undecided, and the review records that it
-          had no independent reviewer.
+          {`${
+            review.startedBy === me
+              ? "No other admin is enabled, so you close it yourself"
+              : `${undecided === 1 ? "1 row no other admin may decide stays" : `${undecided} rows no other admin may decide stay`} undecided`
+          }, and the review records that it had no independent reviewer.`}
         </Note>
       )}
       <Field>

@@ -23,7 +23,7 @@ interface SessionState {
 const nobody: Pick<SessionState, "ready" | "mode" | "session" | "settings"> = {
   ready: false,
   mode: "fixtures",
-  session: { role: "user", name: "", username: "", initials: "", idleSeconds: 900 },
+  session: { role: "user", subject: "", name: "", username: "", initials: "", idleSeconds: 900 },
   settings: {
     appUrl: "",
     apiUrl: "",

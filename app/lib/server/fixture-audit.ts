@@ -69,8 +69,10 @@ const AUDIT_NOW = "2026-11-03T06:00:00Z"
  * - the evidence items, single downloads, the packs built (one more for every
  *   pack asked for) and the keys that sign them;
  * - access reviews, separation of duties as the API enforces it: nobody decides
- *   their own row; an admin's row and closing are for an admin other than the
- *   one who started it, unless there is none;
+ *   their own row, and the admin who started it no admin's; closing is for an
+ *   admin other than the starter, or the starter when no other is enabled now,
+ *   once every row some admin may decide is decided; a row nobody may decide
+ *   stays open, and the review closes saying it had no independent reviewer;
  * - the auditor workspace: an outside auditor lists the audits it is a member
  *   of, raises and decides requests in them, and gets 404 for any other.
  */
@@ -203,8 +205,8 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
   // --- access reviews ------------------------------------------------------
   const reviews: ApiReviewDetail[] = seedReviews(accounts())
   const summary = ({ rows, ...review }: ApiReviewDetail) => ({ ...review, items: rows.length, decided: rows.filter((r) => r.decision).length })
-  /** An enabled admin other than the one who started it, as the review saw them. */
-  const otherAdmins = (r: ApiReviewDetail) => r.rows.filter((x) => x.role === "guardian-admin" && x.enabled).length > 1
+  /** The enabled admins there are now, not as the review saw them: one disabled since decides nothing, and one made since may. */
+  const adminsNow = () => accounts().filter((a) => a.enabled && a.role === "guardian-admin").map((a) => a.username)
 
   // --- the auditor workspace -----------------------------------------------
   const audits: ApiAuditDetail[] = seedAudits()
@@ -411,7 +413,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         const row = review.rows.find((r) => r.accountId === accountId)
         if (!row) throw new AuditRefusal(404, "That account is not in this review.")
         if (row.accountId === self.id) throw new AuditRefusal(409, "That is your own account: another admin reviews it.")
-        if (row.role === "guardian-admin" && review.startedBy === self.username && otherAdmins(review))
+        if (row.role === "guardian-admin" && review.startedBy === self.username)
           throw new AuditRefusal(409, `${row.username} is an admin: an admin other than the one who started the review decides it.`)
         const decision = b.decision as ApiReviewItem["decision"]
         if (decision !== "keep" && decision !== "change" && decision !== "remove") throw new AuditRefusal(400, "decision must be one of the following values: keep, change, remove")
@@ -421,12 +423,16 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (method === "POST" && sub === "close") {
         may(3)
         if (review.status !== "open") throw new AuditRefusal(409, "That review is already closed.")
-        const starter = review.startedBy === self.username
-        if (starter && otherAdmins(review)) throw new AuditRefusal(409, "An admin other than the one who started the review closes it.")
-        const alone = starter
-        const open = review.rows.filter((r) => !r.decision && !(alone && r.accountId === self.id)).length
+        const starter = review.startedBy
+        const admins = adminsNow()
+        if (self.username === starter && admins.some((a) => a !== starter))
+          throw new AuditRefusal(409, "An admin other than the one who started the review closes it.")
+        // Every row some admin may decide is decided first; one nobody may stays open.
+        const undecided = review.rows.filter((r) => !r.decision)
+        const open = undecided.filter((r) => admins.some((a) => a !== r.username && !(r.role === "guardian-admin" && a === starter))).length
         if (open) throw new AuditRefusal(409, `${open} account${open === 1 ? " is" : "s are"} still to be decided.`)
-        Object.assign(review, { status: "closed", closedBy: self.username, closedAt: at(), noIndependentReviewer: alone, note: String(b.note ?? "").trim() || null })
+        const noIndependentReviewer = self.username === starter || undecided.length > 0
+        Object.assign(review, { status: "closed", closedBy: self.username, closedAt: at(), noIndependentReviewer, note: String(b.note ?? "").trim() || null })
         return { ...review, ...summary(review) }
       }
       return undefined
@@ -789,16 +795,22 @@ function snapshot(accounts: ApiAccount[], decided: Record<string, [ApiReviewItem
 }
 
 /**
- * The reviews on record, newest first: November's, open, started by the
- * break-glass admin, so another admin -- the fixture's -- decides the rest and
- * closes it; Q3's, closed by an admin other than its starter; Q2's, closed by
- * its starter alone, with no other enabled admin then, and saying so.
+ * The reviews on record, newest first, each as the API's rule leaves it with
+ * two admins: November's, open, started by the break-glass admin, who decided
+ * two people's rows, so the fixture's admin decides the rest but her own, which
+ * no other admin may decide, and closes it; Q3's, started by the fixture's
+ * admin and closed by the other, whose own row stayed undecided; Q2's, closed
+ * by its starter alone, with no other enabled admin then, the admins' rows
+ * undecided. Both closed ones say they had no independent reviewer.
  */
 function seedReviews(accounts: ApiAccount[]): ApiReviewDetail[] {
   const review = (r: Omit<ApiReviewDetail, "items" | "decided">): ApiReviewDetail => ({ ...r, items: r.rows.length, decided: r.rows.filter((x) => x.decision).length })
   const all = (by: string, date: string, but: string[] = []) =>
     Object.fromEntries(accounts.filter((a) => !but.includes(a.username)).map((a) => [a.username, ["keep", by, date, "Still needed"]])) as Record<string, [ApiReviewItem["decision"], string, string, string]>
-  const q2 = snapshot(accounts, { ...all("r.okafor", "2026-06-30T10:00:00Z", ["r.okafor"]), "j.wren": ["change", "r.okafor", "2026-06-30T10:05:00Z", "Moves to field support: user from August"] })
+  const q2 = snapshot(accounts, {
+    ...all("r.okafor", "2026-06-30T10:00:00Z", ["r.okafor", "kc-break-glass"]),
+    "j.wren": ["change", "r.okafor", "2026-06-30T10:05:00Z", "Moves to field support: user from August"],
+  })
   // Q2's break-glass admin was not yet enabled: there was no other admin.
   for (const row of q2) if (row.username === "kc-break-glass") row.enabled = false
   return [
@@ -814,8 +826,8 @@ function seedReviews(accounts: ApiAccount[]): ApiReviewDetail[] {
       noIndependentReviewer: false,
       note: null,
       rows: snapshot(accounts, {
-        "r.okafor": ["keep", "kc-break-glass", "2026-11-02T09:10:00Z", "Owns the realm tree"],
         "m.hale": ["keep", "kc-break-glass", "2026-11-02T09:12:00Z"],
+        "t.nguyen": ["keep", "kc-break-glass", "2026-11-02T09:14:00Z", "Started in September"],
       }),
     }),
     review({
@@ -827,9 +839,9 @@ function seedReviews(accounts: ApiAccount[]): ApiReviewDetail[] {
       startedAt: "2026-10-01T08:00:00Z",
       closedBy: "kc-break-glass",
       closedAt: "2026-10-02T08:30:00Z",
-      noIndependentReviewer: false,
+      noIndependentReviewer: true,
       note: "Quarterly review",
-      rows: snapshot(accounts, { ...all("r.okafor", "2026-10-01T09:00:00Z", ["r.okafor", "kc-break-glass"]), "r.okafor": ["keep", "kc-break-glass", "2026-10-02T08:20:00Z"], "kc-break-glass": ["keep", "kc-break-glass", "2026-10-02T08:25:00Z", "Sealed break-glass"] }),
+      rows: snapshot(accounts, { ...all("r.okafor", "2026-10-01T09:00:00Z", ["r.okafor", "kc-break-glass"]), "r.okafor": ["keep", "kc-break-glass", "2026-10-02T08:20:00Z"] }),
     }),
     review({
       id: "5f1c0a2e-0000-4000-8000-00000000b001",

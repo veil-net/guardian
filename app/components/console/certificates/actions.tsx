@@ -11,7 +11,7 @@ import * as React from "react"
 import { PlusIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Blocked } from "@/components/console/primitives"
 import { useAuthorities, useCertToolkit } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 
@@ -25,23 +25,12 @@ export function useCertBlock() {
   return { unavailable, issue: unavailable ?? (noAuthority ? "No authority here issues yet." : null) }
 }
 
-/** A disabled button's reason, on a wrapper that takes focus, as a disabled button takes no pointer. */
-function Blocked({ why, children }: { why: string | null; children: React.ReactElement }) {
-  if (!why) return children
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>{children}</TooltipTrigger>
-      <TooltipContent>{why}</TooltipContent>
-    </Tooltip>
-  )
-}
-
 export function IssueCertificateButton({ variant = "default" }: { variant?: "default" | "outline" }) {
   const g = useConsole()
   const block = useCertBlock()
   if (!g.can.commission) return null
   return (
-    <Blocked why={block.issue}>
+    <Blocked reason={block.issue}>
       <Button variant={variant} disabled={!!block.issue} onClick={() => g.openModal({ kind: "issue-certificate" })}>
         <PlusIcon data-icon="inline-start" />
         Issue certificate
@@ -55,7 +44,7 @@ export function NewAuthorityButton({ variant = "default" }: { variant?: "default
   const block = useCertBlock()
   if (!g.can.realm) return null
   return (
-    <Blocked why={block.unavailable}>
+    <Blocked reason={block.unavailable}>
       <Button variant={variant} disabled={!!block.unavailable} onClick={() => g.openModal({ kind: "new-authority" })}>
         <PlusIcon data-icon="inline-start" />
         New authority

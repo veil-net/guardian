@@ -8,8 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { closing, CloseReviewDialog, DecisionEdit, otherAdmins } from "@/components/console/audit/review-controls"
+import { closing, CloseReviewDialog, DecisionEdit, useAdminsNow } from "@/components/console/audit/review-controls"
 import { Mark, periodWords, reviewsHref, type Said } from "@/components/console/audit/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
@@ -17,6 +16,7 @@ import { NeedsAuditor, useAddressParams } from "@/components/console/discover/sc
 import { InfoTip } from "@/components/console/info-tip"
 import { pendingWord, roleWord } from "@/components/console/manage/vocabulary"
 import {
+  Blocked,
   Loading,
   Meter,
   Note,
@@ -27,10 +27,10 @@ import {
   rowOpenProps,
   Segmented,
   softBadge,
-  TableRows,
   tableCell,
   tableHead,
   tableHeadRow,
+  TableRows,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
 import { reviewCsvHref, useRefreshReviews, useReview, useReviews } from "@/hooks/use-audit"
@@ -94,7 +94,7 @@ function Reviews() {
   const g = useConsole()
   const [params, set] = useAddressParams(parse, (p) => reviewsHref(p.review || undefined))
   const reviews = useReviews(g.can.audit)
-  const all = reviews.data ?? []
+  const all = Object.values(reviews.data ?? {}).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   const asked = params.review
   const chosen = all.find((r) => r.id === asked) ?? all.find((r) => r.status === "open") ?? all[0]
   const refresh = useRefreshReviews(chosen?.id)
@@ -230,13 +230,14 @@ function ReviewState({ r }: { r: ApiReview }) {
   )
 }
 
-/** Closed by its starter, there being no other enabled admin: the review's own record of the gap. */
+/** Closed by its starter, or with a row no other admin could decide left undecided: the review's own record of the gap. */
 function NoIndependentReviewer() {
   return (
     <span className="inline-flex items-center gap-1.5">
       <Badge variant="outline">No independent reviewer</Badge>
       <InfoTip label="About no independent reviewer">
-        No other admin was enabled: the admin who started it closed it, their own row undecided. The evidence says so.
+        Closed by the admin who started it, there being no other, or with a row no other admin could decide left undecided.
+        The evidence says so.
       </InfoTip>
     </span>
   )
@@ -265,7 +266,8 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const [filter, setFilter] = React.useState<RowFilter>("all")
   const [query, setQuery] = React.useState("")
   const [closeOpen, setCloseOpen] = React.useState(false)
-  const close = closing(r, me)
+  const admins = useAdminsNow(r)
+  const close = closing(r, me, admins)
   const q = query.trim().toLowerCase()
   const test = (x: ApiReviewItem) => filter === "all" || (filter === "open" ? !x.decision : !!x.decision)
   const rows = r.rows.filter(test).filter((x) => !q || `${x.username} ${roleWord(x.role)} ${x.note ?? ""}`.toLowerCase().includes(q))
@@ -296,30 +298,21 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
           </a>
           {g.can.realm && r.status === "open" && (
             <>
-              {close.refused ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                    <Button size="sm" disabled>
-                      Close review
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{close.refused}</TooltipContent>
-                </Tooltip>
-              ) : (
-                <Button size="sm" onClick={() => setCloseOpen(true)}>
+              <Blocked reason={close.refused}>
+                <Button size="sm" disabled={!!close.refused} onClick={() => setCloseOpen(true)}>
                   Close review
                 </Button>
-              )}
-              <CloseReviewDialog review={r} open={closeOpen} onOpenChange={setCloseOpen} />
+              </Blocked>
+              <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />
             </>
           )}
         </div>
       </div>
       {g.can.realm && r.status === "open" && starter && (
         <Note className="border-b">
-          {otherAdmins(r)
+          {admins.some((a) => a !== me)
             ? "You started this review: your own row, the admins' rows and closing it are for another admin."
-            : "No other admin is enabled: you decide the admins' rows and close it yourself, and the review records that it had no independent reviewer."}
+            : "No other admin is enabled: you close it yourself, the admins' rows undecided, and the review records that it had no independent reviewer."}
         </Note>
       )}
       <DataToolbar>
@@ -345,7 +338,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
               <span className="shrink-0 text-xs text-muted-foreground">{roleWord(x.role)}</span>
             </span>
             <span className="text-xs text-muted-foreground">{bearsOn(x)}</span>
-            <DecisionEdit review={r} row={x} />
+            <DecisionEdit review={r} row={x} admins={admins} />
           </li>
         ))}
       </ul>
@@ -383,7 +376,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
               <TableCell className={cn(cell, "text-right font-mono text-xs", !x.certificates && "text-muted-foreground")}>{x.certificates}</TableCell>
               <TableCell className={cn(cell, "text-right font-mono text-xs", !x.accessChanges && "text-muted-foreground")}>{x.accessChanges}</TableCell>
               <TableCell className={cell}>
-                <DecisionEdit review={r} row={x} />
+                <DecisionEdit review={r} row={x} admins={admins} />
               </TableCell>
             </TableRow>
           ))}

@@ -241,6 +241,3 @@ export function inventoryHref(p: Partial<InventoryParams>) {
   return withQuery("/discover/inventory", q)
 }
 
-/** A link's classes in running text or a panel header, as the console draws one. */
-export const linkText =
-  "inline-flex items-center gap-1 font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"

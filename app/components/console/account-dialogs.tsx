@@ -299,15 +299,23 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
 
 type AccountOverlay = Extract<Overlay, { kind: "account-enable" | "account-reset" | "account-delete" }>
 
-/** The account a change dialog is open for, kept while it closes. */
+/** The account a change dialog is open for, kept while it closes and let go of once it has. */
 function useAccountOverlay(kind: AccountOverlay["kind"]) {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const [shown] = useLatest(mine)
-  const accounts = useAccounts(g.can.audit)
+  const [shown, forget] = useLatest(mine)
+  // Read only while one is open: the dialogs are mounted on every page, most of which show no people.
+  const accounts = useAccounts(g.can.audit && shown !== null)
   const account = shown ? accounts.data?.[shown.accountId] : undefined
-  return { g, open: mine !== null, account }
+  return {
+    account,
+    dialog: {
+      open: mine !== null,
+      onOpenChange: (o: boolean) => !o && g.closeModal(),
+      onOpenChangeComplete: (o: boolean) => !o && forget(),
+    },
+  }
 }
 
 /** Errors as the API words them, beside a submit that runs one mutation. */
@@ -327,9 +335,9 @@ function useSubmit() {
 }
 
 export function EnableAccountDialog() {
-  const { g, open, account } = useAccountOverlay("account-enable")
+  const { account, dialog } = useAccountOverlay("account-enable")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <EnableForm account={account} />}</DialogContent>
     </Dialog>
   )
@@ -380,9 +388,9 @@ function EnableForm({ account }: { account: ApiAccount }) {
 }
 
 export function ResetPasswordDialog() {
-  const { g, open, account } = useAccountOverlay("account-reset")
+  const { account, dialog } = useAccountOverlay("account-reset")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <ResetForm account={account} />}</DialogContent>
     </Dialog>
   )
@@ -424,9 +432,9 @@ function ResetForm({ account }: { account: ApiAccount }) {
 }
 
 export function DeleteAccountDialog() {
-  const { g, open, account } = useAccountOverlay("account-delete")
+  const { account, dialog } = useAccountOverlay("account-delete")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <DeleteForm account={account} />}</DialogContent>
     </Dialog>
   )

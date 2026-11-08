@@ -143,27 +143,29 @@ export interface Member {
  * member's series, by bytes both ways, so the answer is bounded however large
  * the realm. Found by its members' `guardian_node`, never by a realm label
  * (`nodesMatcher`). A flow between two members is reported by both, and
- * counted once (`joinRealmFlows`).
+ * counted once (`joinRealmFlows`). How many flows lie past the largest is not
+ * known, and not said: `topk` answers its top alone.
  */
 export async function realmFlows(
   prometheus: PrometheusClient,
   members: Member[],
   window: FlowWindow,
   top: number,
-): Promise<{ flows: RealmFlowRow[]; total: number }> {
+): Promise<{ flows: RealmFlowRow[] }> {
   const matcher = nodesMatcher(members.map((m) => m.id));
-  if (!matcher) return { flows: [], total: 0 };
+  if (!matcher) return { flows: [] };
   // Twice the rows asked for: a flow between two members comes twice, and
   // is kept once.
   const samples = await prometheus.instant(
     `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}) ` +
       `(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ${matcher}}[${WINDOWS[window]}])))`,
   );
-  const flows = joinRealmFlows(samples, members).slice(
-    0,
-    Math.min(top, MAX_REALM_FLOWS),
-  );
-  return { flows, total: flows.length };
+  return {
+    flows: joinRealmFlows(samples, members).slice(
+      0,
+      Math.min(top, MAX_REALM_FLOWS),
+    ),
+  };
 }
 
 /**

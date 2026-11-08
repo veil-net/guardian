@@ -9,15 +9,13 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
-
 import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import {
   CreateAccountDto,
   UpdateAccountDto,
@@ -26,7 +24,7 @@ import {
   type AccountsView,
   type CreatedAccountView,
 } from './accounts.dto';
-import { AccountsService, type Actor } from './accounts.service';
+import { AccountsService } from './accounts.service';
 
 /**
  * The people who may sign in to this console, and what each may do.
@@ -76,20 +74,18 @@ export class AccountsController {
   @Roles(GuardianRole.Admin)
   unlock(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AccountView> {
-    return this.accounts.unlock(id, actorOf(user, request));
+    return this.accounts.unlock(id, actor);
   }
 
   @Post()
   @Roles(GuardianRole.Admin)
   create(
     @Body() body: CreateAccountDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<CreatedAccountView> {
-    return this.accounts.create(body, actorOf(user, request));
+    return this.accounts.create(body, actor);
   }
 
   @Patch(':id')
@@ -97,10 +93,9 @@ export class AccountsController {
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: UpdateAccountDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AccountView> {
-    return this.accounts.update(id, body, actorOf(user, request));
+    return this.accounts.update(id, body, actor);
   }
 
   /** A new temporary password, answered once; the account's sessions end. */
@@ -108,10 +103,9 @@ export class AccountsController {
   @Roles(GuardianRole.Admin)
   resetPassword(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    return this.accounts.resetPassword(id, actorOf(user, request));
+    return this.accounts.resetPassword(id, actor);
   }
 
   @Post(':id/sign-out')
@@ -119,10 +113,9 @@ export class AccountsController {
   @HttpCode(204)
   signOut(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<void> {
-    return this.accounts.signOut(id, actorOf(user, request));
+    return this.accounts.signOut(id, actor);
   }
 
   @Delete(':id')
@@ -130,17 +123,8 @@ export class AccountsController {
   @HttpCode(204)
   remove(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<void> {
-    return this.accounts.remove(id, actorOf(user, request));
+    return this.accounts.remove(id, actor);
   }
-}
-
-function actorOf(user: GuardianPrincipal, request: Request): Actor {
-  return {
-    subject: user.subject,
-    username: user.username,
-    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-  };
 }

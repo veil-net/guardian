@@ -15,7 +15,7 @@ Read before starting:
 - [rules.md](rules.md): the eleven rules, each with what it means here.
   **Authoritative.** Every design and every diff is checked against it.
 - [patterns.md](patterns.md): the shared composites and how to build them
-  (button roles, `InfoTip`, `InlineEdit`, `Steps`, `DataToolbar`, the phone
+  (button roles, `InfoTip`, `InlineEdit`, `StepsForm`, `DataToolbar`, the phone
   list, motion presets).
 - [editable.md](editable.md): what the API lets each role change, so a design
   offers an edit only where a route takes it.

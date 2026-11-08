@@ -21,6 +21,17 @@ export interface CsvExport<R extends { at: Date; id: string }> {
 
 class Abandoned extends Error {}
 
+/** A client that stopped taking the file: see `DRAIN_MS`. */
+class Stalled extends Error {}
+
+/**
+ * How long a write waits for the client to take what it was sent. A minute,
+ * well inside Postgres's `idle_in_transaction_session_timeout` (five): past it
+ * the download is cut and the transaction ended here, so the connection goes
+ * back to the pool rather than being ended under it by the server.
+ */
+export const DRAIN_MS = 60_000;
+
 const logger = new Logger('CsvExport');
 
 /**
@@ -31,15 +42,17 @@ const logger = new Logger('CsvExport');
  * made can neither appear twice nor push another out of it. Batches carry on
  * by cursor, never by offset.
  *
- * Writes wait for the client to drain what it was sent. A client that goes
- * away abandons the transaction rather than leaving it open; a read that fails
- * part way destroys the stream, so the download fails rather than ending as if
- * it were whole.
+ * Writes wait for the client to drain what it was sent, for at most
+ * `DRAIN_MS`. A client that goes away abandons the transaction rather than
+ * leaving it open; one that stops reading for that long has its download cut
+ * and the transaction ended; and a read that fails part way destroys the
+ * stream. Either of the last two fails the download rather than ending it as
+ * if it were whole.
  */
 export function streamCsv<R extends { at: Date; id: string }>(
   db: Database,
   spec: CsvExport<R>,
-  batch = EXPORT_BATCH,
+  { batch = EXPORT_BATCH, drainMs = DRAIN_MS } = {},
 ): Readable {
   const out = new PassThrough();
   let closed = false;
@@ -50,16 +63,24 @@ export function streamCsv<R extends { at: Date; id: string }>(
   const write = async (chunk: string): Promise<void> => {
     if (closed || out.destroyed) throw new Abandoned();
     if (out.write(chunk)) return;
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        out.off('drain', done);
-        out.off('close', done);
-        resolve();
+    const drained = await new Promise<boolean>((resolve) => {
+      const finish = (taken: boolean) => {
+        clearTimeout(deadline);
+        out.off('drain', onDrain);
+        out.off('close', onDrain);
+        resolve(taken);
       };
-      out.once('drain', done);
-      out.once('close', done);
+      const onDrain = () => finish(true);
+      const deadline = setTimeout(() => finish(false), drainMs);
+      out.once('drain', onDrain);
+      out.once('close', onDrain);
     });
     if (closed) throw new Abandoned();
+    if (!drained) {
+      throw new Stalled(
+        `the client took nothing for ${drainMs / 1000} s, so the download was cut`,
+      );
+    }
   };
 
   db.transaction(
@@ -79,7 +100,9 @@ export function streamCsv<R extends { at: Date; id: string }>(
     () => out.end(),
     (error: unknown) => {
       if (error instanceof Abandoned) return;
-      logger.error(`An export failed part way: ${String(error)}`);
+      if (error instanceof Stalled)
+        logger.warn(`An export stopped: ${error.message}`);
+      else logger.error(`An export failed part way: ${String(error)}`);
       out.destroy(error as Error);
     },
   );

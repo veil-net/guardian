@@ -108,6 +108,7 @@ interface Manifest {
 }
 
 interface RenewalView {
+  nodeId: string;
   at: string;
   outcome: string;
   reason: string | null;
@@ -1566,8 +1567,9 @@ describe('Guardian (e2e)', () => {
     });
 
     it('keeps the renewal record at auditor, above user', async () => {
+      await as('user').get(`/realms/${subRealmId}/renewals`).expect(403);
       await as('user')
-        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .get(`/realms/${subRealmId}/renewals/history?node=${nodeId}`)
         .expect(403);
 
       // A user needs to know their machine came up, which telemetry answers.
@@ -1577,8 +1579,9 @@ describe('Guardian (e2e)', () => {
         .get(`/realms/${subRealmId}/nodes/${nodeId}/telemetry`)
         .expect(200);
 
+      await as('auditor').get(`/realms/${subRealmId}/renewals`).expect(200);
       await as('auditor')
-        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .get(`/realms/${subRealmId}/renewals/history?node=${nodeId}`)
         .expect(200);
     });
 
@@ -1765,13 +1768,14 @@ describe('Guardian (e2e)', () => {
      * identical through it.
      */
     it('records every renewal attempt, successes and refusals alike', async () => {
-      const history = body<RenewalView[]>(
+      const { items: history } = body<{ items: RenewalView[] }>(
         await as('auditor')
-          .get(`/realms/${realmId}/nodes/${node.node.id}/renewals`)
+          .get(`/realms/${realmId}/renewals/history?node=${node.node.id}`)
           .expect(200),
       );
 
       expect(history.length).toBeGreaterThanOrEqual(2);
+      expect(history.every((r) => r.nodeId === node.node.id)).toBe(true);
 
       const renewed = history.filter((r) => r.outcome === 'renewed');
       const refused = history.filter((r) => r.outcome === 'refused');
@@ -1793,6 +1797,23 @@ describe('Guardian (e2e)', () => {
       // What was observed rather than what was claimed.
       expect(history[0].sourceAddr).toBeTruthy();
       expect(history[0].presentedAnchorId).toBeTruthy();
+
+      // The realm's last day at a glance: every attempt counted, by Postgres,
+      // the latest refusal named, and this node's latest attempt.
+      const summary = body<{
+        hours: { at: string; renewed: number; refused: number }[];
+        lastRefusal: RenewalView | null;
+        latest: RenewalView[];
+      }>(await as('auditor').get(`/realms/${realmId}/renewals`).expect(200));
+      expect(summary.hours).toHaveLength(24);
+      const day = (outcome: 'renewed' | 'refused') =>
+        summary.hours.reduce((n, h) => n + h[outcome], 0);
+      expect(day('renewed')).toBeGreaterThanOrEqual(renewed.length);
+      expect(day('refused')).toBeGreaterThanOrEqual(refused.length);
+      expect(summary.lastRefusal?.outcome).toBe('refused');
+      expect(summary.latest.find((r) => r.nodeId === node.node.id)?.at).toBe(
+        history[0].at,
+      );
     });
 
     it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {

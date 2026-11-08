@@ -6,7 +6,7 @@ import {
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
@@ -49,7 +49,9 @@ describe('the paged records', () => {
   const realms = {
     findOne: jest.fn().mockResolvedValue({ id: REALM, name: 'Field Office' }),
   };
+  const summary = { hours: [], lastRefusal: null, latest: [] };
   const nodes = {
+    realmRenewals: jest.fn().mockResolvedValue(summary),
     realmRenewalHistory: jest.fn().mockResolvedValue(page),
     realmRenewalsCsv: jest.fn(() =>
       Promise.resolve({ realmName: 'Field Office', stream: csv() }),
@@ -145,6 +147,39 @@ describe('the paged records', () => {
     });
   });
 
+  it('answers a realm’s last day of renewals as one object, at auditor and above', async () => {
+    await user(`/realms/${REALM}/renewals`).expect(403);
+    const res = await auditor(`/realms/${REALM}/renewals`).expect(200);
+    expect(res.body).toEqual(summary);
+    expect(nodes.realmRenewals).toHaveBeenCalledWith(REALM);
+  });
+
+  it('reads one node’s renewals when asked by id, and refuses anything else', async () => {
+    await auditor(`/realms/${REALM}/renewals/history?node=${ROW}`).expect(200);
+    expect(nodes.realmRenewalHistory).toHaveBeenCalledWith(
+      REALM,
+      { from: undefined, to: undefined, limit: 100, cursor: undefined },
+      ROW,
+    );
+    await auditor(`/realms/${REALM}/renewals/history.csv?node=${ROW}`).expect(
+      200,
+    );
+    expect(nodes.realmRenewalsCsv).toHaveBeenCalledWith(
+      REALM,
+      expect.anything(),
+      ROW,
+    );
+
+    for (const node of ['..', 'not-a-node', '']) {
+      await auditor(`/realms/${REALM}/renewals/history?node=${node}`).expect(
+        400,
+      );
+      await auditor(
+        `/realms/${REALM}/renewals/history.csv?node=${node}`,
+      ).expect(400);
+    }
+  });
+
   it('refuses what is not a range', async () => {
     for (const query of [
       'from=yesterday',
@@ -182,5 +217,32 @@ describe('the paged records', () => {
     expect(renewals.headers['content-disposition']).toMatch(
       /^attachment; filename="renewals-field-office-2026-07-01-to-\d{4}-\d{2}-\d{2}\.csv"$/,
     );
+  });
+
+  it('answers 503 with none of the file’s headers when it fails before its first byte', async () => {
+    accounts.eventsCsv.mockImplementationOnce(() => {
+      const stream = new PassThrough();
+      setImmediate(() => stream.destroy(new Error('the database is down')));
+      return stream;
+    });
+
+    const res = await auditor('/accounts/events.csv').expect(503);
+    expect(res.headers['content-disposition']).toBeUndefined();
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+    expect(res.body).toMatchObject({
+      statusCode: 503,
+      message: 'The file could not be read just now. Try again shortly.',
+    });
+  });
+
+  it('cuts a file that fails part way, never ending it as if whole', async () => {
+    accounts.eventsCsv.mockImplementationOnce(() => {
+      const stream = new PassThrough();
+      stream.write('at,actor\r\n');
+      setTimeout(() => stream.destroy(new Error('connection lost')), 20);
+      return stream;
+    });
+
+    await expect(auditor('/accounts/events.csv')).rejects.toThrow();
   });
 });

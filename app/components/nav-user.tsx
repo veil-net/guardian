@@ -19,7 +19,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 
 /** Someone's initials on a square, as the rail and the phone's header show them. */
@@ -46,9 +45,9 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
   const { deployment: pages } = useNavPages()
   const router = useRouter()
   const { session, deployment } = g
-  // Their own page, where the people are theirs to read: an auditor and up.
-  const accounts = useAccounts(g.can.audit)
-  const self = Object.values(accounts.data ?? {}).find((a) => a.self)
+  // Their own page, where the people are theirs to read: an auditor and up. It
+  // is under the id the session carries, so no page reads the people for it.
+  const self = g.can.audit && session.subject ? personHref(session.subject) : null
   // Signing out is a POST, so a link on another site cannot do it; it ends the
   // Keycloak session too. It only leaves: the sign-in page forgets the session.
   const logout = React.useRef<HTMLFormElement>(null)
@@ -112,7 +111,7 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
           )}
           <DropdownMenuGroup>
             {self && (
-              <DropdownMenuItem render={<Link href={personHref(self.id)} />}>
+              <DropdownMenuItem render={<Link href={self} />}>
                 <IdCardIcon />
                 Your page
               </DropdownMenuItem>

@@ -140,7 +140,6 @@ const scope = (rows: InventoryFlowRow[]): Scope => ({
     { id: B, name: 'bravo', realmId: REALM.id, flows: true },
   ],
   rows,
-  lastRecord: new Map(),
   now: NOW,
   since: NOW - 7 * 86_400_000,
 });
@@ -340,10 +339,18 @@ describe('every realm in one BOM', () => {
         { realm: OTHER, bom: field },
       ],
       { name: 'Agency guardian', at: new Date(NOW) },
+      Q,
     );
 
     expect(validate(bom)).toBe(true);
     expect(validate.errors ?? []).toEqual([]);
+    // How many realms, and what they were read under, as a realm's own says.
+    expect(bom.metadata.properties).toEqual([
+      { name: 'guardian:inventory:realms', value: '2' },
+      { name: 'guardian:inventory:window', value: '7d' },
+      { name: 'guardian:inventory:source', value: 'all' },
+      { name: 'guardian:inventory:policy', value: 'nist' },
+    ]);
     const refs = bom.components.map((c) => c['bom-ref']);
     expect(new Set(refs).size).toBe(refs.length);
     expect(refs).toEqual(
@@ -369,7 +376,11 @@ describe('every realm in one BOM', () => {
   });
 
   it('is valid with no realm at all', () => {
-    const bom = mergeBoms([], { name: 'Agency guardian', at: new Date(NOW) });
+    const bom = mergeBoms(
+      [],
+      { name: 'Agency guardian', at: new Date(NOW) },
+      Q,
+    );
     expect(validate(bom)).toBe(true);
   });
 });

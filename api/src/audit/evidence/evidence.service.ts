@@ -17,7 +17,7 @@ import { AccountsService } from '../../accounts/accounts.service';
 import type { AccountsConfig } from '../../accounts/accounts.config';
 import { GuardianRole } from '../../auth/roles';
 import { streamCsv } from '../../common/csv';
-import { csvLine } from '../../common/files';
+import { csvLine, slug } from '../../common/files';
 import { newestFirst, rangeWhere, type Range } from '../../common/paging';
 import type { GuardianConfig } from '../../config/guardian.config';
 import { ConfluxService } from '../../conflux/conflux.service';
@@ -152,16 +152,22 @@ export class EvidenceService {
     };
   }
 
-  /** Every item, as the catalogue names it, and whether this guardian makes it. */
+  /**
+   * Every item, as the catalogue names it, and whether this guardian makes it:
+   * Keycloak's two records only once the `guardian-audit` client is set up.
+   */
   items() {
-    return CATALOGUE.evidence.map((e) => ({ ...e, available: true }));
+    return CATALOGUE.evidence.map((e) => ({
+      ...e,
+      available: !KEYCLOAK_ITEMS.has(e.id) || this.audit.configured,
+    }));
   }
 
   async produce(id: string, q: EvidenceQuery): Promise<EvidenceOutput> {
     const producer = this.producers[id as EvidenceId];
     if (!producer)
       throw new NotFoundException(`There is no evidence item ${id}`);
-    return producer(await this.withRealms(q));
+    return producer(q);
   }
 
   // --- items ---------------------------------------------------------------
@@ -292,7 +298,11 @@ export class EvidenceService {
       .select({ node: nodes, realm: realms.name })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
-      .where(inArray(nodes.realmId, q.realmIds))
+      .where(
+        q.realmIds.length
+          ? inArray(nodes.realmId, q.realmIds)
+          : eq(realms.status, 'active'),
+      )
       .orderBy(asc(realms.name), asc(nodes.name));
     const names = await usernames(
       this.db,
@@ -347,7 +357,7 @@ export class EvidenceService {
   private renewals(q: EvidenceQuery): Promise<EvidenceOutput> {
     const where = (cursor?: Range['cursor']): SQL | undefined =>
       and(
-        inArray(nodeRenewals.realmId, q.realmIds),
+        inRealms(nodeRenewals.realmId, q),
         ...rangeWhere(nodeRenewals.at, nodeRenewals.id, { ...q, cursor }),
       );
     const body = streamCsv(this.db, {
@@ -403,7 +413,7 @@ export class EvidenceService {
       .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(
         and(
-          inArray(nodes.realmId, q.realmIds),
+          inRealms(nodes.realmId, q),
           sql`${nodes.revokedAt} IS NOT NULL`,
           ...period(nodes.revokedAt, q),
         ),
@@ -489,7 +499,7 @@ export class EvidenceService {
           .innerJoin(realms, eq(realms.id, controlEvents.realmId))
           .where(
             and(
-              inArray(controlEvents.realmId, q.realmIds),
+              inRealms(controlEvents.realmId, q),
               ...rangeWhere(controlEvents.at, controlEvents.id, {
                 ...q,
                 cursor,
@@ -518,25 +528,30 @@ export class EvidenceService {
   private async blocks(q: EvidenceQuery): Promise<EvidenceOutput> {
     const rows: unknown[][] = [];
     const notes: string[] = [];
-    for (const realm of await this.realmRows(q)) {
-      try {
-        for (const b of await this.control.blocks(realm.id)) {
-          rows.push([
-            realm.name,
-            b.nodeName,
-            b.anchorId,
-            b.issuer,
-            b.since,
-            b.until,
-            b.reason,
-          ]);
-        }
-      } catch (error) {
+    // Every realm's admin node at once: one that does not answer holds up none.
+    const realmRows = await this.realmRows(q);
+    const answers = await Promise.allSettled(
+      realmRows.map((realm) => this.control.blocks(realm.id)),
+    );
+    answers.forEach((answer, i) => {
+      const realm = realmRows[i];
+      if (answer.status === 'rejected') {
         notes.push(
-          `${realm.name}: its admin node did not answer (${(error as Error).message}); its blocks are not here.`,
+          `${realm.name}: its admin node did not answer (${(answer.reason as Error).message}); its blocks are not here.`,
         );
+        return;
       }
-    }
+      for (const b of answer.value)
+        rows.push([
+          realm.name,
+          b.nodeName,
+          b.anchorId,
+          b.issuer,
+          b.since,
+          b.until,
+          b.reason,
+        ]);
+    });
     return {
       files: [
         {
@@ -563,19 +578,20 @@ export class EvidenceService {
   }
 
   private async cbom(q: EvidenceQuery): Promise<EvidenceOutput> {
-    const files: EvidenceFile[] = [];
-    for (const realm of await this.realmRows(q)) {
-      const { bom } = await this.inventory.cbom(realm.id, {
-        window: '90d',
-        source: 'interfaces',
-        policy: 'nist',
-      });
-      files.push({
-        path: `cbom/${slugOf(realm.name)}.cdx.json`,
-        type: JSON_TYPE,
-        body: Buffer.from(JSON.stringify(bom, null, 2), 'utf8'),
-      });
-    }
+    const files: EvidenceFile[] = await Promise.all(
+      (await this.realmRows(q)).map(async (realm) => {
+        const { bom } = await this.inventory.cbom(realm.id, {
+          window: '90d',
+          source: 'interfaces',
+          policy: 'nist',
+        });
+        return {
+          path: `cbom/${slug(realm.name)}.cdx.json`,
+          type: JSON_TYPE,
+          body: Buffer.from(JSON.stringify(bom, null, 2), 'utf8'),
+        };
+      }),
+    );
     return {
       files,
       asOf: 'inventory-window',
@@ -654,23 +670,26 @@ export class EvidenceService {
   }
 
   private async coverage(q: EvidenceQuery): Promise<EvidenceOutput> {
-    const rows: unknown[][] = [];
-    for (const realm of await this.realmRows(q)) {
-      for (const m of await this.inventory.machines(realm.id, {
-        window: '7d',
-        source: 'interfaces',
-        policy: 'nist',
-      })) {
-        rows.push([
-          realm.name,
-          m.name,
-          String(m.flows),
-          m.state,
-          m.lastRecordAt,
-          m.records,
-        ]);
-      }
-    }
+    const perRealm = await Promise.all(
+      (await this.realmRows(q)).map(async (realm) => ({
+        realm,
+        machines: await this.inventory.machines(realm.id, {
+          window: '7d',
+          source: 'interfaces',
+          policy: 'nist',
+        }),
+      })),
+    );
+    const rows: unknown[][] = perRealm.flatMap(({ realm, machines }) =>
+      machines.map((m) => [
+        realm.name,
+        m.name,
+        String(m.flows),
+        m.state,
+        m.lastRecordAt,
+        m.records,
+      ]),
+    );
     return {
       files: [
         {
@@ -782,11 +801,6 @@ export class EvidenceService {
 
   // --- helpers -------------------------------------------------------------
 
-  private async withRealms(q: EvidenceQuery): Promise<EvidenceQuery> {
-    if (q.realmIds.length) return q;
-    return { ...q, realmIds: (await this.realmRows(q)).map((r) => r.id) };
-  }
-
   private realmRows(q: EvidenceQuery) {
     return this.db
       .select({ id: realms.id, name: realms.name })
@@ -800,6 +814,18 @@ export class EvidenceService {
   }
 }
 
+/**
+ * The realms a period's record covers: the ones named, or every one -- a realm
+ * archived since the period still answers for what happened in it. What is
+ * as at the build (machines, blocks, coverage) is the active realms' instead.
+ */
+function inRealms(
+  column: Parameters<typeof inArray>[0],
+  q: EvidenceQuery,
+): SQL | undefined {
+  return q.realmIds.length ? inArray(column, q.realmIds) : undefined;
+}
+
 function period(at: Parameters<typeof gte>[0], q: EvidenceQuery): SQL[] {
   const where: SQL[] = [];
   if (q.from) where.push(gte(at, q.from));
@@ -807,14 +833,8 @@ function period(at: Parameters<typeof gte>[0], q: EvidenceQuery): SQL[] {
   return where;
 }
 
-function slugOf(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'realm'
-  );
-}
+/** The items read from Keycloak's records, through the `guardian-audit` client. */
+const KEYCLOAK_ITEMS = new Set<string>(['sign-ins', 'keycloak-changes']);
 
 /** Re-exported for the pack builder's `Readable` checks. */
 export { Readable };

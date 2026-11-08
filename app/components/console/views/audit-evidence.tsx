@@ -10,7 +10,6 @@ import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   dayAfter,
   dayStart,
@@ -34,6 +33,7 @@ import { NeedsAuditor, useAddressParams } from "@/components/console/discover/sc
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  Blocked,
   Loading,
   Note,
   Page,
@@ -41,10 +41,10 @@ import {
   PanelHeader,
   Segmented,
   softBadge,
-  TableRows,
   tableCell,
   tableHead,
   tableHeadRow,
+  TableRows,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
 import {
@@ -158,7 +158,7 @@ function Library() {
   const period = { from: dayStart(params.from), to: dayAfter(params.to) }
   const realmName = realm === ALL_REALMS ? "every realm" : (g.realmById(realm) ? g.realmLabel(g.realmById(realm)!) : realm)
 
-  const all = items.data ?? []
+  const all = Object.values(items.data ?? {})
   const ofFramework = all.filter((e) => !framework || requirementsFor(catalogue.data, e.id).some((r) => r.framework.id === framework))
   const q = query.trim().toLowerCase()
   const rows = ofFramework
@@ -337,15 +337,12 @@ function Library() {
 function ItemDownload({ item, href }: { item: ApiEvidenceItem; href: string }) {
   if (!item.available)
     return (
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-          <Button variant="outline" size="sm" disabled aria-label={`Download ${item.name}`}>
-            <DownloadIcon data-icon="inline-start" />
-            Download
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>This version of guardian does not make it.</TooltipContent>
-      </Tooltip>
+      <Blocked reason="This version of guardian does not make it.">
+        <Button variant="outline" size="sm" disabled aria-label={`Download ${item.name}`}>
+          <DownloadIcon data-icon="inline-start" />
+          Download
+        </Button>
+      </Blocked>
     )
   return (
     <a href={href} download aria-label={`Download ${item.name}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "shrink-0")}>
@@ -366,7 +363,7 @@ function Packs() {
   const [query, setQuery] = React.useState("")
   const realmName = (id: string) => (g.realmById(id) ? g.realmLabel(g.realmById(id)!) : id)
   const q = query.trim().toLowerCase()
-  const all = packs.data ?? []
+  const all = Object.values(packs.data ?? {}).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   const rows = all.filter(
     (p) => !q || `${p.builtBy} ${p.status} ${p.frameworks.map(frameworkWord).join(" ")} ${p.realms.join(" ")}`.toLowerCase().includes(q)
   )
@@ -463,7 +460,7 @@ function PackFiles({ p }: { p: ApiPack }) {
 function SigningKeys() {
   const g = useConsole()
   const keys = useSigningKeys(g.can.audit)
-  const sorted = [...(keys.data ?? [])].sort((a, b) => Number(!!a.retiredAt) - Number(!!b.retiredAt) || b.createdAt.localeCompare(a.createdAt))
+  const sorted = Object.values(keys.data ?? {}).sort((a, b) => Number(!!a.retiredAt) - Number(!!b.retiredAt) || b.createdAt.localeCompare(a.createdAt))
   return (
     <Card className="min-w-0 gap-0 py-0">
       <PanelHeader

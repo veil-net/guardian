@@ -1,6 +1,15 @@
 "use client"
 
-import { queryOptions, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import {
+  queryOptions,
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 
 import type {
   ApiAudit,
@@ -11,7 +20,6 @@ import type {
   ApiCatalogue,
   ApiEvidenceItem,
   ApiKeycloakChange,
-  ApiKeycloakRecords,
   ApiPack,
   ApiPage,
   ApiReview,
@@ -21,29 +29,28 @@ import type {
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
 import { useRefresh } from "@/hooks/use-refresh"
-import { jsonBody, pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
+import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 
 /**
  * The audit area: Keycloak's own records, as guardian keeps them. Auditor and up.
+ * Each collection is a map by id; the order a page shows is the page's.
  *
  *     ["audit", "catalogue"]                        what guardian evidences, framework by framework
- *     ["audit", "keycloak"]                         how far they reach, and the last read
  *     ["audit", "sign-ins", { from, to, type }]     sign-ins and their failures, newest first
  *     ["audit", "keycloak-changes", { from, to }]   changes made through Keycloak's admin API
- *     ["audit", "evidence"]                        every evidence item
- *     ["audit", "packs"]                           every pack built, newest first
- *     ["audit", "signing-keys"]                    the keys packs are signed with
- *     ["audit", "reviews"]                         every access review
+ *     ["audit", "evidence"]                        every evidence item, by id
+ *     ["audit", "packs"]                           every pack built, by id
+ *     ["audit", "signing-keys"]                    the keys packs are signed with, by id
+ *     ["audit", "reviews"]                         every access review, by id
  *     ["audit", "reviews", id]                     one, with its rows
- *     ["audit", "tests"]                           every test, as it last ran
+ *     ["audit", "tests"]                           every test, as it last ran, by id
  *     ["audit", "tests", id]                       one, with what it found and its history
- *     ["audit", "audits"]                          the audits outside auditors work in
+ *     ["audit", "audits"]                          the audits outside auditors work in, by id
  *     ["audit", "audits", id]                      one, with its members and requests
  */
 const auditKeys = {
   audit: ["audit"] as const,
   catalogue: ["audit", "catalogue"] as const,
-  records: ["audit", "keycloak"] as const,
   signIns: (filter: SignInFilter) => [...auditKeys.audit, "sign-ins", filter] as const,
   changes: (range: RecordRange) => [...auditKeys.audit, "keycloak-changes", range] as const,
   evidence: ["audit", "evidence"] as const,
@@ -73,16 +80,6 @@ function useAuditCatalogue(enabled: boolean) {
   })
 }
 
-/** `GET /audit/keycloak`: how far the records reach, and whether the last read of Keycloak worked. */
-function useKeycloakRecords(enabled: boolean) {
-  return useQuery({
-    queryKey: auditKeys.records,
-    queryFn: async () => read<ApiKeycloakRecords>(await fetch("/api/guardian/audit/keycloak")),
-    enabled,
-    retry: retryUnlessAnswered,
-  })
-}
-
 /** `GET /audit/sign-ins`: newest first, two hundred at a time; the next page is `fetchNextPage`. */
 function useSignIns(filter: SignInFilter, enabled: boolean) {
   return useInfiniteQuery({
@@ -98,9 +95,6 @@ function useSignIns(filter: SignInFilter, enabled: boolean) {
     retry: retryUnlessAnswered,
   })
 }
-
-/** `GET /audit/sign-ins.csv`: the period as a file, whole. */
-const signInsCsvHref = (filter: SignInFilter = {}) => `/api/guardian/audit/sign-ins.csv?${new URLSearchParams({ ...filter })}`
 
 /** `GET /audit/keycloak-changes`: newest first, two hundred at a time. */
 function useKeycloakChanges(range: RecordRange, enabled: boolean) {
@@ -118,10 +112,6 @@ function useKeycloakChanges(range: RecordRange, enabled: boolean) {
   })
 }
 
-/** `GET /audit/keycloak-changes.csv`: the period as a file, whole. */
-const keycloakChangesCsvHref = (range: RecordRange = {}) =>
-  `/api/guardian/audit/keycloak-changes.csv?${new URLSearchParams({ ...range })}`
-
 /** A period, the realms, and for a pack the frameworks: what evidence is asked for. */
 type EvidenceQuery = RecordRange & { realms?: string[]; frameworks?: string[] }
 
@@ -136,7 +126,7 @@ const evidenceParams = ({ realms, frameworks, ...range }: EvidenceQuery) =>
 function useEvidenceItems(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.evidence,
-    queryFn: async () => read<ApiEvidenceItem[]>(await fetch("/api/guardian/audit/evidence")),
+    queryFn: async () => byId(await read<ApiEvidenceItem[]>(await fetch("/api/guardian/audit/evidence"))),
     staleTime: Infinity,
     enabled,
     retry: retryUnlessAnswered,
@@ -171,10 +161,10 @@ const packSignatureHref = (id: string, algorithm: string) =>
 function usePacks(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.packs,
-    queryFn: async () => read<ApiPack[]>(await fetch("/api/guardian/audit/packs")),
+    queryFn: async () => byId(await read<ApiPack[]>(await fetch("/api/guardian/audit/packs"))),
     enabled,
     retry: retryUnlessAnswered,
-    refetchInterval: (query) => (query.state.data?.some((p) => p.status === "building") ? 3_000 : false),
+    refetchInterval: (query) => (Object.values(query.state.data ?? {}).some((p) => p.status === "building") ? 3_000 : false),
   })
 }
 
@@ -199,13 +189,17 @@ function useRefreshPacks() {
 function useSigningKeys(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.signingKeys,
-    queryFn: async () => read<ApiSigningKey[]>(await fetch("/api/guardian/audit/signing-keys")),
+    queryFn: async () => byId(await read<ApiSigningKey[]>(await fetch("/api/guardian/audit/signing-keys"))),
     enabled,
     retry: retryUnlessAnswered,
   })
 }
 
-/** `POST /audit/signing-keys/rotate`: retires the keys in use and makes new ones. Admin. */
+/**
+ * `POST /audit/signing-keys/rotate`: retires the keys in use and makes new ones.
+ * Admin. It answers the new keys alone, so the list, retired ones included, is
+ * read again.
+ */
 function useRotateSigningKeys() {
   return useMutation({
     mutationFn: async () =>
@@ -215,11 +209,11 @@ function useRotateSigningKeys() {
   })
 }
 
-/** `GET /audit/reviews`: every access review, newest first. */
+/** `GET /audit/reviews`: every access review. */
 function useReviews(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.reviews,
-    queryFn: async () => read<ApiReview[]>(await fetch("/api/guardian/audit/reviews")),
+    queryFn: async () => byId(await read<ApiReview[]>(await fetch("/api/guardian/audit/reviews"))),
     enabled,
     retry: retryUnlessAnswered,
   })
@@ -243,15 +237,15 @@ function useRefreshReviews(id?: string) {
 /** `GET /audit/reviews/:id/review.csv`: the review as a file. */
 const reviewCsvHref = (id: string) => `/api/guardian/audit/reviews/${encodeURIComponent(id)}/review.csv`
 
+/** A review as the API answers it, with its rows: under its own key, and its figures in the list. */
+const putReview = (client: QueryClient, review: ApiReviewDetail) => putEntry<ApiReview>(client, auditKeys.reviews, auditKeys.review(review.id), review)
+
 /** `POST /audit/reviews`: starts one, every account as it stands. Admin. */
 function useStartReview() {
   return useMutation({
     mutationFn: async (body: { title?: string; from?: string; to?: string }) =>
       read<ApiReviewDetail>(await fetch("/api/guardian/audit/reviews", { method: "POST", ...jsonBody(body) })),
-    onSuccess: (review, _vars, _result, { client }) => {
-      client.setQueryData(auditKeys.review(review.id), review)
-      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
-    },
+    onSuccess: (review, _vars, _result, { client }) => putReview(client, review),
   })
 }
 
@@ -263,7 +257,7 @@ function useDecideReviewItem() {
         await fetch(`/api/guardian/audit/reviews/${encodeURIComponent(id)}/items/${encodeURIComponent(accountId)}`, { method: "PATCH", ...jsonBody(body) })
       ),
     onSuccess: (item, { id }, _result, { client }) => {
-      client.setQueryData<ApiReviewDetail>(auditKeys.review(id), (review) =>
+      const review = client.setQueryData<ApiReviewDetail>(auditKeys.review(id), (review) =>
         review
           ? {
               ...review,
@@ -272,7 +266,9 @@ function useDecideReviewItem() {
             }
           : review
       )
-      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
+      // How far it has got, in the list: from the review on screen, or read again without it.
+      if (review) putReview(client, review)
+      else void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
     },
   })
 }
@@ -282,10 +278,7 @@ function useCloseReview() {
   return useMutation({
     mutationFn: async ({ id, note }: { id: string; note?: string }) =>
       read<ApiReviewDetail>(await fetch(`/api/guardian/audit/reviews/${encodeURIComponent(id)}/close`, { method: "POST", ...jsonBody({ note }) })),
-    onSuccess: (review, _vars, _result, { client }) => {
-      client.setQueryData(auditKeys.review(review.id), review)
-      void client.invalidateQueries({ queryKey: auditKeys.reviews, exact: true })
-    },
+    onSuccess: (review, _vars, _result, { client }) => putReview(client, review),
   })
 }
 
@@ -293,7 +286,7 @@ function useCloseReview() {
 function useAuditTests(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.tests,
-    queryFn: async () => read<ApiAuditTest[]>(await fetch("/api/guardian/audit/tests")),
+    queryFn: async () => byId(await read<ApiAuditTest[]>(await fetch("/api/guardian/audit/tests"))),
     enabled,
     retry: retryUnlessAnswered,
   })
@@ -319,16 +312,17 @@ function useAuditTest(id: string, enabled: boolean) {
   })
 }
 
-/** `POST /audit/tests/run`: every test now. Manager. */
+/** `POST /audit/tests/run`: every test now, answered as each now stands. Manager. */
 function useRunAuditTests() {
   return useMutation({
     mutationFn: async () => read<ApiAuditTest[]>(await fetch("/api/guardian/audit/tests/run", { method: "POST" })),
-    onSuccess: (tests, _vars, _result, { client }) => {
-      client.setQueryData(auditKeys.tests, tests)
-      // Each test's detail and the requirements' statuses follow the run.
-      void client.invalidateQueries({ queryKey: auditKeys.tests })
-      void client.invalidateQueries({ queryKey: auditKeys.catalogue, exact: true })
-    },
+    onSuccess: (tests, _vars, _result, { client }) => client.setQueryData(auditKeys.tests, byId(tests)),
+    // What the answer cannot say: each test's findings and history, and the requirements' statuses.
+    onSettled: (tests, _error, _vars, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: auditKeys.catalogue, exact: true }),
+        ...(tests ?? []).map((t) => client.invalidateQueries({ queryKey: auditKeys.test(t.id), exact: true })),
+      ]),
   })
 }
 
@@ -337,9 +331,10 @@ function useConfigureAuditTest() {
   return useMutation({
     mutationFn: async ({ id, ...body }: { id: string; owner?: string | null; deadlineDays?: number | null }) =>
       read<ApiAuditTest>(await fetch(`/api/guardian/audit/tests/${encodeURIComponent(id)}`, { method: "PATCH", ...jsonBody(body) })),
+    // Its owner and deadline, in the list and on its sheet: its findings and history are as they were.
     onSuccess: (test, _vars, _result, { client }) => {
-      client.setQueryData<ApiAuditTest[]>(auditKeys.tests, (all) => all?.map((t) => (t.id === test.id ? test : t)))
-      void client.invalidateQueries({ queryKey: auditKeys.test(test.id), exact: true })
+      client.setQueryData<ById<ApiAuditTest>>(auditKeys.tests, (map) => (map ? { ...map, [test.id]: test } : map))
+      client.setQueryData<ApiAuditTestDetail>(auditKeys.test(test.id), (detail) => (detail ? { ...detail, ...test } : detail))
     },
   })
 }
@@ -350,7 +345,7 @@ const auditPath = (id: string) => `/api/guardian/audit/audits/${encodeURICompone
 function useAudits(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.audits,
-    queryFn: async () => read<ApiAudit[]>(await fetch("/api/guardian/audit/audits")),
+    queryFn: async () => byId(await read<ApiAudit[]>(await fetch("/api/guardian/audit/audits"))),
     enabled,
     retry: retryUnlessAnswered,
   })
@@ -387,15 +382,19 @@ function useRefreshAudits(id?: string) {
 }
 
 /** Every write in an audit answers it, or a request in it: either way the audit is read again. */
-const refetchAudit = (client: import("@tanstack/react-query").QueryClient, id: string) =>
+const refetchAudit = (client: QueryClient, id: string) =>
   client.invalidateQueries({ queryKey: auditKeys.auditOf(id), exact: true })
 
-/** `POST /audit/audits`. Admin. */
+/**
+ * `POST /audit/audits`. Admin. Into the list as answered; its own key holds the
+ * audit with its members and requests, which its page reads.
+ */
 function useCreateAudit() {
   return useMutation({
     mutationFn: async (body: { name: string; frameworks: string[]; from: string; to: string }) =>
       read<ApiAudit>(await fetch("/api/guardian/audit/audits", { method: "POST", ...jsonBody(body) })),
-    onSuccess: (_audit, _vars, _result, { client }) => client.invalidateQueries({ queryKey: auditKeys.audits, exact: true }),
+    onSuccess: (audit, _vars, _result, { client }) =>
+      client.setQueryData<ById<ApiAudit>>(auditKeys.audits, (map) => (map ? { ...map, [audit.id]: audit } : map)),
   })
 }
 
@@ -471,11 +470,8 @@ export {
   useRefreshPacks,
   useRotateSigningKeys,
   useSigningKeys,
-  keycloakChangesCsvHref,
-  signInsCsvHref,
   useAuditCatalogue,
   useKeycloakChanges,
-  useKeycloakRecords,
   useSignIns,
 }
 export type { EvidenceQuery, SignInFilter }

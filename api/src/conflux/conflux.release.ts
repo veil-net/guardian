@@ -154,8 +154,105 @@ export type Fetched =
 const USER_AGENT = 'veilnet-guardian';
 
 /**
+ * How a fetch from GitHub is tried again. GitHub's release downloads answer a 5xx,
+ * a 504 above all, often enough that one is no news of the release, and an image
+ * build or an hourly check that gave up on the first would fail on nothing. So a
+ * 408, 429 or 5xx, or no answer at all (refused, reset, cut part way), is tried
+ * `attempts` times in all, waiting `baseMs` and then twice as long each time, or as
+ * long as a `Retry-After` asks within a minute. Anything else GitHub answers -- a
+ * 404, a 403 -- is its answer, and a file that is not what the release lists is
+ * refused (`ReleaseRefused`): neither is tried again.
+ */
+export interface RetryPolicy {
+  attempts: number;
+  baseMs: number;
+}
+
+/** Five tries, over about half a minute: 2, 4, 8 and 16 s between them. */
+export const RETRY: RetryPolicy = { attempts: 5, baseMs: 2_000 };
+
+/** An answer worth asking again for: see `RetryPolicy`. */
+class Transient extends Error {
+  readonly waitMs: number | null;
+
+  constructor(message: string, waitMs: number | null) {
+    super(message);
+    this.name = 'Transient';
+    this.waitMs = waitMs;
+  }
+}
+
+/** Throws the answer a fetch got when it is not a success, as one to ask again for or not. */
+function refuseAnswer(url: string, res: Response): never {
+  const message = `${url} answered ${res.status} ${res.statusText}`;
+  if (res.status === 408 || res.status === 429 || res.status >= 500) {
+    const after = Number(res.headers.get('retry-after'));
+    throw new Transient(
+      message,
+      Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : null,
+    );
+  }
+  throw new Error(message);
+}
+
+/**
+ * Whether a failure is the network's: undici's fetch fails with a `TypeError`
+ * ("fetch failed", "terminated") and a socket error carries its code.
+ */
+function noAnswer(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
+  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
+  return [code, cause].some(
+    (c) =>
+      typeof c === 'string' &&
+      /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR)/.test(
+        c,
+      ),
+  );
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason as Error);
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason as Error);
+      },
+      { once: true },
+    );
+  });
+}
+
+/** Runs `attempt` under `policy`, as `RetryPolicy` says. */
+async function retrying<T>(
+  policy: RetryPolicy,
+  signal: AbortSignal | undefined,
+  attempt: () => Promise<T>,
+): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const again = error instanceof Transient || noAnswer(error);
+      if (!again || n >= policy.attempts || signal?.aborted) throw error;
+      const backoff = policy.baseMs * 2 ** (n - 1);
+      await pause(
+        error instanceof Transient && error.waitMs !== null
+          ? Math.max(backoff, error.waitMs)
+          : backoff,
+        signal,
+      );
+    }
+  }
+}
+
+/**
  * The channel's release document. With an `etag` from an earlier answer, an unchanged
- * release is a 304 and costs nothing to read.
+ * release is a 304 and costs nothing to read. Tried again as `retry` says.
  */
 export async function fetchReleaseDocument(options: {
   channel: Channel;
@@ -163,6 +260,7 @@ export async function fetchReleaseDocument(options: {
   etag?: string | null;
   token?: string;
   signal?: AbortSignal;
+  retry?: RetryPolicy;
 }): Promise<Fetched> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -172,18 +270,21 @@ export async function fetchReleaseDocument(options: {
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
 
   const url = `${options.api ?? CONFLUX_API}/releases/tags/${options.channel}`;
-  const res = await fetch(url, { headers, signal: options.signal });
-  if (res.status === 304) return { status: 'unchanged' };
-  if (!res.ok) {
-    throw new Error(`${url} answered ${res.status} ${res.statusText}`);
-  }
+  return retrying(options.retry ?? RETRY, options.signal, async () => {
+    const res = await fetch(url, { headers, signal: options.signal });
+    if (res.status === 304) return { status: 'unchanged' } as const;
+    if (!res.ok) {
+      await res.body?.cancel();
+      refuseAnswer(url, res);
+    }
 
-  const doc = (await res.json()) as ReleaseDocument;
-  if (doc.tag_name !== options.channel) {
-    throw new Error(`${url} answered the release ${doc.tag_name}`);
-  }
+    const doc = (await res.json()) as ReleaseDocument;
+    if (doc.tag_name !== options.channel) {
+      throw new Error(`${url} answered the release ${doc.tag_name}`);
+    }
 
-  return { status: 'found', doc, etag: res.headers.get('etag') };
+    return { status: 'found', doc, etag: res.headers.get('etag') } as const;
+  });
 }
 
 /**
@@ -201,8 +302,10 @@ export async function stageRelease(options: {
   downloads?: string;
   only?: string[];
   signal?: AbortSignal;
+  retry?: RetryPolicy;
 }): Promise<ConfluxRelease> {
   const { doc, channel, dir } = options;
+  const retry = options.retry ?? RETRY;
   const base = `${options.downloads ?? CONFLUX_DOWNLOADS}/${doc.tag_name}`;
 
   if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
@@ -246,6 +349,7 @@ export async function stageRelease(options: {
   await download(`${base}/${SUMS}`, join(dir, SUMS), {
     expect: digestOf(sumsAsset)!,
     signal,
+    retry,
   });
   const sums = parseSums(readFileSync(join(dir, SUMS), 'utf8'));
 
@@ -262,6 +366,7 @@ export async function stageRelease(options: {
     await download(`${base}/${asset.name}`, join(dir, asset.name), {
       expect: listed,
       signal,
+      retry,
     });
 
     return assetOf(asset, listed);
@@ -676,36 +781,42 @@ function run(
 /**
  * Streams one file to `path` through a hash, and renames it into place only when the
  * hash is the one expected: nothing that failed the compare ever has its final name.
+ * Tried again whole, from the first byte, as `retry` says; a file that arrives whole
+ * and is not the one listed is refused, never fetched again.
  */
 async function download(
   url: string,
   path: string,
-  options: { expect: string; signal?: AbortSignal },
+  options: { expect: string; signal?: AbortSignal; retry: RetryPolicy },
 ): Promise<void> {
-  const res = await fetch(url, {
-    redirect: 'follow',
-    signal: options.signal,
-    headers: { 'User-Agent': USER_AGENT },
-  });
-  if (!res.ok || !res.body) {
-    throw new Error(`${url} answered ${res.status} ${res.statusText}`);
-  }
-
   const part = `${path}.part`;
-  const hash = createHash('sha256');
-  const body = Readable.fromWeb(
-    res.body as unknown as WebReadableStream<Uint8Array>,
-  );
-  body.on('data', (chunk: Buffer) => hash.update(chunk));
-  await pipeline(body, createWriteStream(part, { mode: 0o644 }));
-
-  const got = hash.digest('hex');
-  if (got !== options.expect) {
+  await retrying(options.retry, options.signal, async () => {
     rmSync(part, { force: true });
-    throw new ReleaseRefused(
-      `${url.slice(url.lastIndexOf('/') + 1)} is ${got}, not the ${options.expect} the release lists`,
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: options.signal,
+      headers: { 'User-Agent': USER_AGENT },
+    });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      refuseAnswer(url, res);
+    }
+
+    const hash = createHash('sha256');
+    const body = Readable.fromWeb(
+      res.body as unknown as WebReadableStream<Uint8Array>,
     );
-  }
+    body.on('data', (chunk: Buffer) => hash.update(chunk));
+    await pipeline(body, createWriteStream(part, { mode: 0o644 }));
+
+    const got = hash.digest('hex');
+    if (got !== options.expect) {
+      rmSync(part, { force: true });
+      throw new ReleaseRefused(
+        `${url.slice(url.lastIndexOf('/') + 1)} is ${got}, not the ${options.expect} the release lists`,
+      );
+    }
+  });
   renameSync(part, path);
 }
 

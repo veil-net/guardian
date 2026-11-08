@@ -23,6 +23,7 @@ import {
   fetchReleaseDocument,
   readRelease,
   ReleaseRefused,
+  type RetryPolicy,
   stageLocal,
   stageRelease,
   verifyRelease,
@@ -36,6 +37,9 @@ import {
  * is refused, not the daemon, which conflux.pin.spec.ts runs for real.
  * traveller's conflux.release.spec.ts covers the same fetch.
  */
+/** Tried again at once, so a case that gives up does not wait out the backoff. */
+const QUICK: RetryPolicy = { attempts: 3, baseMs: 1 };
+
 describe('conflux releases', () => {
   let dir: string;
   let github: Awaited<ReturnType<typeof confluxStandIn>>;
@@ -72,6 +76,7 @@ describe('conflux releases', () => {
     const fetched = await fetchReleaseDocument({
       channel: 'dev-latest',
       api: github.api,
+      retry: QUICK,
     });
     if (fetched.status !== 'found') throw new Error('no release');
 
@@ -85,6 +90,7 @@ describe('conflux releases', () => {
       dir: into,
       downloads: github.downloads,
       only,
+      retry: QUICK,
     });
 
   beforeEach(async () => {
@@ -170,10 +176,63 @@ describe('conflux releases', () => {
       channel: 'dev-latest',
       dir: join(dir, 'set'),
       downloads: 'http://127.0.0.1:1/download',
+      retry: QUICK,
     });
 
     await expect(failure).rejects.toThrow();
     await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+  });
+
+  it('asks GitHub again when it answers a 5xx, and stages the release once it answers', async () => {
+    publish();
+    const release = await doc();
+
+    // The release document, and then the first download, each answered a 5xx twice first.
+    github.failNext(2);
+    expect((await doc()).id).toBe(release.id);
+    github.failNext(2, 503);
+    const staged = await stageRelease({
+      doc: release,
+      channel: 'dev-latest',
+      dir: join(dir, 'set'),
+      downloads: github.downloads,
+      retry: QUICK,
+    });
+
+    expect(staged.assets.map((a) => a.name)).toContain('conflux-linux-amd64');
+    const asked = (prefix: string) =>
+      github.requests.filter((r) => r.startsWith(prefix)).length;
+    expect(asked('GET /repos/')).toBe(1 + 3);
+    expect(asked('GET /download/dev-latest/SHA256SUMS')).toBe(3);
+  });
+
+  it('gives up after the attempts it is allowed, as an answer to try again later, not a refusal', async () => {
+    publish();
+    const release = await doc();
+
+    github.failNext(QUICK.attempts);
+    const failure = stageRelease({
+      doc: release,
+      channel: 'dev-latest',
+      dir: join(dir, 'set'),
+      downloads: github.downloads,
+      retry: QUICK,
+    });
+
+    await expect(failure).rejects.toThrow(/answered 504/);
+    await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+  });
+
+  it("takes a 404 as GitHub's answer, and does not ask again", async () => {
+    const before = github.requests.length;
+    await expect(
+      fetchReleaseDocument({
+        channel: 'dev-latest',
+        api: github.api,
+        retry: QUICK,
+      }),
+    ).rejects.toThrow(/answered 404/);
+    expect(github.requests.length - before).toBe(1);
   });
 
   it('fetches and serves only the builds a release lists, not its other files', async () => {

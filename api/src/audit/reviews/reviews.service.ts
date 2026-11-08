@@ -11,6 +11,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   gte,
   inArray,
   isNull,
@@ -207,13 +208,10 @@ export class ReviewsService {
     if (!item) {
       throw new NotFoundException('That account is not in this review.');
     }
-    const refused = refusalToDecide(
-      item,
-      actor,
-      review.startedBySubject,
-      await this.otherAdmins(review),
-    );
+    const refused = refusalToDecide(item, actor, review.startedBySubject);
     if (refused) throw new ConflictException(refused);
+    // Only while the review is still open, in the same statement: a close that
+    // lands between the read above and this write leaves the row as it closed.
     const [updated] = await this.db
       .update(accessReviewItems)
       .set({
@@ -223,8 +221,21 @@ export class ReviewsService {
         decidedByUsername: actor.username,
         decidedAt: new Date(),
       })
-      .where(eq(accessReviewItems.id, item.id))
+      .where(
+        and(
+          eq(accessReviewItems.id, item.id),
+          exists(
+            this.db
+              .select({ id: accessReviews.id })
+              .from(accessReviews)
+              .where(
+                and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')),
+              ),
+          ),
+        ),
+      )
       .returning();
+    if (!updated) throw new ConflictException('That review is closed.');
     return toItemView(updated);
   }
 
@@ -237,45 +248,49 @@ export class ReviewsService {
     if (review.status !== 'open') {
       throw new ConflictException('That review is already closed.');
     }
-    const { refused, alone } = closing(
+    // The admins there are now, not as the review saw them: one disabled since
+    // can decide nothing, and one made since can.
+    const [undecided, { accounts }] = await Promise.all([
+      this.db
+        .select({
+          accountSubject: accessReviewItems.accountSubject,
+          role: accessReviewItems.role,
+        })
+        .from(accessReviewItems)
+        .where(
+          and(
+            eq(accessReviewItems.reviewId, id),
+            isNull(accessReviewItems.decision),
+          ),
+        ),
+      this.accounts.list(actor.subject),
+    ]);
+    const admins = accounts
+      .filter((a) => a.enabled && a.role === GuardianRole.Admin)
+      .map((a) => a.id);
+    const { refused, noIndependentReviewer } = closing(
       actor,
       review.startedBySubject,
-      await this.otherAdmins(review),
+      admins,
+      undecided,
     );
     if (refused) throw new ConflictException(refused);
-    // Every row decided -- but the closing admin's own, when no other admin
-    // could decide it: that one stays open, and the review says so.
-    const undecided = await this.db
-      .select({ subject: accessReviewItems.accountSubject })
-      .from(accessReviewItems)
-      .where(
-        and(
-          eq(accessReviewItems.reviewId, id),
-          isNull(accessReviewItems.decision),
-        ),
-      );
-    const open = undecided.filter(
-      (u) => !(alone && u.subject === actor.subject),
-    ).length;
-    if (open > 0) {
-      throw new ConflictException(
-        `${open} account${open === 1 ? ' is' : 's are'} still to be decided.`,
-      );
-    }
-    await this.db
+    const [closed] = await this.db
       .update(accessReviews)
       .set({
         status: 'closed',
         closedBySubject: actor.subject,
         closedByUsername: actor.username,
         closedAt: new Date(),
-        noIndependentReviewer: alone,
+        noIndependentReviewer,
         note: body.note?.trim() || null,
       })
-      .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')));
+      .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')))
+      .returning({ id: accessReviews.id });
+    if (!closed) throw new ConflictException('That review is already closed.');
     this.logger.log(
       `Access review ${id} closed by ${actor.username ?? actor.subject}` +
-        (alone ? ', with no independent reviewer' : ''),
+        (noIndependentReviewer ? ', with no independent reviewer' : ''),
     );
     return this.detail(id);
   }
@@ -350,22 +365,6 @@ export class ReviewsService {
     return row;
   }
 
-  /** Whether an enabled admin other than the one who started the review exists, as the review saw them. */
-  private async otherAdmins(review: AccessReviewRow): Promise<boolean> {
-    const rows = await this.db
-      .select({ id: accessReviewItems.id })
-      .from(accessReviewItems)
-      .where(
-        and(
-          eq(accessReviewItems.reviewId, review.id),
-          eq(accessReviewItems.role, GuardianRole.Admin),
-          eq(accessReviewItems.enabled, true),
-        ),
-      );
-    // The starter's own row is among them when they are an admin, which they are.
-    return rows.length > 1;
-  }
-
   private async countBy(
     column: AnyPgColumn,
     ids: string[],
@@ -383,65 +382,79 @@ export class ReviewsService {
   private async tallies(ids: string[]) {
     if (!ids.length)
       return new Map<string, { items: number; decided: number }>();
+    // Counted by the database, two numbers a review, not a row an account.
     const rows = await this.db
       .select({
         review: accessReviewItems.reviewId,
-        decision: accessReviewItems.decision,
+        items: count(),
+        decided: count(accessReviewItems.decision),
       })
       .from(accessReviewItems)
-      .where(inArray(accessReviewItems.reviewId, ids));
-    const out = new Map<string, { items: number; decided: number }>();
-    for (const r of rows) {
-      const t = out.get(r.review) ?? { items: 0, decided: 0 };
-      t.items++;
-      if (r.decision) t.decided++;
-      out.set(r.review, t);
-    }
-    return out;
+      .where(inArray(accessReviewItems.reviewId, ids))
+      .groupBy(accessReviewItems.reviewId);
+    return new Map(
+      rows.map((r) => [r.review, { items: r.items, decided: r.decided }]),
+    );
   }
 }
 
 /**
  * Why `actor` may not decide `item`'s row, or null when they may: nobody
  * decides their own, and an admin's is for an admin other than the one who
- * started the review -- unless there is no other.
+ * started the review. A row nobody may decide stays open, and the close says
+ * so (`closing`).
  */
 export function refusalToDecide(
   item: { accountSubject: string; username: string; role: string | null },
   actor: ReviewActor,
   startedBy: string,
-  otherAdmins: boolean,
 ): string | null {
   if (item.accountSubject === actor.subject) {
     return 'That is your own account: another admin reviews it.';
   }
-  if (
-    item.role === GuardianRole.Admin &&
-    actor.subject === startedBy &&
-    otherAdmins
-  ) {
+  if (item.role === GuardianRole.Admin && actor.subject === startedBy) {
     return `${item.username} is an admin: an admin other than the one who started the review decides it.`;
   }
   return null;
 }
 
 /**
- * Whether `actor` may close the review: an admin other than the one who
- * started it, or that one when there is no other -- and then it says so.
+ * Whether `actor` may close the review, given every enabled admin there is now
+ * and the rows still undecided. An admin other than the one who started it
+ * closes it, or that one when there is no other. Every row some admin may
+ * decide must be decided first; one nobody may -- two admins, and the one who
+ * did not start it, whose row only the starter is left to decide -- stays
+ * open, and the review closes saying it had no independent reviewer.
  */
 export function closing(
   actor: ReviewActor,
   startedBy: string,
-  otherAdmins: boolean,
-): { refused: string | null; alone: boolean } {
-  if (actor.subject !== startedBy) return { refused: null, alone: false };
-  if (otherAdmins) {
+  admins: string[],
+  undecided: { accountSubject: string; role: string | null }[],
+): { refused: string | null; noIndependentReviewer: boolean } {
+  if (actor.subject === startedBy && admins.some((a) => a !== startedBy)) {
     return {
       refused: 'An admin other than the one who started the review closes it.',
-      alone: false,
+      noIndependentReviewer: false,
     };
   }
-  return { refused: null, alone: true };
+  const decidable = undecided.filter((row) =>
+    admins.some(
+      (a) =>
+        a !== row.accountSubject &&
+        !(row.role === GuardianRole.Admin && a === startedBy),
+    ),
+  ).length;
+  if (decidable > 0) {
+    return {
+      refused: `${decidable} account${decidable === 1 ? ' is' : 's are'} still to be decided.`,
+      noIndependentReviewer: false,
+    };
+  }
+  return {
+    refused: null,
+    noIndependentReviewer: actor.subject === startedBy || undecided.length > 0,
+  };
 }
 
 function period(at: AnyPgColumn, q: { from?: Date; to?: Date }): SQL[] {

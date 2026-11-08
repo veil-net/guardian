@@ -1,4 +1,10 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  type OnApplicationBootstrap,
+} from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { PassThrough, Readable, Transform } from 'node:stream';
@@ -89,10 +95,11 @@ const SIG_FILE: Record<PackSignature['algorithm'], string> = {
  * with every signing key in use. The pack is recorded `building` before the
  * first byte, and settled `complete` with the manifest and signatures, or
  * `aborted`: a failure part way destroys the stream, so the download fails
- * rather than ending as if whole.
+ * rather than ending as if whole, and a reader that goes part way ends the
+ * build where it stands.
  */
 @Injectable()
-export class PackService {
+export class PackService implements OnApplicationBootstrap {
   private readonly logger = new Logger(PackService.name);
 
   constructor(
@@ -100,6 +107,27 @@ export class PackService {
     private readonly evidence: EvidenceService,
     private readonly signing: SigningService,
   ) {}
+
+  /**
+   * A pack still `building` when the API starts was being streamed by the one
+   * before it, which stopped part way: nothing will finish it. One API runs a
+   * deployment (it supervises the signer), so none is another's in progress.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    const swept = await this.db
+      .update(evidencePacks)
+      .set({
+        status: 'aborted',
+        finishedAt: new Date(),
+        error: 'The API stopped before the pack was complete.',
+      })
+      .where(eq(evidencePacks.status, 'building'))
+      .returning({ id: evidencePacks.id });
+    if (swept.length > 0)
+      this.logger.warn(
+        `${swept.length} evidence pack(s) left building by the last start recorded aborted`,
+      );
+  }
 
   /** The items the frameworks call on, the known gaps always among them. */
   static itemsFor(frameworks: Framework['id'][]): EvidenceId[] {
@@ -134,6 +162,15 @@ export class PackService {
     zip.outputStream.on('error', (e: Error) => out.destroy(e));
     zip.outputStream.pipe(out);
     const mtime = pack.startedAt;
+
+    // The reader going -- a cancelled download, a dropped connection -- is seen
+    // here and nowhere else. The zip stops being read, so the file going in
+    // would wait for ever, holding open the read it streams from (a log's
+    // read-only transaction among them) and the pack at `building`.
+    const gone = new AbortController();
+    out.once('close', () =>
+      gone.abort(new Error('The download ended before the pack was complete.')),
+    );
 
     const fail = async (error: unknown) => {
       const message = (error as Error).message;
@@ -171,7 +208,11 @@ export class PackService {
         const source = Buffer.isBuffer(body) ? Readable.from([body]) : body;
         source.on('error', (e) => counted.destroy(e));
         zip.addReadStream(source.pipe(counted), path, { mtime });
-        await finished(counted);
+        try {
+          await finished(counted, { signal: gone.signal });
+        } catch (error) {
+          throw gone.signal.aborted ? gone.signal.reason : error;
+        }
         files.push({ path, item, sha256: hash.digest('hex'), bytes });
       };
 
@@ -192,6 +233,7 @@ export class PackService {
         );
 
         for (const id of PackService.itemsFor(frameworks)) {
+          if (gone.signal.aborted) throw gone.signal.reason;
           let output: EvidenceOutput;
           try {
             output = await this.evidence.produce(id, q);
@@ -205,10 +247,18 @@ export class PackService {
             throw error;
           }
           const paths: string[] = [];
-          for (const file of output.files) {
-            const path = `evidence/${file.path}`;
-            await add(path, id, file.body);
-            paths.push(path);
+          try {
+            for (const file of output.files) {
+              const path = `evidence/${file.path}`;
+              await add(path, id, file.body);
+              paths.push(path);
+            }
+          } catch (error) {
+            // Every read the item opened ends with it, the ones not reached
+            // yet included: a log's stream ends its transaction as it goes.
+            for (const file of output.files)
+              if (!Buffer.isBuffer(file.body)) file.body.destroy();
+            throw error;
           }
           items.push({
             id,
@@ -219,8 +269,7 @@ export class PackService {
           });
         }
 
-        await this.signing.ensureKeys();
-        const keys = (await this.signing.keys()).filter((k) => !k.retiredAt);
+        const keys = await this.signing.current();
         const manifest: Manifest = {
           format: 'guardian-evidence-pack/1',
           pack: pack.id,
@@ -246,7 +295,7 @@ export class PackService {
           `${JSON.stringify(manifest, null, 2)}\n`,
           'utf8',
         );
-        const signed = await this.signing.sign(bytes);
+        const signed = this.signing.sign(bytes, keys);
 
         zip.addBuffer(bytes, 'manifest.json', { mtime });
         for (const s of signed) {
@@ -319,20 +368,45 @@ export class PackService {
   }
 
   /** Records a single item downloaded. */
-  async recordDownload(
+  /**
+   * One item to download, recorded before a byte of it goes. An item this
+   * guardian cannot make, or that has nothing to give (no realm to read), is a
+   * 404 and is not recorded. Its reads are open by the time it is recorded --
+   * a log's transaction among them -- so a record that fails ends them first.
+   */
+  async download(
     item: string,
     q: EvidenceQuery,
     actor: EvidenceActor,
-  ): Promise<void> {
-    await this.db.insert(evidenceDownloads).values({
-      actorSubject: actor.subject,
-      actorUsername: actor.username,
-      sourceAddr: actor.sourceAddr,
-      item,
-      periodFrom: q.from ?? null,
-      periodTo: q.to ?? null,
-      realmId: q.realmIds.length === 1 ? q.realmIds[0] : null,
-    });
+  ): Promise<EvidenceOutput> {
+    let output: EvidenceOutput;
+    try {
+      output = await this.evidence.produce(item, q);
+    } catch (error) {
+      if (error instanceof EvidenceUnavailable)
+        throw new NotFoundException(error.message);
+      throw error;
+    }
+    if (output.files.length === 0)
+      throw new NotFoundException(
+        `There is nothing of ${item} to download: no realm is active.`,
+      );
+    try {
+      await this.db.insert(evidenceDownloads).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        sourceAddr: actor.sourceAddr,
+        item,
+        periodFrom: q.from ?? null,
+        periodTo: q.to ?? null,
+        realmId: q.realmIds.length === 1 ? q.realmIds[0] : null,
+      });
+    } catch (error) {
+      for (const file of output.files)
+        if (!Buffer.isBuffer(file.body)) file.body.destroy();
+      throw error;
+    }
+    return output;
   }
 }
 
@@ -371,8 +445,10 @@ function verifyText(manifest: Manifest, signed: PackSignature[]): string {
     `Evidence pack ${manifest.pack}, built ${manifest.builtAt} by ${manifest.builtBy}.`,
     '',
     "1. Check that the key is guardian's. Compare its fingerprint with the one",
-    '   guardian shows you under your own account (Audit, signing keys, or',
-    '   GET /api/guardian/audit/signing-keys) -- never only the copy in this pack:',
+    '   guardian shows you under your own account (Audit, signing keys;',
+    "   GET /api/guardian/audit/signing-keys, or an audit's own auditors",
+    '   GET /api/guardian/audit/audits/<audit>/signing-keys) -- never only',
+    '   the copy in this pack:',
     '',
     `   openssl pkey -pubin -in ${key('ES384')} -outform DER | sha256sum`,
     '',

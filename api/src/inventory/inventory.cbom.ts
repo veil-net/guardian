@@ -302,10 +302,13 @@ export function cbom(
  * the same pair in two realms stays two, and the cryptographic assets --
  * algorithms and protocols, which are the same thing wherever they are seen --
  * once each, their cipher suites and algorithms the union of every realm's.
+ * Its metadata says how many realms, and the window, source and policy they
+ * were read under.
  */
 export function mergeBoms(
   boms: { realm: { id: string; name: string }; bom: CycloneDx }[],
   deployment: { name: string; at: Date },
+  q: InventoryQuery,
 ): CycloneDx {
   const assets = new Map<string, Component>();
   const services: Component[] = [];
@@ -368,7 +371,13 @@ export function mergeBoms(
         name: deployment.name,
         description: 'Every realm this guardian holds',
       },
-      properties: properties({ realms: boms.length }),
+      // What was asked, as each realm's own says it, beside how many.
+      properties: properties({
+        realms: boms.length,
+        window: q.window,
+        source: q.source,
+        policy: q.policy,
+      }),
     },
     components: [...realms, ...sortedAssets, ...services],
     dependencies: [

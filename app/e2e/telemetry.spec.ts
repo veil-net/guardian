@@ -56,7 +56,7 @@ test("the realm's largest flows, over a window and a count both in the address @
   const card = flows(page)
   const rows = card.locator("tbody tr")
   await expect(rows.first()).toBeVisible()
-  await expect(card).toContainText(/in the largest 25 flows of \d+/)
+  await expect(card).toContainText(/in the largest 25 flows/)
   // Largest first, both ways summed.
   const first = await rows.first().locator("td").last().textContent()
   expect(first).toMatch(/MiB|GiB|KiB/)
