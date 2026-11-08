@@ -199,7 +199,11 @@ the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
 CI's `system` job on the pull request is the run. One run per host (a lock in
 `/tmp/guardian-system-lock`). The report, its test results and the logs land
 in `system-report/` (`--artifacts`), all redacted (`ci/system/redact.py`,
-inside the report's zipped attachments too). Wall time: record it with the baseline.
+inside the report's zipped attachments too). `--evidence` adds `evidence/`, a
+screenshot of each key page with every `[data-sensitive]` field masked
+(`app/e2e-system/support/evidence.ts`); CI's run passes it, so a pull request's
+`system-report` artifact shows what the stack and its machines looked like.
+Wall time: record it with the baseline.
 
 ## Deployment checks (local)
 
@@ -299,7 +303,12 @@ ci/run.sh $N api pnpm licenses list --json > "$S/api-licences.json"   # likewise
 time. Keep new packages denied unless one needs its build. A transitive
 advisory with a patched release is fixed with `pnpm audit --fix --store-dir
 /pnpm-store`, which writes range-scoped `overrides`; delete an override once
-nothing resolves into its range. Licences: check `pnpm licenses list --prod`
+nothing resolves into its range. One with no patched release is weighed by
+whether it ships: `pnpm audit --prod` is what reaches an image (the API's is
+pruned to production dependencies, the console's is Next's standalone trace),
+so a build-time tool belongs in `devDependencies` -- `shadcn`, whose CLI and the
+`shadcn/tailwind.css` the theme imports are build-time only, carries
+`deepmerge` (GHSA-gcqx-w48m-w2h4, low, unpatched), which then ships nowhere. Licences: check `pnpm licenses list --prod`
 for copyleft (console: `sharp`'s LGPL libvips is kept out with
 `ignoredOptionalDependencies`); MPL in test or build tooling does not ship. The
 repo has no image scanner, so image scanning is skipped unless one is added.

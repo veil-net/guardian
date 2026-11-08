@@ -80,7 +80,7 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 | `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
-| `system` | the whole product, sealed, on real machines in real sub-realms, every role through the console (`ci/system/run.sh`) |
+| `system` | the whole product, sealed, on real machines in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |
 
 Lint, format, ShellCheck, actionlint, dependency and licence scans and the proto check run
 locally, in the maintenance pass, not here. The API's e2e suite and the app's live suite stay

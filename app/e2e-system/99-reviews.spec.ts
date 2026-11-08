@@ -1,5 +1,5 @@
 import { call } from "./support/bff"
-import { expect, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 
 /**
  * An access review on the people every spec before this one made, two admins
@@ -61,6 +61,7 @@ test("two admins review everyone's access, neither their own, and the review say
   await expect(card.getByRole("row", { name: "admin2", exact: true })).toContainText("Undecided")
   await expect(card.getByRole("row", { name: "aud", exact: true })).toContainText(/Keep.*still needed/)
   await expect(card.getByRole("button", { name: /^(Close review|Edit decision)/ })).toHaveCount(0)
+  await evidence(other, "99-review-closed")
 })
 
 test("an auditor reads reviews and their file, and changes none", async ({ as }) => {

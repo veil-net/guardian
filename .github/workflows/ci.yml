@@ -373,8 +373,11 @@ jobs:
         with:
           name: conflux-ci
           path: conflux-ci
+      # --evidence: a screenshot of each key page as the run reaches it, every
+      # [data-sensitive] field masked, into the report's evidence/ -- what the
+      # sealed stack and its real machines looked like, for whoever reviews it.
       - name: System suite
-        run: ci/system/run.sh --conflux conflux-ci/conflux --artifacts "${RUNNER_TEMP}/system-report"
+        run: ci/system/run.sh --conflux conflux-ci/conflux --artifacts "${RUNNER_TEMP}/system-report" --evidence
       # A cancelled job -- a superseded push, the timeout -- stops the docker
       # CLI, not the runner container it started, which would go on running the
       # suite and holding this host's lock. This removes it and what it made.
@@ -385,7 +388,8 @@ jobs:
           docker rm -f "${run}-runner" >/dev/null 2>&1 || true
           ci/system/sweep.sh --only "$run"
       # The HTML report and the stack's and machines' logs, redacted before they
-      # leave the run (ci/system/redact.py). No trace, video or unmasked screen.
+      # leave the run (ci/system/redact.py), and the masked evidence screenshots.
+      # No trace, video or unmasked screen.
       - name: Report
         if: always()
         uses: actions/upload-artifact@v7
