@@ -18,7 +18,7 @@ test("lists the record newest first, twenty to a page", async ({ page }) => {
 test("filters by outcome and realm, kept in the address", async ({ page }) => {
   await page.getByRole("tab", { name: "Refused" }).click()
   await expect(tableRows(page)).toHaveCount(4)
-  await expect(tableRows(page).filter({ hasText: "presented AnchorID does not match the node" })).toHaveCount(1)
+  await expect(tableRows(page).filter({ hasText: "token belongs to this node but names anchor" })).toHaveCount(1)
   await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused$/)
 
   await page.getByRole("combobox", { name: "Realm" }).selectOption("field")

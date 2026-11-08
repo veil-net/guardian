@@ -168,7 +168,7 @@ test.describe("the owner", () => {
     expectRefusal(page, 409)
     await page.route("**/api/guardian/realms/office/nodes/n-ws-ops-01", (route) =>
       route.request().method() === "PATCH"
-        ? route.fulfill({ status: 409, json: { message: "m.hale is disabled. Enable the account first, or name another." } })
+        ? route.fulfill({ status: 409, json: { message: "m.hale is disabled. Enable the account first, or choose another." } })
         : route.fallback()
     )
     await page.getByRole("button", { name: "Open ws-ops-01" }).click()

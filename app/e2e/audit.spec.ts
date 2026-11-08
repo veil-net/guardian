@@ -62,7 +62,7 @@ test("how the tests stand, worst first, each leading to the test", async ({ page
   await expect(tests).toContainText(/Passing\s*8/)
   const look = tests.getByRole("list", { name: "Tests requiring review" }).getByRole("listitem")
   await expect(look).toHaveCount(7)
-  await expect(look.first()).toContainText("No commissioned machine runs on an expired credential")
+  await expect(look.first()).toContainText("No commissioned node runs on an expired credential")
   await expect(look.first()).toContainText("Exceptions: 1 of 17 · since 27 Oct 2026")
   await expect(look.nth(5)).toContainText("Everyone who can sign in has an authenticator")
   await expect(look.last()).toContainText("2 more requiring review")
@@ -71,7 +71,7 @@ test("how the tests stand, worst first, each leading to the test", async ({ page
 
   await look.first().getByRole("link").click()
   await expect(page).toHaveURL(/\/audit\/tests\?test=no-expired-machine-credential$/)
-  await expect(dialog(page, "No commissioned machine runs on an expired credential")).toBeVisible()
+  await expect(dialog(page, "No commissioned node runs on an expired credential")).toBeVisible()
 })
 
 test("the latest access review, and what outside auditors wait on", async ({ page }) => {

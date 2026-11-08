@@ -367,7 +367,8 @@ function trend(pairs: Pair[], scope: Scope): InventoryView['trend'] {
           risk = a.risk;
         }
       }
-      if (risk === null) continue;
+      // A pair with no cryptography is outside the share, as in the summary.
+      if (risk === null || risk === 'none') continue;
       seen += 1;
       if (risk === 'safe') safe += 1;
     }

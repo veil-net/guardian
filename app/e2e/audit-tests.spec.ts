@@ -33,7 +33,7 @@ test("every test with its status and since, what it found, its owner and deadlin
     await expect(weak).toContainText("None")
     await expect(weak).toContainText("10 in SOC 2, ISO 27001, CPS 234, ASD ISM, NIST 800-53")
     // Worst first.
-    await expect(page.locator("tbody tr").first()).toHaveAccessibleName("No commissioned machine runs on an expired credential")
+    await expect(page.locator("tbody tr").first()).toHaveAccessibleName("No commissioned node runs on an expired credential")
   }
 })
 
@@ -47,7 +47,7 @@ test("the status and the framework sit in the address, and a search narrows", as
   await page.getByRole("combobox", { name: "Framework" }).selectOption({ label: "CPS 230" })
   await expect(page).toHaveURL(/\/audit\/tests\?status=failing&framework=cps230$/)
   await expect(page.getByText(/^Showing 1–1 of 1$/)).toBeVisible()
-  await expect(listed(page, "No commissioned machine runs on an expired credential")).toBeVisible()
+  await expect(listed(page, "No commissioned node runs on an expired credential")).toBeVisible()
   await expect(filter.getByRole("tab", { name: "All 2" })).toBeVisible()
 
   // Opened by its link, the page keeps the choice.
@@ -72,7 +72,7 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(s.getByRole("heading", { name: "Everyone who can sign in has an authenticator" })).toBeVisible()
   await expect(s).toContainText("Audit test · remediation in Manage")
   await expect(s).toContainText("since 22 Sep 2026 · last run 3 Nov 06:00 UTC")
-  await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenHas not set up an authenticator"])
+  await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenNo authenticator configured"])
   await expect(s.getByRole("list", { name: "History" }).getByRole("listitem")).toHaveText([
     /22 Sep 2026\s*Needs attention\s*1 of 5/,
     /2 Jun 2026\s*Passing\s*0 of 4/,

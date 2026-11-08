@@ -129,7 +129,7 @@ test.describe("screens @visual", () => {
   test("a test's sheet", async ({ page }) => {
     await page.goto("/audit/tests?test=everyone-has-an-authenticator")
     const sheet = page.locator("[data-slot=sheet-content]")
-    await expect(sheet).toContainText("Has not set up an authenticator")
+    await expect(sheet).toContainText("No authenticator configured")
     await expect(sheet.getByRole("list", { name: "Exceptions" })).toBeVisible()
     await settle(page)
     await expect(sheet).toHaveScreenshot("audit-test-sheet.png")

@@ -77,7 +77,7 @@ test("an admin decides every account another admin may not, then closes the revi
   await expect(card.getByRole("button", { name: "Close review" })).toBeDisabled()
   const early = await write(page, baseURL, "POST", `${B003}/close`, {})
   expect(early.status()).toBe(409)
-  expect(((await early.json()) as { message: string }).message).toBe("3 accounts are still to be decided.")
+  expect(((await early.json()) as { message: string }).message).toBe("3 accounts are still undecided.")
 
   await decide(page, card, "j.wren", "Remove", "Left in August")
   await expect(account(card, page, "j.wren")).toContainText(/Remove.*by r\.okafor.*Left in August/)
@@ -101,7 +101,7 @@ test("an admin decides every account another admin may not, then closes the revi
   // Closed, it takes no decision.
   const late = await write(page, baseURL, "PATCH", `${B003}/items/${HALE}`, { decision: "remove" })
   expect(late.status()).toBe(409)
-  expect(((await late.json()) as { message: string }).message).toBe("That review is closed.")
+  expect(((await late.json()) as { message: string }).message).toBe("This access review is closed.")
 })
 
 test("the admin who starts a review decides neither their own row nor another admin's, nor closes it", async ({ page, baseURL }) => {
@@ -127,18 +127,18 @@ test("the admin who starts a review decides neither their own row nor another ad
   const closeButton = card.getByRole("button", { name: "Close review" })
   await expect(closeButton).toBeDisabled()
   await closeButton.locator("xpath=..").hover()
-  await expect(page.locator("[data-slot=tooltip-content]")).toContainText("An admin other than the one who started the review closes it.")
+  await expect(page.locator("[data-slot=tooltip-content]")).toContainText("An admin other than the one who started the review must close it.")
 
   // The API refuses what the console says, in the same words.
   const id = new URL(page.url()).searchParams.get("review")!
   const decided = await write(page, baseURL, "PATCH", `${id}/items/${BREAK_GLASS}`, { decision: "keep" })
   expect(decided.status()).toBe(409)
   expect(((await decided.json()) as { message: string }).message).toBe(
-    "kc-break-glass is an admin: an admin other than the one who started the review decides it."
+    "kc-break-glass is an admin. An admin other than the one who started the review must decide it."
   )
   const closed = await write(page, baseURL, "POST", `${id}/close`, {})
   expect(closed.status()).toBe(409)
-  expect(((await closed.json()) as { message: string }).message).toBe("An admin other than the one who started the review closes it.")
+  expect(((await closed.json()) as { message: string }).message).toBe("An admin other than the one who started the review must close it.")
 })
 
 test("a review closed with no other admin says it had no independent reviewer", async ({ page }) => {

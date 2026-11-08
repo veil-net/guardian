@@ -431,6 +431,15 @@ describe('inventoryView', () => {
         classical({ firstSeen: day(6), lastSeen: day(2) }),
         row({ firstSeen: day(2), lastSeen: day(0) }),
         row({ server: 'other', firstSeen: day(1), lastSeen: day(1) }),
+        // No cryptography: never in the share, on any day.
+        row({
+          server: 'plain',
+          keyExchange: 'none',
+          protocol: null,
+          group: null,
+          firstSeen: day(6),
+          lastSeen: day(0),
+        }),
       ]),
       Q,
     );

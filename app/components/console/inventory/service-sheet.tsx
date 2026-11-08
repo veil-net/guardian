@@ -193,7 +193,8 @@ function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number 
  */
 function splitWhy(text: string, blocker: InventoryBlocker | null) {
   const m = text.match(/^(.*?)\s*((?:Likely the|The) (?:server|client) must change)(?:[.;]\s*(.*))?$/)
-  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "The side that must change cannot be determined." : `The ${WHO_LABEL[blocker].toLowerCase()} must change.`, more: "" }
+  // The verdict as a label where the API's sentence explains it in full: never the same sentence twice.
+  if (!m) return { said: text, who: blocker === "unclear" || !blocker ? "Remediation: undetermined." : `The ${WHO_LABEL[blocker].toLowerCase()} must change.`, more: "" }
   const more = (m[3] ?? "").trim()
   return { said: m[1], who: `${m[2]}.`, more: more && `${more.charAt(0).toUpperCase()}${more.slice(1)}` }
 }

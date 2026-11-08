@@ -287,7 +287,7 @@ api  ──TLS (internal CA), client_credentials──> keycloak admin API
   enforces it per frame. Two sub-realms are separated by something that does not
   depend on a client following a naming convention.
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
-  distribute, so the credential window is the revocation latency. It is slower
+  distribute, so revocation takes effect when the current credential expires. It is slower
   than a callout that could refuse the next connection, and that trade is stated
   rather than hidden.
 - **The daemon's socket is the trust boundary that matters inside the API

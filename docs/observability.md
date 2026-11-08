@@ -271,7 +271,7 @@ compose-managed volume. That is a starting point rather than a recommendation:
   assumes ([deployment.md](deployment.md)).
 - **Backup is the operator's.** Nothing here is authoritative: every metric can be
   re-collected, and losing the volume costs history rather than state.
-- **Shipping to a SIEM is the operator's**, exactly as audit shipping already is. The
+- **Shipping to a SIEM is the operator's**, exactly as audit log forwarding already is. The
   collector can fan out to a second exporter; that is a config edit and a rebuilt
   image, because the configuration is baked in rather than mounted.
 - **Cardinality.** anchor's `cardinality_limit` defaults to 2000 attribute sets per

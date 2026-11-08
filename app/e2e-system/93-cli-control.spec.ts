@@ -36,7 +36,7 @@ test("with console control on, guardian issues no control credential", async ({ 
   const admin = await as("sysadmin")
   const refused = await call(admin, "POST", `/realms/${realms.office}/control-credentials`, { powers: ["block"] })
   expect(refused.status).toBe(409)
-  expect(refused.body.message).toMatch(/Console control is on/)
+  expect(refused.body.message).toMatch(/Console control is enabled/)
 })
 
 test("turned off, the console acts on no machine and says where to act from", async ({ as }) => {

@@ -45,7 +45,7 @@ test("a framework's requirements, each with the status the server gives it, and 
   await expect(page.getByText(/^Showing 1–3 of 3$/)).toBeVisible()
   await page.getByRole("combobox", { name: "Coverage" }).selectOption({ label: "Partial" })
   await expect(page.getByText(/^Showing 1–1 of 1$/)).toBeVisible()
-  await expect(listed(page, "8.8")).toContainText("Technical vulnerabilities are known and dealt with")
+  await expect(listed(page, "8.8")).toContainText("Technical vulnerabilities are identified and managed")
   await page.getByRole("searchbox", { name: "Search requirements" }).fill("no such requirement")
   await expect(page.getByText("No requirements match.")).toBeVisible()
   await page.getByRole("button", { name: "Clear filters" }).click()
@@ -65,10 +65,10 @@ test("the framework's other requirements are the deployer's own, by identifier",
 
 test("a requirement opens with its evidence to download, its tests and the gaps against it", async ({ page }) => {
   await page.goto("/audit/controls?framework=iso27001")
-  await page.getByRole("button", { name: "Open 8.24 Cryptography is used to rule" }).click()
+  await page.getByRole("button", { name: "Open 8.24 Cryptography is used according to defined rules" }).click()
   await expect(page).toHaveURL(/\/audit\/controls\?framework=iso27001&control=8\.24$/)
   const s = sheet(page)
-  await expect(s.getByRole("heading", { name: "8.24 Cryptography is used to rule" })).toBeVisible()
+  await expect(s.getByRole("heading", { name: "8.24 Cryptography is used according to defined rules" })).toBeVisible()
   await expect(s).toContainText("ISO 27001 · ISO/IEC 27001:2022, Annex A")
   await expect(s).toContainText(/Test status\s*Failing/)
 
@@ -86,7 +86,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
   await expect(tests).toHaveCount(6)
   await expect(tests.filter({ hasText: "No connection uses a NULL cipher or TLS older than 1.2" })).toContainText(/Failing.*6 of 43/)
   await expect(s.getByRole("list", { name: "Known gaps" }).getByRole("listitem")).toHaveText([
-    /Gap 1\s*Hops behind caddy run over plaintext HTTP\s*Open/,
+    /Gap 1\s*Internal hops behind caddy use plaintext HTTP\s*Open/,
     /Gap 17\s*The sealing key cannot be rotated in place\s*Open/,
     /Gap 18\s*Certificates: no OCSP/,
   ])
@@ -107,7 +107,7 @@ test("a requirement guardian covers in part says what is the deployer's", async 
   await page.goto("/audit/controls?framework=soc2&control=CC7.3")
   const s = sheet(page)
   await expect(s.getByText("Partial coverage", { exact: true })).toBeVisible()
-  await expect(s).toContainText("Guardian keeps the events; evaluating them is the entity's process.")
+  await expect(s).toContainText("Guardian retains the events; evaluating them is the entity's responsibility.")
   await expect(s.getByRole("list", { name: "Known gaps" })).toHaveCount(0)
   await expect(s).toContainText("No known gaps are recorded against this requirement.")
 })

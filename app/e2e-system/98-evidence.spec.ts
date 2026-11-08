@@ -41,7 +41,7 @@ test("one item downloads on its own, as the record of the fleet", async ({ as })
 
   // The console offers it as a link, for the period and realm on screen.
   await auditor.goto("/audit/evidence")
-  await expect(auditor.getByRole("link", { name: "Download Machine inventory" })).toHaveAttribute("href", "/api/guardian/audit/evidence/machine-inventory?")
+  await expect(auditor.getByRole("link", { name: "Download Node inventory" })).toHaveAttribute("href", "/api/guardian/audit/evidence/machine-inventory?")
 })
 
 test("a pack verifies: every file by its hash, the manifest by openssl, the key by guardian", async ({ as }) => {

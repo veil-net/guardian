@@ -73,7 +73,7 @@ test("a pack in steps: frameworks, period and realms, what goes in and what cann
   const review = form.getByRole("definition")
   await expect(review).toHaveText([/^CPS 230\s*Edit$/, /^1 Jan 2026 to 31 Mar 2026\s*Edit$/, /^office\s*Edit$/])
   await expect(form.getByRole("list", { name: "Pack contents" }).getByRole("listitem")).toHaveText([
-    /^Machine inventory\s*As at download$/,
+    /^Node inventory\s*As at download$/,
     /^Credential renewals\s*All records in the period$/,
     /^Network control changes\s*All records in the period$/,
     /^Monitoring coverage\s*As at download$/,
@@ -111,7 +111,7 @@ test("each pack's status, and its manifest and signatures as links", async ({ pa
   const packs = card(page, "Evidence packs")
   await expect(packs).toContainText("Aborted")
   await expect(packs).toContainText("None (aborted)")
-  if (isMobile(page)) await expect(packs).toContainText("field's admin node did not answer: its blocks could not be read.")
+  if (isMobile(page)) await expect(packs).toContainText("The download ended before the pack was complete.")
   else await expect(packs.getByRole("button", { name: "Why the pack of 28 Oct 2026 was aborted" })).toBeVisible()
   const manifest = packs.getByRole("link", { name: "Manifest for the pack built 1 Oct 2026" })
   await expect(manifest).toHaveAttribute("href", `/api/guardian/audit/packs/${A001}/manifest.json`)

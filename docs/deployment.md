@@ -598,7 +598,7 @@ come back with it.
    so with it disabled a later change of address, account-management secret,
    login banner or profile setting is applied by hand; setup names each one
    and what to set
-4. Point audit shipping at your SIEM
+4. Forward audit logs to your SIEM
 5. Exercise the break-glass path with the IdP unreachable
 
 Smartcard sign-in is not available behind caddy yet; see

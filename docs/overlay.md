@@ -268,7 +268,7 @@ the alternative is re-enrolment, which is a new identity, a new address, and eve
 peer orphaned with nothing said.
 
 **Revocation is this guardian refusing to renew.** Nothing is pushed and there is no
-list to distribute, so the credential window is the revocation latency and the only
+list to distribute, so revocation takes effect when the current credential expires, and the only
 dial on it — `GUARDIAN_NODE_CREDENTIAL_DAYS`, 90 by default and at most 90, a bound
 that is guardian's own: anchor signs any lifetime.
 

@@ -101,7 +101,7 @@ test("an account that still owns active nodes is not deleted, and says why", asy
   const del = dialog(page, "Delete m.hale?")
   await del.getByLabel("Type m.hale to confirm").fill("m.hale")
   await del.getByRole("button", { name: "Delete account" }).click()
-  await expect(del).toContainText("m.hale still owns 4 running machines. Hand them to someone else first (Machines, Owner), then delete the account.")
+  await expect(del).toContainText("m.hale still owns 4 active nodes. Transfer ownership first (Nodes, Owner), then delete the account.")
   await expect(page).toHaveURL(new RegExp(`/manage/people/${HALE}$`))
 })
 

@@ -68,7 +68,7 @@ test("an admin names who answers for a test and how long it may stay wrong; an a
 
   // Its console shows the owner and the deadline, and neither a run nor a pencil.
   await auditor.goto("/audit/tests")
-  const row = auditor.getByRole("row", { name: "No renewal refused in the last day", exact: true })
+  const row = auditor.getByRole("row", { name: "No renewal refused in the last 24 hours", exact: true })
   await expect(row).toContainText("sysadmin")
   await expect(row).toContainText("7 days")
   await expect(auditor.getByRole("button", { name: /^(Run tests|Edit )/ })).toHaveCount(0)

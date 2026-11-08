@@ -299,7 +299,7 @@ These are covered properly in the docs, but they surprise people:
   → [overlay.md](docs/overlay.md#what-may-talk-to-what)
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
-  distribute, so the credential window is the revocation latency. anchor has
+  distribute, so revocation takes effect when the current credential expires. anchor has
   something faster — a block — and guardian publishes it, but no node it
   commissions ever carries that power: a realm's admin node holds it for ten
   minutes around the operator's action, or, with console control off, an

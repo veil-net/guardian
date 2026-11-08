@@ -130,7 +130,8 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
   const today = Math.floor(now / DAY) * DAY
   const trend = Array.from({ length: days + 1 }, (_, i) => {
     const start = today - (days - i) * DAY
-    const on = seen.filter((s) => ms(s.pair.firstSeen) < start + DAY && s.lastSeen >= start)
+    // Pairs with no cryptography are outside the share, as in the summary.
+    const on = seen.filter((s) => s.risk !== "none" && ms(s.pair.firstSeen) < start + DAY && s.lastSeen >= start)
     const safe = on.filter((s) => (s.pair.was && start + DAY <= ms(s.pair.was.until) ? wasRisk(s) : s.risk) === "safe")
     return { day: iso(start).slice(0, 10), pairs: on.length, safe: safe.length }
   })

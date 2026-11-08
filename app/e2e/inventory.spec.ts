@@ -144,7 +144,7 @@ test.describe("connections", () => {
     await expect(page.getByText("Server ready", { exact: true }).filter({ visible: true })).toHaveCount(isMobile(page) ? 0 : 1)
     await openPair(page, "registry.npmjs.org:443")
     const sheet = dialog(page, "registry.npmjs.org:443")
-    await expect(sheet).toContainText("node offered no post-quantum group.")
+    await expect(sheet).toContainText("The client offered no post-quantum group, so the server chose x25519.")
     await expect(sheet.getByText("The client must change.", { exact: true })).toBeVisible()
   })
 
@@ -166,7 +166,7 @@ test.describe("connections", () => {
     expect(bom.headers()["content-disposition"]).toBe('attachment; filename="pqc-office-2026-09-23-cbom.json"')
     expect(await bom.json()).toMatchObject({ bomFormat: "CycloneDX", specVersion: "1.6" })
     const lines = (await (await page.request.get("/api/guardian/realms/office/inventory/csv?window=7d&source=all&policy=nist")).text()).trim().split("\r\n")
-    expect(lines[0]).toBe("System,Service,Port,Protocol,TLS version,Application,Key exchange,Group,Risk,Reason,Blocker,First seen,Last seen")
+    expect(lines[0]).toBe("Nodes,Service,Port,Protocol,TLS version,Application,Key exchange,Group,Risk,Reason,Remediation,First seen,Last seen")
     expect(lines).toHaveLength(32)
     expect(lines.find((l) => l.includes(",psql,"))).toContain(",High risk,")
   })
