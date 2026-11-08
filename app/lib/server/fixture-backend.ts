@@ -16,7 +16,6 @@ import type {
   ApiRealmCompartments,
   ApiRealmFlow,
   ApiRealmTelemetry,
-  ApiRenewal,
   ApiSubnets,
   ApiTelemetry,
   CommissionBody,
@@ -180,6 +179,8 @@ class Answer {
 class Download {
   constructor(readonly file: Attachment) {}
 }
+
+const HOUR = 3_600_000
 
 /** A renewal as the API answers it, its id stable for as long as the fixture lives. */
 function renewalOut(r: { at: string; nodeId: string; outcome: string; reason: string; source: string; anchor: string }) {
@@ -532,16 +533,31 @@ function createFixtureBackend(): FixtureBackend {
       })
     }
 
-    // /realms/:id/telemetry/hour
+    // /realms/:id/renewals: the last day at a glance, as the API counts it.
     if (id && b === "renewals" && !nodeId && method === "GET") {
       realmOf(id)
       const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
-      return renewals.filter((r) => inRealm.has(r.nodeId)).map(renewalOut)
+      const mine = renewals.filter((r) => inRealm.has(r.nodeId))
+      const since = getNow() - DAY
+      const hourOf = (r: { at: string }) => Math.min(23, Math.floor((new Date(r.at).getTime() - since) / HOUR))
+      const day = mine.filter((r) => new Date(r.at).getTime() >= since)
+      const lastRefusal = day.find((r) => r.outcome === "refused")
+      return {
+        hours: Array.from({ length: 24 }, (_, i) => ({
+          at: new Date(since + i * HOUR).toISOString(),
+          renewed: day.filter((r) => r.outcome === "renewed" && hourOf(r) === i).length,
+          refused: day.filter((r) => r.outcome === "refused" && hourOf(r) === i).length,
+        })),
+        lastRefusal: lastRefusal ? renewalOut(lastRefusal) : null,
+        // Newest first, so a node's first is its latest.
+        latest: mine.filter((r, i) => mine.findIndex((x) => x.nodeId === r.nodeId) === i).map(renewalOut),
+      }
     }
-    // /realms/:id/renewals/history(.csv): the whole record over a period.
+    // /realms/:id/renewals/history(.csv): the whole record over a period, or one node's.
     if (id && b === "renewals" && (nodeId === "history" || nodeId === "history.csv") && method === "GET") {
       const realm = realmOf(id)
-      const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
+      const node = query.get("node")
+      const inRealm = new Set(nodes.filter((n) => n.realmId === id && (!node || n.id === node)).map((n) => n.id))
       const rows = renewals.filter((r) => inRealm.has(r.nodeId)).map(renewalOut)
       if (nodeId === "history") return fixturePage(rows, query)
       const names = new Map(nodes.map((n) => [n.id, n.name]))
@@ -598,7 +614,7 @@ function createFixtureBackend(): FixtureBackend {
         })
       )
       flows.sort((x, y) => y.bytes - x.bytes)
-      return { prometheus: "ok", window, flows: flows.slice(0, top), total: flows.length }
+      return { prometheus: "ok", window, flows: flows.slice(0, top) }
     }
 
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
@@ -778,14 +794,6 @@ function createFixtureBackend(): FixtureBackend {
       }
       if (c === "flows" && method === "GET") {
         return fixtureFlows(asConflux(node), query.get("window") ?? "1h", nodes, DEPLOYMENT.metricsStore)
-      }
-      if (c === "renewals" && method === "GET") {
-        return renewals
-          .filter((r) => r.nodeId === nodeId)
-          .map<ApiRenewal>((r) => {
-            const { id, at, outcome, reason, sourceAddr, presentedAnchorId } = renewalOut(r)
-            return { id, at, outcome, reason, sourceAddr, presentedAnchorId }
-          })
       }
     }
 

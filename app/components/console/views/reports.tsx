@@ -8,7 +8,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   NeedsAuditor,
   PolicyChoice,
@@ -26,7 +25,6 @@ import { RequireCredential } from "@/components/console/first-run"
 import {
   ALL_REALMS,
   discoverHref,
-  linkText,
   POLICY_LABEL,
   RiskBadge,
   scopeFrom,
@@ -34,7 +32,20 @@ import {
   WINDOW_WORDS,
   type DiscoverScope,
 } from "@/components/console/inventory/vocabulary"
-import { Eyebrow, FigureList, Loading, Note, Page, PageHeader, PanelHeader, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import {
+  Blocked,
+  Eyebrow,
+  FigureList,
+  linkText,
+  Loading,
+  Note,
+  Page,
+  PageHeader,
+  PanelHeader,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
 import { certificatesCsvHref, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -46,7 +57,7 @@ import {
   type ScopedInventory,
 } from "@/hooks/use-inventory"
 import type { ApiCertificate } from "@/lib/guardian/api-types"
-import { ago, fdate, getNow } from "@/lib/guardian/format"
+import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 
 /**
@@ -62,7 +73,6 @@ export function ReportsView() {
   )
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
 function Reports() {
@@ -169,15 +179,12 @@ function Downloads({ scope, filters }: { scope: DiscoverScope; filters: Inventor
       >
         {all ? (
           // A CSV covers one realm: the state forbids it here, so it says why.
-          <Tooltip>
-            <TooltipTrigger render={<span tabIndex={0} className="inline-flex self-start" />}>
-              <Button variant="outline" disabled>
-                <DownloadIcon data-icon="inline-start" />
-                Download CSV
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>A CSV covers one realm: choose one above, or take each realm&apos;s below.</TooltipContent>
-          </Tooltip>
+          <Blocked reason="A CSV covers one realm: choose one above, or take each realm's below." className="self-start">
+            <Button variant="outline" disabled>
+              <DownloadIcon data-icon="inline-start" />
+              Download CSV
+            </Button>
+          </Blocked>
         ) : (
           <a href={inventoryExportHref(scope.realm, "csv", filters)} download className={cn(buttonVariants({ variant: "outline" }))}>
             <DownloadIcon data-icon="inline-start" />
@@ -257,12 +264,13 @@ function EachRealm({
   filters: InventoryFilters
 }) {
   const g = useConsole()
-  const files = (realmId: string, name: string) => (
+  // The links take the size of the text they sit in: a phone's row, or the table's small download cell.
+  const files = (realmId: string, name: string, size?: "text-xs") => (
     <span className="flex justify-end gap-3">
-      <a href={inventoryExportHref(realmId, "cbom", filters)} download className={linkText} aria-label={`${name} CBOM`}>
+      <a href={inventoryExportHref(realmId, "cbom", filters)} download className={cn(linkText, "inline-flex items-center gap-1 font-medium", size)} aria-label={`${name} CBOM`}>
         CBOM
       </a>
-      <a href={inventoryExportHref(realmId, "csv", filters)} download className={linkText} aria-label={`${name} CSV`}>
+      <a href={inventoryExportHref(realmId, "csv", filters)} download className={cn(linkText, "inline-flex items-center gap-1 font-medium", size)} aria-label={`${name} CSV`}>
         CSV
       </a>
     </span>
@@ -320,7 +328,7 @@ function EachRealm({
                       {pairs ? `${pct(rep!.summary.safe, pairs)}%` : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className={cn(tableCell, "text-right text-xs")}>
-                      {pairs ? files(r.id, name) : <span className="text-muted-foreground">Nothing to export</span>}
+                      {pairs ? files(r.id, name, "text-xs") : <span className="text-muted-foreground">Nothing to export</span>}
                     </TableCell>
                   </TableRow>
                 )
@@ -340,8 +348,9 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
   const g = useConsole()
   const name = useRealmName()
   const s = inv.summary
-  const ready = inv.services.filter((x) => x.blocker === "client" && x.serverReady).length
-  const unclear = inv.services.filter((x) => x.blocker === "unclear").length
+  // Every pair's, from the summary: the listed pairs stop at 1,000 a realm.
+  const ready = s.serverReady
+  const unclear = s.blockedUnclear
   const top = inv.services.filter((x) => x.risk === "critical" || x.risk === "high").slice(0, TOP)
   const live = certs.filter((c) => c.status === "valid" || c.status === "expiring")
   const pqc = live.filter((c) => isPqcKey(c.keyAlgorithm)).length

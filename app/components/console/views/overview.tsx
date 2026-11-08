@@ -31,9 +31,9 @@ import { useAccounts } from "@/hooks/use-accounts"
 import { useAuditCatalogue, useAuditTests } from "@/hooks/use-audit"
 import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import { allRealmsCbomHref, rankedServices, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
+import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
 import type { InventoryRisk } from "@/lib/guardian/api-types"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
 
 /**
@@ -45,7 +45,6 @@ const INVENTORY: InventoryFilters = { window: "7d", source: "all", policy: "nist
 /** More of one kind than this and Needs attention says them as one line. */
 const LISTED = 3
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
  * The suite's home: each product's state in a few figures, what needs someone
@@ -177,7 +176,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
           href: inventoryHref({ realm: realm.id, risk: ["critical"] }),
         })
       // The quickest fixes: only the client must change, and the server already takes post-quantum.
-      const ready = rankedServices(r).filter((x) => x.blocker === "client" && x.serverReady).length
+      const ready = r.summary.serverReady
       if (ready && realm)
         attention.push({
           key: `ready:${realm.id}`,
@@ -476,7 +475,7 @@ function useOverview(): { areas: Area[]; attention: Attention[] } {
   if (audit) {
     const frameworks = catalogue.data?.frameworks ?? []
     const soc2 = frameworks.find((f) => f.id === "soc2") ?? frameworks[0]
-    const ran = (tests.data ?? []).filter((t) => t.status !== null)
+    const ran = Object.values(tests.data ?? {}).filter((t) => t.status !== null)
     const passing = ran.filter((t) => t.status === "passing").length
     const exceptions = ran.length - passing
     const gaps = (catalogue.data?.gaps ?? []).filter((x) => x.status === "open").length

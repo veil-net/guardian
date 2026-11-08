@@ -13,9 +13,9 @@ the code is the reference, and this page says when to reach for which.
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
-| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshRenewals`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
+| Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its state's dot and word, its credential's meter) | `node-list.tsx` |
-| A machine as Protect says it: its state, how it is reached, its credential, its observer, its owner | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`; a link to Machines with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
+| A machine as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`, `careOf`; a link to Machines with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
 | Who answers for a machine, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
 | Where a machine sits, moved in place | `CompartmentsEdit` (the sheet's row, each machine on Access) | `node-controls.tsx` |
 | A person as Manage says them: their state, their role in a word, their square, their page; what they own, commissioned and issued; what an admin may change on them | `personState` + `PersonStateMark` (Active, Pending setup, Disabled), `roleWord`, `roleSaid`, `ROLE_WHAT`, `Initials`, `personHref`, `ownedBy`, `commissionedBy`, `issuedBy`, `changeable`, `peopleHref` | `manage/vocabulary.tsx` |
@@ -26,11 +26,14 @@ the code is the reference, and this page says when to reach for which.
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
 | Realms and their machines as a tree | `NetworkMap`, `RealmBox` (the name leads to the realm, each chip opens its machine), `MapLegend` | `protect/overview-panels.tsx` |
-| Stat tiles that lead somewhere | `StatGrid` + `StatTile` (`href`; `info` for a tip beside the label, which then becomes the stretched link) | `primitives.tsx` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
 | A card that opens a page | `LiftLink` | `primitives.tsx` |
+| A link in running text or a panel header ("All nodes") | `linkText` (`text-sm`; a call site adds its weight or size with `cn`) | `primitives.tsx` |
+| A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; none, and the button alone) | `primitives.tsx` |
+| A count and its noun ("3 machines"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
+| What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
@@ -52,8 +55,8 @@ the code is the reference, and this page says when to reach for which.
 | What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place), `Overdue`, `RunTestsButton` (manager), `TestStatusCell` | `audit/test-controls.tsx` |
 | A test, a requirement, opened from its row | `TestSheet`, `ControlSheet` (each in the address: `?test=`, `?control=`) | `audit/test-sheet.tsx`, `audit/control-sheet.tsx` |
 | A signed pack in steps, and rotating its keys | `EvidencePackDialog` (the `evidence-pack` overlay, opened on frameworks, a period and a realm), `RotateKeysDialog` | `audit/pack-dialog.tsx` |
-| An access review's separation of duties, said before anyone acts | `refusalToDecide`, `closing`, `otherAdmins`; `DecisionEdit` (in place, a refused pencil disabled with the API's words), `StartReviewDialog`, `CloseReviewDialog` | `audit/review-controls.tsx` |
-| The auditor workspace | `NewAuditDialog`, `AuditMembers`, `RequestItem`, `RaiseRequestDialog`, `AuditEvidence`, `auditorOf`, `closedReason`, `Blocked` (a forbidden button with its reason) | `audit/workspace.tsx` |
+| An access review's separation of duties, said before anyone acts | `refusalToDecide`, `decidable`, `closing`, `useAdminsNow` (the enabled admins now, as the API counts them); `DecisionEdit` (in place, a refused pencil disabled with the API's words), `StartReviewDialog`, `CloseReviewDialog` | `audit/review-controls.tsx` |
+| The auditor workspace | `NewAuditDialog`, `AuditMembers`, `RequestItem`, `RaiseRequestDialog`, `AuditEvidence`, `auditorOf`, `closedReason` | `audit/workspace.tsx` |
 | Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
@@ -80,8 +83,8 @@ the code is the reference, and this page says when to reach for which.
   or sheet, takes `focusableWhenDisabled` and `className="data-disabled:opacity-50"`.
   A plain `disabled` drops focus to the page, and the next Escape then closes
   the sheet under the dialog too.
-- A disabled button's reason is a `Tooltip` on a focusable wrapper `span`
-  (`views/realms.tsx`, New sub-realm), never a `title`.
+- A disabled button's reason is `Blocked`: a `Tooltip` on a focusable wrapper
+  `span` (`views/realms.tsx`, New sub-realm), never a `title`.
 - In a table, a loud per-row action (Disable) shows with its row under a
   pointer or keyboard focus and always on touch: see `rowAction` in
   `views/accounts.tsx`. The pencil is quiet and always shows.
@@ -281,9 +284,12 @@ line names (a person, a certificate) is the link or button in it. A table inside
   latest probe; the access review, the latest one closed in the period.
 - Access reviews say their separation of duties before anyone acts, exactly as
   the API enforces it: one's own row is shown as theirs, its pencil disabled
-  with the API's words; the starter, with another admin enabled, decides no
-  admin's row and does not close; with none, the close says the review records
-  no independent reviewer. A decision changes nothing: People does that.
+  with the API's words; the starter decides no admin's row, and closes only
+  when no other admin is enabled now; every row some admin may decide is
+  decided before the close, and one nobody may decide says so and stays
+  undecided. A review closed by its starter, or with such a row, records that
+  it had no independent reviewer, and its close says so first: with two
+  admins, every review does. A decision changes nothing: People does that.
 - The auditor workspace (Auditors, `/audit/audits`) reads only `useOperator`,
   never the fleet: an outside auditor (`guardian-external-auditor` alone) gets
   it as its whole console (`OutsideShell`: its audits and each one's page, any
@@ -313,7 +319,7 @@ The print button calls the browser's own print, which needs no route.
 
 - `ConsoleMotion` wraps the console in `app/(console)/layout.tsx`.
 - `Page` enters with `enter` (a fade and an 8 px rise). Siblings that arrive
-  together take `stagger` on the parent and `staggerItem` on each: `StatGrid`
+  together take `stagger` on the parent and `staggerItem` on each: `FigureStrip`
   does, the realm cards do.
 - What is chosen slides to the next choice with a shared layout: a
   `motion.span` with `layoutId` and `transition={slide}`, rendered in the
@@ -322,7 +328,7 @@ The print button calls the browser's own print, which needs no route.
   mark sits outside anything that clips (`overflow-hidden`), or it cannot
   travel; one `layoutId` per instance (`React.useId()`).
 - Something that opens lifts 2 px under the pointer and settles when pressed:
-  `lift`, as `LiftLink` and `StatTile` with `href`.
+  `lift`, as `LiftLink`.
 - Rows the operator's own filter or page replaced fade in: `TableRows`.
 - A section that opens or closes in place: `collapse`, inside
   `AnimatePresence initial={false}` (the bootstrap-admin banner).
@@ -375,7 +381,8 @@ The print button calls the browser's own print, which needs no route.
   opens its sheet where the operator is, a person their page; an action opens
   the flow its page opens. It calls no route of its own.
 - The account menu leads to the operator's own page in Manage (Your page) for
-  an auditor and up, whose people it may read.
+  an auditor and up, whose people it may read: under the id the session
+  carries (`session.subject`), so no page reads the people for it.
 - On a phone the `TabBar` holds the products the role may use (Overview,
   Discover, Protect, Manage, Audit for an auditor and up; Overview and Protect
   for a user), each leading to its overview, where `ProductPages` lists the

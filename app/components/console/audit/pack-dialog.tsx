@@ -108,9 +108,10 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
     ...(realm !== ALL_REALMS ? { realms: [realm] } : {}),
   })
   const goingIn = packItems(catalogue.data, frameworks)
-  const unmade = goingIn.filter((e) => items.data?.find((i) => i.id === e.id)?.available === false)
-  const noReview = goingIn.some((e) => e.id === "access-review") && reviews.data && !reviews.data.some((r) => closedIn(r, period.from, period.to))
-  const signers = (keys.data ?? []).filter((k) => !k.retiredAt)
+  const unmade = goingIn.filter((e) => items.data?.[e.id]?.available === false)
+  const noReview =
+    goingIn.some((e) => e.id === "access-review") && reviews.data && !Object.values(reviews.data).some((r) => closedIn(r, period.from, period.to))
+  const signers = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
 
   function problem(at: number): string | null {
     if (at === 0 && !frameworks.length) return "Choose at least one framework."

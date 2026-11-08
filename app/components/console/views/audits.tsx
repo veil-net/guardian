@@ -9,11 +9,22 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { auditHref, frameworksWords, Mark, periodWords } from "@/components/console/audit/vocabulary"
-import { auditorOf, AuditMembers, AuditEvidence, Blocked, closedReason, FrameworkChips, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
+import { auditorOf, AuditMembers, AuditEvidence, closedReason, FrameworkChips, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
 import { NoMatch, TableRefresh } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { FactFlow, Loading, Note, Page, PageHeader, PanelHeader, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
-import { linkText } from "@/components/console/protect/overview-panels"
+import {
+  Blocked,
+  FactFlow,
+  linkText,
+  Loading,
+  Note,
+  Page,
+  PageHeader,
+  PanelHeader,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
 import { useAudit, useAudits, useRefreshAudits } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
@@ -71,7 +82,7 @@ function AuditList() {
   const op = useOperator()
   const audits = useAudits(op.can.audit || op.externalAuditor)
   const refresh = useRefreshAudits()
-  const all = [...(audits.data ?? [])].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.localeCompare(a.createdAt))
+  const all = Object.values(audits.data ?? {}).sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.localeCompare(a.createdAt))
 
   return (
     <Card className="gap-0 py-0">

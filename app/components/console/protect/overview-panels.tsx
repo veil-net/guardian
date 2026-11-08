@@ -21,29 +21,22 @@ import {
   BarList,
   FactList,
   FigureList,
+  linkText,
   Loading,
   Meter,
   PanelHeader,
   softBadge,
   StatusDot,
 } from "@/components/console/primitives"
-import {
-  CredentialMeter,
-  machinesHref,
-  plural,
-  REACH_ORDER,
-  REACH_WORD,
-} from "@/components/console/protect/vocabulary"
+import { careOf, CredentialMeter, machinesHref, REACH_ORDER, REACH_WORD } from "@/components/console/protect/vocabulary"
 import { ACTION, detailOf, OUTCOME } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import type { ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
-import { ago, ftime, tierLabel } from "@/lib/guardian/format"
+import { ago, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
-
-export const linkText = "text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary"
 
 export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(id)}`
 
@@ -436,16 +429,6 @@ export function StackCard({ className }: { className?: string }) {
       </ul>
     </Card>
   )
-}
-
-/** Why a machine needs someone, worst first; null when it does not. */
-export function careOf({ n, t }: Reading): { tone: Tone; why: string; rank: number } | null {
-  if (n.days < 0) return { tone: "bad", why: `Credential expired ${plural(-n.days, "day")} ago; it renews on its next start`, rank: 0 }
-  if (n.block) return { tone: "bad", why: `Blocked: “${n.block.reason}”`, rank: 1 }
-  if (n.days <= 7) return { tone: "warn", why: `Credential runs out in ${plural(n.days, "day")} · last renewed ${n.renewedAgo}`, rank: 2 }
-  if (t.silent && t.why !== "export off") return { tone: "muted", why: t.why === "never reported" ? "Never reported" : "Not heard from", rank: 3 }
-  if (!n.exports) return { tone: "muted", why: "Commissioned without telemetry export", rank: 4 }
-  return null
 }
 
 /** How many a summary lists before it leads to the rest. */

@@ -123,6 +123,28 @@ test("the console's backend answers its own pages only, reads included", async (
   }
 })
 
+test("the console's backend refuses a body past the API's 100 KB in bytes, however it is sent", async ({ baseURL }) => {
+  const origin = new URL(baseURL!).origin
+  const url = `${origin}/api/guardian/audit/reviews`
+  const headers = { origin, "content-type": "application/json" }
+  // 60,000 two-byte characters: under 100,000 characters, 120,000 bytes.
+  const body = new TextEncoder().encode(JSON.stringify({ title: "é".repeat(60_000) }))
+  /** The body in 16 KB chunks, naming no length. */
+  const chunked = (bytes: Uint8Array) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < bytes.length; i += 16_384) c.enqueue(bytes.slice(i, i + 16_384))
+        c.close()
+      },
+    })
+  const post = (b: BodyInit) => fetch(url, { method: "POST", headers, body: b, duplex: "half" } as RequestInit & { duplex: "half" })
+
+  expect((await post(body)).status, "with its length").toBe(413)
+  expect((await post(chunked(body))).status, "in chunks").toBe(413)
+  // One within the limit, in chunks too, is answered.
+  expect((await post(chunked(new TextEncoder().encode(JSON.stringify({ title: "Chunked review" }))))).ok).toBe(true)
+})
+
 test("a form the console posts names the console's origin, which signing out requires", async ({ page, baseURL }) => {
   // Every sign-out (the menu, idle, no role) is a form POST, and the route refuses
   // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`

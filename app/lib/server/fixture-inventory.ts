@@ -154,6 +154,8 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
       unassessed: count("unassessed"),
       blockedByServer: rows.filter((r) => r.blocker === "server").length,
       blockedByClient: rows.filter((r) => r.blocker === "client").length,
+      blockedUnclear: rows.filter((r) => r.blocker === "unclear").length,
+      serverReady: rows.filter((r) => r.blocker === "client" && r.serverReady).length,
     },
     services: rows,
     total: rows.length,

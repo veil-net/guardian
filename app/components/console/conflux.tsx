@@ -9,10 +9,20 @@ import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
-import { Eyebrow, Loading, Note, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import {
+  Blocked,
+  Eyebrow,
+  linkText,
+  Loading,
+  Note,
+  PanelHeader,
+  StatusDot,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { confluxDownloadHref, useCheckConflux, useConflux } from "@/hooks/use-conflux"
 import type { ApiConflux, ApiConfluxBuild } from "@/lib/guardian/api-types"
@@ -43,7 +53,6 @@ const releaseOf = (c: Pick<ApiConflux, "commit" | "publishedAt">) =>
   [commit(c.commit), c.publishedAt ? fdate(c.publishedAt) : null].filter(Boolean).join(" · ")
 
 const download = buttonVariants({ variant: "ghost", size: "sm" })
-const linkText = "font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
 
 /** The Deployment page's conflux panel: channel, release, pin, the updater's last word, and every build. */
 export function ConfluxPanel() {
@@ -79,19 +88,19 @@ export function ConfluxPanel() {
           g.can.realm &&
           c &&
           (offCheck ? (
-            <Tooltip>
-              <TooltipTrigger render={<span tabIndex={0} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50" />}>
-                <Button variant="outline" size="sm" disabled>
-                  <RefreshCwIcon data-icon="inline-start" />
-                  Check now
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {c.status.source === "local"
+            <Blocked
+              reason={
+                c.status.source === "local"
                   ? "This stack runs a conflux handed over with setup.sh, so it follows no channel."
-                  : "Updates are off: GUARDIAN_CONFLUX_UPDATES in secrets/.env."}
-              </TooltipContent>
-            </Tooltip>
+                  : "Updates are off: GUARDIAN_CONFLUX_UPDATES in secrets/.env."
+              }
+              className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <Button variant="outline" size="sm" disabled>
+                <RefreshCwIcon data-icon="inline-start" />
+                Check now
+              </Button>
+            </Blocked>
           ) : (
             <Button variant="outline" size="sm" onClick={() => void checkNow()} disabled={check.isPending}>
               {check.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
@@ -230,7 +239,7 @@ export function ConfluxPanel() {
             )}
             {c.binaries.length > 0 && (
               <div className="flex items-center gap-2 border-t px-4 py-2.5 text-xs">
-                <a href={confluxDownloadHref(SUMS)} download={SUMS} className={cn(linkText, "font-mono")}>
+                <a href={confluxDownloadHref(SUMS)} download={SUMS} className={cn(linkText, "font-mono text-xs font-medium")}>
                   {SUMS}
                 </a>
                 <span className="text-muted-foreground">
@@ -332,7 +341,7 @@ export function GetConflux({
                   {commit(conflux.commit)}
                   {conflux.channel ? ` · ${conflux.channel}` : ""}
                 </span>
-                <a href={confluxDownloadHref(SUMS)} download={SUMS} className={cn(linkText, "font-mono")}>
+                <a href={confluxDownloadHref(SUMS)} download={SUMS} className={cn(linkText, "font-mono text-xs font-medium")}>
                   {SUMS}
                 </a>
               </dd>

@@ -8,8 +8,8 @@ import { Card } from "@/components/ui/card"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
-import { linkText, observeCommand } from "@/components/console/inventory/vocabulary"
-import { StatusDot } from "@/components/console/primitives"
+import { observeCommand } from "@/components/console/inventory/vocabulary"
+import { linkText, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiInventory } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
@@ -58,7 +58,7 @@ export function NothingAssessed({ observers }: { observers: string }) {
         <CodeBlock prompt lines={[command]} className="flex-1" />
         <CopyButton value={command} label="Copy the command" />
       </div>
-      <Link href={observers} className={cn(linkText, "text-sm")}>
+      <Link href={observers} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
         Open Observers
         <ChevronRightIcon aria-hidden className="size-3.5" />
       </Link>

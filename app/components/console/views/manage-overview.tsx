@@ -30,6 +30,7 @@ import {
   BarList,
   FactFlow,
   FigureStrip,
+  linkText,
   Loading,
   Meter,
   MixBar,
@@ -41,19 +42,18 @@ import {
   RowOpenButton,
   rowOpenProps,
   softBadge,
+  type StripFigure,
   tableCell,
   tableHead,
   tableHeadRow,
-  type StripFigure,
 } from "@/components/console/primitives"
-import { careOf, linkText } from "@/components/console/protect/overview-panels"
-import { machinesHref, plural } from "@/components/console/protect/vocabulary"
+import { careOf, machinesHref } from "@/components/console/protect/vocabulary"
 import { ProductPages } from "@/components/product-pages"
 import { useAccountEvents, useAccounts } from "@/hooks/use-accounts"
 import { useAuthorities, useCertificates, usePkiEvents } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
-import { daysLeft, fdate } from "@/lib/guardian/format"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 
 /** How many rows an overview's card lists before it leads to its page. */

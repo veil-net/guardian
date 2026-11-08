@@ -7,13 +7,22 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { stagger, staggerItem } from "@/components/console/motion"
-import { Eyebrow, FigureStrip, LiftLink, Meter, Note, Page, PageHeader, softBadge, StatusDot } from "@/components/console/primitives"
-import { plural } from "@/components/console/protect/vocabulary"
-import { fdate, tierLabel } from "@/lib/guardian/format"
+import {
+  Blocked,
+  Eyebrow,
+  FigureStrip,
+  LiftLink,
+  Meter,
+  Note,
+  Page,
+  PageHeader,
+  softBadge,
+  StatusDot,
+} from "@/components/console/primitives"
+import { fdate, plural, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { toneText } from "@/lib/guardian/tone"
 
@@ -42,24 +51,14 @@ function Realms() {
           text: "Overlay realms, not the Keycloak realm people sign in to. Every sub-realm is delegated from the guardian realm, and its nodes exchange data only with each other.",
         }}
       >
-        {g.can.realm &&
-          (noDelegation ? (
-            // A disabled button takes no pointer events, so the reason is its wrapper's tooltip.
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                <Button disabled>
-                  <PlusIcon data-icon="inline-start" />
-                  New sub-realm
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>This tier cannot delegate: its pathLen is 0.</TooltipContent>
-            </Tooltip>
-          ) : (
-            <Button onClick={() => g.openModal({ kind: "new-realm" })}>
+        {g.can.realm && (
+          <Blocked reason={noDelegation && "This tier cannot delegate: its pathLen is 0."}>
+            <Button disabled={noDelegation} onClick={() => g.openModal({ kind: "new-realm" })}>
               <PlusIcon data-icon="inline-start" />
               New sub-realm
             </Button>
-          ))}
+          </Blocked>
+        )}
       </PageHeader>
 
       <FigureStrip

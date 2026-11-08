@@ -30,6 +30,7 @@ import {
   FactFlow,
   FigureStrip,
   KeyFigure,
+  linkText,
   Loading,
   Meter,
   MixBar,
@@ -40,7 +41,6 @@ import {
   PanelHeader,
   type StripFigure,
 } from "@/components/console/primitives"
-import { linkText } from "@/components/console/protect/overview-panels"
 import { ProductPages } from "@/components/product-pages"
 import {
   packManifestHref,
@@ -138,8 +138,7 @@ function Frameworks() {
   if (catalogue.error) return <Note>{catalogue.error.message}</Note>
   const figures: StripFigure[] = (catalogue.data?.frameworks ?? []).map((f) => {
     const parts = statusParts(f)
-    const failing = parts[0].value
-    const attention = parts[1].value
+    const [failing, attention, passing] = parts.map((p) => p.value)
     const partial = f.controls.filter((c) => c.coverage === "partial").length
     return {
       key: f.id,
@@ -147,7 +146,10 @@ function Frameworks() {
       value: f.controls.length,
       of: `of ${f.controls.length + f.outside.length}`,
       href: controlsHref({ framework: f.id }),
-      note: [failing && `${failing} failing`, attention && `${attention} need attention`].filter(Boolean).join(" · ") || "Their tests pass",
+      // Nothing failing is not everything passing: on a fresh stack no test has run yet.
+      note:
+        [failing && `${failing} failing`, attention && `${attention} need attention`].filter(Boolean).join(" · ") ||
+        (passing ? "Their tests pass" : "Untested"),
       children: (
         <>
           <MixBar
@@ -180,7 +182,7 @@ function testLine(t: ApiAuditTest) {
 function TestsCard({ className }: { className?: string }) {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
-  const all = [...(tests.data ?? [])].sort((a, b) => Number(b.overdue) - Number(a.overdue) || testOrder(a) - testOrder(b) || a.title.localeCompare(b.title))
+  const all = Object.values(tests.data ?? {}).sort((a, b) => Number(b.overdue) - Number(a.overdue) || testOrder(a) - testOrder(b) || a.title.localeCompare(b.title))
   const parts = (["failing", "attention", "passing"] as const).map((s) => ({
     key: s,
     label: testSaid(s).word,
@@ -238,7 +240,8 @@ function TestsCard({ className }: { className?: string }) {
               ))}
               {look.length > shown.length && (
                 <li className="px-4 py-2.5">
-                  <Link href={testsHref({ status: "attention" })} className={linkText}>
+                  {/* Failing, needing attention and not yet run: every test, worst first, holds them all. */}
+                  <Link href={testsHref()} className={linkText}>
                     {look.length - shown.length} more to look at
                   </Link>
                 </li>
@@ -255,7 +258,7 @@ function TestsCard({ className }: { className?: string }) {
 function ReviewCard() {
   const g = useConsole()
   const reviews = useReviews(g.can.audit)
-  const all = reviews.data ?? []
+  const all = Object.values(reviews.data ?? {}).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   const r = all.find((x) => x.status === "open") ?? all[0]
   return (
     <Card className="min-w-0 gap-0 py-0">
@@ -310,7 +313,7 @@ function ReviewCard() {
 function RequestsCard() {
   const g = useConsole()
   const audits = useAudits(g.can.audit)
-  const open = (audits.data ?? []).filter((a) => a.status === "open")
+  const open = Object.values(audits.data ?? {}).filter((a) => a.status === "open")
   const details = useAuditDetails(
     open.map((a) => a.id),
     g.can.audit
@@ -363,7 +366,9 @@ function RequestsCard() {
 function PacksCard({ className }: { className?: string }) {
   const g = useConsole()
   const packs = usePacks(g.can.audit)
-  const shown = (packs.data ?? []).slice(0, 3)
+  const shown = Object.values(packs.data ?? {})
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .slice(0, 3)
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
@@ -413,12 +418,12 @@ function EvidenceCard() {
   const items = useEvidenceItems(g.can.audit)
   const catalogue = useAuditCatalogue(g.can.audit)
   const keys = useSigningKeys(g.can.audit)
-  const all = items.data ?? []
+  const all = Object.values(items.data ?? {})
   const ready = all.filter((e) => e.available)
   const unmade = all.filter((e) => !e.available)
   const gaps = catalogue.data?.gaps ?? []
   const openGaps = gaps.filter((x) => x.status === "open").length
-  const inUse = (keys.data ?? []).filter((k) => !k.retiredAt)
+  const inUse = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
 
   let body: React.ReactNode
   if (items.isPending) body = <Loading label="Reading the evidence…" lines={3} className="p-4" />

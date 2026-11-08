@@ -9,13 +9,25 @@
 import { cn } from "cn"
 
 import { Meter, StatusDot } from "@/components/console/primitives"
+import { plural } from "@/lib/guardian/format"
 import type { NodeView } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
 import type { ById } from "@/lib/query"
 
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/**
+ * Why a machine needs someone, worst first; null when it does not. Protect's
+ * overview lists them, and Manage counts each person's.
+ */
+export function careOf({ n, t }: { n: NodeView; t: NodeTelemetry }): { tone: Tone; why: string; rank: number } | null {
+  if (n.days < 0) return { tone: "bad", why: `Credential expired ${plural(-n.days, "day")} ago; it renews on its next start`, rank: 0 }
+  if (n.block) return { tone: "bad", why: `Blocked: “${n.block.reason}”`, rank: 1 }
+  if (n.days <= 7) return { tone: "warn", why: `Credential runs out in ${plural(n.days, "day")} · last renewed ${n.renewedAgo}`, rank: 2 }
+  if (t.silent && t.why !== "export off") return { tone: "muted", why: t.why === "never reported" ? "Never reported" : "Not heard from", rank: 3 }
+  if (!n.exports) return { tone: "muted", why: "Commissioned without telemetry export", rank: 4 }
+  return null
+}
 
 export interface MachineState {
   tone: Tone

@@ -87,7 +87,7 @@ realmKeys.realm(id)                  ["realms", realmId]
 nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
 nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId)        ["realms", realmId, "renewals"]
-renewalKeys.history(realmId, range)  ["realms", realmId, "renewals", "history", { from, to }]
+renewalKeys.history(realmId, filter) ["realms", realmId, "renewals", "history", { from, to, node }]
 telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
@@ -98,7 +98,6 @@ accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
 pkiKeys.events                       ["pki", "events"]
 auditKeys.catalogue                  ["audit", "catalogue"]
-auditKeys.records                    ["audit", "keycloak"]
 auditKeys.signIns(filter)            ["audit", "sign-ins", { from, to, type }]
 auditKeys.changes(range)             ["audit", "keycloak-changes", { from, to }]
 auditKeys.evidence                   ["audit", "evidence"]
@@ -167,7 +166,9 @@ come first; invalidation is for what the response does not contain.
   `gcTime: 0`, so the mutation cache lets go of it with the dialog. The dialog
   that shows it opens only if the one that asked is still open
   (`replaceModalIf`), and forgets it once it has closed (`useLatest`'s
-  `forget`, from `onOpenChangeComplete`).
+  `forget`, from `onOpenChangeComplete`); one that hands over its own answer
+  -- a key, a control credential -- does both with `useOnce`. A sheet lets go
+  of what it showed the same way, so its reads stop with it.
 
 ## Stores — Zustand `create`, in `stores/`
 
@@ -232,7 +233,12 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   Keycloak refuses ends the session, and one it cannot answer — Keycloak
   restarting — is a 503 that ends nothing. In the browser `useMe()` polls the
   same, and a 403 on any write re-asks it (`lib/query-client.ts`), so an open
-  page follows a role change within seconds.
+  page follows a role change within seconds. An account whose role of the
+  ladder is taken away asks nothing of the fleet: it is told it has no role,
+  or, holding `guardian-external-auditor`, the layout is asked again and draws
+  the outside auditor's console. Once the console has shown, a read that
+  starts later (a sub-realm just minted, a role that reads more) loads in its
+  own place: `ConsoleGate`'s skeleton is for the first read alone.
 - **The cookie has no lifetime; presence does.** The session lasts as long as
   its refresh token, and the console signs out after the idle period Keycloak
   gave the sign-in with no key, click, scroll, touch or return to the window in
@@ -242,7 +248,8 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   warning focusing its own button does not close it.
 - **Nothing is held for a caller with no session** beyond a bounded set of
   sign-ins in progress (`lib/server/session.ts`), and a request body is read
-  only after its session is checked, up to the API's own 100 KB.
+  only after its session is checked, as it streams in, and given up (413) once
+  it passes the API's own 100 KB in bytes, whatever its Content-Length said.
 - **In the stack it sits behind caddy**, on one address with Keycloak at `/auth`.
   `GUARDIAN_APP_URL` is where the browser reaches it and what Keycloak's redirect
   URIs name; the back channel — token exchange, refresh, the API — runs on the

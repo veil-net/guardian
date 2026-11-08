@@ -100,3 +100,13 @@ test("its access and the record of it, and its renewals, each on a tab", async (
   await expect(sheet).toContainText("Last renewal")
   await expect(sheet.locator("tbody tr").first()).toContainText("renewed · 90 days")
 })
+
+test("its renewals are its own whole record, not its latest attempt alone", async ({ page }) => {
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
+  // Renewed every thirty days since it was commissioned in June: four, all on one page.
+  await expect(sheet.locator("tbody tr")).toHaveCount(4)
+  await expect(sheet.getByRole("button", { name: "Read older" })).toHaveCount(0)
+})

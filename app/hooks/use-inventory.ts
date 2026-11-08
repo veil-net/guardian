@@ -172,6 +172,8 @@ const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "unassessed",
   "blockedByServer",
   "blockedByClient",
+  "blockedUnclear",
+  "serverReady",
 ]
 
 const tagged =

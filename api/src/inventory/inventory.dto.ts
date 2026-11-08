@@ -113,6 +113,10 @@ export interface InventoryView {
     unassessed: number;
     blockedByServer: number;
     blockedByClient: number;
+    /** At critical or high risk with neither end shown to be the one behind. */
+    blockedUnclear: number;
+    /** Blocked by the client alone, with a server already quantum-safe: the quickest fixes. */
+    serverReady: number;
   };
   /** Worst risk first, then the most recently seen; at most `MAX_SERVICES`. */
   services: ServiceRow[];

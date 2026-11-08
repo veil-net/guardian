@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { useUiStore } from "@/stores/ui"
+
 /**
  * The last non-null value seen, so a sheet or dialog keeps showing what it was
  * opened for while it animates closed. Pass a stable reference — an id or an
@@ -14,4 +16,44 @@ export function useLatest<T>(value: T | null): [T | null, () => void] {
   if (value !== null && value !== kept) setKept(value)
   const forget = React.useCallback(() => setKept(null), [])
   return [value ?? kept, forget]
+}
+
+/**
+ * A dialog that hands something over once -- a key, a credential -- driven by
+ * the open dialog of kind `kind`. The answer is shown only to the opening that
+ * asked for it: one that lands after its dialog was closed, or reopened for
+ * something else, is dropped (`hold` keeps nothing), and whatever was held is
+ * forgotten as the dialog closes, including by another taking its place, which
+ * gets no `onOpenChange`. Spread `dialog` on the `Dialog`.
+ */
+export function useOnce<K extends { kind: string }, T>(kind: K["kind"]) {
+  const modal = useUiStore((s) => s.modal)
+  const closeModal = useUiStore((s) => s.closeModal)
+  const mine = modal?.kind === kind ? (modal as unknown as K) : null
+  const [shown, forget] = useLatest(mine)
+  const [held, setHeld] = React.useState<{ for: K; value: T } | null>(null)
+  // The dialog open now, as the answer lands.
+  const open = React.useRef(mine)
+  React.useEffect(() => {
+    open.current = mine
+  }, [mine])
+  return {
+    mine,
+    shown,
+    done: held && held.for === shown ? held.value : null,
+    hold: (value: T) => mine && open.current === mine && setHeld({ for: mine, value }),
+    dialog: {
+      open: mine !== null,
+      onOpenChange: (o: boolean) => {
+        if (o) return
+        closeModal()
+        setHeld(null)
+      },
+      onOpenChangeComplete: (o: boolean) => {
+        if (o) return
+        setHeld(null)
+        forget()
+      },
+    },
+  }
 }

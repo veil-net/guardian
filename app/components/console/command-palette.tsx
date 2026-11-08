@@ -132,7 +132,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       group: "People" as const,
       run: go(personHref(a.id)),
     })),
-    ...(audits.data ?? []).map((a) => ({
+    ...Object.values(audits.data ?? {}).map((a) => ({
       id: `audit:${a.id}`,
       title: a.name,
       sub: a.status === "open" ? "open" : "closed",

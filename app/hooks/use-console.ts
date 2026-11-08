@@ -25,7 +25,7 @@ import { useMe } from "@/hooks/use-me"
 import { nodeKeys, useRealmNodes } from "@/hooks/use-nodes"
 import { realmKeys, useRealms } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
-import { renewalKeys, useRenewals } from "@/hooks/use-renewals"
+import { useRenewals } from "@/hooks/use-renewals"
 import { telemetryKeys, useRealmTelemetry } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
@@ -129,13 +129,15 @@ export function useConsole() {
 
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const { live, session, me, role, rank } = useOperator()
+  const { live, session, me, role, rank, externalAuditor } = useOperator()
+  // With no role the API refuses every read of the fleet: none is asked.
+  const fleet = role !== null
 
-  const guardian = useGuardian({ poll: false })
+  const guardian = useGuardian({ poll: false, enabled: fleet })
   const health = useHealth({ poll: false })
-  const realmsQ = useRealms()
+  const realmsQ = useRealms({ enabled: fleet })
   const allRealms = Object.values(realmsQ.data ?? {})
-  const activeIds = activeIdsOf(allRealms)
+  const activeIds = fleet ? activeIdsOf(allRealms) : []
   const nodesQ = useRealmNodes(activeIds)
   const renewalsQ = useRenewals(activeIds, rank >= 1)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
@@ -240,6 +242,8 @@ export function useConsole() {
     roleId: role ? `guardian-${role}` : "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
+    /** Holds guardian-external-auditor: with no role of the ladder, its console is the outside auditor's. */
+    externalAuditor,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
     // GUARDIAN_CONSOLE_CONTROL=off: the console shows what is in force and acts
@@ -271,6 +275,8 @@ export function useConsole() {
     active,
     expiring: active.filter((n) => daysLeft(n.notAfter) <= 7),
     renewals,
+    /** The latest renewal refused in any shown realm's last day, as the API names it; null when none was. */
+    lastRefusal: renewalsQ.lastRefusal,
     rootRealm,
     realmById,
     nodeById,
@@ -334,15 +340,18 @@ export function useConsole() {
  * Who the operator is, whether the API is ready, and how the delegation above
  * stands (renewal, the cut), whenever the console is live; what each node
  * reports and the blocks in force only while something on screen shows them
- * (`fleet`). Fixtures never change, so they are never polled.
+ * (`fleet`). Fixtures never change, so they are never polled. An account whose
+ * role was taken away is asked who it is and nothing of the fleet, which the
+ * API would refuse.
  */
 export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const live = useSessionStore((s) => s.mode === "live")
   useMe(live, { poll: live })
   useHealth({ poll: live })
-  const guardian = useGuardian({ poll: live })
-  const realms = useRealms()
-  const activeIds = activeIdsOf(Object.values(realms.data ?? {}))
+  const reads = useOperator().role !== null
+  const guardian = useGuardian({ poll: live, enabled: reads })
+  const realms = useRealms({ enabled: reads })
+  const activeIds = reads ? activeIdsOf(Object.values(realms.data ?? {})) : []
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
@@ -357,13 +366,6 @@ export function useRefreshFleet(realmIds?: string[]) {
   const realms = useRealms()
   const ids = realmIds ?? activeIdsOf(Object.values(realms.data ?? {}))
   return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
-}
-
-/** The renewal record, read again on the operator's ask: every realm's that is shown. */
-export function useRefreshRenewals() {
-  const realms = useRealms()
-  const ids = activeIdsOf(Object.values(realms.data ?? {}))
-  return useRefresh(ids.map(renewalKeys.renewals))
 }
 
 /** What one realm's nodes report, read again on the operator's ask: in-band and from Prometheus. */

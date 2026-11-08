@@ -6,10 +6,9 @@ import { PlusIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { EndpointTable } from "@/components/console/discover/endpoints"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { KeyFigure, Loading, MixBar, MixLegend, Note, Page, PageHeader } from "@/components/console/primitives"
+import { Blocked, KeyFigure, Loading, MixBar, MixLegend, Note, Page, PageHeader } from "@/components/console/primitives"
 import { useCertToolkit, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiEndpoint } from "@/lib/guardian/api-types"
@@ -38,15 +37,7 @@ export function EndpointsView() {
   )
   const header = (
     <PageHeader title="TLS endpoints" description="Whether each endpoint this guardian probes holds post-quantum key exchange.">
-      {watch &&
-        (unavailable ? (
-          <Tooltip>
-            <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>{watch}</TooltipTrigger>
-            <TooltipContent>{unavailable}</TooltipContent>
-          </Tooltip>
-        ) : (
-          watch
-        ))}
+      {watch && <Blocked reason={unavailable}>{watch}</Blocked>}
     </PageHeader>
   )
 

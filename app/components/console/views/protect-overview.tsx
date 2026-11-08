@@ -17,10 +17,11 @@ import {
   Sparkline,
   StackCard,
 } from "@/components/console/protect/overview-panels"
-import { machinesHref, plural } from "@/components/console/protect/vocabulary"
+import { machinesHref } from "@/components/console/protect/vocabulary"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import { useRealmHours } from "@/hooks/use-telemetry"
+import { plural } from "@/lib/guardian/format"
 
 /**
  * Protect's overview: the overlay at a glance, its realms and machines on a
@@ -52,7 +53,7 @@ function ProtectOverview() {
   const expired = readings.filter(({ n }) => n.days < 0).length
   const soon = readings.filter(({ n }) => n.days >= 0 && n.days <= 7).length
   const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
-  const lastRefusal = g.renewals.find((r) => r.outcome === "refused")
+  const lastRefusal = g.lastRefusal
   const points = hours.data?.connections ?? []
 
   const figures: StripFigure[] = [

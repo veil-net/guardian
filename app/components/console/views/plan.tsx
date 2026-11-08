@@ -42,6 +42,7 @@ import { Eyebrow, KeyFigure, Loading, Meter, Note, Page, PageHeader, PanelHeader
 import { useConsole } from "@/hooks/use-console"
 import { useScopedInventory, type ScopedInventory } from "@/hooks/use-inventory"
 import type { InventoryPolicy } from "@/lib/guardian/api-types"
+import { plural } from "@/lib/guardian/format"
 
 /**
  * The migration plan: the changes that make the most at-risk traffic
@@ -58,7 +59,6 @@ export function PlanView() {
 }
 
 const SHOWN = 6
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const share = (n: number, of: number) => {
   if (!of || !n) return "0%"
   const p = Math.round((n / of) * 100)

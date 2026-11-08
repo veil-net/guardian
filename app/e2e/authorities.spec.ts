@@ -1,4 +1,4 @@
-import { asRole, dialog, expect, test, toast } from "./fixtures"
+import { asRole, dialog, expect, openPage, test, toast } from "./fixtures"
 
 /**
  * The authorities, Manage's own page: Northern Command (a root and an issuing
@@ -35,6 +35,21 @@ test("an admin publishes the lists again", async ({ page }) => {
 
   // On the record.
   await page.goto("/manage/activity?record=certificates")
+  await expect(
+    page.locator("main tr, main li").filter({ visible: true }).filter({ hasText: /Published (Northern Command’s|a) revocation list 15/ })
+  ).toContainText("Rhea Okafor")
+})
+
+test("a write is on the record at once, though the record was read before it", async ({ page }) => {
+  // The record read first and kept, then the write made without leaving the page: the record follows it.
+  await page.goto("/manage/activity?record=certificates")
+  await expect(page.getByRole("tablist", { name: "Record" }).getByRole("tab", { name: "Certificates 34" })).toHaveAttribute("aria-selected", "true")
+  await openPage(page, "Manage", "Authorities")
+  const nc = page.getByRole("region", { name: "Northern Command" })
+  await nc.getByRole("button", { name: "Publish revocation list" }).click()
+  await expect(toast(page, "Northern Command: list 15 published.")).toBeVisible()
+
+  await openPage(page, "Manage", "Activity")
   await expect(
     page.locator("main tr, main li").filter({ visible: true }).filter({ hasText: /Published (Northern Command’s|a) revocation list 15/ })
   ).toContainText("Rhea Okafor")

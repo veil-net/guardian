@@ -277,6 +277,9 @@ export function inventoryView(
       unassessed: count('unassessed'),
       blockedByServer: services.filter((s) => s.blocker === 'server').length,
       blockedByClient: services.filter((s) => s.blocker === 'client').length,
+      blockedUnclear: services.filter((s) => s.blocker === 'unclear').length,
+      // Counted over every pair, not the `MAX_SERVICES` listed.
+      serverReady: services.filter((s) => s.serverReady).length,
     },
     services: services.slice(0, MAX_SERVICES),
     total: services.length,

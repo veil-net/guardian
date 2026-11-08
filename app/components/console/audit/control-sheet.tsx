@@ -21,8 +21,7 @@ import {
   testsHref,
   type Framework,
 } from "@/components/console/audit/vocabulary"
-import { Note } from "@/components/console/primitives"
-import { linkText } from "@/components/console/protect/overview-panels"
+import { linkText, Note } from "@/components/console/primitives"
 import { evidenceHref, useAuditTests } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -73,7 +72,7 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
   const items = control.evidence.map((id) => catalogue.evidence.find((e) => e.id === id) ?? { id, name: id, kind: "snapshot" as const, description: "" })
   const gaps = control.gaps.map((n) => catalogue.gaps.find((x) => x.number === n) ?? { number: n, title: `Gap ${n}`, status: "open" as const, against: [] })
   const testList = control.tests.map((id) => {
-    const ran = tests.data?.find((t) => t.id === id)
+    const ran = tests.data?.[id]
     return { id, title: ran?.title ?? catalogue.tests.find((t) => t.id === id)?.title ?? id, ran }
   })
 

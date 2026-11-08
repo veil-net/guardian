@@ -47,7 +47,7 @@ import {
   useWatchEndpoint,
 } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useOnce } from "@/hooks/use-latest"
 import type {
   ApiAuthority,
   ApiCertificate,
@@ -64,42 +64,6 @@ const DAYS_CHOICES = [30, 90, 180, 365]
 
 /** How long an authority's issuing CA has left: the most a certificate from it may last. */
 const mostDays = (a: ApiAuthority) => Math.floor((ms(a.tiers.at(-1)!.notAfter) - getNow()) / DAY)
-
-/**
- * A dialog that hands something over once: it shows the answer only to the
- * opening that asked for it, and forgets it as it closes.
- */
-function useOnce<K extends { kind: string }, T>(kind: K["kind"]) {
-  const g = useConsole()
-  const modal = g.state.modal
-  const mine = modal?.kind === kind ? (modal as unknown as K) : null
-  const [shown, forget] = useLatest(mine)
-  const [held, setHeld] = React.useState<{ for: K; value: T } | null>(null)
-  const open = React.useRef(mine)
-  React.useEffect(() => {
-    open.current = mine
-  }, [mine])
-  return {
-    g,
-    mine,
-    shown,
-    done: held && held.for === shown ? held.value : null,
-    hold: (value: T) => mine && open.current === mine && setHeld({ for: mine, value }),
-    dialog: {
-      open: mine !== null,
-      onOpenChange: (o: boolean) => {
-        if (o) return
-        g.closeModal()
-        setHeld(null)
-      },
-      onOpenChangeComplete: (o: boolean) => {
-        if (o) return
-        setHeld(null)
-        forget()
-      },
-    },
-  }
-}
 
 // --- issuing ----------------------------------------------------------------
 

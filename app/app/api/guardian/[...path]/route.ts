@@ -19,13 +19,37 @@ const FIXTURE_COOKIE = "guardian_fixture"
 const FIXTURE_ROLE = "guardian_fixture_role"
 
 /**
- * The largest body forwarded: the API's own limit (Nest's default JSON body,
- * 100 KB), so nothing the API would refuse is held here first. Every operator
- * write is a few hundred bytes.
+ * The largest body forwarded, in bytes: the API's own limit (Nest's default
+ * JSON body, 100 KB), so nothing the API would refuse is held here first. Every
+ * operator write is a few hundred bytes.
  */
 const MAX_BODY = 100_000
 
 const unavailable = (message: string) => NextResponse.json({ message }, { status: 503 })
+
+/**
+ * A request's body as text, read as it streams in and given up on as soon as
+ * it passes `MAX_BODY` bytes, whatever its Content-Length said or left out:
+ * null then. A body sent in chunks names no length, so the header alone stops
+ * nothing.
+ */
+async function bodyWithin(request: NextRequest): Promise<string | null> {
+  if (!request.body) return ""
+  const reader = request.body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0
+  let text = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + decoder.decode()
+    size += value.byteLength
+    if (size > MAX_BODY) {
+      await reader.cancel()
+      return null
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+}
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params
@@ -56,8 +80,8 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     if (request.method === "GET" || request.method === "HEAD") return undefined
     const tooLarge = () => NextResponse.json({ message: "The request is too large." }, { status: 413 })
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return tooLarge()
-    const text = await request.text()
-    return text.length > MAX_BODY ? tooLarge() : text
+    const text = await bodyWithin(request)
+    return text === null ? tooLarge() : text
   }
 
   if (!live) {

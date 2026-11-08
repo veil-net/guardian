@@ -68,6 +68,8 @@ export const DEPLOYMENT: Deployment = {
 
 export const SESSION: Session = {
   role: "admin",
+  // Her account's id in ACCOUNTS, which the fixtures' `/auth/me` answers as hers.
+  subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001",
   name: "Rhea Okafor",
   username: "r.okafor",
   initials: "RO",
@@ -82,6 +84,7 @@ export const SESSION: Session = {
 export const OUTSIDE_AUDITOR: Session = {
   role: null,
   externalAuditor: true,
+  subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007",
   name: "Eve Marsh",
   username: "e.marsh",
   initials: "EM",

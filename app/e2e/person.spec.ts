@@ -145,6 +145,23 @@ test("the account menu leads to one's own page, and the palette to anyone's", as
   await expect(page).toHaveURL(new RegExp(`/manage/people/${IBARRA}$`))
 })
 
+test("the account menu leads to one's own page without reading the people, on a page that shows none", async ({ page }) => {
+  // `GET /accounts` costs the API a Keycloak read per person: only a page that shows people asks it.
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/guardian/accounts") asked.push(r.url())
+  })
+  await page.goto("/protect/realms")
+  await expect(page.getByRole("heading", { level: 1, name: "Realms", exact: true })).toBeVisible()
+  const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your page" })
+  await expect(yours).toHaveAttribute("href", `/manage/people/${RHEA}`)
+  expect(asked).toEqual([])
+  // Her page shows people, and reads them.
+  await yours.click()
+  await expect(page.getByRole("heading", { level: 1, name: "Rhea Okafor" })).toBeVisible()
+  expect(asked.length).toBeGreaterThan(0)
+})
+
 test("a user has no page of people, and no menu item to one", async ({ page }) => {
   await asRole(page, "user")
   await page.goto(`/manage/people/${HALE}`)

@@ -32,11 +32,11 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { HourCard, ReachCard } from "@/components/console/protect/overview-panels"
-import { machineState, plural, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
+import { machineState, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
 import { useRealmFlows, useRealmHour, useRefreshRealmFlows } from "@/hooks/use-telemetry"
 import type { ApiRealmFlow } from "@/lib/guardian/api-types"
-import { short } from "@/lib/guardian/format"
+import { plural, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import { toneText } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
@@ -426,7 +426,7 @@ function LargestFlows({
             </InfoTip>
           </span>
         }
-        meta={f?.prometheus === "ok" ? `${bytes(total)} in the largest ${plural(all.length, "flow")}${f.total && f.total > all.length ? ` of ${f.total}` : ""}` : undefined}
+        meta={f?.prometheus === "ok" ? `${bytes(total)} in the largest ${plural(all.length, "flow")}` : undefined}
       />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Machine, peer, port or address" label="Search flows" />

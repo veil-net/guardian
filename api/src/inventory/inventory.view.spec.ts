@@ -247,6 +247,8 @@ describe('inventoryView', () => {
       unassessed: 1,
       blockedByServer: 0,
       blockedByClient: 2,
+      blockedUnclear: 1,
+      serverReady: 0,
     });
   });
 
@@ -259,6 +261,23 @@ describe('inventoryView', () => {
     expect(view.services).toHaveLength(MAX_SERVICES);
     expect(view.total).toBe(MAX_SERVICES + 5);
     expect(view.summary.pairs).toBe(MAX_SERVICES + 5);
+  });
+
+  it('counts the quickest fixes over every pair, not the ones listed', () => {
+    // Each server safe with firefox, classical with curl: a client-blocked pair
+    // on a ready server, more of them than a page lists.
+    const rows = Array.from({ length: MAX_SERVICES + 5 }, (_, i) => [
+      classical({ server: `s${i}.example.com` }),
+      row({ server: `s${i}.example.com`, application: 'firefox' }),
+    ]).flat();
+    const view = inventoryView(scope(rows), Q);
+
+    expect(view.services.filter((s) => s.serverReady)).toHaveLength(
+      MAX_SERVICES,
+    );
+    expect(view.summary.blockedByClient).toBe(MAX_SERVICES + 5);
+    expect(view.summary.serverReady).toBe(MAX_SERVICES + 5);
+    expect(view.summary.blockedUnclear).toBe(0);
   });
 
   it('reads one source, or both', () => {
