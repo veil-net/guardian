@@ -26,7 +26,9 @@ function store() {
     insert: (table: unknown) => ({
       values: (v: Record<string, unknown>) => {
         if (table === auditTestTransitions) {
-          transitions.push(v as { testId: string; status: string });
+          transitions.push(
+            ...([v].flat() as { testId: string; status: string }[]),
+          );
           return Promise.resolve();
         }
         return {
@@ -38,6 +40,11 @@ function store() {
       },
     }),
   };
+  // One run's read and writes in a transaction, under an advisory lock.
+  Object.assign(db, {
+    execute: () => Promise.resolve(),
+    transaction: <T>(fn: (tx: typeof db) => Promise<T>) => fn(db),
+  });
   return { db: db as unknown as Database, transitions };
 }
 

@@ -30,13 +30,14 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
-import {
-  attachment,
-  rangeFilename,
-  streamedAttachment,
-} from '../../common/files';
+import { rangeFilename, streamedAttachment } from '../../common/files';
 import type { Framework } from '../catalogue';
+import { asDownload } from '../evidence/download';
 import { FRAMEWORKS } from '../evidence/evidence.dto';
+import {
+  SigningService,
+  type SigningKeyView,
+} from '../evidence/signing.service';
 import {
   WorkspaceService,
   type AuditDetail,
@@ -86,7 +87,10 @@ const READERS = [GuardianRole.Auditor, EXTERNAL_AUDITOR] as const;
  */
 @Controller('audit/audits')
 export class WorkspaceController {
-  constructor(private readonly workspace: WorkspaceService) {}
+  constructor(
+    private readonly workspace: WorkspaceService,
+    private readonly signing: SigningService,
+  ) {}
 
   @Post()
   @Roles(GuardianRole.Admin)
@@ -204,17 +208,30 @@ export class WorkspaceController {
     @CurrentUser() user: GuardianPrincipal,
     @Req() request: Request,
   ): Promise<StreamableFile> {
-    const output = await this.workspace.evidenceItem(
+    const { audit, output } = await this.workspace.evidenceItem(
       id,
       item,
       user,
       request.ip ?? null,
     );
-    const [file] = output.files;
-    const name = `${item}.${file.path.split('.').slice(1).join('.') || 'bin'}`;
-    return Buffer.isBuffer(file.body)
-      ? attachment({ body: file.body, type: file.type, name })
-      : streamedAttachment(file.body, file.type, name);
+    return asDownload(output, (ext) =>
+      rangeFilename(item, audit.periodFrom, audit.periodTo, ext),
+    );
+  }
+
+  /**
+   * The signing keys, public halves, for an audit's own auditors to check a
+   * pack's key against under their own account, as VERIFY.txt asks: the
+   * auditor's route (`GET /audit/signing-keys`) is the ladder's.
+   */
+  @Get(':id/signing-keys')
+  @Roles(...READERS)
+  async signingKeys(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<SigningKeyView[]> {
+    await this.workspace.access(id, user);
+    return this.signing.keys();
   }
 
   /** A pack for the audit's frameworks and period. */

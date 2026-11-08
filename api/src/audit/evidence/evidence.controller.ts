@@ -11,8 +11,6 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { PassThrough } from 'node:stream';
-import { ZipFile } from 'yazl';
 
 import { CurrentUser, Roles } from '../../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
@@ -28,11 +26,8 @@ import {
   PackQueryDto,
   toEvidenceQuery,
 } from './evidence.dto';
-import {
-  EvidenceService,
-  EvidenceUnavailable,
-  type EvidenceOutput,
-} from './evidence.service';
+import { EvidenceService } from './evidence.service';
+import { asDownload } from './download';
 import { PackService, type EvidenceActor, type PackView } from './pack.service';
 import { SigningService, type SigningKeyView } from './signing.service';
 
@@ -72,32 +67,8 @@ export class EvidenceController {
     @Req() request: Request,
   ): Promise<StreamableFile> {
     const q = toEvidenceQuery(query);
-    let output: EvidenceOutput;
-    try {
-      output = await this.evidence.produce(item, q);
-    } catch (error) {
-      if (error instanceof EvidenceUnavailable)
-        throw new NotFoundException(error.message);
-      throw error;
-    }
-    await this.packs.recordDownload(item, q, actorOf(user, request));
-    const name = (ext: string) => rangeFilename(item, q.from, q.to, ext);
-    if (output.files.length === 1) {
-      const [file] = output.files;
-      const ext = file.path.split('.').slice(1).join('.') || 'bin';
-      return Buffer.isBuffer(file.body)
-        ? attachment({ body: file.body, type: file.type, name: name(ext) })
-        : streamedAttachment(file.body, file.type, name(ext));
-    }
-    const zip = new ZipFile();
-    for (const f of output.files) {
-      if (Buffer.isBuffer(f.body)) zip.addBuffer(f.body, f.path);
-      else zip.addReadStream(f.body, f.path);
-    }
-    zip.end();
-    const out = new PassThrough();
-    zip.outputStream.pipe(out);
-    return streamedAttachment(out, 'application/zip', name('zip'));
+    const output = await this.packs.download(item, q, actorOf(user, request));
+    return asDownload(output, (ext) => rangeFilename(item, q.from, q.to, ext));
   }
 
   /**
@@ -186,7 +157,7 @@ export class EvidenceController {
   @HttpCode(200)
   @Roles(GuardianRole.Admin)
   rotate(@CurrentUser() user: GuardianPrincipal): Promise<SigningKeyView[]> {
-    return this.signing.rotate(user.username ?? user.subject);
+    return this.signing.rotate(user);
   }
 }
 

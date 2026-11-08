@@ -80,6 +80,12 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   expect(answered.body).toMatchObject({ status: "answered", evidence: ["access-changes"] })
   const accepted = await call(outsider, "POST", `/audit/audits/${audit.id}/requests/${asked.body.id}/decision`, { decision: "accepted" })
   expect(accepted.body).toMatchObject({ status: "accepted", decidedBy: NAME })
+  // Accepted is settled: no second answer replaces it.
+  expect((await call(admin, "POST", `/audit/audits/${audit.id}/requests/${asked.body.id}/answer`, { answer: "Again.", evidence: [] })).status).toBe(409)
+  // The pack's key, checked under its own account, as VERIFY.txt asks.
+  const keys = await call(outsider, "GET", `/audit/audits/${audit.id}/signing-keys`)
+  expect(keys.status).toBe(200)
+  expect((keys.body as { algorithm: string; retiredAt: string | null }[]).some((k) => k.algorithm === "ES384" && !k.retiredAt)).toBe(true)
 
   // Its console says the same: its audit, the request accepted; the other not found.
   await outsider.goto(`/audit/audits/${audit.id}`)
@@ -91,6 +97,14 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   const file = await outsider.request.get(`/api/guardian/audit/audits/${audit.id}/evidence/access-changes`)
   expect(file.status()).toBe(200)
   expect((await file.text()).split("\r\n")[0]).toBe("at,actor,action,target,outcome,details,source_addr")
+
+  // Only what the audit's frameworks call on: a CPS 230 audit's auditor reads
+  // nothing of who signed in.
+  const narrow = (await call(admin, "POST", "/audit/audits", { name: "CPS 230", frameworks: ["cps230"], ...window })).body as { id: string }
+  expect((await call(admin, "POST", `/audit/audits/${narrow.id}/members`, { account: person(NAME).id })).status).toBe(201)
+  expect((await outsider.request.get(`/api/guardian/audit/audits/${narrow.id}/evidence/sign-ins`)).status()).toBe(404)
+  expect((await outsider.request.get(`/api/guardian/audit/audits/${narrow.id}/evidence/machine-inventory`)).status()).toBe(200)
+  expect((await call(admin, "DELETE", `/audit/audits/${narrow.id}/members/${person(NAME).id}`)).status).toBe(200)
 
   expect((await call(admin, "DELETE", `/audit/audits/${audit.id}/members/${person(NAME).id}`)).status).toBe(200)
   expect((await call(outsider, "GET", `/audit/audits/${audit.id}`)).status).toBe(404)

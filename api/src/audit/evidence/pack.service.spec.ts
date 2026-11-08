@@ -1,4 +1,4 @@
-import { createHash, createPublicKey } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 import type { Database } from '../../database/database.module';
@@ -45,28 +45,17 @@ async function signer() {
   const id = fingerprint(ec.publicKey);
   const { sign } = await import('node:crypto');
   return {
-    ensureKeys: () => Promise.resolve(),
-    keys: () =>
-      Promise.resolve([
-        {
-          id,
-          algorithm: 'ES384' as const,
-          publicPem: pem,
-          createdAt: '',
-          retiredAt: null,
-        },
-      ]),
-    sign: (bytes: Buffer) =>
-      Promise.resolve([
-        {
-          algorithm: 'ES384' as const,
-          keyId: id,
-          signature: sign('sha384', bytes, {
-            key: ec.privateKey,
-            dsaEncoding: 'der',
-          }).toString('base64'),
-        },
-      ]),
+    current: () =>
+      Promise.resolve([{ id, algorithm: 'ES384' as const, publicPem: pem }]),
+    sign: (bytes: Buffer, keys: { id: string }[]) =>
+      keys.map((k) => ({
+        algorithm: 'ES384' as const,
+        keyId: k.id,
+        signature: sign('sha384', bytes, {
+          key: ec.privateKey,
+          dsaEncoding: 'der',
+        }).toString('base64'),
+      })),
   } as unknown as SigningService;
 }
 
@@ -212,5 +201,67 @@ describe('PackService', () => {
       status: 'aborted',
       error: 'database went away',
     });
+  });
+
+  it('ends the build where it stands when the reader goes, and the read it was streaming with it', async () => {
+    const { db, row } = packStore();
+    // A log that never ends, as a long period's would not for a while: the
+    // reader leaves part way through it.
+    const log = new Readable({
+      read() {
+        this.push(randomBytes(64 * 1024)); // what deflate cannot shrink
+      },
+    });
+    const evidence = {
+      produce: () =>
+        Promise.resolve({
+          files: [{ path: 'x.csv', type: 'text/csv', body: log }],
+          asOf: 'period' as const,
+          source: 'guardian' as const,
+          notes: [],
+        }),
+    } as unknown as EvidenceService;
+    const packs = new PackService(db, evidence, await signer());
+
+    const { stream } = await packs.build(q, ['soc2'], actor);
+    let read = 0;
+    for await (const chunk of stream) {
+      read += (chunk as Buffer).length;
+      if (read > 512 * 1024) break; // well into the log: the download is cancelled
+    }
+    for (let i = 0; i < 100 && row.status === 'building'; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    expect(row).toMatchObject({
+      status: 'aborted',
+      error: 'The download ended before the pack was complete.',
+    });
+    expect(log.destroyed).toBe(true);
+  });
+
+  it('records a pack still building at start aborted: the last API stopped part way', async () => {
+    const swept: Record<string, unknown>[] = [];
+    const db = {
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              swept.push(patch);
+              return Promise.resolve([{ id: 'p-0' }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    await new PackService(
+      db,
+      {} as EvidenceService,
+      {} as SigningService,
+    ).onApplicationBootstrap();
+    expect(swept).toEqual([
+      expect.objectContaining({
+        status: 'aborted',
+        error: 'The API stopped before the pack was complete.',
+      }),
+    ]);
   });
 });

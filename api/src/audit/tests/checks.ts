@@ -57,19 +57,22 @@ export interface Gathered {
   renewedAfterRevocation: { realm: string; machine: string; at: Date }[];
   revokedMachines: number;
   /** Services the observers saw, per realm, with their risk. */
-  services: {
-    realm: string;
-    server: string;
-    port: number;
-    risk: string;
-    tlsVersion: string | null;
-    protocol: string | null;
-    reason: string;
-  }[];
+  services:
+    | {
+        realm: string;
+        server: string;
+        port: number;
+        risk: string;
+        tlsVersion: string | null;
+        protocol: string | null;
+        reason: string;
+      }[]
+    | null;
   blocks: { realm: string; block: BlockView }[] | null;
-  certificates: CertificateView[];
-  authorities: AuthorityView[];
-  endpoints: EndpointView[];
+  /** Each null when it could not be read this run: never an empty list. */
+  certificates: CertificateView[] | null;
+  authorities: AuthorityView[] | null;
+  endpoints: EndpointView[] | null;
 }
 
 const DAY = 86_400_000;
@@ -98,8 +101,9 @@ const unread = (what: string): TestResult => ({
  * person should look at.
  */
 export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
-  'no-weak-transport': (g) =>
-    result(
+  'no-weak-transport': (g) => {
+    if (!g.services) return unread('The services the observers saw');
+    return result(
       g.services.length,
       g.services
         .filter(
@@ -113,9 +117,11 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
           detail: `${s.realm}: ${s.reason}`,
         })),
       'failing',
-    ),
+    );
+  },
 
   'endpoints-hold-pqc': (g) => {
+    if (!g.endpoints) return unread('The watched TLS endpoints');
     const probed = g.endpoints.filter((e) => e.report?.groupClass);
     return result(
       probed.length,
@@ -205,6 +211,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
   },
 
   'certificates-on-quantum-safe-keys': (g) => {
+    if (!g.certificates) return unread('The certificates');
     const live = g.certificates.filter(
       (c) => c.status === 'valid' || c.status === 'expiring',
     );
@@ -286,8 +293,9 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
     );
   },
 
-  'revocation-lists-current': (g) =>
-    result(
+  'revocation-lists-current': (g) => {
+    if (!g.authorities) return unread('The certificate authorities');
+    return result(
       g.authorities.length,
       g.authorities
         .filter((a) => new Date(a.crl.nextUpdate).getTime() < g.now.getTime())
@@ -296,10 +304,12 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
           detail: `Its list was due ${a.crl.nextUpdate}`,
         })),
       'failing',
-    ),
+    );
+  },
 
-  'no-expired-certificate': (g) =>
-    result(
+  'no-expired-certificate': (g) => {
+    if (!g.certificates) return unread('The certificates');
+    return result(
       g.certificates.length,
       g.certificates
         .filter(
@@ -311,10 +321,12 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
           detail: `${c.serial}: expired ${c.notAfter}, still served`,
         })),
       'failing',
-    ),
+    );
+  },
 
-  'authorities-sign-with-ml-dsa': (g) =>
-    result(
+  'authorities-sign-with-ml-dsa': (g) => {
+    if (!g.authorities) return unread('The certificate authorities');
+    return result(
       g.authorities.length,
       g.authorities
         .filter((a) => a.tiers.some((t) => !/^ML-DSA/i.test(t.algorithm)))
@@ -323,7 +335,8 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
           detail: a.tiers.map((t) => `${t.role} ${t.algorithm}`).join(', '),
         })),
       'attention',
-    ),
+    );
+  },
 };
 
 /** Whether a test's deadline, counted from when it went wrong, has passed. */

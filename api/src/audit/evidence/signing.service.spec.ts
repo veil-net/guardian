@@ -44,14 +44,14 @@ function keyStore() {
     }),
     select: () => ({
       from: () => ({
-        // The active key for the algorithm the condition names.
+        // The keys in use: every one (no parameter), or the algorithm's.
         where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
           const params = dialect.sqlToQuery(cond).params;
           return Promise.resolve(
-            rows.filter((r) =>
-              params.includes(r.algorithm)
-                ? !r.retiredAt
-                : params.includes(r.id),
+            rows.filter(
+              (r) =>
+                !r.retiredAt &&
+                (params.length === 0 || params.includes(r.algorithm)),
             ),
           );
         },
@@ -92,7 +92,7 @@ describe('SigningService', () => {
     const { db, rows } = keyStore();
     const service = new SigningService(db, seal);
     const bytes = Buffer.from('{"pack":"p1"}\n');
-    const signed = await service.sign(bytes);
+    const signed = service.sign(bytes, await service.current());
 
     expect(signed.map((s) => s.algorithm)).toEqual(service.algorithms);
     for (const s of signed) {
@@ -115,11 +115,14 @@ describe('SigningService', () => {
   it('retires the keys in use on rotation, keeps them listed, and signs with the new ones', async () => {
     const { db } = keyStore();
     const service = new SigningService(db, seal);
-    const [before] = await service.sign(Buffer.from('a'));
+    const [before] = service.sign(Buffer.from('a'), await service.current());
 
-    const active = await service.rotate('r.okafor');
+    const active = await service.rotate({
+      subject: 'sub-r',
+      username: 'r.okafor',
+    });
     const all = await service.keys();
-    const [after] = await service.sign(Buffer.from('a'));
+    const [after] = service.sign(Buffer.from('a'), await service.current());
 
     expect(active.every((k) => k.retiredAt === null)).toBe(true);
     expect(all.find((k) => k.id === before.keyId)?.retiredAt).not.toBeNull();

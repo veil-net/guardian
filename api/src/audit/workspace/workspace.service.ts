@@ -24,7 +24,7 @@ import {
   type AuditRequestRow,
   type AuditRow,
 } from '../../database/schema';
-import { CATALOGUE, type Framework } from '../catalogue';
+import { type Framework } from '../catalogue';
 import {
   EvidenceService,
   type EvidenceOutput,
@@ -192,6 +192,13 @@ export class WorkspaceService {
         `${account.username} holds no ${EXTERNAL_AUDITOR} role: grant it in Keycloak first.`,
       );
     }
+    // An audit's own auditors are outside it: one who also holds a role of the
+    // ladder could answer a request and accept the answer.
+    if (account.role !== null) {
+      throw new BadRequestException(
+        `${account.username} also holds ${account.role}: an audit's auditors hold no role of the ladder.`,
+      );
+    }
     const inserted = await this.db
       .insert(auditMembers)
       .values({
@@ -295,28 +302,58 @@ export class WorkspaceService {
     body: { answer: string; evidence: string[] },
     user: GuardianPrincipal,
   ): Promise<RequestView> {
-    await this.writable(id, user);
-    const known = new Set(CATALOGUE.evidence.map((e) => e.id as string));
-    const unknown = body.evidence.filter((e) => !known.has(e));
-    if (unknown.length)
+    const audit = await this.writable(id, user);
+    const allowed = itemsOf(audit);
+    const outside = body.evidence.filter((e) => !allowed.has(e));
+    if (outside.length)
       throw new BadRequestException(
-        `There is no evidence item ${unknown.join(', ')}.`,
+        `This audit's frameworks call on no evidence item ${outside.join(', ')}.`,
       );
-    await this.request(id, requestId);
-    await this.db
-      .update(auditRequests)
-      .set({
-        status: 'answered',
-        answer: body.answer.trim(),
-        evidence: body.evidence,
-        answeredAt: new Date(),
-        answeredBySubject: user.subject,
-        answeredByUsername: user.username ?? null,
-        decidedAt: null,
-        decidedBySubject: null,
-        decidedByUsername: null,
-      })
-      .where(eq(auditRequests.id, requestId));
+    const request = await this.request(id, requestId);
+    if (request.status === 'accepted')
+      throw new ConflictException('That request was accepted: it is settled.');
+    // The request as it was read, and nothing since: a second answer, or a
+    // decision, landing between the read and this write refuses this one.
+    // What it replaces is kept in the request's comments, which only grow.
+    const replaced = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(auditRequests)
+        .set({
+          status: 'answered',
+          answer: body.answer.trim(),
+          evidence: body.evidence,
+          answeredAt: new Date(),
+          answeredBySubject: user.subject,
+          answeredByUsername: user.username ?? null,
+          decidedAt: null,
+          decidedBySubject: null,
+          decidedByUsername: null,
+        })
+        .where(
+          and(
+            eq(auditRequests.id, requestId),
+            eq(auditRequests.status, request.status),
+            request.answeredAt
+              ? eq(auditRequests.answeredAt, request.answeredAt)
+              : isNull(auditRequests.answeredAt),
+          ),
+        )
+        .returning({ id: auditRequests.id });
+      if (!row) return false;
+      if (request.answer !== null) {
+        await tx.insert(auditRequestComments).values({
+          requestId,
+          authorSubject: user.subject,
+          authorUsername: user.username ?? null,
+          body: superseded(request),
+        });
+      }
+      return true;
+    });
+    if (!replaced)
+      throw new ConflictException(
+        'That request changed since it was read: read it again.',
+      );
     return this.oneRequest(id, requestId);
   }
 
@@ -332,7 +369,12 @@ export class WorkspaceService {
       throw new ConflictException(
         'Only an answered request is accepted or rejected.',
       );
-    await this.db
+    if (request.answeredBySubject === user.subject)
+      throw new ConflictException(
+        'You answered that request: another of its auditors accepts or rejects it.',
+      );
+    // The answer that was read, not one that replaced it since.
+    const [row] = await this.db
       .update(auditRequests)
       .set({
         status: decision,
@@ -340,22 +382,42 @@ export class WorkspaceService {
         decidedBySubject: user.subject,
         decidedByUsername: user.username ?? null,
       })
-      .where(eq(auditRequests.id, requestId));
+      .where(
+        and(
+          eq(auditRequests.id, requestId),
+          eq(auditRequests.status, 'answered'),
+          eq(auditRequests.answeredAt, request.answeredAt!),
+        ),
+      )
+      .returning({ id: auditRequests.id });
+    if (!row)
+      throw new ConflictException(
+        'That answer changed since it was read: read it again.',
+      );
     return this.oneRequest(id, requestId);
   }
 
-  /** One evidence item for the audit's period; recorded. */
+  /**
+   * One evidence item for the audit's period, and only one its frameworks call
+   * on: an outside auditor on a CPS 230 audit reads nothing of who signed in.
+   * Recorded.
+   */
   async evidenceItem(
     id: string,
     item: string,
     user: GuardianPrincipal,
     sourceAddr: string | null,
-  ): Promise<EvidenceOutput> {
+  ): Promise<{ audit: AuditRow; output: EvidenceOutput }> {
     const audit = await this.access(id, user);
+    if (!itemsOf(audit).has(item))
+      throw new NotFoundException(
+        `This audit's frameworks call on no evidence item ${item}.`,
+      );
     const q = { from: audit.periodFrom, to: audit.periodTo, realmIds: [] };
-    const output = await this.evidence.produce(item, q);
-    await this.packs.recordDownload(item, q, actorOf(user, sourceAddr));
-    return output;
+    return {
+      audit,
+      output: await this.packs.download(item, q, actorOf(user, sourceAddr)),
+    };
   }
 
   /** A pack for the audit's frameworks and period. */
@@ -468,6 +530,22 @@ export class WorkspaceService {
       ),
     );
   }
+}
+
+/** The evidence items an audit's frameworks call on: what it may read, and cite. */
+function itemsOf(audit: AuditRow): Set<string> {
+  return new Set(PackService.itemsFor(audit.frameworks as Framework['id'][]));
+}
+
+/** What an answer replaced, for the request's comments: said, by whom, citing what, and how it was decided. */
+function superseded(r: AuditRequestRow): string {
+  const by = r.answeredByUsername ?? r.answeredBySubject ?? 'someone';
+  const cited = r.evidence.length ? r.evidence.join(', ') : 'no evidence';
+  const decided =
+    r.decidedAt && (r.status === 'rejected' || r.status === 'accepted')
+      ? ` It was ${r.status} by ${r.decidedByUsername ?? r.decidedBySubject} on ${r.decidedAt.toISOString()}.`
+      : '';
+  return `Answer replaced. The one before, by ${by} on ${r.answeredAt?.toISOString() ?? 'an unknown date'}, citing ${cited}: ${r.answer}${decided}`;
 }
 
 function actorOf(

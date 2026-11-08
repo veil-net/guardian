@@ -117,13 +117,30 @@ export class SigningService implements OnApplicationBootstrap {
     }
   }
 
-  /** Signs `bytes` with every key in use. */
-  async sign(bytes: Buffer): Promise<PackSignature[]> {
+  /**
+   * The keys in use, one for each algorithm this runtime signs with, made
+   * where one is missing. Read once for a pack: the keys its manifest names
+   * are the ones `sign` is handed, so a rotation part way through cannot have
+   * the manifest name one key while another signs it.
+   */
+  async current(): Promise<SigningKeyRow[]> {
     await this.ensureKeys();
-    const out: PackSignature[] = [];
-    for (const algorithm of this.algorithms) {
-      const key = await this.active(algorithm);
+    const rows = await this.db
+      .select()
+      .from(signingKeys)
+      .where(isNull(signingKeys.retiredAt));
+    return this.algorithms.map((algorithm) => {
+      const key = rows.find((r) => r.algorithm === algorithm);
       if (!key) throw new Error(`No ${algorithm} signing key`);
+      return key;
+    });
+  }
+
+  /** Signs `bytes` with each of `keys`, as `current` answered them. */
+  sign(bytes: Buffer, keys: SigningKeyRow[]): PackSignature[] {
+    const out: PackSignature[] = [];
+    for (const key of keys) {
+      const { algorithm } = key;
       const privateKey = createPrivateKey({
         key: this.seal.open(key.privateKey),
         format: 'der',
@@ -151,23 +168,19 @@ export class SigningService implements OnApplicationBootstrap {
     return rows.map(toView);
   }
 
-  /** The public PEM of a key by its fingerprint, for a pack's `keys/`. */
-  async publicPem(id: string): Promise<string | null> {
-    const [row] = await this.db
-      .select({ pem: signingKeys.publicPem })
-      .from(signingKeys)
-      .where(eq(signingKeys.id, id));
-    return row?.pem ?? null;
-  }
-
   /** Retires every key in use and makes new ones. Answers the keys in use after. */
-  async rotate(by: string): Promise<SigningKeyView[]> {
+  async rotate(by: {
+    subject: string;
+    username?: string | null;
+  }): Promise<SigningKeyView[]> {
     await this.db
       .update(signingKeys)
-      .set({ retiredAt: new Date(), retiredBy: by })
+      .set({ retiredAt: new Date(), retiredBy: by.subject })
       .where(isNull(signingKeys.retiredAt));
     await this.ensureKeys();
-    this.logger.warn(`Evidence signing keys rotated by ${by}`);
+    this.logger.warn(
+      `Evidence signing keys rotated by ${by.username ?? by.subject}`,
+    );
     return (await this.keys()).filter((k) => !k.retiredAt);
   }
 
