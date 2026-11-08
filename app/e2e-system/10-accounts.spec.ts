@@ -181,8 +181,8 @@ test("everybody signs in for the first time, into what their role shows", async 
       continue
     }
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
-    // The account menu names the role, as a word: "Morgan Manager (Manager)".
-    await expect(page.getByRole("button", { name: `Account menu, ${p.first} ${p.last} (${p.word})` })).toBeVisible()
+    // The account menu names the person as the session does, and the role as a word: "mgr (Manager)".
+    await expect(page.getByRole("button", { name: `Account menu, ${p.username} (${p.word})` })).toBeVisible()
   }
 
   // And the page says so: nobody has setup to finish any more.

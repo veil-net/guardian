@@ -47,7 +47,7 @@ test("a demoted manager's open console loses what the new role cannot do, withou
   expect((await call(mgr, "POST", `/realms/${office}/nodes`, {})).status).toBe(403)
   await expect(mgr.getByRole("button", { name: "Commission node" })).toHaveCount(0, { timeout: 45_000 })
   // The account menu names the new role.
-  await expect(mgr.getByRole("button", { name: "Account menu, Morgan Manager (Auditor)" })).toBeVisible()
+  await expect(mgr.getByRole("button", { name: "Account menu, mgr (Auditor)" })).toBeVisible()
   await evidence(mgr, "34-demoted-manager-same-session")
   // Still signed in.
   expect((await call(mgr, "GET", "/auth/me")).status).toBe(200)
