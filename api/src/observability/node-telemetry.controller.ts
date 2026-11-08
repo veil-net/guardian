@@ -157,18 +157,17 @@ export class NodeTelemetryController {
   ): Promise<
     { prometheus: Store; window: FlowWindow } & Partial<{
       flows: RealmFlowRow[];
-      total: number;
     }>
   > {
     const window = query.window ?? '1h';
-    await this.realms.findOne(realmId);
-    const members = await this.nodes.findAll(realmId, 'active');
+    // Side by side: the realm's 404 still wins, and one that exists costs one
+    // round trip.
+    const [, members] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.roster(realmId, 'active'),
+    ]);
     const answered = await fromStore(this.flowRecords.configured(), () =>
-      this.flowRecords.realm(
-        members.map((n) => ({ id: n.id, anchorId: n.anchorId, name: n.name })),
-        window,
-        query.top ?? 100,
-      ),
+      this.flowRecords.realm(members, window, query.top ?? 100),
     );
     return { ...answered, window };
   }
@@ -179,10 +178,12 @@ export class NodeTelemetryController {
   async hour(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
   ) {
-    // The realm's nodes as the database has them: found first, so a realm
-    // that does not exist is a 404 rather than an empty hour.
-    await this.realms.findOne(realmId);
-    const nodes = await this.nodes.findAll(realmId, 'active');
+    // The realm's nodes as the database has them, beside the realm: one that
+    // does not exist is a 404 rather than an empty hour.
+    const [, nodes] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.roster(realmId, 'active'),
+    ]);
 
     return fromStore(this.metrics.configured(), () =>
       this.metrics.realmHour(nodes.map((node) => node.id)),

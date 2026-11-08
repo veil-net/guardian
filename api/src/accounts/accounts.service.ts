@@ -13,6 +13,7 @@ import type { Readable } from 'node:stream';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
 import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
+import type { Actor } from '../common/actor';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -21,7 +22,11 @@ import {
   type Page,
   type Range,
 } from '../common/paging';
-import { revokes, TokenRevocations } from '../auth/token-revocations';
+import {
+  endsAccess,
+  revokes,
+  TokenRevocations,
+} from '../auth/token-revocations';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { accountEvents, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
@@ -40,13 +45,6 @@ import {
   type KeycloakUser,
 } from './keycloak-admin.client';
 import { temporaryPassword } from './temporary-password';
-
-/** Whoever is asking, and from where: what every record of a change carries. */
-export interface Actor {
-  subject: string;
-  username?: string;
-  sourceAddr: string | null;
-}
 
 /** What guardian read about one account, beyond Keycloak's user record. */
 interface Inspected {
@@ -390,10 +388,6 @@ export class AccountsService {
   }
 
   /**
-   * The account an admin is about to change, refused if it is their own or is
-   * protected. Everything a write does starts here.
-   */
-  /**
    * Last sign-in and lockout for these accounts, or null when Keycloak's
    * records have never been read here. Keycloak is asked about a lockout only
    * for an account whose last failed sign-in came after its last good one --
@@ -423,6 +417,10 @@ export class AccountsService {
     return { facts, locked };
   }
 
+  /**
+   * The account an admin is about to change, refused if it is their own or is
+   * protected. Everything a write does starts here.
+   */
   private async target(
     id: string,
     actor: Actor,
@@ -557,7 +555,10 @@ export class AccountsService {
    * Tokens issued before it are refused (`revokes`) whatever Keycloak
    * answered: a change that failed half way -- a role removed and the new one
    * not added, an account disabled whose sessions did not end -- has still
-   * changed something, and a refused token costs its holder one refresh.
+   * changed something, and a refused token costs its holder one refresh. A
+   * change that takes access away (`endsAccess`) refuses them before Keycloak
+   * is asked as well, once the record is written, so an old token stops at
+   * once however long Keycloak takes to answer.
    */
   private async change<T>(
     actor: Actor,
@@ -608,6 +609,7 @@ export class AccountsService {
       }
     };
 
+    if (endsAccess(action)) this.revocations.revoke(target.id);
     try {
       const result = await act();
       await settle('done');

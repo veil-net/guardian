@@ -49,11 +49,15 @@ export interface Scope {
   nodes: ScopeNode[];
   /** Every row of those nodes last seen in the window, from either source. */
   rows: InventoryFlowRow[];
-  /** The newest row of each node, whatever the window. */
-  lastRecord: Map<string, Date>;
   now: number;
   /** The window's start, ms. */
   since: number;
+}
+
+/** The scope, and when each node last reported: what coverage and the machines say. */
+export interface CoverageScope extends Scope {
+  /** The newest row of each node, whatever the window. */
+  lastRecord: Map<string, Date>;
 }
 
 /** A row and its risk. */
@@ -237,7 +241,10 @@ export function serviceRows(scope: Scope, q: InventoryQuery): ServiceRow[] {
 }
 
 /** `GET /realms/:realmId/inventory`. */
-export function inventoryView(scope: Scope, q: InventoryQuery): InventoryView {
+export function inventoryView(
+  scope: CoverageScope,
+  q: InventoryQuery,
+): InventoryView {
   const ready = safeByServer(scope.rows, q.policy);
   const pairs = pairsOf(scope.rows.filter(inSource(q)), q.policy);
   const services = pairs
@@ -427,7 +434,10 @@ export function serviceDetail(
 }
 
 /** `GET /realms/:realmId/inventory/machines`: every active node, by name. */
-export function machinesView(scope: Scope, q: InventoryQuery): MachineView[] {
+export function machinesView(
+  scope: CoverageScope,
+  q: InventoryQuery,
+): MachineView[] {
   const byNode = new Map<string, InventoryFlowRow[]>();
   for (const row of scope.rows) {
     const list = byNode.get(row.nodeId);

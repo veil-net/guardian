@@ -35,14 +35,17 @@ Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
 **One port is published: caddy's 443**, and everything reachable from the network
 is behind it, by path — the console, Keycloak at `/auth`, the machine renewal
-route, and the collector's OTLP endpoint. The renewal route has to be reachable,
+route, each certificate authority's revocation lists and CA certificates at
+`/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every machine this deployment commissions renews over it, and a node
 whose credential has already expired has no other route in: anchor will not start
 on an expired credential, so the machine has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
-unauthenticated surface is two health probes and exactly one machine route, which
-authenticates in its service against a sealed per-node secret. The route the
+unauthenticated surface is two health probes, exactly one machine route, which
+authenticates in its service against a sealed per-node secret, and the
+authorities' distribution point, which serves files published by design (a CRL
+and a CA certificate, read from the database and never signed on request). The route the
 collector hands observed flows to is not among them: caddy does not forward it,
 and it takes a bearer only the collector and the API are given.
 
@@ -127,7 +130,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 | `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
 | `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
 | `GET /pki/events`, `GET /pki/events.csv` | auditor |
-| `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` | auditor |
+| `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | auditor |
 | `GET /audit/sign-ins`, `GET /audit/keycloak-changes`, and their `.csv` -- Keycloak's records as guardian keeps them ([identity](identity.md#keycloaks-own-records)) | auditor |
 
 - **Any period.** `?from` (inclusive) and `?to` (exclusive) are ISO 8601 instants;
@@ -143,10 +146,19 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
   while it runs. It is read a thousand rows at a time and paused while the client is slow;
   a client that goes away stops the read, and a read that fails part way ends the response
   without its last chunk, so the file is seen to be cut short rather than taken as whole. A
-  client that stops reading for five minutes is one of those: Postgres ends a transaction
-  left idle that long (`idle_in_transaction_session_timeout`).
+  client that takes nothing for a minute is cut short the same way and the transaction
+  ended, so its connection goes back to the pool well before Postgres would end it under the
+  API (`idle_in_transaction_session_timeout`, five minutes). A connection that fails while
+  it is lent out, with no query running, is logged rather than thrown (`guardPool` in
+  `database.module.ts`). A read that fails before the first byte answers 503, with none of
+  the file's headers.
   A field that a spreadsheet would run as a formula is quoted with a leading `'`.
-- `GET /realms/:realmId/renewals` keeps its meaning: each node's latest attempt.
+- **The last day at a glance.** `GET /realms/:realmId/renewals` (auditor) is not a log but
+  one object: `hours`, the last 24 hours an hour at a time, oldest first, each with how many
+  renewals were `renewed` and `refused`, counted in Postgres over the realm's index, so a
+  revoked machine retrying every minute counts as every attempt it made; `lastRefusal`, the
+  latest refusal in those hours, or null; and `latest`, each node's latest attempt, newest
+  first. The console's figures and badges read it; its Renewals page reads the history.
 
 ### Telemetry: OpenTelemetry Collector + Prometheus
 
@@ -166,7 +178,10 @@ handles is a temporary one it generates, answers once and keeps nowhere
 ([identity.md](identity.md#accounts-in-the-console)).
 
 **Its own cryptographic surface is still small**: TLS, JWT signature
-verification, and AES-256-GCM sealing of the handful of secrets it holds at rest.
+verification, AES-256-GCM sealing of the handful of secrets it holds at rest, and
+signing evidence packs' manifests with ECDSA P-384, and ML-DSA-87 where the
+runtime has it ([audit.md](audit.md#evidence-packs)). The certificate
+authorities' keys are used by `conflux cert`, not by Node.
 What is not small is the daemon beside it. `anchord` signs realm and anchor
 credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
 Node against — and that is the largest exception in the register. It cannot be

@@ -16,17 +16,16 @@ import {
 import {
   ConfluxNodeService,
   type NodeCompartments,
+  type NodeRosterRow,
 } from '../conflux-node/conflux-node.service';
+import type { Actor } from '../common/actor';
 import type { ControlAction, NodeRow } from '../database/schema';
 import { GuardianRole, type PrincipalRole } from '../auth/roles';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { controlError } from './control.errors';
-import {
-  ControlEventsService,
-  type ControlActor,
-} from './control-events.service';
+import { ControlEventsService } from './control-events.service';
 import type {
   BlockView,
   BlockedView,
@@ -69,7 +68,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     options: { reason: string; notAfter: Date | null },
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<BlockedView> {
     const node = await this.node(realmId, nodeId);
     const details = {
@@ -120,7 +119,7 @@ export class RealmControlService {
   async unblock(
     realmId: string,
     nodeId: string,
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<{ nodeId: string; reached: number }> {
     const node = await this.node(realmId, nodeId);
 
@@ -167,7 +166,7 @@ export class RealmControlService {
       client.listBlocks().catch((error: unknown) => {
         throw controlError(error);
       }),
-      this.nodes.findAll(realmId),
+      this.nodes.roster(realmId),
     ]);
     const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
 
@@ -197,7 +196,7 @@ export class RealmControlService {
   async realmCompartments(realmId: string): Promise<RealmCompartmentsView[]> {
     const [, rows] = await Promise.all([
       this.realms.findOne(realmId),
-      this.nodes.findAll(realmId, 'active'),
+      this.nodes.placements(realmId),
     ]);
 
     return rows.map((row) => ({
@@ -223,7 +222,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     taints: string[],
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<CompartmentsView> {
     const node = await this.node(realmId, nodeId);
 
@@ -287,7 +286,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     subnets: string[],
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
 
@@ -332,7 +331,7 @@ export class RealmControlService {
   async issueCredential(
     realmId: string,
     request: { powers: ControlPower[]; hours?: number },
-    actor: ControlActor,
+    actor: Actor,
     roles: readonly PrincipalRole[],
   ): Promise<ControlCredentialView> {
     // Found outside the record, which names it; refused inside, as archived.
@@ -450,7 +449,7 @@ export class RealmControlService {
       nodeId: string | null;
       action: ControlAction;
       details: Record<string, unknown>;
-      actor: ControlActor;
+      actor: Actor;
     },
     run: () => Promise<A>,
     summarise: (answer: A) => R,
@@ -522,7 +521,10 @@ function toCompartmentsView(
   };
 }
 
-function toBlockView(block: BlockedPeer, node: NodeRow | undefined): BlockView {
+function toBlockView(
+  block: BlockedPeer,
+  node: Pick<NodeRosterRow, 'id' | 'name'> | undefined,
+): BlockView {
   return {
     anchorId: block.peer,
     nodeId: node?.id ?? null,

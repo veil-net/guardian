@@ -10,8 +10,12 @@ import {
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
-import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { toRealmRenewalView, type RealmRenewalView } from './conflux-node.dto';
+import { toRange, type Page } from '../common/paging';
+import {
+  RenewalHistoryQueryDto,
+  type RealmRenewalSummary,
+  type RealmRenewalView,
+} from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
@@ -19,14 +23,20 @@ const uuid = new ParseUUIDPipe({ version: '4' });
 /**
  * An overlay realm's renewal record, every node's at once.
  *
- * `GET` is the latest of each node's renewals, which the console's Renewals
- * page, dashboard and node sheets read in one request per realm. `history` is
- * the whole record over a period, a page at a time, and `history.csv` the
- * same as a file, whole -- what an audit period needs.
+ * `GET` is the last day at a glance -- each hour's renewed and refused,
+ * counted in Postgres, the latest refusal, and each node's latest attempt --
+ * which the console's figures and badges read in one request per realm.
+ * `history` is the whole record over a period, a page at a time, every node's
+ * or one node's (`?node=`), and `history.csv` the same as a file, whole --
+ * what the Renewals page, a node's sheet and an audit period read.
  *
- * `auditor`, like the per-node route beside it
- * (`GET /realms/:realmId/nodes/:id/renewals`), and for the same reason: it
- * carries every refusal's reason and every source address.
+ * **`auditor`, which is the tier this record exists for** -- and, through the
+ * composites, every tier above it. It is what the machines have actually been
+ * doing, as opposed to what they were authorised to do, and it carries every
+ * refusal's reason and every source address, which the machine itself is
+ * never told: every refusal answers it with the same status and the same
+ * body. Somebody deploying a machine needs to know whether it came up, which
+ * telemetry answers to a `user`.
  */
 @Controller('realms/:realmId/renewals')
 export class ConfluxNodeRenewalsController {
@@ -34,33 +44,34 @@ export class ConfluxNodeRenewalsController {
 
   @Get()
   @Roles(GuardianRole.Auditor)
-  async list(
+  summary(
     @Param('realmId', uuid) realmId: string,
-  ): Promise<RealmRenewalView[]> {
-    return (await this.nodes.realmRenewals(realmId)).map(toRealmRenewalView);
+  ): Promise<RealmRenewalSummary> {
+    return this.nodes.realmRenewals(realmId);
   }
 
-  /** `?from&to&limit&cursor`. */
+  /** `?from&to&limit&cursor`, and `node` for one node's. */
   @Get('history')
   @Roles(GuardianRole.Auditor)
   history(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: RangeQueryDto,
+    @Query() query: RenewalHistoryQueryDto,
   ): Promise<Page<RealmRenewalView>> {
-    return this.nodes.realmRenewalHistory(realmId, toRange(query));
+    return this.nodes.realmRenewalHistory(realmId, toRange(query), query.node);
   }
 
-  /** `?from&to`. */
+  /** `?from&to`, and `node` for one node's. */
   @Get('history.csv')
   @Roles(GuardianRole.Auditor)
   async historyCsv(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: RangeQueryDto,
+    @Query() query: RenewalHistoryQueryDto,
   ): Promise<StreamableFile> {
     const range = toRange(query);
     const { realmName, stream } = await this.nodes.realmRenewalsCsv(
       realmId,
       range,
+      query.node,
     );
     return streamedAttachment(
       stream,

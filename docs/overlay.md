@@ -225,9 +225,9 @@ nobody to hold accountable and nothing to revoke.
 
 **Every machine has an owner**, the account that answers for it: whoever commissioned
 it, until a manager hands it to another enabled person
-(`PATCH /realms/:realmId/nodes/:id {owner}`, an account's Keycloak id). The hand-off is
-a control event, from and to; the list takes `?owner=`, and the machine-inventory
-evidence names the owner. Owning a machine grants nothing: what anyone may do to it is
+(`PATCH /realms/:realmId/nodes/:id {owner}`, an account's Keycloak id, a UUID). The
+hand-off is a control event, from and to; the list takes `?owner=`, and the
+machine-inventory evidence names the owner. Owning a machine grants nothing: what anyone may do to it is
 their role's. A revoked machine keeps the owner it had when it was withdrawn.
 
 ### What a node does follows from where it sits
@@ -316,7 +316,7 @@ reaches it and recorded whatever it came to:
 |---|---|---|---|
 | **Block** | the node's sheet, or *Also block it now* when revoking | guardian-admin | A reason, and an end or none. The realm's admin node publishes the block; every member shuts the machine out, running or not. anchor takes a block only from a member that has met the machine, so the admin node connects first: it meets every running member as it reads them, and a machine that is off and that it has not met since it last started is refused, in anchor's words, until it is seen |
 | **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
-| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a machine rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is, and the record says how many compartments, never which |
+| **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the machine writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a machine rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is — the move of the newest generation, whichever of two moves at once was written down last — and the record says how many compartments, never which |
 | **Networks** | the node's sheet | guardian-manager | Asked of the machine when opened; then the whole list to serve — interface names, private networks the machine is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the machine keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the machine replaces it |
 | **Blocks in force** | the realm page | any role | What the realm's admin node holds: which machine, why, since when, until when |
 | **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which machine, from where, and anchor's own words when it did not go through |

@@ -928,7 +928,8 @@ export type ControlOutcome = 'done' | 'refused' | 'failed';
  * **No taint names.** A node's compartments are sealed where they are stored
  * (`nodes.taints`, `nodes.taint_grant`), so `details` holds a move's
  * generation and how many compartments it named, never the names. A block's
- * reason and a subnets list are kept as given.
+ * reason is kept as given; a subnets list keeps each network, and of one bound
+ * to compartments only how many (`unbound` in `realm-control.service.ts`).
  *
  * Grows forever, like `node_renewals` and `account_events`, and for the same
  * reason: shipping and expiring audit records are the deployer's

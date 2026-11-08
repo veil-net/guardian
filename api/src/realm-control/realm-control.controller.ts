@@ -9,20 +9,15 @@ import {
   Post,
   Put,
   Query,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
-
 import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
-import {
-  ControlEventsService,
-  type ControlActor,
-} from './control-events.service';
+import { ControlEventsService } from './control-events.service';
 import {
   BlockNodeDto,
   IssueControlCredentialDto,
@@ -74,8 +69,7 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: BlockNodeDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<BlockedView> {
     const notAfter = body.notAfter ? new Date(body.notAfter) : null;
     if (notAfter && notAfter.getTime() <= Date.now()) {
@@ -92,7 +86,7 @@ export class RealmControlController {
       realmId,
       id,
       { reason: body.reason, notAfter },
-      actorOf(user, request),
+      actor,
     );
   }
 
@@ -101,10 +95,9 @@ export class RealmControlController {
   unblock(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<{ nodeId: string; reached: number }> {
-    return this.control.unblock(realmId, id, actorOf(user, request));
+    return this.control.unblock(realmId, id, actor);
   }
 
   /**
@@ -139,15 +132,9 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: MoveTaintsDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<CompartmentsView> {
-    return this.control.moveTaints(
-      realmId,
-      id,
-      body.taints,
-      actorOf(user, request),
-    );
+    return this.control.moveTaints(realmId, id, body.taints, actor);
   }
 
   /** What a node serves to its realm, asked of the node. */
@@ -166,15 +153,9 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: SetSubnetsDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<SubnetsView> {
-    return this.control.setSubnets(
-      realmId,
-      id,
-      body.subnets,
-      actorOf(user, request),
-    );
+    return this.control.setSubnets(realmId, id, body.subnets, actor);
   }
 
   /**
@@ -188,15 +169,10 @@ export class RealmControlController {
   issueCredential(
     @Param('realmId', uuid) realmId: string,
     @Body() body: IssueControlCredentialDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
+    @CurrentUser('roles') roles: GuardianPrincipal['roles'],
   ): Promise<ControlCredentialView> {
-    return this.control.issueCredential(
-      realmId,
-      body,
-      actorOf(user, request),
-      user.roles,
-    );
+    return this.control.issueCredential(realmId, body, actor, roles);
   }
 
   /**
@@ -238,13 +214,4 @@ export class RealmControlController {
       ),
     );
   }
-}
-
-/** Who asked, as accounts records it: `sub`, the username, and the address the API saw. */
-function actorOf(user: GuardianPrincipal, request: Request): ControlActor {
-  return {
-    subject: user.subject,
-    username: user.username ?? null,
-    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-  };
 }

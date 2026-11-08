@@ -131,7 +131,8 @@ describe('RealmControlService', () => {
       } as unknown as RealmService,
       {
         findOne: jest.fn(() => Promise.resolve(node)),
-        findAll: jest.fn(() => Promise.resolve([node])),
+        roster: jest.fn(() => Promise.resolve([node])),
+        placements: jest.fn(() => Promise.resolve([node])),
         compartmentsOf,
         recordTaintMove,
         bootstrap: jest.fn(() => Promise.resolve(['genesis-1:4700'])),

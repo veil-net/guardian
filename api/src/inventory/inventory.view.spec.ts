@@ -7,7 +7,7 @@ import {
   MAX_SERVICES,
   pairId,
   serviceDetail,
-  type Scope,
+  type CoverageScope,
 } from './inventory.view';
 
 const DAY = 86_400_000;
@@ -71,7 +71,10 @@ const classical = (over: Partial<InventoryFlowRow> = {}) =>
     ...over,
   });
 
-const scope = (rows: InventoryFlowRow[], over: Partial<Scope> = {}): Scope => ({
+const scope = (
+  rows: InventoryFlowRow[],
+  over: Partial<CoverageScope> = {},
+): CoverageScope => ({
   nodes: [
     { id: A, name: 'alpha', realmId: REALM, flows: true },
     { id: B, name: 'bravo', realmId: REALM, flows: true },

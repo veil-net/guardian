@@ -42,8 +42,8 @@ describe('InventoryService', () => {
       return Promise.resolve({ rows: [] });
     }),
   };
-  const realms = { findOne: jest.fn() };
-  const nodes = { findAll: jest.fn() };
+  const realms = { findOne: jest.fn(), findAll: jest.fn() };
+  const nodes = { roster: jest.fn() };
 
   const service = () =>
     new InventoryService(
@@ -229,7 +229,7 @@ describe('InventoryService', () => {
   describe('reading', () => {
     beforeEach(() => {
       realms.findOne.mockResolvedValue({ id: REALM, name: 'Office' });
-      nodes.findAll.mockResolvedValue([
+      nodes.roster.mockResolvedValue([
         { id: A, name: 'alpha', realmId: REALM, flows: true },
       ]);
     });
@@ -237,7 +237,7 @@ describe('InventoryService', () => {
     it('reads the realm’s active nodes’ rows in the window, and their newest', async () => {
       const view = await service().inventory(REALM, Q);
 
-      expect(nodes.findAll).toHaveBeenCalledWith(REALM, 'active');
+      expect(nodes.roster).toHaveBeenCalledWith(REALM, 'active');
       expect(view.coverage).toEqual({
         machines: 1,
         observing: 1,
@@ -254,8 +254,57 @@ describe('InventoryService', () => {
       );
     });
 
+    it('reads no newest row for what does not say it: a CBOM, the CSV, a service', async () => {
+      await service().cbom(REALM, Q);
+      await service().csv(REALM, Q);
+      await service()
+        .service(REALM, 'f'.repeat(32), Q)
+        .catch(() => undefined);
+
+      expect(statements).toHaveLength(3);
+      expect(statements.some((s) => s.text.includes('max('))).toBe(false);
+    });
+
+    it('reads every realm’s CBOM at once, from the rows the listing gave', async () => {
+      const B = '6f1c2a5e-0000-4000-8000-000000000002';
+      const OTHER = '0b6c1a5e-0000-4000-8000-0000000000bb';
+      realms.findAll.mockResolvedValue([
+        { id: REALM, name: 'Office', parentRealmId: null },
+        { id: OTHER, name: 'Field', parentRealmId: REALM },
+      ]);
+      // Each realm's roster answers only once both have been asked for.
+      let asked = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => (release = resolve));
+      nodes.roster.mockImplementation(async (realmId: string) => {
+        if (++asked === 2) release();
+        await both;
+        return [
+          {
+            id: realmId === REALM ? A : B,
+            name: realmId === REALM ? 'alpha' : 'bravo',
+            realmId,
+            flows: true,
+          },
+        ];
+      });
+
+      const bom = await service().allRealmsCbom(Q);
+
+      expect(realms.findOne).not.toHaveBeenCalled();
+      expect(statements).toHaveLength(2);
+      expect(statements.some((s) => s.text.includes('max('))).toBe(false);
+      expect(bom.metadata).toMatchObject({ component: { name: 'Office' } });
+      expect(bom.metadata.properties).toEqual(
+        expect.arrayContaining([
+          { name: 'guardian:inventory:realms', value: '2' },
+          { name: 'guardian:inventory:window', value: '7d' },
+        ]),
+      );
+    });
+
     it('asks the database nothing for a realm with no active node', async () => {
-      nodes.findAll.mockResolvedValue([]);
+      nodes.roster.mockResolvedValue([]);
       const view = await service().inventory(REALM, Q);
 
       expect(statements).toEqual([]);

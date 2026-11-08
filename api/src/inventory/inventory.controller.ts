@@ -1,4 +1,3 @@
-import { attachment } from '../common/files';
 import {
   Controller,
   Get,
@@ -10,6 +9,7 @@ import {
 
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
+import { attachment, slug } from '../common/files';
 import {
   InventoryQueryDto,
   withDefaults,
@@ -108,13 +108,7 @@ export class InventoryController {
 
 /** `pqc-<realm>-<date>`, in characters no header or file system minds. */
 function filename(realm: string): string {
-  const slug =
-    realm
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'realm';
-  return `pqc-${slug}-${new Date().toISOString().slice(0, 10)}`;
+  return `pqc-${slug(realm)}-${new Date().toISOString().slice(0, 10)}`;
 }
 
 /**

@@ -31,17 +31,25 @@ function after(rows: Row[], cursor: Cursor | undefined, limit: number): Row[] {
   return from < 0 ? [] : rows.slice(from, from + limit);
 }
 
+/** Drizzle's transaction as the export sees it: committed when the callback ends, rolled back when it throws. */
 function fakeDb() {
   const calls: unknown[] = [];
+  const ended: ('committed' | 'rolled back')[] = [];
   const db = {
     transaction: jest.fn(
       async (fn: (tx: Transaction) => Promise<void>, config: unknown) => {
         calls.push(config);
-        await fn({} as Transaction);
+        try {
+          await fn({} as Transaction);
+          ended.push('committed');
+        } catch (error) {
+          ended.push('rolled back');
+          throw error;
+        }
       },
     ),
   };
-  return { db: db as unknown as Database, calls };
+  return { db: db as unknown as Database, calls, ended };
 }
 
 async function text(stream: Readable): Promise<string> {
@@ -61,7 +69,7 @@ describe('streamCsv', () => {
     const rows = seed(10_001);
     const { db, calls } = fakeDb();
 
-    const out = await text(streamCsv(db, spec(rows), 1000));
+    const out = await text(streamCsv(db, spec(rows), { batch: 1000 }));
     const lines = out.split('\r\n');
 
     expect(lines[0]).toBe('at,note');
@@ -79,7 +87,7 @@ describe('streamCsv', () => {
     const read = jest.fn(after);
     const { db } = fakeDb();
 
-    const stream = streamCsv(db, spec(rows, read), 100);
+    const stream = streamCsv(db, spec(rows, read), { batch: 100 });
     await new Promise<void>((resolve) => stream.once('data', () => resolve()));
     stream.destroy();
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -96,8 +104,47 @@ describe('streamCsv', () => {
     });
     const { db } = fakeDb();
 
-    await expect(text(streamCsv(db, spec(rows, read), 100))).rejects.toThrow(
-      'connection lost',
+    await expect(
+      text(streamCsv(db, spec(rows, read), { batch: 100 })),
+    ).rejects.toThrow('connection lost');
+  });
+
+  it('cuts the download and ends the transaction when the client stops reading', async () => {
+    const rows = seed(50_000);
+    const read = jest.fn(after);
+    const { db, ended } = fakeDb();
+
+    // Nobody reads: the first batch fills the buffer, and the write waits.
+    const stream = streamCsv(db, spec(rows, read), {
+      batch: 1000,
+      drainMs: 50,
+    });
+    const failed = await new Promise<Error>((resolve) =>
+      stream.once('error', resolve),
     );
+
+    expect(failed.message).toMatch(/the client took nothing for 0.05 s/);
+    expect(stream.destroyed).toBe(true);
+    expect(ended).toEqual(['rolled back']);
+    // A buffer's worth, not the fifty batches of the period.
+    expect(read.mock.calls.length).toBeLessThan(5);
+  });
+
+  it('waits on a client that pauses for less than that', async () => {
+    const rows = seed(5_000);
+    const { db, ended } = fakeDb();
+
+    const stream = streamCsv(db, spec(rows), { batch: 1000, drainMs: 500 });
+    let out = '';
+    // A tenth of a second's pause, with the whole period still to come.
+    stream.once('data', () => {
+      stream.pause();
+      setTimeout(() => stream.resume(), 100);
+    });
+    stream.on('data', (chunk) => (out += String(chunk)));
+    await new Promise((resolve) => stream.once('end', resolve));
+
+    expect(out.split('\r\n')).toHaveLength(5_000 + 2);
+    expect(ended).toEqual(['committed']);
   });
 });

@@ -322,8 +322,9 @@ the counters leave out (below).
 - **A realm's largest flows, in one read** (`GET /realms/:realmId/flows?window&top`,
   auditors and above): `topk` in PromQL over every active member's series, by bytes both
   ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
-  default. Each row names the member that reported it. A flow between two members is
-  reported by both and counted once, from the first member to report it.
+  default — and says nothing of the flows past them, which `topk` does not count. Each row
+  names the member that reported it. A flow between two members is reported by both and
+  counted once, under the member with the lower AnchorID, at the larger of the two counts.
 
 Prometheus cardinality grows with each node's distinct peers, address pairs and
 destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
@@ -446,8 +447,9 @@ GET /inventory/cbom                           every realm's CBOM in one file, to
 The all-realm CBOM is the realms' own merged: one `platform` component per realm, each
 service's `bom-ref` qualified by its realm (`realm/<id>/service/<pair>`) so two realms'
 never collide, and a cryptographic asset two realms both use listed once, with every
-cipher suite and algorithm either saw. It is checked against the bundled CycloneDX 1.6
-schema like the realm's.
+cipher suite and algorithm either saw. Its metadata names how many realms, and the
+window, source and policy they were read under, as a realm's own does. The realms are read
+at once. It is checked against the bundled CycloneDX 1.6 schema like the realm's.
 
 Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
 and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's

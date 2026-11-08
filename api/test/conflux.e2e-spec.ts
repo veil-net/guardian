@@ -495,12 +495,14 @@ describe('guardian and conflux', () => {
     const office = body<RealmView[]>(
       await as('admin').get('/realms').expect(200),
     ).find((r) => r.name === 'office')!;
-    const history = body<{ outcome: string }[]>(
+    const history = body<{ items: { outcome: string }[] }>(
       await as('admin')
-        .get(`/realms/${office.id}/nodes/${commissioned.node.id}/renewals`)
+        .get(
+          `/realms/${office.id}/renewals/history?node=${commissioned.node.id}`,
+        )
         .expect(200),
     );
-    expect(history.some((r) => r.outcome === 'renewed')).toBe(true);
+    expect(history.items.some((r) => r.outcome === 'renewed')).toBe(true);
   });
 
   it('comes back from a reboot as the same anchor', async () => {

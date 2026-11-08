@@ -16,8 +16,10 @@ test.describe.configure({ mode: "serial" })
 test("a machine renews, and the auditor's renewal record says so", async ({ as }) => {
   const client = node("client")
   const aud = await as("aud")
+  // The node's own record, newest first: the realm's, asked for one node.
   const renewals = async () =>
-    (await call(aud, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)).body as {
+    (await call(aud, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).body.items as {
+      id: string
       outcome: string
       sourceAddr: string | null
     }[]
@@ -29,9 +31,15 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   expect(after.length).toBe(before + 1)
   // Recorded with where it came from: the machine's own address, as caddy passed it on.
   expect(after[0].sourceAddr).toBeTruthy()
-  // And in the realm's record, which is what the console reads: one request per realm.
-  const realm = (await call(aud, "GET", `/realms/${client.realmId}/renewals`)).body as { nodeId: string; outcome: string }[]
-  expect(realm.filter((r) => r.nodeId === client.id && r.outcome === "renewed")).toHaveLength(after.length)
+  // And in the realm's last day at a glance, which the console's figures read: one request per realm,
+  // counted by the hour, with each node's latest attempt -- this one.
+  const summary = (await call(aud, "GET", `/realms/${client.realmId}/renewals`)).body as {
+    hours: { at: string; renewed: number; refused: number }[]
+    latest: { id: string; nodeId: string; outcome: string }[]
+  }
+  expect(summary.hours).toHaveLength(24)
+  expect(summary.hours.reduce((n, h) => n + h.renewed, 0)).toBeGreaterThanOrEqual(1)
+  expect(summary.latest.find((r) => r.nodeId === client.id)).toMatchObject({ id: after[0].id, outcome: "renewed" })
 
   // The whole record over a period, a page at a time, carrying on by cursor.
   const since = new Date(Date.now() - 24 * 3600_000).toISOString()
@@ -60,11 +68,13 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   await expect(record.first()).toContainText("renewed")
   await evidence(aud, "26-renewals")
 
-  const [download] = await Promise.all([aud.waitForEvent("download"), aud.getByRole("button", { name: "Export" }).click()])
+  // The realm's whole record as the API's file: one realm chosen, its link.
+  await aud.getByRole("combobox", { name: "Realm" }).selectOption(client.realmId)
+  const [download] = await Promise.all([aud.waitForEvent("download"), aud.getByRole("link", { name: "Export CSV" }).click()])
   const csv = readFileSync((await download.path())!, "utf8")
   await download.delete()
-  expect(csv.split("\r\n")[0]).toBe("When (UTC),Node,Realm,Outcome,Reason,Source,Presented AnchorID")
-  expect(csv).toMatch(/,client,office,renewed,/)
+  expect(csv.split("\r\n")[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
+  expect(csv).toContain(`,${client.id},client,renewed,`)
 })
 
 test("a user sees the fleet but not the renewal record", async ({ as }) => {
@@ -73,5 +83,5 @@ test("a user sees the fleet but not the renewal record", async ({ as }) => {
   await openPage(usr, "Protect", "Renewals")
   await expect(usr.getByText("The renewal record needs guardian-auditor")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
-  expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}/renewals`)).status).toBe(403)
+  expect((await call(usr, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).status).toBe(403)
 })

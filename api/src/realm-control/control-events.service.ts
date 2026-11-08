@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import type { Actor } from '../common/actor';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -19,16 +20,9 @@ import {
 } from '../database/schema';
 import { toControlEventView, type ControlEventView } from './realm-control.dto';
 
-/** Who asked, as the request carried them. */
-export interface ControlActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
-
 /** One action, as it is recorded. */
 export interface ControlEntry {
-  actor: ControlActor;
+  actor: Actor;
   realmId: string;
   nodeId: string | null;
   action: ControlAction;

@@ -10,10 +10,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorClient } from '../anchor/anchor.client';
+import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
 import {
   newestFirst,
@@ -33,13 +34,18 @@ import {
   nodes,
   realms,
   type GuardianRow,
-  type NodeRenewalRow,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
 import { issueNodeCredential } from './conflux-node.credential';
-import { toRealmRenewalView, type RealmRenewalView } from './conflux-node.dto';
+import {
+  nodeViewColumns,
+  toRealmRenewalView,
+  type NodeViewRow,
+  type RealmRenewalSummary,
+  type RealmRenewalView,
+} from './conflux-node.dto';
 import {
   buildManifest,
   dialPort,
@@ -49,24 +55,40 @@ import {
   renewalUrl,
 } from './conflux-node.manifest';
 
+/** Who a node is, as `ConfluxNodeService.roster` reads it. */
+export type NodeRosterRow = Pick<
+  NodeRow,
+  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'flows'
+>;
+
+/** Where a node sits, sealed as stored: what `compartmentsOf` opens. */
+export type NodePlacementRow = Pick<
+  NodeRow,
+  | 'id'
+  | 'name'
+  | 'anchorId'
+  | 'taints'
+  | 'taintGrant'
+  | 'taintsMovedAt'
+  | 'taintsMovedBy'
+>;
+
 /** Where a node sits: see `ConfluxNodeService.compartmentsOf`. */
 export interface NodeCompartments {
   commissioned: string[];
   moved: { taints: string[]; gen: string; at: Date; by: string } | null;
 }
 
-/** A node, plus the one-time material, as commissioning returns it. */
-/** An account a node is handed to, or the person handing it, as recorded. */
+/**
+ * An account that answers for a node, as recorded: its commissioner, or
+ * whoever it is handed to.
+ */
 export interface NodeOwner {
   subject: string;
   username: string | null;
 }
 
-/** Who changed a node's owner, and from where. */
-export interface OwnerActor extends NodeOwner {
-  sourceAddr: string | null;
-}
-
+/** A node, plus the one-time material, as commissioning returns it. */
 export interface CommissionedNode {
   node: NodeRow;
   /** The base64 manifest. The only time any of this leaves the database. */
@@ -101,13 +123,14 @@ export class ConfluxNodeService {
 
   // --- reading -------------------------------------------------------------
 
+  /** A realm's nodes as a listing shows them, newest first: `nodeViewColumns`. */
   async findAll(
     realmId: string,
     status?: 'active' | 'revoked',
     owner?: string,
-  ): Promise<NodeRow[]> {
+  ): Promise<NodeViewRow[]> {
     return this.db
-      .select()
+      .select(nodeViewColumns)
       .from(nodes)
       .where(
         and(
@@ -116,6 +139,50 @@ export class ConfluxNodeService {
           owner ? eq(nodes.ownerSubject, owner) : undefined,
         ),
       )
+      .orderBy(desc(nodes.issuedAt));
+  }
+
+  /**
+   * Who each of a realm's nodes is, and nothing more, newest first: what the
+   * telemetry, flow, block and inventory reads join their answers onto.
+   */
+  async roster(realmId: string, status?: 'active'): Promise<NodeRosterRow[]> {
+    return this.db
+      .select({
+        id: nodes.id,
+        realmId: nodes.realmId,
+        name: nodes.name,
+        anchorId: nodes.anchorId,
+        status: nodes.status,
+        flows: nodes.flows,
+      })
+      .from(nodes)
+      .where(
+        and(
+          eq(nodes.realmId, realmId),
+          status ? eq(nodes.status, status) : undefined,
+        ),
+      )
+      .orderBy(desc(nodes.issuedAt));
+  }
+
+  /**
+   * Where each active node in a realm sits, sealed as stored, newest first:
+   * the columns `compartmentsOf` opens, for an admin's compartment map.
+   */
+  async placements(realmId: string): Promise<NodePlacementRow[]> {
+    return this.db
+      .select({
+        id: nodes.id,
+        name: nodes.name,
+        anchorId: nodes.anchorId,
+        taints: nodes.taints,
+        taintGrant: nodes.taintGrant,
+        taintsMovedAt: nodes.taintsMovedAt,
+        taintsMovedBy: nodes.taintsMovedBy,
+      })
+      .from(nodes)
+      .where(and(eq(nodes.realmId, realmId), eq(nodes.status, 'active')))
       .orderBy(desc(nodes.issuedAt));
   }
 
@@ -666,40 +733,29 @@ export class ConfluxNodeService {
     }
   }
 
-  /** A node's renewal history, most recent first. */
-  async renewals(
-    realmId: string,
-    id: string,
-    limit = 50,
-  ): Promise<NodeRenewalRow[]> {
-    const node = await this.findOne(realmId, id);
-
-    return this.db
-      .select()
-      .from(nodeRenewals)
-      .where(eq(nodeRenewals.nodeId, node.id))
-      .orderBy(desc(nodeRenewals.at))
-      .limit(limit);
-  }
-
   /**
-   * Every node's renewal history in one overlay realm: the most recent `perNode`
-   * of each, newest first across them all.
+   * A realm's last day of renewals at a glance: each hour's count of renewed
+   * and refused, its latest refusal, and every node's latest attempt.
    *
-   * One query for the realm rather than one per node, which is what the console
-   * used to make -- a request per node on every page load, all against one
-   * throttled route and one client address, which an auditor with a modest
-   * fleet could trip on their own.
+   * Counted in Postgres, over `node_renewals_realm_at`, so a revoked machine
+   * retrying every minute counts as every attempt it made rather than as a
+   * page of them. The hours run back from now, oldest first, each starting
+   * where the one before ended.
    */
   async realmRenewals(
     realmId: string,
-    perNode = 50,
-  ): Promise<NodeRenewalRow[]> {
-    // Each node's last `perNode`, read through node_renewals_node_at: at most
-    // that many rows a node, where ranking the partition read every renewal
-    // the realm ever had first -- and a revoked machine still running adds
-    // a couple a minute.
-    const recent = this.db
+    now = new Date(),
+  ): Promise<RealmRenewalSummary> {
+    const since = new Date(now.getTime() - DAY_MS);
+    const inDay = and(
+      eq(nodeRenewals.realmId, realmId),
+      gte(nodeRenewals.at, since),
+    );
+
+    // Each node's latest -- what DISTINCT ON (node_id) ORDER BY at DESC, id
+    // DESC answers -- read through node_renewals_node_at, one entry a node:
+    // over the realm's rows, DISTINCT ON would read every renewal it ever had.
+    const last = this.db
       .select({
         id: nodeRenewals.id,
         nodeId: nodeRenewals.nodeId,
@@ -712,44 +768,80 @@ export class ConfluxNodeService {
       })
       .from(nodeRenewals)
       .where(eq(nodeRenewals.nodeId, nodes.id))
-      .orderBy(desc(nodeRenewals.at))
-      .limit(perNode)
-      .as('recent');
+      .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
+      .limit(1)
+      .as('last');
 
-    const [, rows] = await Promise.all([
+    // Its hour, 0 the oldest; the clamp keeps a row stamped in the very
+    // instant of `now` in the last hour.
+    const hour = sql<number>`least(23, floor(extract(epoch from (${nodeRenewals.at} - ${since.toISOString()}::timestamptz)) / 3600))::int`;
+
+    const [, counted, [refusal], latest] = await Promise.all([
       this.realms.findOne(realmId),
       this.db
         .select({
-          id: recent.id,
-          nodeId: recent.nodeId,
-          realmId: recent.realmId,
-          at: recent.at,
-          outcome: recent.outcome,
-          reason: recent.reason,
-          sourceAddr: recent.sourceAddr,
-          presentedAnchorId: recent.presentedAnchorId,
+          hour,
+          renewed: sql<number>`count(*) filter (where ${nodeRenewals.outcome} = 'renewed')::int`,
+          refused: sql<number>`count(*) filter (where ${nodeRenewals.outcome} = 'refused')::int`,
+        })
+        .from(nodeRenewals)
+        .where(inDay)
+        // By the first column: the expression again would be a second
+        // parameter Postgres cannot tell is the same.
+        .groupBy(sql`1`),
+      this.db
+        .select()
+        .from(nodeRenewals)
+        .where(and(inDay, eq(nodeRenewals.outcome, 'refused')))
+        .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
+        .limit(1),
+      this.db
+        .select({
+          id: last.id,
+          nodeId: last.nodeId,
+          realmId: last.realmId,
+          at: last.at,
+          outcome: last.outcome,
+          reason: last.reason,
+          sourceAddr: last.sourceAddr,
+          presentedAnchorId: last.presentedAnchorId,
         })
         .from(nodes)
-        .crossJoinLateral(recent)
+        .crossJoinLateral(last)
         .where(eq(nodes.realmId, realmId))
-        .orderBy(desc(recent.at)),
+        .orderBy(desc(last.at), desc(last.id)),
     ]);
 
-    return rows;
+    const byHour = new Map(counted.map((c) => [c.hour, c]));
+    return {
+      hours: Array.from({ length: 24 }, (_, i) => ({
+        at: new Date(since.getTime() + i * HOUR_MS).toISOString(),
+        renewed: byHour.get(i)?.renewed ?? 0,
+        refused: byHour.get(i)?.refused ?? 0,
+      })),
+      lastRefusal: refusal ? toRealmRenewalView(refusal) : null,
+      latest: latest.map(toRealmRenewalView),
+    };
   }
 
   /**
-   * A realm's renewals over a period, every node's, a page at a time, newest
-   * first -- read through `node_renewals_realm_at`, the realm written with
-   * each row.
+   * A realm's renewals over a period, every node's or one node's, a page at
+   * a time, newest first -- read through `node_renewals_realm_at`, the realm
+   * written with each row, or `node_renewals_node_at` for one node.
    */
   async realmRenewalHistory(
     realmId: string,
     range: Range,
+    nodeId?: string,
   ): Promise<Page<RealmRenewalView>> {
     const [, rows] = await Promise.all([
       this.realms.findOne(realmId),
-      this.readRealmRenewals(this.db, realmId, range, range.limit + 1),
+      this.db
+        .select()
+        .from(nodeRenewals)
+        .where(this.realmRenewalsWhere(realmId, range, nodeId))
+        .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
+        .limit(range.limit + 1),
     ]);
     return toPage(rows, range.limit, toRealmRenewalView);
   }
@@ -758,6 +850,7 @@ export class ConfluxNodeService {
   async realmRenewalsCsv(
     realmId: string,
     range: Pick<Range, 'from' | 'to'>,
+    nodeId?: string,
   ): Promise<{ realmName: string; stream: Readable }> {
     const realm = await this.realms.findOne(realmId);
     const stream = streamCsv(this.db, {
@@ -776,7 +869,7 @@ export class ConfluxNodeService {
           .select({ ...getTableColumns(nodeRenewals), node: nodes.name })
           .from(nodeRenewals)
           .leftJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
-          .where(this.realmRenewalsWhere(realmId, { ...range, cursor }))
+          .where(this.realmRenewalsWhere(realmId, { ...range, cursor }, nodeId))
           .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
           .limit(limit),
       cells: (row) => [
@@ -795,25 +888,13 @@ export class ConfluxNodeService {
   private realmRenewalsWhere(
     realmId: string,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    nodeId?: string,
   ) {
     return and(
       eq(nodeRenewals.realmId, realmId),
+      nodeId ? eq(nodeRenewals.nodeId, nodeId) : undefined,
       ...rangeWhere(nodeRenewals.at, nodeRenewals.id, range),
     );
-  }
-
-  private readRealmRenewals(
-    db: Database,
-    realmId: string,
-    range: Pick<Range, 'from' | 'to' | 'cursor'>,
-    limit: number,
-  ) {
-    return db
-      .select()
-      .from(nodeRenewals)
-      .where(this.realmRenewalsWhere(realmId, range))
-      .orderBy(...newestFirst(nodeRenewals.at, nodeRenewals.id))
-      .limit(limit);
   }
 
   // --- revocation ----------------------------------------------------------
@@ -884,7 +965,7 @@ export class ConfluxNodeService {
     realmId: string,
     id: string,
     owner: NodeOwner,
-    actor: OwnerActor,
+    actor: Actor,
   ): Promise<NodeRow> {
     return this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -941,7 +1022,9 @@ export class ConfluxNodeService {
    * where an admin last moved it, if anybody has. Unsealed, so the caller is an
    * admin's route.
    */
-  compartmentsOf(node: NodeRow): NodeCompartments {
+  compartmentsOf(
+    node: Omit<NodePlacementRow, 'id' | 'name'>,
+  ): NodeCompartments {
     const moved = node.taintGrant
       ? (JSON.parse(this.sealer.open(node.taintGrant).toString('utf8')) as {
           gen: string;
@@ -971,26 +1054,62 @@ export class ConfluxNodeService {
    * set, which is the only one the node's credential may be renewed with. The
    * machine holds the move as a grant of its own, from its directory, across
    * restarts; this is so the console can say where it is.
+   *
+   * **The newest generation wins, whatever order the writes land in.** Two
+   * moves of one node are granted in turn, under the realm's admin node, but
+   * written down after it, so the later grant's write can land first. With
+   * the row locked, a move older than the one held changes nothing, and the
+   * row as it stands is answered. A held grant that will not unseal is
+   * replaced.
    */
   async recordTaintMove(
-    node: NodeRow,
+    node: Pick<NodeRow, 'id'>,
     move: { gen: bigint; taints: string[]; by: string },
   ): Promise<NodeRow> {
-    const [row] = await this.db
-      .update(nodes)
-      .set({
-        taintGrant: this.sealer.seal(
-          Buffer.from(
-            JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
-          ),
-        ),
-        taintsMovedAt: new Date(),
-        taintsMovedBy: move.by,
-      })
-      .where(eq(nodes.id, node.id))
-      .returning();
+    return this.db.transaction(async (tx) => {
+      const [held] = await tx
+        .select()
+        .from(nodes)
+        .where(eq(nodes.id, node.id))
+        .limit(1)
+        .for('update');
+      if (!held) throw new NotFoundException('Node not found');
+      if (this.grantGen(held) >= move.gen) return held;
 
-    return row;
+      const [row] = await tx
+        .update(nodes)
+        .set({
+          taintGrant: this.sealer.seal(
+            Buffer.from(
+              JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
+            ),
+          ),
+          taintsMovedAt: new Date(),
+          taintsMovedBy: move.by,
+        })
+        .where(eq(nodes.id, node.id))
+        .returning();
+
+      return row;
+    });
+  }
+
+  /** The generation of the move held for a node: -1 for none, or one that will not unseal. */
+  private grantGen(node: Pick<NodeRow, 'anchorId' | 'taintGrant'>): bigint {
+    if (!node.taintGrant) return -1n;
+    try {
+      const { gen } = JSON.parse(
+        this.sealer.open(node.taintGrant).toString('utf8'),
+      ) as { gen: string };
+      return BigInt(gen);
+    } catch (error) {
+      this.logger.error(
+        `Could not read the move held for ${node.anchorId}: ${
+          (error as Error).message
+        }. The move being written replaces it.`,
+      );
+      return -1n;
+    }
   }
 
   // --- allocation ----------------------------------------------------------
@@ -1009,7 +1128,7 @@ export class ConfluxNodeService {
    * that will not open is either a rotated key or a corrupted row, and both
    * want somebody looking.
    */
-  private taintsOf(node: NodeRow): string[] {
+  private taintsOf(node: Pick<NodeRow, 'anchorId' | 'taints'>): string[] {
     if (!node.taints) {
       return [];
     }
@@ -1290,6 +1409,9 @@ function pgErrorCode(error: unknown): string | undefined {
 
   return e?.code ?? e?.cause?.code;
 }
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** anchor's own metric export interval, which a manifest leaves unsaid. */
 const DEFAULT_METRIC_INTERVAL_SECONDS = 60;

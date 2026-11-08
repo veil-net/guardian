@@ -7,7 +7,8 @@ import type { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { GuardianRole } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Database } from '../database/database.module';
-import { AccountsService, type Actor } from './accounts.service';
+import type { Actor } from '../common/actor';
+import { AccountsService } from './accounts.service';
 import type {
   KeycloakAdmin,
   KeycloakRole,
@@ -572,6 +573,58 @@ describe('AccountsService', () => {
       expect(revocations.refuses(id, Math.floor(Date.now() / 1000) - 1)).toBe(
         true,
       );
+    });
+
+    it('refuses an old token before Keycloak is asked to take access away, and a role change only after', async () => {
+      const { keycloak, revocations, service, actor } = setup();
+      const before = Math.floor(Date.now() / 1000) - 1;
+      const refusedWhenAsked: Record<string, boolean> = {};
+      const asked = (what: string, id: string) =>
+        (refusedWhenAsked[what] ??= revocations.refuses(id, before));
+      const { setEnabled, setTemporaryPassword, deleteUser, logout } = keycloak;
+      const { removeRealmRoles } = keycloak;
+      keycloak.setEnabled = (id, enabled) => {
+        asked('disabled', id);
+        return setEnabled(id, enabled);
+      };
+      keycloak.setTemporaryPassword = (id, value) => {
+        asked('password-reset', id);
+        return setTemporaryPassword(id, value);
+      };
+      keycloak.deleteUser = (id) => {
+        asked('deleted', id);
+        return deleteUser(id);
+      };
+      keycloak.logout = (id) => {
+        asked('logout', id);
+        return logout(id);
+      };
+      keycloak.removeRealmRoles = (id, roles) => {
+        asked('role-changed', id);
+        return removeRealmRoles(id, roles);
+      };
+
+      const disabled = keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+      const reset = keycloak.add('usr', { realm: [GuardianRole.User] });
+      const deleted = keycloak.add('old', { realm: [GuardianRole.User] });
+      const signedOut = keycloak.add('away', { realm: [GuardianRole.User] });
+      const reroled = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+
+      await service.update(disabled, { enabled: false }, actor);
+      await service.resetPassword(reset, actor);
+      await service.remove(deleted, actor);
+      delete refusedWhenAsked.logout;
+      await service.signOut(signedOut, actor);
+      await service.update(reroled, { role: GuardianRole.User }, actor);
+
+      expect(refusedWhenAsked).toEqual({
+        disabled: true,
+        'password-reset': true,
+        deleted: true,
+        logout: true,
+        'role-changed': false,
+      });
+      expect(revocations.refuses(reroled, before)).toBe(true);
     });
 
     it('refuses the token and records the change even when ending the sessions fails', async () => {

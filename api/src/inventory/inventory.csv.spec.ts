@@ -51,7 +51,6 @@ const scope = (rows: InventoryFlowRow[]): Scope => ({
     { id: B, name: 'bravo, the "second"', realmId: 'r', flows: true },
   ],
   rows,
-  lastRecord: new Map(),
   now: NOW,
   since: NOW - 7 * 86_400_000,
 });
