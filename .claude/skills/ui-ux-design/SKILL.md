@@ -100,7 +100,7 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
   `InfoTip`.
 - Update the e2e specs that pinned moved copy or roles in the same change, in
   all three suites: `e2e/` (fixtures), `e2e-system/` (the sealed stack with real
-  machines, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns
+  nodes, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns
   into steps, a dialog that becomes an inline edit, a renamed button or label
   breaks the other two just as it breaks `e2e/`; walk each with the fixture spec
   that already passes beside it.
@@ -126,7 +126,7 @@ returns a Promise there, so an effect written `() => el.scrollIntoView()` hands
 React a cleanup that is not a function, and closing the form throws. Effects
 take a block body.
 
-`e2e-system/` needs the whole stack and real machines running conflux built for
+`e2e-system/` needs the whole stack and real nodes running conflux built for
 the CI tree (`ci/system/run.sh --conflux FILE`, `docs/ci.md`), so it is proved by
 CI's `system` job on the pull request into `dev`, before the merge.
 

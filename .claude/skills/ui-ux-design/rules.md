@@ -172,5 +172,5 @@ place. The header row is sentence case, muted, on the card.
 - What cuts something off (revoke, block, disable, archive, delete) still
   confirms in a dialog that states the consequence; the button that opens it
   sits beside the value it changes.
-- A read that is itself an order to a machine (what a node serves) is asked
+- A read that is itself an order to a node (what it serves) is asked
   only when the operator opens the edit.

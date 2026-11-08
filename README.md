@@ -7,7 +7,7 @@ components with no paid tier anywhere in the stack.
 
 It runs the operator's **own subtree of an overlay realm tree**: a realm root it
 holds the private half of, the sub-realms it delegates beneath it, and the
-machines it admits to each. It mints their credentials and renews them, with a
+nodes it admits to each. It mints their credentials and renews them, with a
 key that never leaves this host — so a deployment goes on running its own fleet
 whatever happens to the one edge that reaches upward.
 
@@ -66,7 +66,7 @@ Nothing anchor-related is copied in. The API image takes conflux's release for
 the branch this checkout is on — `latest` on `main`, `dev-latest` on `dev` —
 and its `anchord` comes out of that, pinned to the genesis the credential must
 descend from: the API checks at boot, and will not run on one pinned elsewhere.
-The same release is what the console hands to machines, and the API moves onto
+The same release is what the console hands to nodes, and the API moves onto
 a newer one of its channel within the hour unless `GUARDIAN_CONFLUX_UPDATES=off`.
 See [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
@@ -109,12 +109,13 @@ the branches, the jobs and the CI tree.
 
 On every pull request it also runs **the system suite** (`ci/system/run.sh`):
 the whole product, deployed by `setup.sh` with a real realm credential and
-sealed off from everything but its own machines. Two genesis nodes and two
-sub-realms of real conflux machines serve HTTP, TCP and DNS to each other; the
-suite proves what the overlay carries and what it refuses, reads the fleet's
-in-band telemetry, history and flows through the console, revokes, reboots and
-rebuilds machines, and drives every role -- accounts created in the console,
-first sign-ins with a one-time code, demotion, disabling, reset and deletion.
+sealed off from everything but its own nodes, each in its own container. Two
+genesis nodes and two sub-realms of real conflux nodes serve HTTP, TCP and DNS
+to each other; the suite proves what the overlay carries and what it refuses,
+reads the fleet's in-band telemetry, history and flows through the console,
+revokes, reboots and rebuilds nodes, and drives every role -- accounts created
+in the console, first sign-ins with a one-time code, demotion, disabling, reset
+and deletion.
 It runs here too:
 
 ```bash
@@ -166,7 +167,7 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
 | Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
-| The whole product, sealed — the CI tree's credential, conflux built from the channel release's commit around the CI pair, in the API image and on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
+| The whole product, sealed — the CI tree's credential, conflux built from the channel release's commit around the CI pair, in the API image and on eight nodes in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
 Run it yourself — [api/README.md](api/README.md) has the prerequisites:
@@ -191,7 +192,7 @@ real chain, signed by the realm above, under a pinned `anchord` that refuses any
 other. It never reads `secrets/guardian_credential`. Traveller is a stub built
 from its contract, which the suite drives through failure, a slow answer and a
 renewal, and then the deployment is handed the credential re-issued for
-offline. Beside it, `conflux.e2e-spec.ts` runs three machines on a conflux built
+offline. Beside it, `conflux.e2e-spec.ts` runs three nodes on a conflux built
 around the same pair, which the API image runs too.
 
 ## Layout
@@ -234,7 +235,7 @@ ci/
   tree/                 the CI tree: genesis, parent and guardian realm, for tests only
   anchor-pair.sh        anchor's pair, from source, pinned to the CI tree
   conflux-build.sh      conflux, from source, around that pair
-  system/               the system suite: sealed stack, machines, runner
+  system/               the system suite: sealed stack, nodes, runner
 docs/                   The documents indexed above
 ```
 
@@ -267,7 +268,7 @@ These are covered properly in the docs, but they surprise people:
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
 
-- **A machine is commissioned, never enrolled.** Guardian serves no enrolment
+- **A node is commissioned, never enrolled.** Guardian serves no enrolment
   route at all: an operator commissions a node in advance, its identity is drawn
   here, and they are handed one file to install with `conflux enrol`. Anonymous
   self-service enrolment is the public realm's product and the opposite of this
@@ -299,11 +300,11 @@ These are covered properly in the docs, but they surprise people:
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
   distribute, so the credential window is the revocation latency. anchor has
-  something faster — a block — and guardian publishes it, but no machine it
+  something faster — a block — and guardian publishes it, but no node it
   commissions ever carries that power: a realm's admin node holds it for ten
   minutes around the operator's action, or, with console control off, an
   operator's conflux holds it on a fixed-term credential of a day at most. A
-  stolen machine can act on nothing.
+  stolen node can act on nothing.
   → [compliance.md](docs/compliance.md#9-revocation-latency-is-a-credential-window)
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs

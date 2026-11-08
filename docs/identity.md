@@ -11,11 +11,11 @@ is a **Keycloak realm** configuration, not an application concern.
 > | | |
 > |---|---|
 > | **Keycloak realm** | `guardian`, in the identity provider. Where *people* sign in; where the four roles below live. This page. |
-> | **overlay realm** | a root key and the credentials it signs. What separates one set of *machines* from another. [overlay.md](overlay.md). |
+> | **overlay realm** | a root key and the credentials it signs. What separates one set of *nodes* from another. [overlay.md](overlay.md). |
 >
 > The convention across this documentation and the code is to write both out in
 > full, always. "Realm" on its own means neither. Where they appear together —
-> an operator holding a role in a Keycloak realm, commissioning a machine into
+> an operator holding a role in a Keycloak realm, commissioning a node into
 > an overlay realm — the sentence says which each time, even when it reads
 > heavily, because the reader who has to re-derive it is the reader who gets it
 > wrong.
@@ -198,10 +198,10 @@ those records have been read both read as unknown.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
-- **Delete an account that still owns a running machine.** Every machine
-  answers to an enabled person; a manager hands it on first (Machines, Owner,
-  recorded), then the account goes. A revoked machine keeps its owner as a
-  record and holds up nothing.
+- **Delete an account that still owns a running node.** Every node answers
+  to an enabled person; a manager hands it on first (Nodes, Owner, recorded),
+  then the account goes. A revoked node keeps its owner as a record and
+  holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
@@ -315,7 +315,7 @@ more at most.
 
 Four tiers, declared in the **Keycloak realm** and emitted in the access token as
 a `guardian_roles` claim. They govern what a person may do to the **overlay
-realm** tree and the machines in it — two different things called "realm", as the
+realm** tree and the nodes in it — two different things called "realm", as the
 box at the top of this page says.
 
 | Keycloak realm role | What it is |
@@ -323,7 +323,7 @@ box at the top of this page says.
 | `guardian-admin` | Shapes the deployment: the overlay realm tree, and anything irreversible |
 | `guardian-manager` | Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all |
 | `guardian-auditor` | Reads everything, including the renewal record. Acts on nothing |
-| `guardian-user` | Deploys machines with credentials handed to them, and reads enough to see whether it worked |
+| `guardian-user` | Deploys nodes with credentials handed to them, and reads enough to see whether it worked |
 
 A fifth role stands **outside the ladder**: `guardian-external-auditor`, for an
 auditor from outside the organisation. No composite contains it and it contains
@@ -393,14 +393,14 @@ operator mints.)
 **The manifest is `manager`, not `user`.** It carries the identity seed and the
 renewal bearer, so whoever holds it *is* that anchor and can keep it current. A
 user is somebody a manager gave one to; letting the lowest tier fetch any
-machine's would make it able to walk off with the fleet. There is no user-facing
-renewal route either, and none is needed: the machine renews itself over the
+node's would make it able to walk off with the fleet. There is no user-facing
+renewal route either, and none is needed: the node renews itself over the
 `@Public()` route below, with the bearer inside the file it was given.
 
-## Machines are not people, and are authenticated somewhere else entirely
+## Nodes are not people, and are authenticated somewhere else entirely
 
 One route in this API that changes anything is `@Public()` to the session guard:
-where a commissioned machine comes back for a fresh credential. The others are
+where a commissioned node comes back for a fresh credential. The others are
 the health probes, the certificate authorities' distribution point (`/ca/`,
 published files, read-only) and the collector's OTLP ingestion, which caddy
 does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak
@@ -412,7 +412,7 @@ subject, and routinely an expired credential.
 per-node secret sealed in the database, together with the node id in the path and
 the AnchorID in the body.
 
-Keeping the two mechanisms visibly separate is the point: a machine route sitting
+Keeping the two mechanisms visibly separate is the point: a node route sitting
 among session-authenticated ones invites somebody to assume it is one. It has its
 own controller for that reason. See
 [contracts/guardian-node.md](contracts/guardian-node.md).

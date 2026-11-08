@@ -34,15 +34,15 @@ Seven services. Two networks: `guardian-internal` (`internal: true`, carrying
 Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
 **One port is published: caddy's 443**, and everything reachable from the network
-is behind it, by path — the console, Keycloak at `/auth`, the machine renewal
+is behind it, by path — the console, Keycloak at `/auth`, the node renewal
 route, each certificate authority's revocation lists and CA certificates at
 `/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
-because every machine this deployment commissions renews over it, and a node
+because every node this deployment commissions renews over it, and a node
 whose credential has already expired has no other route in: anchor will not start
-on an expired credential, so the machine has no overlay to come over. The
+on an expired credential, so the node has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
-unauthenticated surface is two health probes, exactly one machine route, which
+unauthenticated surface is two health probes, exactly one node route, which
 authenticates in its service against a sealed per-node secret, and the
 authorities' distribution point, which serves files published by design (a CRL
 and a CA certificate, read from the database and never signed on request). The route the
@@ -156,7 +156,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 - **The last day at a glance.** `GET /realms/:realmId/renewals` (auditor) is not a log but
   one object: `hours`, the last 24 hours an hour at a time, oldest first, each with how many
   renewals were `renewed` and `refused`, counted in Postgres over the realm's index, so a
-  revoked machine retrying every minute counts as every attempt it made; `lastRefusal`, the
+  revoked node retrying every minute counts as every attempt it made; `lastRefusal`, the
   latest refusal in those hours, or null; and `latest`, each node's latest attempt, newest
   first. The console's figures and badges read it; its Renewals page reads the history.
 
@@ -186,7 +186,7 @@ What is not small is the daemon beside it. `anchord` signs realm and anchor
 credentials with ML-DSA, in Go, outside the validated OpenSSL this image links
 Node against — and that is the largest exception in the register. It cannot be
 argued down the way a session-authentication exception can, because these
-signatures are what admit a machine to a realm rather than what authenticate a
+signatures are what admit a node to a realm rather than what authenticate a
 transport session. See [fips.md](fips.md).
 
 The API drives that daemon over gRPC rather than by running `anchorctl`, and

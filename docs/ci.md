@@ -80,7 +80,7 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 | `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
-| `system` | the whole product, sealed, on real machines in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |
+| `system` | the whole product, sealed, on real nodes (each in its own container) in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |
 
 Lint, format, ShellCheck, actionlint, dependency and licence scans and the proto check run
 locally, in the maintenance pass, not here. The API's e2e suite and the app's live suite stay
@@ -135,7 +135,7 @@ Every `ci.yml` job runs on the organisation's self-hosted runner, labelled `Dock
 outlives the job. So nothing a job writes in the checkout is root's (every container runs as
 the runner's user), the anchor pair and the conflux build are kept between runs
 (`GUARDIAN_CI_CACHE`, by default `~/.cache/guardian-ci`), and the system suite takes a lock per
-host, since two runs side by side would contend for its machines. No job runs a fork's pull
+host, since two runs side by side would contend for its nodes. No job runs a fork's pull
 request: the machine survives the job, holds a Docker socket, and can mint a token that reads
 anchor. `branch-flow.yml` and `back-merge.yml` run on GitHub's `ubuntu-latest` instead, not
 on this runner.
