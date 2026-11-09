@@ -47,6 +47,7 @@ import { useAuditCatalogue, useAuditTests, useRefreshAuditTests } from "@/hooks/
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuditTest, ApiCatalogue } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 const FILTERS: { value: TestFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -234,11 +235,10 @@ function Tests({ ran }: { ran: string | null }) {
               })}
             </TableRows>
           </Table>
-          {tests.isPending && <Loading label="Loading tests…" lines={5} className="p-4" />}
-          {!tests.isPending && rows.length === 0 && (
-            <NoMatch onClear={narrowed ? clear : undefined}>
-              {tests.error ? tests.error.message : narrowed ? "No tests match." : "No tests have run."}
-            </NoMatch>
+          {tests.isPending && <Loading label="Loading tests…" shape="rows" lines={5} />}
+          {!tests.isPending && tests.error && <ReadError title="Tests could not be loaded" error={tests.error} retry={tests} />}
+          {!tests.isPending && !tests.error && rows.length === 0 && (
+            <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No tests match." : "No tests have run."}</NoMatch>
           )}
         </div>
         <DataPager pager={pager} className="max-md:hidden" />

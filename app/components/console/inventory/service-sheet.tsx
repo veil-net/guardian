@@ -24,7 +24,7 @@ import {
   WHO_LABEL,
   WINDOW_WORDS,
 } from "@/components/console/inventory/vocabulary"
-import { Loading, Note, StatusDot, tableCell, tableHead, tableHeadRow, UnderlineTabs } from "@/components/console/primitives"
+import { Loading, StatusDot, tableCell, tableHead, tableHeadRow, UnderlineTabs } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { useInventoryService, type ScopedService } from "@/hooks/use-inventory"
 import { useLatest } from "@/hooks/use-latest"
@@ -33,6 +33,7 @@ import type { ApiInventoryServiceDetail, InventoryBlocker, InventoryPolicy, Inve
 import { ago, fdate, plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import { riskTone, toneBadge } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 /** The pair a finding sheet shows: its realm and its id. */
 export interface OpenPair {
@@ -100,9 +101,11 @@ export function ServiceSheet({
                 <SheetTitle className="text-lg font-semibold">Service pair</SheetTitle>
                 <SheetDescription>{q.error ? "The service pair could not be loaded." : "Loading evidence…"}</SheetDescription>
               </SheetHeader>
-              <div className="p-4">
-                {q.error ? <Note>{q.error.message}</Note> : <Loading label="Loading evidence…" lines={6} />}
-              </div>
+              {q.error ? (
+                <ReadError title="The service pair could not be loaded" error={q.error} retry={q} />
+              ) : (
+                <Loading label="Loading evidence…" shape="facts" lines={6} className="p-4" />
+              )}
             </>
           )}
         </div>

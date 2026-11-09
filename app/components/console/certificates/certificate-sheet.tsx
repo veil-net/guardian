@@ -54,6 +54,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiCertificateDetail, ApiEndpoint, ApiPkiEvent } from "@/lib/guardian/api-types"
 import { ago, DAY, daysLeft, fdate, ftime, getNow, ms, plural } from "@/lib/guardian/format"
 import { timeLeftTone, type Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 type Tab = "overview" | "chain" | "endpoints" | "history"
 
@@ -90,7 +91,11 @@ export function CertificateSheet() {
               <SheetTitle className="text-lg font-semibold">Certificate</SheetTitle>
               <SheetDescription>{q.error ? "The certificate could not be loaded." : "Verifying the chain…"}</SheetDescription>
             </SheetHeader>
-            <div className="p-4">{q.error ? <Note>{q.error.message}</Note> : <Loading label="Verifying the chain…" lines={6} />}</div>
+            {q.error ? (
+              <ReadError title="The certificate could not be loaded" error={q.error} retry={q} />
+            ) : (
+              <Loading label="Verifying the chain…" shape="facts" lines={6} className="p-4" />
+            )}
           </div>
         )}
       </SheetContent>

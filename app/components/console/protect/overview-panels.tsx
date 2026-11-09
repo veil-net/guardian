@@ -38,6 +38,8 @@ import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardi
 import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
+import { ReadError } from "@/components/console/states"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 type Reading = { n: NodeView; t: NodeTelemetry }
 
@@ -511,11 +513,11 @@ export function LatestControlCard({ className }: { className?: string }) {
         }
       />
       {events.pending ? (
-        <Loading label="Loading activity…" lines={3} className="p-4" />
+        <Loading label="Loading activity…" shape="rows" lines={3} />
       ) : events.error ? (
-        <p className="p-4 text-xs text-muted-foreground">{events.error.message}</p>
+        <ReadError title="Control activity could not be loaded" error={events.error} />
       ) : events.data.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No control actions recorded.</p>
+        <NoMatch className="py-6">No control actions recorded.</NoMatch>
       ) : (
         <ol aria-label="Latest control activity">
           {events.data.map((e) => {

@@ -2,16 +2,18 @@
 
 import type * as React from "react"
 
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NewAuthorityButton, useCertBlock } from "@/components/console/certificates/actions"
 import { AuthorityCards } from "@/components/console/certificates/authority-card"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { Loading, Page, PageHeader } from "@/components/console/primitives"
 import { Unavailable } from "@/components/console/views/certificates"
 import { useAuthorities } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuthority } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
+import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
+import { FileBadgeIcon } from "lucide-react"
+import { Card } from "@/components/ui/card"
 
 /** The page's line: how many authorities, and whether they are post-quantum throughout. */
 function authoritiesSummary(list: ApiAuthority[]) {
@@ -62,20 +64,20 @@ function Authorities({ header, list, pending, error }: { header: React.ReactNode
   const block = useCertBlock()
 
   const body = (() => {
-    if (pending) return <Loading label="Loading certificate authorities…" lines={6} />
-    if (error) return <Note>{error.message}</Note>
+    if (pending) return <Loading label="Loading certificate authorities…" lines={6} className="bg-card p-4 ring-1 ring-foreground/10" />
+    if (error)
+      return (
+        <Card className="gap-0 py-0">
+          <ReadError title="Certificate authorities could not be loaded" error={error} />
+        </Card>
+      )
     if (list.length === 0)
       return (
-        <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
-          <EmptyHeader className="max-w-md">
-            <EmptyTitle className="font-semibold">No certificate authority</EmptyTitle>
-            <EmptyDescription>
-              {g.can.realm
-                ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
-                : "An admin must create a certificate authority before certificates can be issued."}
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <EmptyState icon={<FileBadgeIcon />} title="No certificate authority" className={emptyCard}>
+          {g.can.realm
+            ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
+            : "An admin must create a certificate authority before certificates can be issued."}
+        </EmptyState>
       )
     return <AuthorityCards authorities={list} />
   })()

@@ -42,7 +42,6 @@ import {
   linkText,
   Loading,
   Meter,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -63,6 +62,7 @@ import {
 } from "@/hooks/use-inventory"
 import type { ApiCertificate, InventorySource } from "@/lib/guardian/api-types"
 import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Evidence to hand over: the CBOM and the inventory as one matrix by realm,
@@ -151,7 +151,7 @@ function Reports() {
               {inv.pending ? (
                 <Loading label="Loading inventory…" lines={6} className="bg-card p-6" />
               ) : inv.error || !inv.data ? (
-                <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
+                <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card" />
               ) : (
                 <Summary inv={inv.data} scope={scope} certs={Object.values(certificates.data ?? {})} />
               )}
@@ -317,7 +317,7 @@ function CertificatesExport({
         {pending ? (
           <Loading label="Loading certificates…" lines={4} className="p-4" />
         ) : error ? (
-          <Note className="m-4">{error.message}</Note>
+          <ReadError title="Certificates could not be loaded" error={error} />
         ) : (
           <div className="flex flex-col gap-3 p-4">
             <div className="flex flex-wrap items-baseline gap-x-2">

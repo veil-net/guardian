@@ -61,6 +61,7 @@ import { useOperator } from "@/hooks/use-console"
 import type { ApiAuditDetail, ApiAuditRequest, ApiCatalogue, ApiEvidenceItem } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { useUiStore } from "@/stores/ui"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 /** The initialisms in an item's id, as its name says them. */
 const INITIALISMS: Record<string, string> = { cbom: "CBOM", tls: "TLS", ism: "ISM" }
@@ -302,7 +303,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
   return (
     <div className="flex flex-col">
       {current.length === 0 ? (
-        <p className="border-b px-4 py-3 text-sm text-muted-foreground">No external auditors admitted.</p>
+        <NoMatch className="border-b py-6">No external auditors admitted.</NoMatch>
       ) : (
         <ul aria-label="Members" className="divide-y border-b">
           {current.map((m) => (
@@ -514,7 +515,7 @@ export function AuditEvidence({ audit }: { audit: ApiAuditDetail }) {
     ? packItems(catalogue.data, audit.frameworks)
     : [...new Set(audit.requests.flatMap((r) => r.evidence))].map((id) => ({ id, name: itemName(undefined, id), kind: null }))
   if (op.can.audit && catalogue.isPending) return <Loading label="Loading evidence…" lines={4} className="p-4" />
-  if (!items.length) return <p className="px-4 py-3 text-sm text-muted-foreground">No evidence cited yet. Answers point at the evidence they rest on.</p>
+  if (!items.length) return <NoMatch className="py-6">No evidence cited yet. Answers point at the evidence they rest on.</NoMatch>
   return (
     <ul aria-label="Audit evidence" className="divide-y">
       {items.map((e) => (

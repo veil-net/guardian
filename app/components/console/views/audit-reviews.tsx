@@ -21,7 +21,6 @@ import {
   Loading,
   Meter,
   MixBar,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -37,6 +36,7 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiReview, ApiReviewDetail, ApiReviewItem } from "@/lib/guardian/api-types"
 import { fdate, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 const head = tableHead
 const cell = tableCell
@@ -230,10 +230,11 @@ function AllReviews({
           })}
         </TableRows>
       </Table>
-      {pending && <Loading label="Loading access reviews…" lines={3} className="p-4" />}
-      {!pending && rows.length === 0 && (
+      {pending && <Loading label="Loading access reviews…" shape="rows" lines={3} />}
+      {!pending && error && <ReadError title="Access reviews could not be loaded" error={error} />}
+      {!pending && !error && rows.length === 0 && (
         <NoMatch onClear={q ? () => setQuery("") : undefined}>
-          {error ?? (q ? "No access reviews match." : "No access reviews. An admin can start one.")}
+          {q ? "No access reviews match." : "No access reviews. An admin can start one."}
         </NoMatch>
       )}
       {all.length > 0 && <DataPager pager={pager} />}
@@ -261,7 +262,11 @@ function Review({ id }: { id: string }) {
     return (
       <Card className="gap-0 py-0">
         <PanelHeader title="Access review" />
-        {review.error ? <Note>{review.error.message}</Note> : <Loading label="Loading access review…" lines={5} className="p-4" />}
+        {review.error ? (
+          <ReadError title="The access review could not be loaded" error={review.error} retry={review} />
+        ) : (
+          <Loading label="Loading access review…" lines={5} className="p-4" />
+        )}
       </Card>
     )
   return <ReviewCard r={r} />

@@ -6,7 +6,8 @@ import { cn } from "cn"
 
 import { buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Loading, Note, PanelHeader } from "@/components/console/primitives"
+import { Loading, PanelHeader } from "@/components/console/primitives"
+import { ReadError } from "@/components/console/states"
 
 /**
  * One matrix for what a page hands over: what each file is and holds, once,
@@ -102,7 +103,7 @@ export function ExportMatrix({
         {pending ? (
           <Loading label="Loading exports…" lines={4} className="p-4" />
         ) : error ? (
-          <Note className="m-4">{error.message}</Note>
+          <ReadError title="Exports could not be loaded" error={error} />
         ) : (
           <>
             {/* Wide: a table, each file under its format's column. */}

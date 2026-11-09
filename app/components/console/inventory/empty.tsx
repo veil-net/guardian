@@ -4,7 +4,6 @@ import Link from "next/link"
 import { ChevronRightIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Card } from "@/components/ui/card"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
@@ -13,6 +12,7 @@ import { linkText, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiInventory } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
+import { emptyCard, EmptyState } from "@/components/console/states"
 
 /** "4 of 6 nodes reporting · Last record 2m ago": so no figure beside it is read without it. */
 export function CoverageLine({ coverage, className }: { coverage: ApiInventory["coverage"]; className?: string }) {
@@ -40,28 +40,31 @@ export function CoverageLine({ coverage, className }: { coverage: ApiInventory["
 export function NothingAssessed({ observers }: { observers: string }) {
   const command = observeCommand(useConsole().deployment.otlpEndpoint)
   return (
-    <Card className="items-center gap-4 px-5 py-14 text-center">
-      <span className="flex size-10 items-center justify-center bg-muted">
-        <ShieldCheckIcon aria-hidden className="size-5 text-muted-foreground" />
-      </span>
-      <div className="flex max-w-md flex-col items-center gap-2">
-        <h2 className="text-base font-semibold">No traffic assessed yet</h2>
-        <p className="text-sm text-muted-foreground">
-          The inventory is built from traffic that nodes observe in transit. Enable the observer; the first records
-          arrive within a minute.
-        </p>
-      </div>
-      <div className="dark flex w-full max-w-md items-center gap-2 bg-background pr-1.5 text-left text-foreground">
-        <CodeBlock prompt lines={[command]} className="flex-1" />
-        <CopyButton value={command} label="Copy command" />
-      </div>
-      <Link href={observers} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
-        View observers
-        <ChevronRightIcon aria-hidden className="size-3.5" />
-      </Link>
-      <p className="text-xs text-muted-foreground">
-        For new nodes, select <span className="text-foreground">Observe traffic</span> when commissioning.
-      </p>
-    </Card>
+    <EmptyState
+      icon={<ShieldCheckIcon />}
+      title="No traffic assessed yet"
+      heading={2}
+      className={emptyCard}
+      action={
+        <>
+          <div className="dark flex w-full items-center gap-2 bg-background pr-1.5 text-left text-foreground">
+            <CodeBlock prompt lines={[command]} className="flex-1" />
+            <CopyButton value={command} label="Copy command" />
+          </div>
+          <Link href={observers} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
+            View observers
+            <ChevronRightIcon aria-hidden className="size-3.5" />
+          </Link>
+        </>
+      }
+      note={
+        <>
+          For new nodes, select <span className="text-foreground">Observe traffic</span> when commissioning.
+        </>
+      }
+    >
+      The inventory is built from traffic that nodes observe in transit. Enable the observer; the first records arrive
+      within a minute.
+    </EmptyState>
   )
 }

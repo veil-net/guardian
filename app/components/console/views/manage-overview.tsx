@@ -38,6 +38,7 @@ import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
 import { fday, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Manage's overview: the accounts, the certificates' time left and keys and
@@ -342,17 +343,17 @@ function PanelLoading({ title, className }: { title: string; className?: string 
   return (
     <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader title={title} />
-      <Loading label={`Loading ${title.toLowerCase()}…`} lines={4} className="p-4" />
+      <Loading label={`Loading ${title.toLowerCase()}…`} shape="rows" lines={4} />
     </Card>
   )
 }
 
-/** A panel whose read failed, saying why under its title. */
+/** A panel whose read failed, saying what and why under its title. */
 function PanelNote({ title, note, className }: { title: string; note: string; className?: string }) {
   return (
     <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader title={title} />
-      <Note>{note}</Note>
+      <ReadError title={`${title} could not be loaded`} error={note} />
     </Card>
   )
 }

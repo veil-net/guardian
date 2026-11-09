@@ -9,6 +9,7 @@ import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
 import type { ApiMetricChart } from "@/lib/guardian/api-types"
 import { formatMetric, METRIC_GROUPS } from "@/lib/guardian/metric-format"
+import { ReadError } from "@/components/console/states"
 
 const RANGES: { value: HistoryRange; label: string }[] = [
   { value: "1h", label: "1h" },
@@ -42,7 +43,12 @@ export function History({ n }: { n: NodeView }) {
     )
   }
   if (q.isPending) return <Body controls={controls}>{<Loading label="Querying Prometheus…" lines={4} />}</Body>
-  if (q.error) return <Body controls={controls}>{<Note>{q.error.message}</Note>}</Body>
+  if (q.error)
+    return (
+      <Body controls={controls}>
+        <ReadError title="History could not be loaded" error={q.error} retry={q} className="p-0" />
+      </Body>
+    )
 
   const h = q.data
   if (h.prometheus !== "ok" || !h.charts) {

@@ -54,6 +54,7 @@ import { useAccounts, useRefreshAccounts } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 const FILTERS: { value: PeopleFilter; label: string; test: (a: ApiAccount) => boolean }[] = [
   { value: "all", label: "All", test: () => true },
@@ -258,11 +259,10 @@ function People() {
             })}
           </TableRows>
         </Table>
-        {accounts.isPending && <Loading label="Loading accounts…" lines={5} className="p-4" />}
-        {!accounts.isPending && rows.length === 0 && (
-          <NoMatch onClear={narrowed ? clear : undefined}>
-            {accounts.error ? accounts.error.message : narrowed ? "No person matches." : "No accounts."}
-          </NoMatch>
+        {accounts.isPending && <Loading label="Loading accounts…" shape="rows" lines={5} />}
+        {!accounts.isPending && accounts.error && <ReadError title="Accounts could not be loaded" error={accounts.error} retry={accounts} />}
+        {!accounts.isPending && !accounts.error && rows.length === 0 && (
+          <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No person matches." : "No accounts."}</NoMatch>
         )}
       </div>
       <DataPager pager={pager} />

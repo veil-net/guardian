@@ -32,12 +32,13 @@ import { NothingAssessed } from "@/components/console/inventory/empty"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { ALL_REALMS, discoverHref, inventoryHref, scopeFrom } from "@/components/console/inventory/vocabulary"
 import { stagger, staggerItem } from "@/components/console/motion"
-import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { Loading, Page, PageHeader } from "@/components/console/primitives"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import { useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, inventoryExportHref, useScopedInventory } from "@/hooks/use-inventory"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Discover's overview: what the fleet's traffic and certificates say about its
@@ -112,8 +113,8 @@ function Discover() {
 
   const body = (() => {
     const data = inv.data
-    if (inv.pending) return <Loading label="Loading inventory…" lines={8} />
-    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
+    if (inv.pending) return <Loading label="Loading inventory…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
+    if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0)
       return (
         <>

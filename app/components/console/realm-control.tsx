@@ -10,12 +10,13 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { dataPanel, dataPanelBody, PanelHeader, StatusDot, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, Loading, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow, TableRows } from "@/components/console/primitives"
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
 import { ftime, short } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 /**
  * The blocks in force in a realm, as its admin node holds them: which node,
@@ -183,8 +184,10 @@ export function ControlActivity({ r }: { r: RealmView }) {
         </DataToolbar>
       )}
       {all.length === 0 ? (
-        events.isPending || events.error ? (
-          <p className="p-4 text-xs/relaxed text-muted-foreground">{events.error ? events.error.message : "Loading activity…"}</p>
+        events.isPending ? (
+          <Loading label="Loading activity…" shape="rows" lines={3} />
+        ) : events.error ? (
+          <ReadError title="Control activity could not be loaded" error={events.error} retry={events} />
         ) : (
           <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
             <p className="text-sm font-medium">No control actions recorded in {r.label}</p>

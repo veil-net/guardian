@@ -28,6 +28,7 @@ import { confluxDownloadHref, useCheckConflux, useConflux } from "@/hooks/use-co
 import type { ApiConflux, ApiConfluxBuild } from "@/lib/guardian/api-types"
 import { ago, fdate, ftime, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 /**
  * conflux as this guardian serves it: the build for each platform of the
@@ -110,7 +111,7 @@ export function ConfluxPanel() {
         }
       />
       {q.isPending ? (
-        <Loading label="Loading conflux release…" className="p-4" />
+        <Loading label="Loading conflux release…" shape="rows" lines={4} />
       ) : q.error || !c ? (
         <Note className="m-4">{q.error?.message ?? "The conflux release could not be loaded."}</Note>
       ) : (
@@ -169,7 +170,7 @@ export function ConfluxPanel() {
           </div>
           <div className="min-w-0 flex-1 xl:border-l">
             {c.binaries.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">No conflux builds are served yet.</p>
+              <NoMatch className="py-6">No conflux builds are served yet.</NoMatch>
             ) : (
               <>
                 <ul aria-label="conflux builds" className="divide-y md:hidden">

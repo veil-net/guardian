@@ -17,7 +17,7 @@ import { CoverageLine, NothingAssessed } from "@/components/console/inventory/em
 import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
-import { Loading, Note, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
+import { Loading, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -26,6 +26,7 @@ import {
   useRefreshInventoryMachines,
   useScopedInventory,
 } from "@/hooks/use-inventory"
+import { ReadError } from "@/components/console/states"
 
 /**
  * The PQC inventory: every cryptographic exchange each realm's observing
@@ -123,8 +124,8 @@ function Inventory() {
           refresh={refreshMachines}
         />
       )
-    if (report.pending) return <Loading label="Loading inventory…" lines={6} />
-    if (report.error || !data) return <Note>{report.error?.message ?? "The inventory could not be loaded."}</Note>
+    if (report.pending) return <Loading label="Loading inventory…" shape="rows" lines={6} className="bg-card ring-1 ring-foreground/10" />
+    if (report.error || !data) return <ReadError title="The inventory could not be loaded" error={report.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ ...params, tab: "observers" })} />
     if (params.tab === "algorithms")
       return <InventoryAlgorithms services={data.services} refresh={refresh} onPick={(group) => set({ tab: "connections", group })} />

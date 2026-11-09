@@ -18,6 +18,8 @@ import { useCertificates, useCertToolkit, useEndpoints, useProbeAll } from "@/ho
 import { useConsole } from "@/hooks/use-console"
 import type { ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
 import { daysLeft } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
+import { Card } from "@/components/ui/card"
 
 /**
  * The TLS endpoints this guardian probes, and whether each negotiates
@@ -88,9 +90,11 @@ export function EndpointsView() {
         </Note>
       )}
       {endpoints.isPending ? (
-        <Loading label="Loading endpoints…" lines={6} />
+        <Loading label="Loading endpoints…" shape="rows" lines={6} className="bg-card ring-1 ring-foreground/10" />
       ) : endpoints.error ? (
-        <Note>{endpoints.error.message}</Note>
+        <Card className="gap-0 py-0">
+          <ReadError title="TLS endpoints could not be loaded" error={endpoints.error} retry={endpoints} />
+        </Card>
       ) : (
         <>
           {list.length > 0 && (

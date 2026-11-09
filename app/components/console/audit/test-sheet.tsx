@@ -18,7 +18,7 @@ import {
   testSaid,
 } from "@/components/console/audit/vocabulary"
 import { InfoTip } from "@/components/console/info-tip"
-import { Eyebrow, linkText, Loading, Note, SheetSection } from "@/components/console/primitives"
+import { Eyebrow, linkText, Loading, SheetSection } from "@/components/console/primitives"
 import { StatusHistory, type StatusChange } from "@/components/console/status-history"
 import { useAuditCatalogue, useAuditTest, useAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
@@ -26,6 +26,7 @@ import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiAuditTest, ApiAuditTestDetail } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * One test: how it stands, since when and when it last ran, overdue or not,
@@ -62,9 +63,11 @@ export function TestSheet({ open, onClose }: { open: string | null; onClose: () 
                 <SheetTitle className="text-lg font-semibold">{listed?.title ?? "Audit test"}</SheetTitle>
                 <SheetDescription>{detail.error ? "The test could not be loaded." : "Loading test results…"}</SheetDescription>
               </SheetHeader>
-              <div className="p-4">
-                {detail.error ? <Note>{detail.error.message}</Note> : <Loading label="Loading test results…" lines={6} />}
-              </div>
+              {detail.error ? (
+                <ReadError title="The test could not be loaded" error={detail.error} retry={detail} />
+              ) : (
+                <Loading label="Loading test results…" shape="facts" lines={6} className="p-4" />
+              )}
             </>
           )}
         </div>

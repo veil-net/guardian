@@ -35,7 +35,6 @@ import {
   dataPanel,
   dataPanelBody,
   Loading,
-  Note,
   Page,
   PageHeader,
   RowOpenButton,
@@ -52,6 +51,7 @@ import { evidenceHref, useAuditCatalogue, useRefreshCatalogue } from "@/hooks/us
 import { useConsole } from "@/hooks/use-console"
 import type { ApiCatalogue, ApiCatalogueControl } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 const FILTERS: { value: ControlFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -177,7 +177,7 @@ function Controls() {
       {catalogue.isPending ? (
         <Loading label="Loading catalogue…" lines={3} className="bg-card p-4 ring-1 ring-foreground/10" />
       ) : catalogue.error ? (
-        <Note>{catalogue.error.message}</Note>
+        <ReadError title="The catalogue could not be loaded" error={catalogue.error} retry={catalogue} className="bg-card ring-1 ring-foreground/10" />
       ) : (
         framework &&
         catalogue.data && (
@@ -303,14 +303,10 @@ function Controls() {
               })}
             </TableRows>
           </Table>
-          {catalogue.isPending && <Loading label="Loading catalogue…" lines={5} className="p-4" />}
-          {!catalogue.isPending && rows.length === 0 && (
+          {catalogue.isPending && <Loading label="Loading catalogue…" shape="rows" lines={5} />}
+          {!catalogue.isPending && !catalogue.error && rows.length === 0 && (
             <NoMatch onClear={narrowed ? clear : undefined}>
-              {catalogue.error
-                ? catalogue.error.message
-                : narrowed
-                  ? "No requirements match."
-                  : "No requirements in this framework are mapped to guardian evidence."}
+              {narrowed ? "No requirements match." : "No requirements in this framework are mapped to guardian evidence."}
             </NoMatch>
           )}
         </div>
