@@ -11,8 +11,12 @@ the code is the reference, and this page says when to reach for which.
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
 | A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack); the labelled step header is `StepsHeader` | `steps.tsx` |
 | A field with its hint, and the problem with it said under it | `FormField` (label, tip, hint, `problem`, `after`; the input gets `aria-invalid` and `aria-describedby`), `ProblemText` (a problem in words, the mark first), `FieldProblem` + `problemOf` | `form-field.tsx` |
-| What a destructive confirmation does, in order | `ConsequenceList` (Now, a date, Undo) | `consequence-list.tsx` |
-| What ends a record, as the last section of its page | `EndSection` (its consequence, the destructive button, disabled with its `reason` beside it) | `end-section.tsx` |
+| What a destructive confirmation does, in order | `ConsequenceList` (Now, a date, Kept, Undo) | `consequence-list.tsx` |
+| What ends a record, as the last section of its page | `EndSection` (its consequence, the destructive button, disabled with its `reason` beside it); several actions on one record (a person's account), `items` (`EndItem`: its line and its button, the ones that cut something off last) | `end-section.tsx` |
+| A secret handed over once: a temporary password, a key made here | `ShownOnce` (the warning on the medium tint, then the `secret` with Copy, or the `action` that saves it), `SHOWN_ONCE` | `shown-once.tsx` |
+| A chain of trust read down from its root: a certificate's chain, an authority's hierarchy | `TrustChain` (`ChainLink`: role, name, key and class, how it was signed, a line, a note at its top end; `end` a last box such as what it issued) | `trust-chain.tsx` |
+| A table narrowed by several things at once | `Facets` (`Facet`: a titled group of boxes, each its count and what it carries, `after`), `FilterChip`, `FiltersButton`, `FilterSheet`; `filterRail` for the column | `facets.tsx`, `primitives.tsx` |
+| A part of a sheet's tab | `SheetSection` (small heading over a rule, its meta, tip and action) | `primitives.tsx` |
 | Rows that are a tree (realms, a chain of authorities) | `treeRows` (order and lines), `TreeCell` (the first cell, indented, its lines drawn), `treeIndent` (a phone's indented list) | `tree-table.tsx` |
 | A fitted table page's figures in one short strip, and a day by hour | `CompactStrip` (`CompactFigure`: label, figure, mark, note or action), `HourBars` (a bar an hour, parts stacked, legend and ticks) | `compact-strip.tsx` |
 | Where nodes sit and who reaches whom, edited in place with a preview | `ReachGrid` (a row a node, its compartments moved in place, a cell a pair; the typed set previewed before Move), `exchange` | `reach-grid.tsx` |
@@ -26,14 +30,15 @@ the code is the reference, and this page says when to reach for which.
 | How a control order went | `ControlOutcome` (Done, Refused, Failed as the dot and the word), `ACTION`, `detailOf`; a realm's blocks, `BlocksCard` (`title`) | `realm-control.tsx` |
 | Who answers for a node, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
 | Where a node sits, moved in place | `CompartmentsEdit` (the sheet's row, each node on Access) | `node-controls.tsx` |
-| A person as Manage says them: their state, their role in a word, their square, their page; what they own, commissioned and issued; what an admin may change on them | `personState` + `PersonStateMark` (Active, Pending setup, Disabled), `roleWord`, `roleSaid`, `ROLE_WHAT`, `Initials`, `personHref`, `ownedBy`, `commissionedBy`, `issuedBy`, `changeable`, `peopleHref` | `manage/vocabulary.tsx` |
-| What an admin changes on a person, beside the value | `RoleEdit` (the role in place), `EnableButton` (Disable or Enable beside the state; `quiet` in a row), `Lockout` (Locked out and Unlock), `AccountActions` (the row's menu), `useSignOutEverywhere` | `manage/person-controls.tsx` |
-| Manage's record, said one way: accounts, certificates, sign-ins, Keycloak, a person's nodes | `accountEntry`, `pkiEntry`, `signInEntry`, `keycloakEntry`, `machineEntries`, `newestFirst`; `ActivityList` (an overview's or a person's run), `OutcomeMark`, `RecordBadge`, `Actor`, `entryMeta`; the lookups, `useActivityContext` | `manage/activity.tsx` |
+| A person as Manage says them: their one state, their role in a word, their square, their page; what they own, commissioned and issued; what an admin may change on them | the account state mark: `accountState`, `ACCOUNT_STATE`, `ACCOUNT_STATES`, `personState` + `PersonStateMark` (Active, Pending setup, Locked out, Disabled); `roleWord`, `roleSaid`, `ROLE_WHAT`, `Initials`, `personHref`, `ownedBy`, `commissionedBy`, `issuedBy`, `changeable`, `peopleHref` | `manage/vocabulary.tsx` |
+| What an admin changes on a person, beside the value | `RoleEdit` (the role in place; `explain` says what the role may do, and what removing it takes away), `EnableButton` (Disable or Enable beside the state; `quiet` in a row), `UnlockButton` (beside Locked out), `Lockout` (the High mark, the word and Unlock), `AccountActions` (the row's menu), `useSignOutEverywhere` | `manage/person-controls.tsx` |
+| Manage's record, said one way: accounts, certificates, control, sign-ins, Keycloak, a person's nodes | `accountEntry`, `pkiEntry`, `controlEntry`, `signInEntry`, `keycloakEntry`, `machineEntries`, `newestFirst`; `ActivityTable` (the record as a table, the list on a phone; `wide` with who and where from as columns), `ActivityList`, `OutcomeMark`, `RecordBadge`, `Actor`, `entryMeta`; the lookups, `useActivityContext` | `manage/activity.tsx` |
 | Issue certificate and New authority, by role, disabled with the reason | `IssueCertificateButton`, `NewAuthorityButton`, `useCertBlock` | `certificates/actions.tsx` |
-| A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days), `certShort`; the Certificates page with its filters, `certificatesHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
+| A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days, days ago once expired; `date` the day it ends under them), `certDays`, `certShort`; the Certificates page with its filters, `certificatesHref`, and its line, `certificatesSummary`; a served endpoint's status on TLS endpoints, `endpointsHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
+| A certificate authority as a card | `AuthorityCard` (its class, its files, what it is for and its default validity in place, its hierarchy as a `TrustChain` down to what it issued, its revocation list with Publish), `AuthorityCards` | `certificates/authority-card.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
 | A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, a link or a toggle, the figure and its context, the bar or a `picture` such as a sparkline, the counts, each with or without a mark); five to a row, `narrow`; a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
-| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action); one kind of thing with a column of its own (a node's credential), `column` + `aside`, and a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
+| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key), `bands`; a title that opens the item, `open`; a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
@@ -250,6 +255,8 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   box, the level's mark where the choice is a level (a risk tier), its words and
   what choosing it would leave; never a badge. Each active facet is a chip in
   the toolbar with a button that removes it, and Clear filters clears them all.
+  The facets are `facets.tsx` (`Facets`, `FilterChip`, `FiltersButton`,
+  `FilterSheet`): the inventory's connections and Manage's Activity use them.
   Below `lg` the facets open in a sheet from a Filters button in the toolbar
   (from the bottom on a phone, the side on a tablet), Clear filters at its top
   and the rows they leave at its foot ("Show 15 connections"), which closes it.
@@ -325,35 +332,88 @@ line names (a person, a certificate) is the link or button in it. A table inside
 ## Manage
 
 - A person reads the same everywhere: their square of initials, their name
-  (the username in mono under it), their state as the dot and the word
-  (`PersonStateMark`: Active, Pending setup, Disabled), a lockout as its own
-  dot and word with Unlock beside it, and their role in a word (Admin,
-  Manager, Auditor, User, No role). Keycloak's role name is the select's value
-  and the tip's, never the label.
+  (the username in mono under it), their one state as the dot and the word
+  (the account state mark, `PersonStateMark` of `accountState`: Active,
+  Pending setup at Medium, Locked out at High, Disabled muted; a lockout
+  outranks setup still to finish, and a disabled account reads Disabled
+  whatever else holds), and their role in a word (Admin, Manager, Auditor,
+  User, No role). Keycloak's role name is the select's value and the tip's,
+  never the label.
 - Every change an admin may make sits beside its value, in the People table
   and on the person's page alike, from one set of controls
-  (`manage/person-controls.tsx`): the role in place, Disable or Enable beside
-  the state, Unlock beside the lockout, and reset, sign out everywhere and
-  delete in the row's menu or the person's Profile. Own and protected accounts
-  show none of them; brokered mode keeps only disable and sign out on a
-  federated account, and unlock on any.
+  (`manage/person-controls.tsx`): the role in place, Unlock beside Locked out,
+  Disable or Enable beside the state in the table, and reset, sign out
+  everywhere and delete in the row's menu; on the person's page the account's
+  actions are an `EndSection` with `items`, last of its column (last of the
+  page on a phone): sign out, reset, then disable or enable and delete below a
+  heavier rule, each its consequence in a line. Own and protected accounts show
+  none of them; brokered mode keeps only disable and sign out on a federated
+  account, and unlock on any.
+- Manage's overview opens with four tiles (people and what stops them signing
+  in, certificates' time left, their keys, the authorities' lists), then the
+  accounts needing attention (`AttentionList` with `columns`: locked out High
+  with Unlock for an admin, pending setup Medium, disabled still holding a
+  role Low, each title opening the person) beside the roles and how people
+  sign in, then the certificates to renew (`bands`: expired, within 30 days,
+  classical key; Renew for a manager, each title opening the sheet) beside
+  ownership (those who own or issued anything; the rest named once under it).
+  The record is Activity's page.
+- People is a fitted table: the person with "you", "Agency IdP" or "Keycloak
+  only" and its tip, the role in place, the state with Unlock and Disable or
+  Enable, the last sign-in, the nodes owned, the row's menu. The state filter
+  has a choice per state with counts, the role select counts each role, and
+  Clear filters sits in the toolbar once anything is narrowed. A phone's card
+  says the state, the role and nodes, and the last sign-in (after a lockout
+  that holds while the account is disabled).
+- A person's page says their state and last sign-in in its header, then what
+  needs someone about them (their lockout or setup, the certificates they
+  issued that lapsed or end within 30 days, the nodes they own that need
+  attention), their Profile (the role in place with what it may do, and, when
+  removing it, a `ConsequenceList` before Remove role), their Sign-in (what
+  Keycloak still asks, the last sign-in, the lockout, refused sign-ins in the
+  latest record), the account's actions, their nodes, their certificates (Renew
+  within 30 days for a manager) and their record as an `ActivityTable`.
 - A person's nodes are those they own (the node's `owner`) and those they
   commissioned (`issuedBy`, their id or username), in service; a manager hands
   one on from there with `OwnerEdit`. Their certificates are those whose
   `issuedBy` names them; a client certificate whose name is a node's names
   the node.
-- Choices a link opens are in the address: People's `?filter=&role=`,
-  Certificates' `?status=&key=&authority=`, Activity's `?record=`.
-- Activity is the accounts' and the certificates' logs as one, newest first.
-  Two logs paged apart are merged only down to the oldest entry read of a log
-  that has more, so nothing reads as missing between them; Read older asks
-  each log for its next page. Each log's CSV is a link, the whole record.
+- Choices a link opens are in the address: People's `?filter=&role=` (the
+  filter's states include `locked`), Certificates' `?status=&key=&authority=`,
+  Activity's `?record=&outcome=&actor=`, each a comma-separated list, with
+  the realm scope's `?realm=`.
+- Activity is the accounts', the certificates' and the realm scope's control
+  records as one, newest first, an `ActivityTable` beside `Facets` (record,
+  outcome, actor). Logs paged apart are merged only down to the oldest entry
+  read of a log that has more, so nothing reads as missing between them; Load
+  older asks each log for its next page; each realm's control log is its own
+  `useInfiniteQuery`, a component a realm. Each log's CSV is a link, the whole
+  record, beside its record's box (the control record's one per realm), and in
+  the toolbar below `lg`.
 - A person's page reads their recent sign-ins and Keycloak's changes from the
   newest page of each (the API filters neither by person), their account and
   certificate entries, and their nodes' commissioning and revocation, and
   shows the newest twelve; Activity has the rest.
-- A table on an overview or a person's page keeps to four columns, so it needs
-  no toolbar; one with more rows than a page gets the search, refresh and
+- Certificates is a fitted table under one line (how many, from how many
+  authorities, what expired and what ends within 30 days), Export CSV and
+  Issue certificate in the header: the key and its class, the time left in the
+  time-left colour with the day it ends, the status (a revoked one with when and
+  why), where it is served with the latest probe (leading to TLS endpoints on
+  that status), the row's menu.
+- The certificate sheet keeps the state, when it ends and the key in view, the
+  chain as conflux cert verified it now as a callout on the accent's tint (the
+  critical one when it failed); its underline tabs are Overview (validity with
+  the renewal window, subject, key and signature, fingerprints, issuance),
+  Chain (a `TrustChain` and the verification's facts), Endpoints (each with its
+  probe as a tinted band and a link to TLS endpoints) and History; Revoke
+  certificate, Download and Renew are its footer.
+- Authorities is an `AuthorityCard` each under one line (how many, whether
+  post-quantum throughout).
+- Create account and Issue certificate are `StepsForm` flows whose problems
+  sit under their fields; what each hands over once is a `ShownOnce`. Disable,
+  reset, delete and revoke a certificate each confirm with a `ConsequenceList`.
+- A table on an overview or a person's page keeps to four or five columns, so it
+  needs no toolbar; one with more rows than a page gets the search, refresh and
   pager (rule 9).
 
 ## Audit
@@ -494,7 +554,9 @@ critical tint under the dialog's title: Now (what happens at once), a date
 can be reversed). Each line is its when, muted and short, and its what, in the
 page's colour. The typed confirmation follows it ("Type ws-ops-03 to confirm",
 a hint that says whether it matches), then the destructive button named for
-what it does. Revoke node and Archive realm use it.
+what it does. Revoke node, Archive realm, Disable, Reset password and Delete
+account, Revoke certificate and removing a person's role use it; Kept says
+what stays.
 
 ## End section
 
@@ -502,7 +564,39 @@ what it does. Revoke node and Archive realm use it.
 ended (a sub-realm archived): its title ("Archive office"), what it does and
 what it keeps in a line or two, and the destructive button that opens the
 confirmation. While the state forbids it, the button is disabled and the
-reason sits beside it, describing it, so nobody reaches a refusal.
+reason sits beside it, describing it, so nobody reaches a refusal. A record
+with several such actions (a person's account) lists them in one section
+(`items`): each its consequence in a line and its button, those that cut
+something off last, below a heavier rule.
+
+## Shown once
+
+`ShownOnce` hands over a secret nothing keeps (a temporary password, a key
+made here): the medium tint as a block with the key's mark, "Shown once. Copy
+it now; it cannot be retrieved later." in bold (a file: "Download it now")
+and what the secret is after it; then the secret under its visible label (an
+`output` named by it) with Copy, or the button that saves it and "Downloaded"
+once it has. What the record now is (the account, its role, Pending setup; the
+certificate's facts) follows it, then Done.
+
+## Trust chain
+
+`TrustChain` draws a chain of trust from its root: each certificate authority a
+box indented a step under the one that signed it, an elbow joining them, its
+role, its name in mono, its key with the class mark and how it was signed, one
+line (what it signs, when it ends), and a note at its top end (Key sealed, Not
+revoked · CRL 14, Trust anchor). The certificate a chain is for is ruled a
+shade stronger; `end` adds a last box (what an authority issued, on the muted
+surface). A certificate's Chain tab and an authority's Hierarchy use it.
+
+## Authority card
+
+`AuthorityCard` is one certificate authority: its name and its class ("Post-
+quantum from root to leaf"), how it was made, its files; what it is for and its
+default validity, each edited in place by an admin; its hierarchy as a
+`TrustChain` down to the certificates it issued (a count, a bar, its counts and
+View certificates); its revocation list, its number and next update as figures,
+when it was published, where it is served, and Publish revocation list.
 
 ## Tree table
 
@@ -555,14 +649,21 @@ office that can exchange data".
 
 ## Attention list
 
-`AttentionList` groups what needs someone by severity: Critical, High,
+`AttentionList` groups what needs someone by severity (or by its own `bands`,
+in their order: a certificate expired, within 30 days, on a classical key):
+Critical, High,
 Medium, Low, each a muted band with its mark, its word and its count, the
 counts again as soft badges in the panel's header. An item is its title (an
 identifier in mono), one muted line, its area, its time left ("Expired",
 "3 d", or a dash) and one outline action named for what it does ("Open node",
-"Review pairs"), with what it is for after it for a screen reader. On a phone
-an item is one whole-row target: its title, then its area and time left (or
-its action), and a chevron. Within a level, the fleet first. A clock's level
+"Review pairs"), with what it is for after it for a screen reader; an item
+with nothing to do (an auditor's view of a lockout) has none. A list of one
+kind of thing has its own columns (`columns` + `cells`: an account's role and
+last sign-in; a certificate's key, expiry and issuer), and an item whose title
+opens it (`open`: a person's page, a certificate's sheet) makes the title that
+link, apart from its action. On a phone an item is one whole-row target (what
+its title opens, else its action): its title, then its area and time left (or
+its action, or its line), and a chevron. Within a level, the fleet first. A clock's level
 is the time-left scale; a certificate within 30 days is Medium.
 
 ## Export matrix
