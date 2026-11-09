@@ -180,7 +180,7 @@ after it is made on the page.
 |---|---|
 | **Create** | A username, a name, an email if there is one, and one role or none. The admin is shown a **temporary password, once**, to hand over; the API keeps it nowhere. At the first sign-in Keycloak has the person set up a one-time code (`CONFIGURE_TOTP`) and choose their own password (`UPDATE_PASSWORD`) before anything else |
 | **Change role** | Replaces the account's one guardian role. It applies **at the person's next request**, without signing them out: the API refuses every token they hold that was issued before the change, the console refreshes, and the new token carries the new role |
-| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again |
+| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again. A disabled account shows when it was disabled and by whom (`disabledAt`, `disabledBy`), from the record of the disable made here; one disabled in Keycloak's own console shows neither |
 | **Reset password** | A new temporary password, shown once; every session ends, and the next sign-in asks for a new password |
 | **Delete** | Typed to confirm. Its record stays in the activity log under the username it had |
 | **Unlock** | Lets in an account Keycloak's brute-force detection has locked out, by clearing its failed sign-ins. Recorded like any change; it takes nothing away, so it revokes no token. Allowed in brokered mode too: a lockout is Keycloak's, whoever holds the account |

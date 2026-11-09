@@ -25,6 +25,8 @@ const account = (over: Partial<AccountView>): AccountView => ({
   self: false,
   lastSignInAt: null,
   lockedOut: false,
+  disabledAt: null,
+  disabledBy: null,
   ...over,
 });
 const empty = (): Gathered => ({

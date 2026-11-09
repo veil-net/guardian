@@ -116,6 +116,16 @@ export interface AccountView {
    * told, because Keycloak's records have not been read.
    */
   lockedOut: boolean | null;
+  /**
+   * When the account was disabled and by whom (their username, or their
+   * subject when their token carried none), from guardian's own record of
+   * the disable: set only while the account is disabled and the latest enable
+   * or disable done here is that disable. Null for an enabled account, and for
+   * one disabled around guardian, in Keycloak's own console, which only
+   * Keycloak's admin events record.
+   */
+  disabledAt: string | null;
+  disabledBy: string | null;
 }
 
 export interface AccountsView {
