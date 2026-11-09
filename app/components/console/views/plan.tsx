@@ -13,14 +13,12 @@ import {
   ExportMenu,
   NeedsAuditor,
   PolicyChoice,
-  RealmChoice,
   ScopeControls,
-  useAddressParams,
-  useFallbackRealm,
   useRealmName,
   useScopeRealms,
 } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { useScopedParams } from "@/components/console/realm-scope"
 import { InfoTip } from "@/components/console/info-tip"
 import { Deadlines, TrendChart } from "@/components/console/inventory/charts"
 import { NothingAssessed } from "@/components/console/inventory/empty"
@@ -67,10 +65,10 @@ const share = (n: number, of: number) => {
 
 function Plan() {
   const g = useConsole()
-  const fallback = useFallbackRealm("all")
   const ids = g.realms.map((r) => r.id)
-  const [scope, set] = useAddressParams(
-    (sp) => ({ ...scopeFrom(sp, ids, fallback), source: "all" as const }),
+  // The realm is the scope's.
+  const [scope, set] = useScopedParams(
+    (sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm, source: "all" as const }),
     (p) => discoverHref("/discover/plan", p)
   )
   const realms = useScopeRealms(scope.realm)
@@ -83,7 +81,6 @@ function Plan() {
     <PageHeader title="Migration plan" description="Remediation steps ranked by the at-risk traffic each makes quantum-safe.">
       {g.can.audit && (
         <ScopeControls>
-          <RealmChoice value={scope.realm} onChange={(realm) => set({ realm })} />
           <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
           <ExportMenu scope={scope} />
         </ScopeControls>

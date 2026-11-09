@@ -7,9 +7,10 @@ import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ControlCredentialCard } from "@/components/console/control-credential"
-import { RealmChoice, ScopeControls, useAddressParams, useFallbackRealm } from "@/components/console/discover/scope"
+import { ScopeControls, useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { CompartmentsEdit, currentTaints, describeTaints } from "@/components/console/node-controls"
 import {
   Loading,
@@ -24,6 +25,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
+import { useScopedParams } from "@/components/console/realm-scope"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
@@ -46,12 +48,13 @@ export function AccessView() {
 
 function Access() {
   const g = useConsole()
-  const fallback = useFallbackRealm("first")
-  const [params, set] = useAddressParams(
-    (sp) => ({ realm: sp.get("realm") ?? "" }),
+  // One realm at a time: the scope's, or the first sub-realm while the scope is every realm.
+  const fallback = useFallbackRealm()
+  const [params] = useScopedParams(
+    (_, realm) => ({ realm: realm === ALL_REALMS ? "" : realm }),
     (p) => `/protect/access${p.realm ? `?realm=${encodeURIComponent(p.realm)}` : ""}`
   )
-  const realmId = g.realms.some((r) => r.id === params.realm) ? params.realm : fallback
+  const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
   if (!realm) return null
   const r = g.realmView(realm)
@@ -60,7 +63,7 @@ function Access() {
     <Page>
       <PageHeader
         title="Access"
-        description="Compartments, reachability, blocks and control activity on the overlay."
+        description={`Compartments, reachability, blocks and control activity in ${r.label}.`}
         info={{
           label: "About access",
           text: "Each realm's admin node issues every control order: it signs node compartments, holds the blocks in force and sets the networks a node serves. Every member enforces them.",
@@ -70,7 +73,6 @@ function Access() {
           <Badge variant="secondary" className={g.cliControl ? toneBadge.muted : softBadge}>
             {g.cliControl ? "Control from the CLI" : "Control from this console"}
           </Badge>
-          <RealmChoice value={realmId} all={false} onChange={(id) => set({ realm: id })} />
         </ScopeControls>
       </PageHeader>
 

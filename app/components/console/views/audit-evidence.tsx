@@ -29,7 +29,7 @@ import {
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
+import { NeedsAuditor } from "@/components/console/discover/scope"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
@@ -48,6 +48,7 @@ import {
   tableHeadRow,
   TableRows,
 } from "@/components/console/primitives"
+import { useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import {
   evidenceHref,
@@ -72,10 +73,11 @@ const KINDS: { value: EvidenceParams["kind"]; label: string }[] = [
   { value: "document", label: "Documents" },
 ]
 
-const parse = (sp: URLSearchParams): EvidenceParams => ({
+/** The address's period, kind and framework; the realm is the scope's. */
+const parse = (sp: URLSearchParams, realm: string): EvidenceParams => ({
   from: DAY.test(sp.get("from") ?? "") ? sp.get("from")! : "",
   to: DAY.test(sp.get("to") ?? "") ? sp.get("to")! : "",
-  realm: sp.get("realm") || ALL_REALMS,
+  realm,
   kind: KINDS.find((k) => k.value === sp.get("kind"))?.value ?? "all",
   framework: FRAMEWORK_IDS.find((f) => f === sp.get("framework")) ?? "",
 })
@@ -91,7 +93,7 @@ const cell = tableCell
  */
 export function AuditEvidenceView() {
   const g = useConsole()
-  const [params] = useAddressParams(parse, evidencePageHref)
+  const [params] = useScopedParams(parse, evidencePageHref)
   const header = (
     <PageHeader
       title="Evidence"
@@ -148,7 +150,7 @@ function Library() {
   const g = useConsole()
   const items = useEvidenceItems(g.can.audit)
   const catalogue = useAuditCatalogue(g.can.audit)
-  const [params, set] = useAddressParams(parse, evidencePageHref)
+  const [params, set] = useScopedParams(parse, evidencePageHref)
   const [query, setQuery] = React.useState("")
   // The days as typed, held here: the address follows a moment behind, and a
   // date input given its stale value back would lose what was typed.
@@ -202,7 +204,7 @@ function Library() {
         }
         meta={`Scope: ${periodWords(period)} · ${realmName}`}
       />
-      {/* What every download is for: the period and the realm, in the address so a link keeps them. */}
+      {/* What every download is for: the period, and the realm the scope names, in the address so a link keeps them. */}
       <div role="group" aria-label="Download scope" className="flex flex-wrap items-end gap-3 border-b px-4 py-3">
         <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:flex-1">
           From
@@ -223,17 +225,6 @@ function Library() {
             onChange={(e) => setDay("to", e.target.value)}
             className="h-8 w-40 font-normal text-foreground max-sm:w-full"
           />
-        </label>
-        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:w-full">
-          Realm
-          <NativeSelect value={realm} onChange={(e) => set({ realm: e.target.value })} className="w-48 font-normal text-foreground max-sm:w-full">
-            <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
-            {g.realms.map((r) => (
-              <NativeSelectOption key={r.id} value={r.id}>
-                {g.realmLabel(r)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
         </label>
         {(days.from || days.to) && (
           <Button

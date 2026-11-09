@@ -10,6 +10,7 @@ import type {
   InventoryWindow,
 } from "@/lib/guardian/api-types"
 import { riskBadge } from "@/lib/guardian/tone"
+import { ALL_REALMS } from "@/stores/scope"
 
 /**
  * The PQC inventory's words, in one place so every screen says them alike: a
@@ -177,8 +178,8 @@ export const keyExchangeLabel = (s: Pick<ApiInventoryService, "group" | "keyExch
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
 
-/** Every Discover page reads one realm, or every realm summed; this is the choice of them all. */
-export const ALL_REALMS = "all"
+/** Every Discover page reads one realm, or every realm summed: the scope's choice of them all. */
+export { ALL_REALMS }
 
 /** What every Discover page reads: a realm (or all of them), a window, where pairs were seen, and the policy. */
 export interface DiscoverScope {

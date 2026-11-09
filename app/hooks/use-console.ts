@@ -34,6 +34,7 @@ import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock } from "@/lib/guardian/api-types"
 import { EXTERNAL_AUDITOR, type ConfluxNode, type NodeTelemetry, type OverlayRealm, type Role } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
+import { useScopeStore } from "@/stores/scope"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
 
@@ -397,5 +398,6 @@ export function useForgetSession() {
     client.clear()
     useUiStore.getState().reset()
     useSessionStore.getState().reset()
+    useScopeStore.getState().reset()
   }, [client])
 }

@@ -7,6 +7,7 @@ import { ShieldIcon } from "lucide-react"
 import { useMotionValueEvent, useScroll } from "motion/react"
 
 import { CommandPalette } from "@/components/console/command-palette"
+import { RealmScope, useRealmScopeSync } from "@/components/console/realm-scope"
 import { useNavPages } from "@/components/nav-pages"
 import { personName } from "@/components/console/manage/vocabulary"
 import { AccountMenu } from "@/components/nav-user"
@@ -25,11 +26,13 @@ import { useAudit } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 
 /**
- * The page's place, the jump palette, and on a phone the logo and the account
- * menu, which hold what the rail holds on a wide screen.
+ * The page's place, the realm scope every page reads, the jump palette, and on
+ * a phone the logo and the account menu, which hold what the rail holds on a
+ * wide screen.
  */
 export function ConsoleHeader() {
   const g = useConsole()
+  useRealmScopeSync()
   const pathname = usePathname()
   const { name } = useNavPages()
   const { product, page } = name(pathname)
@@ -74,20 +77,25 @@ export function ConsoleHeader() {
         <ShieldIcon className="size-4" />
         <span className="sr-only">{g.deployment.name}: overview</span>
       </Link>
-      <Breadcrumb className="min-w-0 flex-1">
+      {/* Each crumb gives way to the realm scope on a phone, shortened rather than pushed out of the header. */}
+      <Breadcrumb className="min-w-0 max-md:flex-1">
         <BreadcrumbList className="flex-nowrap">
           {grouped && (
             <>
-              <BreadcrumbItem>
-                <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbLink render={<Link href={product.href} />} className="truncate">
+                  {product.title}
+                </BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>
           )}
           {beneath && page && (
             <>
-              <BreadcrumbItem>
-                <BreadcrumbLink render={<Link href={page.href} />}>{page.title}</BreadcrumbLink>
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbLink render={<Link href={page.href} />} className="truncate">
+                  {page.title}
+                </BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>
@@ -97,7 +105,10 @@ export function ConsoleHeader() {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <CommandPalette />
+      <RealmScope />
+      <div className="md:ml-auto">
+        <CommandPalette />
+      </div>
       <div className="md:hidden">
         <AccountMenu place="header" />
       </div>
