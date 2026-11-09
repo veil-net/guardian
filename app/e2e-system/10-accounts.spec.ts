@@ -34,8 +34,15 @@ test("every sign-in page shows the profile's notice, and asks for nothing until 
   const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
   const page = await context.newPage()
 
-  // Guardian's realm, as the console's sign-in link reaches it.
+  // The console's own page names consenting to it first among what Keycloak asks: setup told it the notice is on.
   await page.goto("/login")
+  await expect(page.getByRole("region", { name: "Keycloak then asks for" }).getByRole("listitem")).toHaveText([
+    /Consent to the system-use notice$/,
+    /Username and password$/,
+    /One-time code from your authenticator app$/,
+  ])
+
+  // Guardian's realm, as the console's sign-in link reaches it.
   await page.getByRole("link", { name: "Sign in" }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await expect(page.getByRole("region", { name: title })).toContainText(text)
