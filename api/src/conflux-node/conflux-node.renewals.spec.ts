@@ -6,6 +6,7 @@ import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
+import { RENEWAL_COUNT_CAP } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -54,7 +55,10 @@ describe('a realm’s renewal record', () => {
     return found;
   };
   const isHours = (text: string) => text.includes('count(*) filter');
-  const isLatest = (text: string) => text.includes('cross join lateral');
+  const isLatest = (text: string) =>
+    text.includes('cross join lateral') && text.includes('"last"');
+  const isCounts = (text: string) =>
+    text.includes('cross join lateral') && text.includes('"tally"');
 
   beforeEach(() => {
     statements = [];
@@ -144,9 +148,38 @@ describe('a realm’s renewal record', () => {
       ]);
     });
 
+    it('counts each node’s attempts through one lateral read a node, no further than the cap', async () => {
+      answers = (text) =>
+        isCounts(text)
+          ? [
+              [NODE_A, 3],
+              [NODE_B, 1000],
+              ['6f1c2a5e-0000-4000-8000-000000000003', 0],
+            ]
+          : [];
+
+      const { counts } = await service().realmRenewals(REALM, NOW);
+
+      const { text, values } = statement(isCounts);
+      // count(*) over a capped read of the node's own index entries: one row a
+      // node, so a node with none is counted 0 rather than left out.
+      expect(text).toMatch(
+        /cross join lateral \(select count\(\*\)::int as "n" from \(select "id" from "node_renewals" where "node_renewals"\."node_id" = "nodes"\."id" limit \$\d+\) "recent"\) "tally" where "nodes"\."realm_id" = \$\d+$/,
+      );
+      expect(values).toEqual([RENEWAL_COUNT_CAP, REALM]);
+      expect(counts).toEqual({
+        [NODE_A]: 3,
+        [NODE_B]: 1000,
+        '6f1c2a5e-0000-4000-8000-000000000003': 0,
+      });
+    });
+
     it('names the day’s latest refusal, or none', async () => {
       const refusal = (text: string) =>
-        !isHours(text) && !isLatest(text) && text.includes('limit');
+        !isHours(text) &&
+        !isLatest(text) &&
+        !isCounts(text) &&
+        text.includes('limit');
       answers = (text) =>
         refusal(text)
           ? [

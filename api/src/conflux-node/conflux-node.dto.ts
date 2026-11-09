@@ -338,6 +338,13 @@ export interface RenewalHour {
   refused: number;
 }
 
+/**
+ * The furthest a node's renewals are counted: a count of this many means at
+ * least this many, so a revoked machine retrying every minute costs this many
+ * index entries rather than its whole history.
+ */
+export const RENEWAL_COUNT_CAP = 1000;
+
 /** `GET /realms/:realmId/renewals`: the realm's last day at a glance. */
 export interface RealmRenewalSummary {
   /** The last 24 hours, an hour at a time, oldest first, counted in Postgres. */
@@ -346,6 +353,11 @@ export interface RealmRenewalSummary {
   lastRefusal: RealmRenewalView | null;
   /** Every node's latest attempt, revoked nodes' included, newest first. */
   latest: RealmRenewalView[];
+  /**
+   * Every node's attempts ever, by node id, revoked nodes' included and a
+   * node with none as 0, counted no further than `RENEWAL_COUNT_CAP`.
+   */
+  counts: Record<string, number>;
 }
 
 export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {

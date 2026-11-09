@@ -126,6 +126,37 @@ export class NodeMetricsService {
 
     return { start, end, connections: first(connections), relay: first(relay) };
   }
+
+  /**
+   * Each of a realm's nodes' connections over one range, in one query: what
+   * the Telemetry page's rows draw as lines, one read a realm rather than a
+   * node's whole catalogue a row. Keyed by `guardian_node`, the label the
+   * collector stamps from the token a report came with; a node that exported
+   * nothing over the range is absent rather than empty. No nodes, no question.
+   */
+  async realmSeries(
+    nodeIds: readonly string[],
+    range: Range,
+  ): Promise<{ nodes: Record<string, [number, number][]> }> {
+    const matcher = nodesMatcher(nodeIds);
+    if (!matcher) return { nodes: {} };
+    const end = Math.floor(Date.now() / 1000);
+    const { step } = stepFor(range);
+    const series = await this.prometheus.range(
+      `sum by (guardian_node) (anchor_connections{${matcher}})`,
+      end - RANGES[range],
+      end,
+      step,
+    );
+
+    return {
+      nodes: Object.fromEntries(
+        series.flatMap((s) =>
+          s.labels.guardian_node ? [[s.labels.guardian_node, s.points]] : [],
+        ),
+      ),
+    };
+  }
 }
 
 /** The one series an aggregated query answers, or none. */

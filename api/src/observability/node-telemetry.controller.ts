@@ -189,4 +189,35 @@ export class NodeTelemetryController {
       this.metrics.realmHour(nodes.map((node) => node.id)),
     );
   }
+
+  /**
+   * Each of the realm's nodes' connections over one range, by node id, for
+   * the lines on the Telemetry page's rows: one read for the realm, never one
+   * a node.
+   */
+  @Get('telemetry/series')
+  @Roles(GuardianRole.User)
+  async series(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: HistoryQueryDto,
+  ): Promise<
+    { prometheus: Store; range: Range } & Partial<{
+      nodes: Record<string, [number, number][]>;
+    }>
+  > {
+    const range = query.range ?? '1h';
+    // As the hour is read: the realm's 404 first, its nodes as the database
+    // has them.
+    const [, nodes] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.roster(realmId, 'active'),
+    ]);
+    const answered = await fromStore(this.metrics.configured(), () =>
+      this.metrics.realmSeries(
+        nodes.map((node) => node.id),
+        range,
+      ),
+    );
+    return { ...answered, range };
+  }
 }
