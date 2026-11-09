@@ -36,8 +36,7 @@ import {
 import { Sparkline } from "@/components/console/protect/overview-panels"
 import { machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
-import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
-import { useRealmFlows, useRealmHour, useRefreshRealmFlows } from "@/hooks/use-telemetry"
+import { useRealmFlows, useRealmHour, useRealmSeries, useRefreshRealmFlows, type SeriesRange } from "@/hooks/use-telemetry"
 import type { ApiRealmFlow } from "@/lib/guardian/api-types"
 import { plural, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
@@ -284,14 +283,18 @@ function EachMachine({
   window: FlowWindow
   source: { inBand: string; store: "up" | "down" | "none" }
 }) {
-  const refresh = useRefreshTelemetry(realmId)
+  const g = useConsole()
+  const range: SeriesRange = window === "24h" ? "24h" : "1h"
+  const refresh = useRefreshTelemetry(realmId, range)
+  // Every row's line from one read of the realm, never one a row.
+  const series = useRealmSeries(realmId, range, { enabled: g.store === "ok", poll: g.live })
   const [heard, setHeard] = React.useState<HeardFilter>("all")
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()
   const searched = readings.filter(({ n }) => !q || n.name.toLowerCase().includes(q))
   const shown = searched.filter(({ t }) => heard === "all" || (heard === "silent" ? t.silent : !t.silent))
   const { pageRows, pager } = usePager(shown, 20, `${realmId}|${heard}|${q}`)
-  const range: HistoryRange = window === "24h" ? "24h" : "1h"
+  const line = (n: NodeView) => ({ range, pending: series.isPending, points: series.data?.nodes?.[n.id] ?? [] })
 
   return (
     <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
@@ -356,7 +359,7 @@ function EachMachine({
           </TableHeader>
           <TableRows animateKey={`${realmId}|${heard}|${pager.page}|${pager.size}`}>
             {pageRows.map(({ n, t }) => (
-              <ReadingRow key={n.id} n={n} t={t} dark={dark} range={range} />
+              <ReadingRow key={n.id} n={n} t={t} dark={dark} line={line(n)} />
             ))}
           </TableRows>
         </Table>
@@ -390,7 +393,14 @@ function heardText(t: NodeTelemetry, dark: boolean) {
   return t.why === "never reported" ? "Never" : "—"
 }
 
-function ReadingRow({ n, t, dark, range }: { n: NodeView; t: NodeTelemetry; dark: boolean; range: HistoryRange }) {
+/** A node's connections over the window, from its realm's one read: its points, and whether that read is still coming. */
+interface Line {
+  range: SeriesRange
+  pending: boolean
+  points: [number, number][]
+}
+
+function ReadingRow({ n, t, dark, line }: { n: NodeView; t: NodeTelemetry; dark: boolean; line: Line }) {
   const g = useConsole()
   const openIt = () => g.openNode(n.id)
   const open = rowOpenProps(openIt)
@@ -408,7 +418,7 @@ function ReadingRow({ n, t, dark, range }: { n: NodeView; t: NodeTelemetry; dark
         </div>
       </TableCell>
       <TableCell className={cell}>
-        <NodeLine n={n} t={t} range={range} />
+        <NodeLine n={n} t={t} line={line} />
       </TableCell>
       {gauge(r?.conn)}
       {gauge(r?.peers)}
@@ -432,22 +442,20 @@ function ReadingRow({ n, t, dark, range }: { n: NodeView; t: NodeTelemetry; dark
 }
 
 /**
- * A node's connections over the window as a line, from its own history: read
- * for the rows on screen only, and never polled. A node that is not reporting,
- * or exports nothing, has no line.
+ * A node's connections over the window as a line, from the realm's series. A
+ * node that is not reporting, or exports nothing, has no line.
  */
-function NodeLine({ n, t, range }: { n: NodeView; t: NodeTelemetry; range: HistoryRange }) {
+function NodeLine({ n, t, line }: { n: NodeView; t: NodeTelemetry; line: Line }) {
   const g = useConsole()
   const readable = !t.silent && n.exports && g.store === "ok"
-  const history = useNodeHistory(n.realm, n.id, range, { enabled: readable, poll: false })
-  const points = history.data?.charts?.find((c) => c.id === "connections")?.series[0]?.points ?? []
-  if (!readable || (!history.isPending && points.length < 2)) return <span className="text-muted-foreground">No data</span>
-  if (history.isPending) return <Skeleton aria-hidden className="h-4 w-full" />
+  const { points } = line
+  if (!readable || (!line.pending && points.length < 2)) return <span className="text-muted-foreground">No data</span>
+  if (line.pending) return <Skeleton aria-hidden className="h-4 w-full" />
   const values = points.map(([, v]) => v)
   return (
     <Sparkline
       points={points}
-      label={`${n.name} connections over the ${range === "24h" ? "last 24 hours" : "last hour"}, ${Math.min(...values)} to ${Math.max(...values)}`}
+      label={`${n.name} connections over the ${line.range === "24h" ? "last 24 hours" : "last hour"}, ${Math.min(...values)} to ${Math.max(...values)}`}
     />
   )
 }

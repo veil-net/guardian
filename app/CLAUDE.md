@@ -13,13 +13,17 @@ Five rules, and nothing else talks to the API:
    order is the record, and nothing looks an entry up by id. The API hands a log
    out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
    whose `select: pageItems` flattens the pages into that array, and its
-   `.csv` is a link (`…CsvHref`), never a fetch. So is every file Audit hands
+   `.csv` is a link (`…CsvHref`), never a fetch. A page across realms reads
+   control's log as the API keeps it across them, once
+   (`useAllControlEvents`), never one realm's log at a time. So is every file Audit hands
    out -- an evidence item, a pack, a manifest, a signature, a review's CSV:
    a pack is built as it downloads, so after its link is followed the pack list
    is read again a moment later, and polled while one is building
    (`useFollowPack`). Two logs shown as one
-   (Manage's Activity) are merged only down to the oldest entry read of a log
-   that has more; the next page is that log's `fetchNextPage`.
+   (Manage's Activity: the account and certificate logs, and every realm's
+   control log narrowed to the realm scope in the browser) are merged only
+   down to the oldest entry read of a log that has more; the next page is
+   that log's `fetchNextPage`.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -89,10 +93,13 @@ nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId)        ["realms", realmId, "renewals"]
 renewalKeys.history(realmId, filter) ["realms", realmId, "renewals", "history", { from, to, node }]
 telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
+telemetryKeys.series(realmId, range) ["realms", realmId, "telemetry", "series", { range }]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
+inventoryKeys.plan(realmId, filters) ["realms", realmId, "inventory", "plan", { window, source, policy }]
+controlKeys.all                      ["control-events"]
+controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
-controlKeys.latest(realmId)          ["realms", realmId, "control-events", { limit }]
 controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
@@ -129,12 +136,14 @@ each document also has its own key. Hooks that compose several collections
 [`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
-`useRealmHours` (each realm's hour summed slot by slot), `useLatestControlEvents`
-(each realm's latest page under the log's key), `useRealmInventoryMachines`,
+`useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
 and `useRealmInventories`, whose entries are a
 one-realm read's own, so the Overview's sums and Discover's pages share one
 cache. `useScopedInventory` sums them into the one shape every Discover page
-draws, one realm or all.
+draws, one realm or all, and `useScopedPlan` puts each realm's migration plan
+in the plan's order. Where the API answers across realms itself, the read is
+one: `useLatestControlEvents` is `GET /control-events?limit=5`, every realm's
+latest under `controlKeys.latest()`.
 
 A document query seeds itself from its collection's map, with
 `initialDataUpdatedAt` so staleness counts from when the map was fetched
@@ -151,7 +160,8 @@ come first; invalidation is for what the response does not contain.
   with `exact: true` — commissioning or revoking a node refetches that overlay
   realm's telemetry and nothing else. A log invalidates its own prefix, which
   holds the record and its latest page and nothing else: every control write
-  reaches `controlKeys.events(realmId)` that way.
+  reaches its realm's `controlKeys.events(realmId)` and every realm's
+  `controlKeys.all` that way.
 - Callbacks take the query client from their trailing `context`
   (`onSuccess(data, variables, onMutateResult, context)` → `context.client`), so
   the cache write lives in the mutation definition, never in a click handler.

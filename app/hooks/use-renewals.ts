@@ -13,7 +13,7 @@ import { useRefresh } from "@/hooks/use-refresh"
 /**
  * Every time a machine came back for a fresh credential, a realm at a time.
  *
- *     ["realms", realmId, "renewals"]                                 the last day at a glance
+ *     ["realms", realmId, "renewals"]                                 the last day at a glance, and each node's count
  *     ["realms", realmId, "renewals", "history", {from, to, node}]    the whole record over a period, or one node's
  *
  * One request per realm, not per node: a page load used to send one for every
@@ -31,6 +31,12 @@ type RenewalFilter = RecordRange & { node?: string }
 
 const enc = encodeURIComponent
 const HOUR = 3_600_000
+
+/**
+ * The furthest the API counts a node's renewals: a count of this many means
+ * at least this many.
+ */
+const RENEWAL_COUNT_CAP = 1000
 
 /**
  * `GET /realms/:id/renewals/history`: a realm's whole record over a period,
@@ -62,6 +68,8 @@ interface ApiRenewalSummary {
   hours: RenewalHour[]
   lastRefusal: ApiRealmRenewal | null
   latest: ApiRealmRenewal[]
+  /** Every node's attempts ever, by node id, up to `RENEWAL_COUNT_CAP`. */
+  counts: Record<string, number>
 }
 
 /** One hour of a realm's last day: when it began, and how its renewals went. */
@@ -71,11 +79,15 @@ interface RenewalHour {
   refused: number
 }
 
-/** One realm's last day: each hour, counted by the API, its latest refusal, and each node's latest attempt. */
+/**
+ * One realm's last day: each hour, counted by the API, its latest refusal, and
+ * each node's latest attempt; and how many attempts each node has made.
+ */
 interface RenewalSummary {
   hours: RenewalHour[]
   lastRefusal: RenewalRecord | null
   latest: RenewalRecord[]
+  counts: Record<string, number>
 }
 
 /** `GET /realms/:id/renewals`: a realm's last day at a glance. Requires auditor. */
@@ -88,6 +100,7 @@ const renewalsQuery = (realmId: string) =>
         hours: s.hours,
         lastRefusal: s.lastRefusal ? renewalFromApi(s.lastRefusal.nodeId, s.lastRefusal) : null,
         latest: s.latest.map((r) => renewalFromApi(r.nodeId, r)),
+        counts: s.counts,
       }
     },
     retry: retryUnlessAnswered,
@@ -110,9 +123,10 @@ function byHour(summaries: RenewalSummary[]) {
 
 /**
  * Every realm's last day in one: each node's latest attempt, newest first
- * (`data`), the latest refusal, and the day by hour. Combined here rather than
- * by the pages, so it is done once when a summary changes, not by every
- * reader at every render.
+ * (`data`), the latest refusal, the day by hour, and each node's count of
+ * attempts by node id, as the API counted them. Combined here rather than by
+ * the pages, so it is done once when a summary changes, not by every reader
+ * at every render.
  */
 function combineRenewals(results: UseQueryResult<RenewalSummary>[]) {
   const summaries = results.flatMap((r) => (r.data ? [r.data] : []))
@@ -120,6 +134,7 @@ function combineRenewals(results: UseQueryResult<RenewalSummary>[]) {
     data: summaries.flatMap((s) => s.latest).sort(newestFirst),
     lastRefusal: summaries.flatMap((s) => (s.lastRefusal ? [s.lastRefusal] : [])).sort(newestFirst)[0] ?? null,
     byHour: byHour(summaries),
+    counts: Object.assign({}, ...summaries.map((s) => s.counts)) as Record<string, number>,
     pending: results.some((r) => r.isPending),
     error: results.find((r) => r.error)?.error ?? null,
   }
@@ -135,4 +150,12 @@ function useRefreshRenewalRecord(realmIds: string[]) {
   return useRefresh(realmIds.flatMap((id) => [renewalKeys.renewals(id), renewalKeys.history(id, {})]))
 }
 
-export { renewalKeys, renewalsCsvHref, renewalsQuery, useRefreshRenewalRecord, useRenewalHistory, useRenewals }
+export {
+  RENEWAL_COUNT_CAP,
+  renewalKeys,
+  renewalsCsvHref,
+  renewalsQuery,
+  useRefreshRenewalRecord,
+  useRenewalHistory,
+  useRenewals,
+}

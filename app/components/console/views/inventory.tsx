@@ -152,7 +152,7 @@ function Inventory() {
         open={open}
         window={params.window}
         policy={params.policy}
-        plan={data && { services: data.services, realm: params.realm }}
+        scope={params.realm}
         onClose={() => setOpen(null)}
       />
     </Page>

@@ -13,7 +13,20 @@ import { randomToken, type Session } from "@/lib/server/session"
  * Limited to the operator routes, and a change must come from this console's
  * own origin.
  */
-const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health", "conflux", "pki", "audit", "inventory"])
+const ALLOWED = new Set([
+  "guardian",
+  "realms",
+  "accounts",
+  "auth",
+  "health",
+  "conflux",
+  "pki",
+  "audit",
+  "inventory",
+  // Every realm's control record, and its file: each a first segment of its own.
+  "control-events",
+  "control-events.csv",
+])
 const FIXTURE_COOKIE = "guardian_fixture"
 /** The tier a fixture session is tried as (`lib/server/console.ts`): the fixtures' audit area answers by it. */
 const FIXTURE_ROLE = "guardian_fixture_role"

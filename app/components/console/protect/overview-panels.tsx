@@ -420,10 +420,8 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */
 export function LatestControlCard({ className }: { className?: string }) {
   const g = useConsole()
-  const events = useLatestControlEvents(
-    g.realms.map((r) => r.id),
-    g.can.audit
-  )
+  const events = useLatestControlEvents(g.can.audit)
+  const latest = events.data ?? []
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
@@ -435,15 +433,15 @@ export function LatestControlCard({ className }: { className?: string }) {
           </Link>
         }
       />
-      {events.pending ? (
+      {events.isPending ? (
         <Loading label="Loading activity…" shape="rows" lines={3} />
       ) : events.error ? (
         <ReadError title="Control activity could not be loaded" error={events.error} />
-      ) : events.data.length === 0 ? (
+      ) : latest.length === 0 ? (
         <NoMatch className="py-6">No control actions recorded.</NoMatch>
       ) : (
         <ol aria-label="Latest control activity">
-          {events.data.map((e) => {
+          {latest.map((e) => {
             const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
             const realm = g.realmById(e.realmId)
             return (

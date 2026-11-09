@@ -133,9 +133,14 @@ function useSetNodeOwner() {
       ),
     onSuccess: (node, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
-    // The record, and its latest page beneath it.
+    // The record, its realm's and every realm's, each with its latest page
+    // beneath it: `controlKeys.events` and `controlKeys.all`, spelled out, since
+    // those keys build on these and a parent never imports a child.
     onSettled: (_res, _error, { node }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
+      Promise.all([
+        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
+        client.invalidateQueries({ queryKey: ["control-events"] }),
+      ]),
   })
 }
 

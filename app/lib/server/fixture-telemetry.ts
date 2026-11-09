@@ -6,6 +6,7 @@ import type {
   ApiNodeHistory,
   ApiNodeInBand,
   ApiRealmHour,
+  ApiRealmSeries,
   MetricUnit,
 } from "@/lib/guardian/api-types"
 import { GUARDIAN_REALM_ID, telemetryFor, uptimeFor } from "@/lib/guardian/fixtures"
@@ -234,6 +235,27 @@ export function fixtureFlows(n: ConfluxNode, window: string, nodes: ApiNode[], s
             },
           ]
         : [],
+  }
+}
+
+/**
+ * Each of a realm's nodes' connections over the range: the line its own
+ * history's connections chart draws (`fixtureHistory`), for every node that
+ * reports and exports, as the store holds no series for any other.
+ */
+export function fixtureSeries(nodes: ConfluxNode[], range: string, store: "ok" | "down" | "none"): ApiRealmSeries {
+  if (store !== "ok") return { prometheus: store, range }
+  const end = Math.floor(getNow() / 1000)
+  const start = end - (RANGE_S[range as keyof typeof RANGE_S] ?? 3600)
+  return {
+    prometheus: "ok",
+    range,
+    nodes: Object.fromEntries(
+      nodes.flatMap((n) => {
+        const t = telemetryFor(n)
+        return t.silent || !n.exports ? [] : [[n.id, series(`${n.name}connections`, t.conn, start, end)]]
+      })
+    ),
   }
 }
 

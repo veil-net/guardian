@@ -815,7 +815,8 @@ export const thumbTrigger =
 export interface SegmentItem<T extends string> {
   value: T
   label: string
-  count?: number
+  /** A number, or one said as a bound where the count stops: "999+". */
+  count?: number | string
   /** A level's mark after the label, with its words for a screen reader: "expires within 30 days". */
   mark?: { tone: Tone; label: string }
 }

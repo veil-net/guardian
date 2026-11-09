@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { changeWords, PHASES, planOf, stepOf } from "@/components/console/discover/plan"
+import { changeWords, PHASES } from "@/components/console/discover/plan"
+import { useScopeRealms } from "@/components/console/discover/scope"
 import { FindingCallout } from "@/components/console/finding-callout"
 import { InfoTip } from "@/components/console/info-tip"
 import { KeyExchange } from "@/components/console/inventory/connections"
@@ -26,7 +27,7 @@ import {
 } from "@/components/console/inventory/vocabulary"
 import { Loading, StatusDot, tableCell, tableHead, tableHeadRow, UnderlineTabs } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
-import { useInventoryService, type ScopedService } from "@/hooks/use-inventory"
+import { useInventoryService, useScopedPlan, type ScopedPlan } from "@/hooks/use-inventory"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiInventoryServiceDetail, InventoryBlocker, InventoryPolicy, InventoryRisk, InventoryWindow } from "@/lib/guardian/api-types"
@@ -50,24 +51,18 @@ export interface OpenPair {
  * server's pairs and the plan's step. 672 wide, from the right; from the
  * bottom on a phone.
  */
-/** The plan a sheet places its pair in: the pairs the page reads, and the realm it reads them in. */
-export interface PlanScope {
-  services: ScopedService[]
-  realm: string
-}
-
 export function ServiceSheet({
   open,
   window,
   policy,
-  plan,
+  scope,
   onClose,
 }: {
   open: OpenPair | null
   window: InventoryWindow
   policy: InventoryPolicy
-  /** The page's pairs, so the finding names its step in the plan. */
-  plan?: PlanScope
+  /** The page's realm, or every realm: the plan the finding names its step in, and where its links lead. */
+  scope: string
   onClose: () => void
 }) {
   // Kept while the sheet animates closed, so it closes on what it showed, and
@@ -75,6 +70,9 @@ export function ServiceSheet({
   // realm for this pair.
   const [shown, forget] = useLatest(open)
   const q = useInventoryService(shown?.realmId ?? "", shown?.id ?? null, { window, policy })
+  // The plan its foot leads to, every source's as the plan page reads it, so
+  // the step it names is the step that page shows.
+  const plan = useScopedPlan(useScopeRealms(scope), { window, source: "all", policy }, { enabled: shown !== null })
   const phone = useIsMobile()
   // Focus opens on the sheet's own column, not its first control: that is an
   // info mark, whose tip would open with the sheet.
@@ -94,7 +92,7 @@ export function ServiceSheet({
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {q.data && shown ? (
-            <ServiceBody s={q.data} realmId={shown.realmId} window={window} policy={policy} plan={plan} onClose={onClose} />
+            <ServiceBody s={q.data} realmId={shown.realmId} window={window} policy={policy} scope={scope} plan={plan.data} onClose={onClose} />
           ) : (
             <>
               <SheetHeader className="border-b pr-12">
@@ -274,6 +272,7 @@ function ServiceBody({
   realmId,
   window,
   policy,
+  scope,
   plan,
   onClose,
 }: {
@@ -281,7 +280,9 @@ function ServiceBody({
   realmId: string
   window: InventoryWindow
   policy: InventoryPolicy
-  plan?: PlanScope
+  scope: string
+  /** Undefined until it is read: the plan's rows wait for it. */
+  plan: ScopedPlan | undefined
   onClose: () => void
 }) {
   const g = useConsole()
@@ -304,9 +305,10 @@ function ServiceBody({
   const why = splitWhy(s.why, s.blocker)
   const tone = riskTone[s.risk]
 
-  // Its step in the plan the page reads: the same changes, the same order.
-  const planned = plan ? stepOf(planOf(plan.services).changes, `${realmId}:${s.id}`) : null
-  const steps = plan ? planOf(plan.services).changes.length : 0
+  // Its step in the plan, numbered as the plan page numbers it.
+  const step = plan?.stepByPair[`${realmId}:${s.id}`]
+  const planned = plan && step ? { change: plan.steps[step - 1], step } : null
+  const steps = plan?.steps.length ?? 0
   const phase = planned ? PHASES.find((p) => p.key === planned.change.phase)! : null
 
   // The handshake's facts, each by its name and the observer's, in the sheet's order and then the rest.
@@ -559,15 +561,15 @@ function ServiceBody({
         </span>
         <span className="ml-auto flex flex-wrap gap-2">
           <Link
-            href={inventoryHref({ realm: plan?.realm ?? realmId, window, policy, q: s.server })}
+            href={inventoryHref({ realm: scope, window, policy, q: s.server })}
             onClick={onClose}
             className={buttonVariants({ variant: "outline" })}
           >
             Pairs on <span className="font-mono">{s.server}</span>
           </Link>
-          {planned && plan && (
+          {planned && (
             <Link
-              href={`${discoverHref("/discover/plan", { realm: plan.realm, window, policy })}#step-${planned.step}`}
+              href={`${discoverHref("/discover/plan", { realm: scope, window, policy })}#step-${planned.step}`}
               onClick={onClose}
               className={buttonVariants({ variant: "outline" })}
             >

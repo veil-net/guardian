@@ -2,7 +2,7 @@
 
 import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiRealmFlows, ApiRealmHour, ApiRealmTelemetry } from "@/lib/guardian/api-types"
+import type { ApiRealmFlows, ApiRealmHour, ApiRealmSeries, ApiRealmTelemetry } from "@/lib/guardian/api-types"
 import { telemetryFromApi } from "@/lib/guardian/map"
 import type { InBandState, MetricsStore, NodeTelemetry } from "@/lib/guardian/types"
 import { ApiError, read, retryUnlessAnswered, type ById } from "@/lib/query"
@@ -15,11 +15,13 @@ import { useRefresh } from "@/hooks/use-refresh"
  *
  *     ["realms", realmId, "telemetry"]                          that realm's nodes, by node id
  *     ["realms", realmId, "telemetry", "hour"]                  its last hour
+ *     ["realms", realmId, "telemetry", "series", { range }]     each node's connections over a range
  *     ["realms", realmId, "telemetry", "flows", { window, top }]  its largest flows
  */
 const telemetryKeys = {
   telemetry: (realmId: string) => [...realmKeys.realm(realmId), "telemetry"] as const,
   hour: (realmId: string) => [...telemetryKeys.telemetry(realmId), "hour"] as const,
+  series: (realmId: string, range: SeriesRange) => [...telemetryKeys.telemetry(realmId), "series", { range }] as const,
   flows: (realmId: string, window: string, top: number) =>
     [...telemetryKeys.telemetry(realmId), "flows", { window, top }] as const,
 }
@@ -82,6 +84,32 @@ const hourQuery = (realmId: string, poll: boolean) =>
 
 function useRealmHour(realmId: string, { enabled, poll }: { enabled: boolean; poll: boolean }) {
   return useQuery({ ...hourQuery(realmId, poll), enabled })
+}
+
+/** The ranges the Telemetry page draws each node's line over. */
+type SeriesRange = "1h" | "24h"
+
+/**
+ * `GET /realms/:id/telemetry/series?range=`: each node's connections over the
+ * range, one read for the realm. Prometheus scrapes every 30 s, so a minute is
+ * plenty.
+ */
+const seriesQuery = (realmId: string, range: SeriesRange, poll: boolean) =>
+  queryOptions({
+    queryKey: telemetryKeys.series(realmId, range),
+    queryFn: async () =>
+      read<ApiRealmSeries>(await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/telemetry/series?range=${range}`)),
+    refetchInterval: poll ? 60_000 : false,
+    retry: retryUnlessAnswered,
+  })
+
+/**
+ * Each of a realm's nodes' connections over a range, by node id: the lines of
+ * the Telemetry page's rows. Read once by the table that draws them, which
+ * polls it, rather than once a row.
+ */
+function useRealmSeries(realmId: string, range: SeriesRange, { enabled, poll }: { enabled: boolean; poll: boolean }) {
+  return useQuery({ ...seriesQuery(realmId, range, poll), enabled })
 }
 
 /** The 30 s step every realm's hour is read at: a point is summed with the others in its slot. */
@@ -173,6 +201,8 @@ export {
   useRealmFlows,
   useRealmHour,
   useRealmHours,
+  useRealmSeries,
   useRealmTelemetry,
   useRefreshRealmFlows,
+  type SeriesRange,
 }

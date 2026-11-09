@@ -187,6 +187,11 @@ export interface ApiControlEvent {
   sourceAddr: string | null
 }
 
+/** `GET /control-events`: an action in the record across realms, and the realm it was taken in. */
+export interface ApiRealmControlEvent extends ApiControlEvent {
+  realmId: string
+}
+
 export interface CreateAccountBody {
   username: string
   firstName: string
@@ -421,6 +426,16 @@ export interface ApiRealmHour {
 }
 
 /**
+ * `GET /realms/:id/telemetry/series?range=`: each node's connections over the
+ * range, by node id. A node that exported nothing over it has no entry.
+ */
+export interface ApiRealmSeries {
+  prometheus: "ok" | "down" | "none"
+  range: string
+  nodes?: Record<string, [number, number][]>
+}
+
+/**
  * The PQC inventory: the key exchanges conflux's observer saw, one row per service
  * pair (an application and the service it reached), judged by the API. The
  * console shows the API's risk and never works one out itself.
@@ -515,6 +530,60 @@ export interface ApiInventory {
   }
   /** Per day, oldest first. */
   trend: { day: string; pairs: number; safe: number }[]
+}
+
+/** The migration plan's two phases, in the order they are done: exposed now, then harvest now, decrypt later. */
+export type PlanPhase = "now" | "later"
+
+/** What a change is: move off old TLS or RSA, offer a hybrid group, update a client, or find out. */
+export type PlanChangeKind = "upgrade" | "hybrid" | "client" | "unclear"
+
+/** A pair as a plan step names it: its id, and what the step's line says of it. */
+export type ApiPlanPair = Pick<
+  ApiInventoryService,
+  "id" | "server" | "port" | "transport" | "protocol" | "tlsVersion" | "application" | "keyExchange" | "group" | "serverReady"
+>
+
+/** One change in the plan, and the pairs it fixes, worst first. */
+export interface ApiPlanStep {
+  /** Unique in its realm: who must change, and what. */
+  key: string
+  kind: PlanChangeKind
+  who: InventoryBlocker
+  /** The server's `name:port`, or the application. */
+  subject: string
+  worst: "critical" | "high"
+  /** Exposed now when any of its pairs is critical; else harvest now, decrypt later. */
+  phase: PlanPhase
+  flows: number
+  /** The most nodes any one of its pairs was observed on: at least this many. */
+  machines: number
+  /** Only the client must change, and a server it reaches already agrees post-quantum. */
+  quickWin: boolean
+  pairs: ApiPlanPair[]
+}
+
+/**
+ * `GET /realms/:id/inventory/plan?window&source&policy`: the migration plan,
+ * worked out by the API over every pair, auditor and up. `other` is what the
+ * other policy moves: the pairs quantum-safe under NIST and not under CNSA
+ * 2.0, by the group NIST read (or, with none, the kind of key exchange).
+ */
+export interface ApiInventoryPlan {
+  window: InventoryWindow
+  source: InventorySource
+  policy: InventoryPolicy
+  /** In the order to make them: exposed now first, then each phase by flows. */
+  steps: ApiPlanStep[]
+  /** Pairs at critical or high risk. */
+  atRisk: number
+  /** Their flows. */
+  flows: number
+  other: {
+    policy: InventoryPolicy
+    pairs: number
+    groups: { group: string | null; keyExchange: string; pairs: number }[]
+  }
 }
 
 /** A machine that observed a pair, in the pair's sheet. */

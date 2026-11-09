@@ -27,7 +27,7 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { accountEventsCsvHref, useAccountEvents } from "@/hooks/use-accounts"
 import { pkiEventsCsvHref, usePkiEvents } from "@/hooks/use-certificates"
 import { useConsole, useRefreshManageRecords } from "@/hooks/use-console"
-import { controlEventsCsvHref, useControlEvents } from "@/hooks/use-control"
+import { allControlEventsCsvHref, controlEventsCsvHref, useAllControlEvents } from "@/hooks/use-control"
 import { plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
@@ -87,10 +87,10 @@ export function activityHref({ record = [], outcome = [], actor = [], realm = ""
 
 /**
  * What was done here as one record, newest first: accounts and certificates
- * (deployment-wide) and each realm's control record (the realm scope's), the
- * API's logs a page at a time, each with its whole record as a CSV, narrowed
- * by the facets beside it. Every change is written before it is made, so a
- * refusal stays on the record as failed. Auditor and up.
+ * (deployment-wide) and the control record across realms, narrowed to the
+ * realm scope's, the API's logs a page at a time, each with its whole record
+ * as a CSV, narrowed by the facets beside it. Every change is written before
+ * it is made, so a refusal stays on the record as failed. Auditor and up.
  */
 export function ManageActivityView() {
   const g = useConsole()
@@ -122,82 +122,40 @@ export function ManageActivityView() {
 }
 
 function Activity() {
-  const g = useConsole()
   const [params, set] = useScopedParams(parse, activityHref)
-  const realmIds = params.realm ? [params.realm] : g.realms.map((r) => r.id)
-  return (
-    <ControlLogs ids={realmIds} logs={[]}>
-      {(logs) => <Record logs={logs} params={params} set={set} />}
-    </ControlLogs>
-  )
-}
-
-/** One realm's control record as the page reads it: its id, and its `useInfiniteQuery`. */
-interface ControlLog {
-  realmId: string
-  read: ReturnType<typeof useControlEvents>
-}
-
-/**
- * Each realm's control record, one `useInfiniteQuery` a realm: a component a
- * realm, each asking its one hook, however many realms the scope holds; the
- * last hands them all to `children`.
- */
-function ControlLogs({ ids, logs, children }: { ids: string[]; logs: ControlLog[]; children: (logs: ControlLog[]) => React.ReactNode }) {
-  if (ids.length === 0) return children(logs)
-  const [realmId, ...rest] = ids
-  return (
-    <ControlLogReader key={realmId} realmId={realmId} rest={rest} logs={logs}>
-      {children}
-    </ControlLogReader>
-  )
-}
-
-function ControlLogReader({
-  realmId,
-  rest,
-  logs,
-  children,
-}: {
-  realmId: string
-  rest: string[]
-  logs: ControlLog[]
-  children: (logs: ControlLog[]) => React.ReactNode
-}) {
-  const g = useConsole()
-  const read = useControlEvents(realmId, g.can.audit)
-  return (
-    <ControlLogs ids={rest} logs={[...logs, { realmId, read }]}>
-      {children}
-    </ControlLogs>
-  )
+  return <Record params={params} set={set} />
 }
 
 type SetParams = ReturnType<typeof useScopedParams<ActivityParams>>[1]
 
-function Record({ logs, params, set }: { logs: ControlLog[]; params: ActivityParams; set: SetParams }) {
+function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   const g = useConsole()
   const ctx = useActivityContext()
   const accounts = useAccountEvents(g.can.audit)
   const pki = usePkiEvents(g.can.audit)
-  const refresh = useRefreshManageRecords(logs.map((l) => l.realmId))
+  // Every realm's in one read; the realm scope narrows it here.
+  const control = useAllControlEvents(g.can.audit)
+  const refresh = useRefreshManageRecords()
   const [query, setQuery] = React.useState("")
   const [filtersOpen, setFiltersOpen] = React.useState(false)
 
   // Every log read, as one: each log's lines down to the oldest entry read of
   // any log with more to read, since below it another log's entries would sit
-  // among ones not read yet; Load older brings the next page of each.
+  // among ones not read yet; Load older brings the next page of each. The
+  // control log's edge is its own oldest entry read, in whichever realm.
   const reads = [
     { kind: "accounts" as const, read: accounts },
     { kind: "certificates" as const, read: pki },
-    ...logs.map((l) => ({ kind: "control" as const, read: l.read })),
+    { kind: "control" as const, read: control },
   ]
   const edge = (rows: { at: string }[] | undefined, more: boolean) => (more && rows?.length ? rows[rows.length - 1].at : "")
   const cutoff = reads.map(({ read }) => edge(read.data, read.hasNextPage)).sort().at(-1) ?? ""
   const entries: (ActivityEntry & { kind: RecordFilter; actorKey: string })[] = [
     ...(accounts.data ?? []).map((e) => ({ ...accountEntry(e, ctx), kind: "accounts" as const })),
     ...(pki.data ?? []).map((e) => ({ ...pkiEntry(e, ctx), kind: "certificates" as const })),
-    ...logs.flatMap(({ realmId, read }) => (read.data ?? []).map((e) => ({ ...controlEntry(e, realmId, ctx), kind: "control" as const }))),
+    ...(control.data ?? [])
+      .filter((e) => !params.realm || e.realmId === params.realm)
+      .map((e) => ({ ...controlEntry(e, ctx), kind: "control" as const })),
   ]
     .filter((e) => e.at >= cutoff)
     .map((e) => ({ ...e, actorKey: e.actor ?? GUARDIAN }))
@@ -226,6 +184,12 @@ function Record({ logs, params, set }: { logs: ControlLog[]; params: ActivityPar
     })
   // A record's whole CSV, where the record is in view: every record, or those chosen.
   const shows = (r: RecordFilter) => !params.record.length || params.record.includes(r)
+  // Control's follows the realm scope: one realm's file, or every realm's.
+  const csvOf = {
+    accounts: accountEventsCsvHref(),
+    certificates: pkiEventsCsvHref(),
+    control: params.realm ? controlEventsCsvHref(params.realm) : allControlEventsCsvHref(),
+  }
   const actors = [...new Set(entries.map((e) => e.actorKey))]
     .map((key) => {
       const a = key === GUARDIAN ? undefined : ctx.person(key)
@@ -253,32 +217,10 @@ function Record({ logs, params, set }: { logs: ControlLog[]; params: ActivityPar
         value: r.value,
         words: r.words,
         count: pool("record").filter((e) => e.kind === r.value).length,
-        after: shows(r.value) && r.value !== "control" ? csv(r.value === "accounts" ? accountEventsCsvHref() : pkiEventsCsvHref(), `${r.words} CSV`) : undefined,
+        after: shows(r.value) ? csv(csvOf[r.value], `${r.words} CSV`) : undefined,
       })),
       chosen: params.record,
       toggle: toggler("record"),
-      foot: logs.length > 0 && shows("control") && (
-        <div className="flex flex-col gap-1 pt-1 pl-6.5 text-xs">
-          <span className="text-muted-foreground">Control CSV, one per realm</span>
-          <span className="flex flex-wrap gap-x-2.5 gap-y-1">
-            {logs.map(({ realmId }) => {
-              const r = g.realmById(realmId)
-              const name = r?.name ?? realmId
-              return (
-                <a
-                  key={realmId}
-                  href={controlEventsCsvHref(realmId)}
-                  download
-                  aria-label={`${name} control CSV`}
-                  className="font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
-                >
-                  {name}
-                </a>
-              )
-            })}
-          </span>
-        </div>
-      ),
     },
     {
       id: "outcome",
@@ -357,6 +299,12 @@ function Record({ logs, params, set }: { logs: ControlLog[]; params: ActivityPar
               <a href={pkiEventsCsvHref()} download className={buttonVariants({ variant: "outline", size: "sm" })}>
                 <DownloadIcon data-icon="inline-start" />
                 Certificates CSV
+              </a>
+            )}
+            {shows("control") && (
+              <a href={csvOf.control} download className={buttonVariants({ variant: "outline", size: "sm" })}>
+                <DownloadIcon data-icon="inline-start" />
+                Control CSV
               </a>
             )}
           </span>

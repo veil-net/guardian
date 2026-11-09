@@ -8,13 +8,17 @@ import type {
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
+  ApiInventoryPlan,
   ApiInventoryService,
   ApiInventoryServiceDetail,
   ApiNode,
+  ApiPlanStep,
+  InventoryBlocker,
   InventoryPolicy,
   InventoryRisk,
   InventorySource,
   InventoryWindow,
+  PlanChangeKind,
 } from "@/lib/guardian/api-types"
 import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
@@ -167,6 +171,89 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
       noLongerObserved: seen.filter((s) => s.lastSeen < now - DAY).map((s) => change(s, iso(s.lastSeen))),
     },
     trend: trend.filter((t) => t.pairs > 0),
+  }
+}
+
+/** "1.3" from "TLS 1.3", "DTLS 1.2" or a bare "1.3". */
+const versionNumber = (v: string) => v.replace(/^d?tls\s*v?/i, "")
+
+function kindOf(who: InventoryBlocker, pairs: ApiInventoryService[]): PlanChangeKind {
+  if (who === "client") return "client"
+  if (who === "unclear") return "unclear"
+  const oldTls = pairs.some((s) => (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion !== null && versionNumber(s.tlsVersion) !== "1.3")
+  if (oldTls || pairs.some((s) => s.group === "rsa")) return "upgrade"
+  return "hybrid"
+}
+
+/**
+ * The plan over a realm's pairs, worst first, as the API works it out
+ * (`api/src/inventory/inventory.plan.ts`): every pair at critical or high
+ * risk, one change per server and per application, exposed now first and
+ * then by flows.
+ */
+function planOf(services: ApiInventoryService[]) {
+  const risky = services.filter((s) => s.risk === "critical" || s.risk === "high")
+  const groups = new Map<string, { who: InventoryBlocker; subject: string; pairs: ApiInventoryService[] }>()
+  for (const s of risky) {
+    const who = s.blocker ?? "unclear"
+    const subject = who === "client" ? (s.application ?? "an unidentified application") : `${s.server}:${s.port}`
+    const key = `${who}|${subject}`
+    const g = groups.get(key) ?? { who, subject, pairs: [] }
+    g.pairs.push(s)
+    groups.set(key, g)
+  }
+  const steps = [...groups.entries()].map(([key, g]): ApiPlanStep => {
+    const worst = g.pairs.some((s) => s.risk === "critical") ? "critical" : "high"
+    return {
+      key,
+      kind: kindOf(g.who, g.pairs),
+      who: g.who,
+      subject: g.subject,
+      worst,
+      phase: worst === "critical" ? "now" : "later",
+      flows: g.pairs.reduce((n, s) => n + s.flows, 0),
+      machines: Math.max(...g.pairs.map((s) => s.machines)),
+      quickWin: g.who === "client" && g.pairs.some((s) => s.serverReady),
+      pairs: g.pairs.map((s) => ({
+        id: s.id,
+        server: s.server,
+        port: s.port,
+        transport: s.transport,
+        protocol: s.protocol,
+        tlsVersion: s.tlsVersion,
+        application: s.application,
+        keyExchange: s.keyExchange,
+        group: s.group,
+        serverReady: s.serverReady,
+      })),
+    }
+  })
+  steps.sort((a, b) => WORST.indexOf(a.worst) - WORST.indexOf(b.worst) || b.flows - a.flows || a.subject.localeCompare(b.subject))
+  return { steps, atRisk: risky.length, flows: risky.reduce((n, s) => n + s.flows, 0) }
+}
+
+/** `GET /realms/:id/inventory/plan`: the plan over the realm's pairs, and what the other policy moves. */
+export function fixtureInventoryPlan(nodes: ApiNode[], realmId: string, q: InventoryQuery): ApiInventoryPlan {
+  const other: InventoryPolicy = q.policy === "nist" ? "cnsa" : "nist"
+  const asked = fixtureInventory(nodes, realmId, q).services
+  const otherwise = fixtureInventory(nodes, realmId, { ...q, policy: other }).services
+  const [nist, cnsa] = q.policy === "nist" ? [asked, otherwise] : [otherwise, asked]
+  // Quantum-safe under NIST and not under CNSA 2.0, by what NIST read of the key exchange.
+  const safeUnderCnsa = new Set(cnsa.filter((s) => s.risk === "safe").map((s) => s.id))
+  const moved = nist.filter((s) => s.risk === "safe" && !safeUnderCnsa.has(s.id))
+  const groups = new Map<string, { group: string | null; keyExchange: string; pairs: number }>()
+  for (const s of moved) {
+    const key = s.group !== null ? `group:${s.group}` : `kex:${s.keyExchange}`
+    const g = groups.get(key) ?? { group: s.group, keyExchange: s.keyExchange, pairs: 0 }
+    g.pairs += 1
+    groups.set(key, g)
+  }
+  return {
+    window: q.window,
+    source: q.source,
+    policy: q.policy,
+    ...planOf(asked),
+    other: { policy: other, pairs: moved.length, groups: [...groups.values()].sort((a, b) => b.pairs - a.pairs) },
   }
 }
 
