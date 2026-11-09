@@ -69,7 +69,8 @@ export function StickyHeader({ className, children }: { className?: string; chil
         ref={head}
         data-stuck={stuck || undefined}
         className={cn(
-          "group/head sticky top-14 z-20 -mx-4 border-b border-transparent bg-background px-4 pt-4 pb-2",
+          // Its own compositing layer from the start, not only once the page scrolls: its text renders one way.
+          "group/head sticky top-14 z-20 -mx-4 border-b border-transparent bg-background px-4 pt-4 pb-2 will-change-transform",
           "transition-[border-color,box-shadow] duration-200 ease-out motion-reduce:transition-none data-stuck:border-border data-stuck:shadow-sm",
           "print:static print:mx-0 print:border-0 print:px-0 print:shadow-none",
           className
