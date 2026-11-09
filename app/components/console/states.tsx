@@ -173,7 +173,8 @@ export function Banner({
       role={bad ? "alert" : "status"}
       className={cn(
         "gap-y-1 border-0 px-3.5 py-2.5 text-foreground print:hidden *:[svg]:text-foreground/60",
-        "*:data-[slot=alert-description]:text-foreground/60",
+        // The tint is the level's, as a badge's is: the words stay the page's colour, at AA on it.
+        "*:data-[slot=alert-description]:text-foreground",
         bad
           ? "bg-destructive/12 shadow-[inset_2px_0_0_var(--destructive)] *:[svg]:text-destructive dark:bg-destructive/26"
           : "bg-foreground/24 shadow-[inset_2px_0_0_var(--foreground)] dark:bg-foreground/16",

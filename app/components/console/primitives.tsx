@@ -900,6 +900,8 @@ export function UnderlineTabs<T extends string>({
           key={x.value}
           value={x.value}
           ref={x.value === value ? activeRef : undefined}
+          // A mark's words join the tab's name as one phrase: "Realm credential, expires within 30 days".
+          aria-label={x.mark ? `${x.label}${x.count !== undefined ? ` ${x.count}` : ""}, ${x.mark.label}` : undefined}
           className="h-10 flex-none rounded-none border-0 px-0.5 after:hidden focus-visible:ring-inset"
         >
           {x.label}
@@ -909,12 +911,7 @@ export function UnderlineTabs<T extends string>({
               <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
             </>
           )}
-          {x.mark && (
-            <>
-              <StatusDot tone={x.mark.tone} />
-              <span className="sr-only">, {x.mark.label}</span>
-            </>
-          )}
+          {x.mark && <StatusDot tone={x.mark.tone} />}
           {x.value === value && (
             <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
           )}

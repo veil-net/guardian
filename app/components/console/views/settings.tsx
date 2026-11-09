@@ -409,14 +409,27 @@ function SettingsCard({
               <InfoTip label={`About ${lowerFirst(r.k)}`}>{r.d}</InfoTip>
             </span>
             <span role="cell" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {r.v && <span className="font-mono text-xs wrap-anywhere">{r.v}</span>}{" "}
-              {r.st && (
-                <span className="inline-flex items-center gap-2">
-                  <StatusDot tone={r.st.tone} className="size-2" />
-                  {r.st.word}
-                </span>
-              )}{" "}
-              {r.note && <span className="text-foreground/60 wrap-anywhere">{r.v || r.st ? `· ${r.note}` : r.note}</span>}
+              {/* One space between the parts, so the cell reads as the line it shows: "19 Oct 2026 · 25 days remaining". */}
+              {[
+                r.v && (
+                  <span key="v" className="font-mono text-xs wrap-anywhere">
+                    {r.v}
+                  </span>
+                ),
+                r.st && (
+                  <span key="st" className="inline-flex items-center gap-2">
+                    <StatusDot tone={r.st.tone} className="size-2" />
+                    {r.st.word}
+                  </span>
+                ),
+                r.note && (
+                  <span key="note" className="text-foreground/60 wrap-anywhere">
+                    {r.v || r.st ? `· ${r.note}` : r.note}
+                  </span>
+                ),
+              ]
+                .filter(Boolean)
+                .flatMap((part, i) => (i ? [" ", part] : [part]))}
             </span>
             <span role="cell" className="font-mono text-xs text-muted-foreground wrap-anywhere">
               {r.src}
