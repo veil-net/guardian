@@ -35,6 +35,8 @@ import { KeycloakEventsService } from './keycloak-events.service';
 /** What a sign-in read is filtered to. */
 export interface SignInFilter {
   type?: string;
+  /** One person's, by Keycloak `sub`: `keycloak_events_user_at` serves it. */
+  user?: string;
 }
 
 /**
@@ -191,6 +193,7 @@ export class AuditService {
           ? eq(keycloakEvents.type, filter.type)
           : ne(keycloakEvents.type, 'CLIENT_LOGIN'),
       );
+      if (filter.user) where.push(eq(keycloakEvents.userSubject, filter.user));
     }
     const rows = await db
       .select()

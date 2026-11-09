@@ -1,15 +1,20 @@
-import { IsOptional, Matches } from 'class-validator';
+import { IsOptional, IsUUID, Matches } from 'class-validator';
 
 import { RangeQueryDto } from '../common/paging';
 import type { KeycloakEventRow } from '../database/schema';
 import type { KeycloakSyncState } from './keycloak-events.service';
 
-/** `?from&to&limit&cursor`, and optionally one of Keycloak's event types. */
+/** `?from&to&limit&cursor`, and optionally one of Keycloak's event types and one person. */
 export class SignInQueryDto extends RangeQueryDto {
   /** `LOGIN`, `LOGIN_ERROR`, `LOGOUT`, …: Keycloak's own names. */
   @IsOptional()
   @Matches(/^[A-Z_]{1,40}$/)
   type?: string;
+
+  /** One person's alone: a Keycloak `sub`, a UUID, as `GET /accounts` lists it. */
+  @IsOptional()
+  @IsUUID()
+  user?: string;
 }
 
 /** A sign-in, a failure, a logout: one of Keycloak's events. */

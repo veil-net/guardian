@@ -263,15 +263,19 @@ database lasts, so a year's sign-ins can be shown to an auditor from guardian.
 
 | Route | Role |
 |---|---|
-| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind | auditor |
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind, `?user=<sub>` for one person's | auditor |
 | `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor |
 | `GET /audit/keycloak` -- how far each record reaches, and how the last read went | auditor |
 
 Both read like every other record ([architecture](architecture.md#records-any-period-a-page-at-a-time)).
 A sign-in read leaves out `CLIENT_LOGIN`, a service account taking a token,
 which guardian's own two clients do every few minutes; it is kept, and
-`?type=CLIENT_LOGIN` returns it. A change names who made it by the username
-Keycloak last recorded for them; an admin event carries only an id.
+`?type=CLIENT_LOGIN` returns it. `?user=` takes a Keycloak `sub`, as
+`GET /accounts` lists it, and reads that person's record alone: a person's page
+in the console reads their sign-ins, refused ones and lockout among them, from
+their own record this way rather than from everyone's. A change names who made
+it by the username Keycloak last recorded for them; an admin event carries only
+an id.
 
 **How.** The API acts as `guardian-audit`, a confidential client with a service
 account and no other flow, whose user holds realm-management `view-events` and
