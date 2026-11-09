@@ -41,9 +41,17 @@ test("the requirement's tile shows the failing ones, and again all", async ({ pa
   await expect(filter(page).getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
 })
 
-test("the certificates' failing figure leads here, filtered to the failing ones", async ({ page }) => {
-  await page.goto("/manage/certificates")
-  await page.getByRole("link", { name: /Endpoints failing post-quantum/ }).click()
+test("a certificate served on a failing endpoint leads here, filtered to the failing ones", async ({ page }) => {
+  await page.goto("/manage/certificates?status=expiring")
+  if (isMobile(page)) {
+    // A phone's card opens the certificate, whose endpoint leads here.
+    await page.getByRole("button", { name: /^Open nexus\.office\.example\.gov/ }).click()
+    const served = page.locator("[data-slot=sheet-content]")
+    await served.getByRole("tab", { name: "Endpoints 1" }).click()
+    await served.getByRole("region", { name: "nexus.office.example.gov:8443" }).getByRole("link", { name: "TLS endpoints" }).click()
+  } else {
+    await page.getByRole("link", { name: /^Failing: .* on nexus\.office\.example\.gov:8443$/ }).click()
+  }
   await expect(page).toHaveURL(/\/discover\/endpoints\?filter=failing$/)
   await expect(filter(page).getByRole("tab", { name: "Failing 3" })).toHaveAttribute("aria-selected", "true")
 })

@@ -275,19 +275,22 @@ export interface Fact {
 /**
  * Key/value pairs; values are monospace and truncate unless `wrap`. `ruled`
  * draws them as a bordered list, a rule between rows: a record read line by
- * line, such as a handshake's facts.
+ * line, such as a handshake's facts. `sans` reads the values as text, a
+ * person's facts say (an identifier among them in its own `font-mono`).
  */
 export function FactList({
   facts,
   keyClassName = "w-26",
   wrap = false,
   ruled = false,
+  sans = false,
   className,
 }: {
   facts: Fact[]
   keyClassName?: string
   wrap?: boolean
   ruled?: boolean
+  sans?: boolean
   className?: string
 }) {
   return (
@@ -295,7 +298,7 @@ export function FactList({
       {facts.map((x, i) => (
         <div key={i} className={cn("flex items-baseline gap-2.5", ruled && "px-3 py-2 max-sm:flex-col max-sm:gap-0.5")}>
           <dt className={cn("shrink-0 text-muted-foreground", keyClassName)}>{x.k}</dt>
-          <dd className={cn("min-w-0 flex-1 font-mono", wrap ? "wrap-anywhere" : "truncate")}>
+          <dd className={cn("min-w-0 flex-1", sans ? "text-sm" : "font-mono", wrap ? "wrap-anywhere" : "truncate")}>
             <ToneMark tone={x.tone} className="mr-1.5" />
             {x.v}
           </dd>
@@ -622,6 +625,42 @@ export function PanelHeader({
       {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
       {action && <div className="ml-auto flex items-center gap-2">{action}</div>}
     </div>
+  )
+}
+
+/**
+ * A part of a sheet's tab (a node's, a certificate's): its small heading over
+ * a rule, a muted line beside it, the why behind a mark, an action at its end.
+ */
+export function SheetSection({
+  id,
+  title,
+  meta,
+  info,
+  action,
+  className,
+  children,
+}: {
+  id: string
+  title: string
+  meta?: React.ReactNode
+  info?: { label: string; text: React.ReactNode }
+  action?: React.ReactNode
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <section aria-labelledby={id} className={cn("flex flex-col gap-2.5", className)}>
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 border-b pb-2">
+        <h3 id={id} className="text-sm font-semibold">
+          {title}
+        </h3>
+        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
+        {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+        {action && <span className="ml-auto">{action}</span>}
+      </div>
+      {children}
+    </section>
   )
 }
 

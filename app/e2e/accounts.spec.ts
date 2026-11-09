@@ -3,8 +3,9 @@ import type { Page } from "@playwright/test"
 import { asRole, dialog, expect, holdAnswers, isMobile, test, toast } from "./fixtures"
 
 /**
- * The people who may sign in: listed with their role, state, last sign-in and
- * lockout, created with a temporary password shown once, and changed only
+ * The people who may sign in: listed with their role, their one state (Active,
+ * Pending setup, Locked out, Disabled), last sign-in and the nodes they own,
+ * created with a temporary password shown once, and changed only
  * within the API's rules — never one's own account, never a protected one,
  * never the last admin. Each row opens the person (person.spec.ts).
  */
@@ -18,7 +19,7 @@ const listed = (page: Page, username: string) => people(page).filter({ hasText: 
 
 const JWREN = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0005"
 
-test("lists every person with their role, state, last sign-in, lockout and what they look after @desktop", async ({ page }) => {
+test("lists every person with their role, state, last sign-in and the nodes they own @desktop", async ({ page }) => {
   await page.goto("/manage/people")
   await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible()
   await expect(people(page)).toHaveCount(6)
@@ -35,12 +36,17 @@ test("lists every person with their role, state, last sign-in, lockout and what 
   await row(page, "kc-break-glass").getByRole("button", { name: "Why kc-break-glass is protected" }).click()
   await expect(page.getByText("holds realm-management realm-admin in Keycloak")).toBeVisible()
 
-  // The nodes each owns, and the certificates each issued.
+  // Each one's state in its own column, a lockout among them; the nodes each owns.
   const cells = (username: string) => row(page, username).getByRole("cell")
+  await expect(cells("s.ibarra").nth(2)).toContainText("Locked out")
+  await expect(cells("t.nguyen").nth(2)).toContainText("Pending setup")
+  await expect(cells("j.wren").nth(2)).toContainText("Disabled")
+  await expect(cells("m.hale").nth(2)).toContainText("Active")
+  await expect(cells("s.ibarra").nth(3)).toHaveText("28 Oct 2026")
   await expect(cells("r.okafor").nth(4)).toHaveText("13")
-  await expect(cells("r.okafor").nth(5)).toHaveText("16")
   await expect(cells("m.hale").nth(4)).toHaveText("4")
-  await expect(cells("m.hale").nth(5)).toHaveText("8")
+  // The certificates each issued are the overview's Ownership and the person's page.
+  await expect(page.getByRole("columnheader", { name: "Nodes owned" })).toBeVisible()
 
   // Nothing to do to one's own account, or to one guardian did not make.
   for (const username of ["r.okafor", "kc-break-glass"])
@@ -57,7 +63,7 @@ test("each row opens the person, by its name or anywhere on it @desktop", async 
   await expect(page.getByRole("heading", { level: 1, name: "Morgan Hale" })).toBeVisible()
 
   await page.goBack()
-  await row(page, "s.ibarra").getByRole("cell").nth(6).click()
+  await row(page, "s.ibarra").getByRole("cell").nth(4).click()
   await expect(page.getByRole("heading", { level: 1, name: "Sol Ibarra" })).toBeVisible()
 })
 
@@ -66,8 +72,11 @@ test("a phone lists the people, each opening the person, where every change wait
   await page.goto("/manage/people")
   await expect(page.getByRole("table")).toBeHidden()
   await expect(people(page)).toHaveCount(6)
-  await expect(listed(page, "s.ibarra")).toContainText("locked out")
+  // Each card: the state, the role and nodes, the last sign-in.
+  await expect(listed(page, "s.ibarra")).toContainText("Locked out")
+  await expect(listed(page, "s.ibarra")).toContainText(/Last sign-in\s*28 Oct 2026/)
   await expect(listed(page, "t.nguyen")).toContainText("Pending setup")
+  await expect(listed(page, "r.okafor")).toContainText("13 nodes")
   await page.getByRole("link", { name: /^Open Jo Wren/ }).click()
   await expect(page.getByRole("heading", { level: 1, name: "Jo Wren" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeVisible()
@@ -103,6 +112,9 @@ test("creates an account in steps and shows its temporary password once", async 
   const shown = dialog(page, "Temporary password for a.kim")
   await expect(shown.getByRole("status", { name: "Temporary password" })).toHaveText(/\S{20}/)
   await expect(shown).toContainText("Shown once.")
+  // What the account is now: its role, and setup still to finish.
+  await expect(shown).toContainText(/Role\s*Auditor/)
+  await expect(shown).toContainText(/State\s*Pending setup/)
   await shown.getByRole("button", { name: "Done" }).click()
   await expect(shown).toBeHidden()
 
@@ -217,6 +229,15 @@ test("searches and filters the people, keeps the filter in the address, and says
   await expect(people(page)).toHaveCount(1)
   await expect(listed(page, "j.wren")).toBeVisible()
 
+  // The roles' select counts each.
+  await expect(page.getByLabel("Role", { exact: true }).getByRole("option")).toHaveText([
+    "Any role · 6",
+    "Admin · 2",
+    "Manager · 2",
+    "Auditor · 1",
+    "User · 1",
+    "No role · 0",
+  ])
   await page.getByLabel("Role", { exact: true }).selectOption("guardian-admin")
   await expect(page).toHaveURL(/\/manage\/people\?filter=disabled&role=guardian-admin$/)
   await expect(page.getByText("No person matches.")).toBeVisible()
@@ -230,6 +251,12 @@ test("a link opens the people on a filter and a role", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "Pending setup 1" })).toHaveAttribute("aria-selected", "true")
   await expect(people(page)).toHaveCount(1)
   await expect(listed(page, "t.nguyen")).toBeVisible()
+
+  // Locked out is a state of its own, and a filter.
+  await page.goto("/manage/people?filter=locked")
+  await expect(page.getByRole("tab", { name: "Locked out 1" })).toHaveAttribute("aria-selected", "true")
+  await expect(people(page)).toHaveCount(1)
+  await expect(listed(page, "s.ibarra")).toBeVisible()
 
   await page.goto("/manage/people?role=guardian-admin")
   await expect(page.getByLabel("Role", { exact: true })).toHaveValue("guardian-admin")

@@ -66,14 +66,35 @@ export interface PersonState {
   word: string
 }
 
-/** Whether they may sign in: disabled, setup still to finish, or active. A lockout is said beside it. */
-export function personState(a: Pick<ApiAccount, "enabled" | "pending">): PersonState {
-  if (!a.enabled) return { tone: "muted", word: "Disabled" }
-  if (a.pending.length) return { tone: "warn", word: "Pending setup" }
-  return { tone: "ok", word: "Active" }
+/**
+ * An account's one state, as every Manage page says it: disabled, locked out
+ * by Keycloak's brute-force detection, setup still to finish, or active. A
+ * lockout blocks sign-in, so it outranks pending setup; a disabled account is
+ * disabled whatever else holds.
+ */
+export type AccountState = "active" | "pending" | "locked" | "disabled"
+
+export const ACCOUNT_STATE: Record<AccountState, PersonState> = {
+  active: { tone: "ok", word: "Active" },
+  pending: { tone: "default", word: "Pending setup" },
+  locked: { tone: "warn", word: "Locked out" },
+  disabled: { tone: "muted", word: "Disabled" },
 }
 
-/** The dot and the word, as a person's state always reads. */
+/** The states in the order a filter lists them. */
+export const ACCOUNT_STATES: AccountState[] = ["active", "pending", "locked", "disabled"]
+
+export function accountState(a: Pick<ApiAccount, "enabled" | "pending" | "lockedOut">): AccountState {
+  if (!a.enabled) return "disabled"
+  if (a.lockedOut) return "locked"
+  if (a.pending.length) return "pending"
+  return "active"
+}
+
+/** Its state's dot and word. */
+export const personState = (a: Pick<ApiAccount, "enabled" | "pending" | "lockedOut">): PersonState => ACCOUNT_STATE[accountState(a)]
+
+/** The account state mark: the dot and the word, as a person's state always reads. */
 export function PersonStateMark({ state, className }: { state: PersonState; className?: string }) {
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
@@ -162,7 +183,7 @@ export const issuedBy = (certs: ApiCertificate[], a: Pick<ApiAccount, "id" | "us
 export const firstName = (a: Pick<ApiAccount, "firstName" | "username">) => a.firstName.trim() || a.username
 
 /** The People page's address: its filter and role, so a link opens either. */
-export type PeopleFilter = "all" | "active" | "pending" | "disabled"
+export type PeopleFilter = "all" | AccountState
 
 export interface PeopleParams {
   filter: PeopleFilter

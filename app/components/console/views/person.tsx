@@ -3,22 +3,25 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
+import { ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassMark } from "@/components/console/class-mark"
+import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
+import { Algorithm } from "@/components/console/class-mark"
 import { CertificateListItem } from "@/components/console/certificates/certificates-tab"
 import { CertExpiry, CertStatusMark, PROFILE_LABEL } from "@/components/console/certificates/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
+import { EndSection, type EndItem } from "@/components/console/end-section"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   accountEntry,
-  ActivityList,
+  ActivityTable,
   keycloakEntry,
   machineEntries,
   newestFirst,
@@ -28,18 +31,17 @@ import {
 } from "@/components/console/manage/activity"
 import { EnableButton, Lockout, RoleEdit, useSignOutEverywhere } from "@/components/console/manage/person-controls"
 import {
+  accountState,
   changeable,
   commissionedBy,
   Initials,
   issuedBy,
   lastSignInTime,
-  NO_ROLE,
   ownedBy,
   pendingWord,
   personName,
   personState,
   PersonStateMark,
-  ROLE_WHAT,
   roleWord,
   type Changeable,
 } from "@/components/console/manage/vocabulary"
@@ -47,7 +49,7 @@ import { NodeListItem } from "@/components/console/node-list"
 import {
   dataPanel,
   dataPanelBody,
-  FactFlow,
+  FactList,
   linkText,
   Loading,
   Note,
@@ -62,13 +64,14 @@ import {
   TableRows,
 } from "@/components/console/primitives"
 import { OwnerEdit } from "@/components/console/protect/owner"
-import { CredentialMeter, machinesHref, machineState, StateMark } from "@/components/console/protect/vocabulary"
-import { useAccountEvents, useAccounts } from "@/hooks/use-accounts"
+import { careOf, CredentialMeter, machinesHref, machineState, StateMark } from "@/components/console/protect/vocabulary"
+import { useAccountEvents, useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
 import { useKeycloakChanges, useSignIns } from "@/hooks/use-audit"
 import { useCertificates, usePkiEvents, useRefreshCertificates } from "@/hooks/use-certificates"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
-import type { ApiAccount, ApiCertificate } from "@/lib/guardian/api-types"
-import { fdate } from "@/lib/guardian/format"
+import type { ApiAccount, ApiCertificate, ApiSignIn } from "@/lib/guardian/api-types"
+import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
+import { timeLeftTone, type Tone } from "@/lib/guardian/tone"
 
 /** Rows a person's table shows before it pages, with a search and a refresh above it. */
 const PAGE = 10
@@ -80,10 +83,12 @@ const head = tableHead
 const cell = tableCell
 
 /**
- * One person: who they are and every change an admin may make to them, in
- * place; the nodes they own and those they commissioned, a manager
- * handing one on from here; the certificates they issued; and their recent
- * sign-ins and what was done by them or to their account. Auditor and up.
+ * One person: their state and last sign-in at the top; what needs someone on
+ * their account, their certificates and their nodes; who they are, how they
+ * sign in, with every change an admin may make in place; what may be done to
+ * the account, last of its column; the nodes they own and those they
+ * commissioned, a manager handing one on from here; the certificates they
+ * issued; and their recent record. Auditor and up.
  */
 export function PersonView({ id }: { id: string }) {
   const g = useConsole()
@@ -133,17 +138,30 @@ function Person({ id }: { id: string }) {
   return <PersonPage a={a} />
 }
 
+/** Their sign-ins in the newest page of Keycloak's record, and the refused ones among them, newest first. */
+function useTheirSignIns(a: ApiAccount) {
+  const g = useConsole()
+  const signIns = useSignIns({}, g.can.audit)
+  const theirs = (signIns.data ?? []).filter((s) => s.userId === a.id || s.username === a.username)
+  const refused = theirs.filter((s) => s.type.endsWith("_ERROR") || !!s.error)
+  return { theirs, refused, pending: signIns.isPending }
+}
+
+/** Where a refused sign-in came from and when: "29 Oct 07:42 UTC from 10.4.0.31". */
+const whenFrom = (s: ApiSignIn) => `${ftime(s.at)} UTC${s.ipAddress ? ` from ${s.ipAddress}` : ""}`
+
 function PersonPage({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
   const may = changeable(a, g.can.realm, brokered)
   const state = personState(a)
+  const last = lastSignInTime(a)
 
   return (
     <Page>
       <PageHeader
         title={
-          <span className="flex min-w-0 items-center gap-3">
+          <span className="flex min-w-0 items-center gap-3.5">
             <Initials a={a} size="lg" />
             <span className="min-w-0 wrap-anywhere">{personName(a)}</span>
           </span>
@@ -151,19 +169,31 @@ function PersonPage({ a }: { a: ApiAccount }) {
         description={
           <>
             <span className="font-mono">{a.username}</span>
-            {a.email ? ` · ${a.email}` : ""}
+            {a.email ? ` · ${a.email}` : ""} · {roleWord(a.role)}
           </>
         }
       >
-        <span className="flex items-center gap-3 max-sm:justify-between">
-          <PersonStateMark state={state} className="text-sm" />
-          {may.enabled && <EnableButton account={a} size="default" />}
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1 max-sm:justify-between">
+          <PersonStateMark state={state} className="text-sm font-medium" />
+          <span className="text-xs text-muted-foreground">
+            Last sign-in{" "}
+            <span className={cn("text-foreground", last && "font-mono tabular-nums")}>
+              {last ?? (a.lockedOut === null ? "Unknown" : "None recorded")}
+            </span>
+          </span>
         </span>
       </PageHeader>
 
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <Profile a={a} may={may} />
-        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
+      <NeedsAttention a={a} may={may} />
+
+      {/* Two columns from lg up; on a phone one, the account's actions last of all. */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+        <div className="contents lg:flex lg:w-104 lg:shrink-0 lg:flex-col lg:gap-4">
+          <Profile a={a} may={may} />
+          <SignIn a={a} may={may} />
+          <AccountActions a={a} may={may} className="max-lg:order-last" />
+        </div>
+        <div className="contents lg:flex lg:min-w-0 lg:flex-1 lg:flex-col lg:gap-4">
           <Machines a={a} />
           <Certificates a={a} />
           <Activity a={a} />
@@ -173,35 +203,124 @@ function PersonPage({ a }: { a: ApiAccount }) {
   )
 }
 
-/** Who they are, as Keycloak holds them, with every change an admin may make beside its value. */
+/** A tone as the attention list's level: a credential's or a certificate's time left, a node's care. */
+const LEVEL: Record<Tone, AttentionLevel> = { bad: "critical", warn: "high", default: "medium", muted: "low", ok: "low" }
+
+/**
+ * What needs someone about this person, by severity: their lockout (Unlock
+ * for an admin who may) or setup still to finish, the certificates they issued
+ * that have lapsed or end within 30 days (Renew for a manager), and the nodes
+ * they own that need attention. Nothing at all, and the section is not drawn.
+ */
+function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
+  const g = useConsole()
+  const certs = useCertificates({ enabled: g.can.audit, poll: false })
+  const unlock = useUnlockAccount()
+  const { refused } = useTheirSignIns(a)
+  const items: AttentionItem[] = []
+  const state = accountState(a)
+
+  if (state === "locked")
+    items.push({
+      key: "lockout",
+      level: "high",
+      area: "Manage",
+      title: (
+        <>
+          <span className="font-mono font-medium">{a.username}</span>: locked out
+        </>
+      ),
+      sub: `Keycloak brute-force detection${refused[0] ? ` · last refused sign-in ${whenFrom(refused[0])}` : ""}`,
+      ...(may.unlock
+        ? {
+            action: "Unlock",
+            name: a.username,
+            onOpen: () =>
+              unlock.mutate(a.id, {
+                onSuccess: () => g.flash(`${a.username} unlocked. Failed sign-in attempts cleared.`),
+                onError: (err) => g.flash(err.message),
+              }),
+          }
+        : {}),
+    })
+  if (state === "pending")
+    items.push({
+      key: "pending",
+      level: "medium",
+      area: "Manage",
+      title: (
+        <>
+          <span className="font-mono font-medium">{a.username}</span>: pending setup
+        </>
+      ),
+      sub: `Required at next sign-in: ${a.pending.map(pendingWord).join(", ")}.`,
+    })
+
+  for (const c of issuedBy(Object.values(certs.data ?? {}), a)) {
+    if (c.status !== "expired" && c.status !== "expiring") continue
+    const d = daysLeft(c.notAfter)
+    items.push({
+      key: c.serial,
+      level: LEVEL[timeLeftTone(d)],
+      area: "Manage",
+      title: (
+        <>
+          <span className="font-mono font-medium">{c.commonName}</span>:{" "}
+          {d < 0 ? `certificate expired ${plural(-d, "day")} ago` : `certificate expires in ${plural(d, "day")}`}
+        </>
+      ),
+      sub: `${PROFILE_LABEL[c.profile]} · ${c.issuer} · ${d < 0 ? "ended" : "ends"} ${fdate(c.notAfter)}`,
+      due: d < 0 ? "Expired" : `${d} d`,
+      open: { onOpen: () => g.openCertificate(c.serial) },
+      ...(g.can.commission
+        ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
+        : { action: "Open certificate", name: c.commonName, onOpen: () => g.openCertificate(c.serial) }),
+    })
+  }
+
+  for (const n of ownedBy(g.active.map(g.nodeView), a)) {
+    const care = careOf({ n, t: g.telemetryOf(n) })
+    if (!care) continue
+    items.push({
+      key: n.id,
+      level: LEVEL[care.tone],
+      area: "Protect",
+      title: (
+        <>
+          <span className="font-mono font-medium">{n.name}</span>: {care.why.charAt(0).toLowerCase() + care.why.slice(1)}
+        </>
+      ),
+      sub: [n.realmName, n.addrShown].filter(Boolean).join(" · "),
+      due: n.days <= 7 ? (n.days < 0 ? "Expired" : `${n.days} d`) : undefined,
+      action: "Open node",
+      name: n.name,
+      onOpen: () => g.openNode(n.id),
+    })
+  }
+
+  if (!items.length) return null
+  return <AttentionList title="Needs attention" items={items} />
+}
+
+/** Who they are, as Keycloak holds them, with the role's change beside it. */
 function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
   const events = useAccountEvents(g.can.audit)
-  const signOut = useSignOutEverywhere(a)
+  const accounts = useAccounts(g.can.audit)
   const created = (events.data ?? []).find((e) => e.action === "created" && e.target === a.username)
-  const role = a.role ?? NO_ROLE
+  const by = created ? Object.values(accounts.data ?? {}).find((p) => p.username === created.actor) : undefined
 
   return (
     <Card role="region" aria-label="Profile" className="min-w-0 gap-0 py-0">
-      <PanelHeader title="Profile" />
-      <FactFlow
-        stack
-        className="p-4"
+      <PanelHeader title="Profile" meta={a.federated ? "Held by the agency identity provider" : "Held in Keycloak"} />
+      <FactList
+        sans
+        wrap
+        keyClassName="w-26"
+        className="gap-3.5 p-4"
         facts={[
+          { k: "Role", v: <RoleEdit account={a} editable={may.role} explain /> },
           {
-            key: "role",
-            k: "Role",
-            v: (
-              <span className="flex flex-wrap items-center gap-1.5">
-                <RoleEdit account={a} editable={may.role} />
-                <InfoTip label={role === NO_ROLE ? "About having no role" : `About the ${roleWord(role)} role`}>
-                  {ROLE_WHAT[role]} Each role includes the permissions of the roles below it.
-                </InfoTip>
-              </span>
-            ),
-          },
-          {
-            key: "account",
             k: "Account",
             v: (
               <span className="flex flex-wrap items-center gap-1.5">
@@ -217,66 +336,140 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
               </span>
             ),
           },
+          { k: "Email", v: a.email ?? <span className="text-muted-foreground">None</span> },
           {
-            key: "sign-in",
-            k: "Authentication",
-            v: a.federated ? "Agency identity provider" : "Password and one-time code",
+            k: "Created",
+            v: a.createdAt ? `${fdate(a.createdAt)}${created ? ` by ${by ? personName(by) : created.actor}` : ""}` : "—",
           },
+          ...(a.externalAuditor ? [{ k: "External auditor", v: "Access to the audits they are a member of" }] : []),
+        ]}
+      />
+    </Card>
+  )
+}
+
+/** How they sign in, as Keycloak's records say: what it still asks, when they last did, a lockout, and refusals. */
+function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
+  const { refused, pending } = useTheirSignIns(a)
+  const last = lastSignInTime(a)
+  return (
+    <Card role="region" aria-label="Sign-in" className="min-w-0 gap-0 py-0">
+      <PanelHeader title="Sign-in" meta="From Keycloak" />
+      <FactList
+        sans
+        wrap
+        keyClassName="w-26"
+        className="gap-3.5 p-4"
+        facts={[
+          { k: "Authentication", v: a.federated ? "Agency identity provider" : "Password and one-time code" },
           {
-            key: "pending",
             k: "Required at next sign-in",
-            v: a.pending.length ? (
-              sentence(a.pending.map(pendingWord).join(", "))
-            ) : (
-              <span className="text-muted-foreground">None</span>
-            ),
-            tone: a.pending.length && a.enabled ? "warn" : "default",
+            v: a.pending.length ? sentence(a.pending.map(pendingWord).join(", ")) : <span className="text-muted-foreground">None</span>,
           },
           {
-            key: "last",
             k: "Last sign-in",
-            v: lastSignInTime(a) ?? <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "None recorded"}</span>,
-            mono: !!a.lastSignInAt,
+            v: last ? (
+              <span className="font-mono text-xs tabular-nums">{last}</span>
+            ) : (
+              <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "None recorded"}</span>
+            ),
           },
           {
-            key: "lockout",
             k: "Lockout",
             v: a.lockedOut ? (
-              <Lockout account={a} canUnlock={may.unlock} />
+              <span className="flex flex-col gap-1">
+                <Lockout account={a} canUnlock={may.unlock} />
+                <span className="text-xs text-foreground/60">Keycloak brute-force detection. Unlocking clears the failed attempts.</span>
+              </span>
             ) : (
               <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
           {
-            key: "created",
-            k: "Created",
-            v: a.createdAt ? `${fdate(a.createdAt)}${created ? ` by ${created.actor}` : ""}` : "—",
+            k: "Refused sign-ins",
+            v: pending ? (
+              <span className="text-muted-foreground">Loading…</span>
+            ) : refused.length ? (
+              <span className="text-xs">
+                {refused.length} · last {whenFrom(refused[0])}
+              </span>
+            ) : (
+              <span className="text-xs text-muted-foreground">None in the latest record</span>
+            ),
           },
-          ...(a.externalAuditor
-            ? [{ key: "external", k: "External auditor", v: "Access to the audits they are a member of" }]
-            : []),
         ]}
       />
-      {(may.reset || may.signOut || may.remove) && (
-        <div className="flex flex-wrap gap-2 border-t px-4 py-3">
-          {may.reset && (
-            <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "account-reset", accountId: a.id })}>
-              Reset password…
-            </Button>
-          )}
-          {may.signOut && (
-            <Button variant="outline" size="sm" disabled={signOut.pending} onClick={signOut.run}>
-              Sign out everywhere
-            </Button>
-          )}
-          {may.remove && (
-            <Button variant="destructive" size="sm" className="ml-auto" onClick={() => g.openModal({ kind: "account-delete", accountId: a.id })}>
-              Delete account…
-            </Button>
-          )}
-        </div>
-      )}
     </Card>
+  )
+}
+
+/**
+ * What an admin may do to the account as a whole, last of its column: sign it
+ * out everywhere, reset its password, then what cuts it off (disable or enable,
+ * delete), each its consequence in a line and the button named for it.
+ */
+function AccountActions({ a, may, className }: { a: ApiAccount; may: Changeable; className?: string }) {
+  const g = useConsole()
+  const signOut = useSignOutEverywhere(a)
+  const items: EndItem[] = [
+    ...(may.signOut
+      ? [
+          {
+            key: "sign-out",
+            text: "Ends every session now. Sign-in stays allowed.",
+            control: (
+              <Button variant="outline" size="sm" disabled={signOut.pending} onClick={signOut.run}>
+                Sign out everywhere
+              </Button>
+            ),
+          },
+        ]
+      : []),
+    ...(may.reset
+      ? [
+          {
+            key: "reset",
+            text: "The current password stops working. A temporary one is shown once.",
+            control: (
+              <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "account-reset", accountId: a.id })}>
+                Reset password…
+              </Button>
+            ),
+          },
+        ]
+      : []),
+    ...(may.enabled
+      ? [
+          {
+            key: "enabled",
+            destructive: true,
+            text: a.enabled
+              ? "Ends all sessions and blocks sign-in until enabled. Nothing is deleted."
+              : "Sign-in is allowed again with the existing password and one-time code.",
+            control: <EnableButton account={a} />,
+          },
+        ]
+      : []),
+    ...(may.remove
+      ? [
+          {
+            key: "delete",
+            destructive: true,
+            text: "Removed from Keycloak permanently. Its activity stays in the record.",
+            control: (
+              <Button variant="destructive" size="sm" onClick={() => g.openModal({ kind: "account-delete", accountId: a.id })}>
+                Delete account…
+              </Button>
+            ),
+          },
+        ]
+      : []),
+  ]
+  if (!items.length) return null
+  return (
+    <div className={className}>
+      <EndSection title="Account actions" meta="Admin" items={items} />
+    </div>
   )
 }
 
@@ -311,9 +504,9 @@ function Machines({ a }: { a: ApiAccount }) {
             </InfoTip>
           </span>
         }
-        meta={`${owned.length} owned · ${made.length} commissioned`}
+        meta={all.length ? `${owned.length} owned · ${made.length} commissioned` : "None owned or commissioned"}
         action={
-          <Link href={machinesHref({ owner: a.id })} className={linkText}>
+          <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
             Open in Protect
           </Link>
         }
@@ -340,9 +533,12 @@ function Machines({ a }: { a: ApiAccount }) {
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={head}>Node</TableHead>
-                  <TableHead className={cn(head, "w-32")}>Status</TableHead>
-                  <TableHead className={cn(head, "w-36")}>Credential</TableHead>
-                  <TableHead className={cn(head, "w-44")}>Owner</TableHead>
+                  <TableHead className={cn(head, "w-28")}>Status</TableHead>
+                  <TableHead className={cn(head, "w-34")}>Credential</TableHead>
+                  <TableHead className={cn(head, "w-40")}>Owner</TableHead>
+                  <TableHead className={cn(head, "w-8")}>
+                    <span className="sr-only">Open</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableRows animateKey={`${pager.page}|${pager.size}`}>
@@ -369,6 +565,12 @@ function Machines({ a }: { a: ApiAccount }) {
                       <TableCell className={cn(cell, "text-xs")}>
                         <OwnerEdit n={n} />
                       </TableCell>
+                      <TableCell className={cell}>
+                        <ChevronRightIcon
+                          aria-hidden
+                          className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                        />
+                      </TableCell>
                     </TableRow>
                   )
                 })}
@@ -383,7 +585,7 @@ function Machines({ a }: { a: ApiAccount }) {
   )
 }
 
-/** The certificates they issued, soonest to end first; one for a node names it. */
+/** The certificates they issued, soonest to end first; one for a node names it, and one within 30 days a manager renews from here. */
 function Certificates({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const certs = useCertificates({ enabled: g.can.audit, poll: false })
@@ -398,14 +600,15 @@ function Certificates({ a }: { a: ApiAccount }) {
   const rows = all.filter((c) => !q || `${c.commonName} ${c.names.join(" ")} ${c.issuer}`.toLowerCase().includes(q))
   const { pageRows, pager } = usePager(rows, PAGE, q)
   const paged = all.length > PAGE
+  const renews = (c: ApiCertificate) => g.can.commission && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
 
   return (
     <Card role="region" aria-label="Certificates" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>
       <PanelHeader
         title="Certificates"
-        meta={certs.isPending ? "Loading…" : `${all.length} issued`}
+        meta={certs.isPending ? "Loading…" : all.length ? `${all.length} issued` : "None issued"}
         action={
-          <Link href="/manage/certificates" className={linkText}>
+          <Link href="/manage/certificates" className={cn(linkText, "text-xs font-medium")}>
             All certificates
           </Link>
         }
@@ -436,9 +639,14 @@ function Certificates({ a }: { a: ApiAccount }) {
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={head}>Certificate</TableHead>
-                  <TableHead className={cn(head, "w-40")}>Key</TableHead>
-                  <TableHead className={cn(head, "w-32")}>Node</TableHead>
+                  <TableHead className={cn(head, "w-30")}>Key</TableHead>
+                  <TableHead className={cn(head, "w-24")}>Node</TableHead>
                   <TableHead className={cn(head, "w-36")}>Expires</TableHead>
+                  {g.can.commission && (
+                    <TableHead className={cn(head, "w-20")}>
+                      <span className="sr-only">Action</span>
+                    </TableHead>
+                  )}
                 </TableRow>
               </TableHeader>
               <TableRows animateKey={`${pager.page}|${pager.size}`}>
@@ -457,10 +665,7 @@ function Certificates({ a }: { a: ApiAccount }) {
                         </div>
                       </TableCell>
                       <TableCell className={cell}>
-                        <span className="inline-flex items-center gap-1.5 text-xs">
-                          <span className="font-mono">{c.keyAlgorithm}</span>
-                          <ClassMark cls={c.keyClass} />
-                        </span>
+                        <Algorithm name={c.keyAlgorithm} cls={c.keyClass} stack />
                       </TableCell>
                       <TableCell className={cn(cell, "text-xs")}>
                         {machine ? (
@@ -479,7 +684,24 @@ function Certificates({ a }: { a: ApiAccount }) {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </TableCell>
-                      <TableCell className={cell}>{live(c) || c.status === "expired" ? <CertExpiry c={c} /> : <CertStatusMark c={c} />}</TableCell>
+                      <TableCell className={cell}>{c.status === "revoked" ? <CertStatusMark c={c} /> : <CertExpiry c={c} />}</TableCell>
+                      {g.can.commission && (
+                        <TableCell className={cn(cell, "text-right")}>
+                          {renews(c) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              aria-label={`Renew ${c.commonName}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                g.openModal({ kind: "renew-certificate", serial: c.serial })
+                              }}
+                            >
+                              Renew
+                            </Button>
+                          )}
+                        </TableCell>
+                      )}
                     </TableRow>
                   )
                 })}
@@ -500,7 +722,7 @@ const ACTIVITY_SHOWN = 12
 /**
  * Their recent sign-ins as Keycloak keeps them, what they did and what was
  * done to their account, from the latest page of each record: the accounts',
- * the certificates', Keycloak's sign-ins and changes, and each machine's own
+ * the certificates', Keycloak's sign-ins and changes, and each node's own
  * commissioning and revocation.
  */
 function Activity({ a }: { a: ApiAccount }) {
@@ -508,28 +730,29 @@ function Activity({ a }: { a: ApiAccount }) {
   const ctx = useActivityContext()
   const accountEvents = useAccountEvents(g.can.audit)
   const pkiEvents = usePkiEvents(g.can.audit)
-  const signIns = useSignIns({}, g.can.audit)
+  const { theirs } = useTheirSignIns(a)
   const changes = useKeycloakChanges({}, g.can.audit)
   const nodes = g.nodes.map(g.nodeView)
 
   const entries = [
     ...(accountEvents.data ?? []).filter((e) => e.actor === a.username || e.target === a.username).map((e) => accountEntry(e, ctx)),
     ...(pkiEvents.data ?? []).filter((e) => e.actor === a.username).map((e) => pkiEntry(e, ctx)),
-    ...(signIns.data ?? []).filter((s) => s.userId === a.id || s.username === a.username).map(signInEntry),
+    ...theirs.map(signInEntry),
     ...(changes.data ?? [])
       .filter((c) => c.actorId === a.id || c.resourcePath === `users/${a.id}` || !!c.resourcePath?.startsWith(`users/${a.id}/`))
       .flatMap((c) => keycloakEntry(c, a) ?? []),
     ...machineEntries(nodes, a, ctx),
   ].sort(newestFirst)
   const pending = accountEvents.isPending || pkiEvents.isPending
+  const shown = entries.slice(0, ACTIVITY_SHOWN)
 
   return (
     <Card role="region" aria-label="Activity" className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Activity"
-        meta="Actions by and on this account"
+        meta="By and on this account · newest first"
         action={
-          <Link href="/manage/activity" className={linkText}>
+          <Link href="/manage/activity" className={cn(linkText, "text-xs font-medium")}>
             All activity
           </Link>
         }
@@ -539,7 +762,12 @@ function Activity({ a }: { a: ApiAccount }) {
       ) : entries.length === 0 ? (
         <p className="px-4 py-3 text-sm text-muted-foreground">No activity recorded.</p>
       ) : (
-        <ActivityList entries={entries.slice(0, ACTIVITY_SHOWN)} ctx={ctx} label="Latest activity" self={a.username} />
+        <>
+          <ActivityTable entries={shown} ctx={ctx} label="Latest activity" self={a.username} />
+          <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
+            {entries.length > ACTIVITY_SHOWN ? `The newest ${ACTIVITY_SHOWN} entries. Activity has the full record.` : "Every entry recorded for this account."}
+          </p>
+        </>
       )}
     </Card>
   )

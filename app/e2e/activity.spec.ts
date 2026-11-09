@@ -1,22 +1,23 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, expect, test } from "./fixtures"
+import { asRole, expect, facet, isMobile, pickFacet, test } from "./fixtures"
 
 /**
- * Manage's record: what was done to accounts and to certificates, as one log
- * newest first, read a page at a time from the API's two records, each with
- * its whole record as a CSV. The fixture holds 4 account changes and 34
- * certificate entries.
+ * Manage's record: what was done to accounts, to certificates and through each
+ * realm's control, as one log newest first, read a page at a time from the
+ * API's logs, each with its whole record as a CSV, narrowed by the facets
+ * beside it. The fixture holds 4 account changes, 34 certificate entries and 1
+ * control action (rugged-05 blocked in field).
  */
 
 /** The record's lines: the table's rows on a wide screen, the list's on a phone. */
 const lines = (page: Page) => page.locator("main tbody tr, main ol[aria-label=Activity] > li").filter({ visible: true })
 const line = (page: Page, text: string | RegExp) => lines(page).filter({ hasText: text })
 
-test("one record of accounts and certificates, newest first, with each record's CSV", async ({ page }) => {
+test("one record of accounts, certificates and control, newest first, with each record's CSV", async ({ page }) => {
   await page.goto("/manage/activity")
   await expect(page.getByRole("heading", { level: 1, name: "Activity" })).toBeVisible()
-  await expect(page.getByText(/^Showing 1–20 of 38$/)).toBeVisible()
+  await expect(page.getByText(/^Showing 1–20 of 39$/)).toBeVisible()
   await expect(lines(page).first()).toContainText("Created Thi Nguyen as a user")
   await expect(lines(page).first()).toContainText("Rhea Okafor")
   await expect(line(page, "Disabled Jo Wren")).toContainText("Done")
@@ -26,14 +27,52 @@ test("one record of accounts and certificates, newest first, with each record's 
   await expect(page.getByRole("link", { name: "Certificates CSV" })).toHaveAttribute("href", "/api/guardian/pki/events.csv?")
 
   // One record alone, in the address, with its own CSV.
-  const record = page.getByRole("tablist", { name: "Record" })
-  await record.getByRole("tab", { name: "Accounts 4" }).click()
+  await pickFacet(page, "Accounts")
   await expect(page).toHaveURL(/\/manage\/activity\?record=accounts$/)
   await expect(page.getByText(/^Showing 1–4 of 4$/)).toBeVisible()
   await expect(page.getByRole("link", { name: "Certificates CSV" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Remove the record filter" })).toBeVisible()
   await page.goto("/manage/activity?record=certificates")
-  await expect(record.getByRole("tab", { name: "Certificates 34" })).toHaveAttribute("aria-selected", "true")
+  await expect(await facet(page, "Certificates")).toBeChecked()
+  await expect(page.getByText(/^Showing 1–20 of 34$/)).toBeVisible()
   await expect(page.getByRole("link", { name: "Accounts CSV" })).toHaveCount(0)
+})
+
+test("the control record: each realm's action, its realm and what it reached, with a CSV a realm", async ({ page }) => {
+  await page.goto("/manage/activity?record=control")
+  await expect(page.getByText(/^Showing 1–1 of 1$/)).toBeVisible()
+  await expect(line(page, "Blocked rugged-05 in field")).toContainText("Rhea Okafor")
+  await expect(line(page, "Blocked rugged-05 in field")).toContainText("“Revoked rugged-05” · reached 4")
+  await expect(line(page, "Blocked rugged-05 in field")).toContainText("Done")
+  if (!isMobile(page)) {
+    await expect(line(page, "Blocked rugged-05 in field").getByRole("cell").nth(3)).toHaveText("Control")
+    await expect(page.getByRole("link", { name: "field control CSV" })).toHaveAttribute("href", "/api/guardian/realms/field/control-events.csv?")
+    for (const realm of ["guardian", "office", "lab"]) await expect(page.getByRole("link", { name: `${realm} control CSV` })).toBeVisible()
+  }
+  // The node it names opens its sheet.
+  await line(page, "Blocked rugged-05 in field").getByRole("button", { name: "Open node rugged-05" }).click()
+  await expect(page.locator("[data-slot=sheet-content]")).toContainText("rugged-05")
+})
+
+test("the control record follows the realm scope; accounts and certificates are every realm's", async ({ page }) => {
+  await page.goto("/manage/activity?realm=office")
+  await expect(page.getByText(/^Showing 1–20 of 38$/)).toBeVisible()
+  await expect(line(page, "Blocked rugged-05")).toHaveCount(0)
+  await page.goto("/manage/activity?realm=field&record=control")
+  await expect(line(page, "Blocked rugged-05 in field")).toBeVisible()
+})
+
+test("the outcome and actor facets narrow it, and Clear filters brings it back", async ({ page }) => {
+  await page.goto("/manage/activity")
+  await pickFacet(page, "guardian")
+  await expect(page).toHaveURL(/\/manage\/activity\?actor=guardian$/)
+  await expect(page.getByText(/^Showing 1–8 of 8$/)).toBeVisible()
+  for (const l of await lines(page).all()) await expect(l).toContainText(/Probed|Observed/)
+  await pickFacet(page, "Failed")
+  await expect(page.getByText("No entry matches.")).toBeVisible()
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await expect(page).toHaveURL(/\/manage\/activity$/)
+  await expect(page.getByText(/^Showing 1–20 of 39$/)).toBeVisible()
 })
 
 test("a person it names leads to their page, and a certificate opens its sheet", async ({ page }) => {
@@ -133,7 +172,7 @@ test.describe("who sees what", () => {
   test("an auditor reads the record and its CSVs", async ({ page }) => {
     await asRole(page, "auditor")
     await page.goto("/manage/activity")
-    await expect(page.getByText(/^Showing 1–20 of 38$/)).toBeVisible()
+    await expect(page.getByText(/^Showing 1–20 of 39$/)).toBeVisible()
     await expect(page.getByRole("link", { name: "Accounts CSV" })).toBeVisible()
   })
 

@@ -219,9 +219,17 @@ test.describe("overlays @a11y", () => {
     await page.keyboard.press("Escape")
     await expectNoOverlay(page)
 
-    await profile.getByRole("button", { name: "Delete account…" }).click()
+    await page.getByRole("region", { name: "Account actions", exact: true }).getByRole("button", { name: "Delete account…" }).click()
     await expect(dialog(page, "Delete s.ibarra?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
+    await page.keyboard.press("Escape")
+    await expectNoOverlay(page)
+
+    // Removing the role says what it takes away before Save.
+    await profile.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
+    await profile.getByLabel("Role for s.ibarra").selectOption("none")
+    await expect(profile.getByRole("button", { name: "Remove role" })).toBeVisible()
+    await expectAccessible("main")
   })
 
   test("a test's sheet and its owner and deadline in place", async ({ page, expectAccessible }) => {

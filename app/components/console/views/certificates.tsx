@@ -1,14 +1,14 @@
 "use client"
 
-import type * as React from "react"
-import { TriangleAlertIcon } from "lucide-react"
+import { DownloadIcon } from "lucide-react"
 
+import { buttonVariants } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { IssueCertificateButton, NewAuthorityButton, useCertBlock } from "@/components/console/certificates/actions"
-import { CertificateStats, CertificateTable } from "@/components/console/certificates/certificates-tab"
+import { CertificateTable, certificatesSummary } from "@/components/console/certificates/certificates-tab"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
-import { useAuthorities, useCertificates, useEndpoints } from "@/hooks/use-certificates"
+import { Loading, Note, Page, PageHeader, StatusDot } from "@/components/console/primitives"
+import { certificatesCsvHref, useAuthorities, useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -20,30 +20,41 @@ import { useConsole } from "@/hooks/use-console"
  */
 export function CertificatesView() {
   const g = useConsole()
-  const header = (
+  if (!g.can.audit)
+    return (
+      <NeedsAuditor
+        header={<CertificatesHeader />}
+        title="Auditor role required"
+        text="Certificates and the endpoints that serve them are available to the Auditor, Manager and Admin roles."
+      />
+    )
+  return <Certificates />
+}
+
+/** The page's title and its line: how many certificates, from how many authorities, and what ends; Export CSV and Issue certificate. */
+function CertificatesHeader({ summary }: { summary?: string }) {
+  const g = useConsole()
+  return (
     <PageHeader
       title="Certificates"
-      description="Certificates issued by this guardian, soonest expiry first."
+      description={summary ?? "Certificates issued by this guardian, soonest expiry first."}
       info={{
         label: "About certificates",
         text: "Generated, signed and verified by conflux cert in FIPS 140-3 mode. ML-DSA is used from root to leaf unless another algorithm is chosen.",
       }}
     >
+      {g.can.audit && (
+        <a href={certificatesCsvHref} download className={buttonVariants({ variant: "outline" })}>
+          <DownloadIcon data-icon="inline-start" />
+          Export CSV
+        </a>
+      )}
       {g.can.audit && <IssueCertificateButton />}
     </PageHeader>
   )
-  if (!g.can.audit)
-    return (
-      <NeedsAuditor
-        header={header}
-        title="Auditor role required"
-        text="Certificates and the endpoints that serve them are available to the Auditor, Manager and Admin roles."
-      />
-    )
-  return <Certificates header={header} />
 }
 
-function Certificates({ header }: { header: React.ReactNode }) {
+function Certificates() {
   const g = useConsole()
   const block = useCertBlock()
   const authorities = useAuthorities({ enabled: g.can.audit, poll: g.live })
@@ -52,9 +63,9 @@ function Certificates({ header }: { header: React.ReactNode }) {
 
   const authorityList = Object.values(authorities.data ?? {}).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const certList = Object.values(certs.data ?? {}).sort((a, b) => a.notAfter.localeCompare(b.notAfter))
-  const endpointList = Object.values(endpoints.data ?? {}).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port)
-  const pending = authorities.isPending || certs.isPending || endpoints.isPending
-  const error = authorities.error ?? certs.error ?? endpoints.error
+  const endpointList = Object.values(endpoints.data ?? {})
+  const pending = authorities.isPending || certs.isPending
+  const error = authorities.error ?? certs.error
 
   const body = (() => {
     if (pending) return <Loading label="Loading certificates…" lines={6} />
@@ -73,29 +84,24 @@ function Certificates({ header }: { header: React.ReactNode }) {
           <NewAuthorityButton />
         </Empty>
       )
-    return (
-      <>
-        <CertificateStats certs={certList} authorities={authorityList} endpoints={endpointList} onEndpoints="/discover/endpoints?filter=failing" />
-        <CertificateTable certs={certList} authorities={authorityList} />
-      </>
-    )
+    return <CertificateTable certs={certList} authorities={authorityList} endpoints={endpointList} />
   })()
 
   return (
-    <Page>
-      {header}
+    <Page className="flex-1">
+      <CertificatesHeader summary={pending || error ? undefined : certificatesSummary(certList, authorityList.length)} />
       {block.unavailable && <Unavailable why={block.unavailable} />}
       {body}
     </Page>
   )
 }
 
-/** conflux here makes no certificate: said at the top, as a blocking state is. */
+/** conflux here makes no certificate: said at the top, as a blocking state is, on the critical tint. */
 export function Unavailable({ why }: { why: string }) {
   return (
-    <Note role="alert" className="flex gap-2 text-foreground">
-      <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
-      {why}. Certificates cannot be issued or revoked until this is resolved.
-    </Note>
+    <div role="alert" className="flex gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
+      <StatusDot tone="bad" className="mt-1.5 size-2" />
+      <span>{why}. Certificates cannot be issued or revoked until this is resolved.</span>
+    </div>
   )
 }

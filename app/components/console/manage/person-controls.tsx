@@ -22,16 +22,36 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { RoleSelect, roleOf } from "@/components/console/account-dialogs"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { InfoTip } from "@/components/console/info-tip"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
-import { NO_ROLE, roleSaid, roleWord, type Changeable } from "@/components/console/manage/vocabulary"
+import { NO_ROLE, ROLE_WHAT, roleSaid, roleWord, type Changeable, type RoleId } from "@/components/console/manage/vocabulary"
 import { swap } from "@/components/console/motion"
 import { StatusDot } from "@/components/console/primitives"
 import { useSignOutAccount, useUnlockAccount, useUpdateAccount } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
 
-/** A person's role, as its word, and for an admin who may change it the pencil that turns it into a select. */
-export function RoleEdit({ account: a, editable, className }: { account: ApiAccount; editable: boolean; className?: string }) {
+/** What a role may do, in its words. */
+const roleWhat = (role: string) => ROLE_WHAT[role as RoleId | typeof NO_ROLE] ?? ROLE_WHAT[NO_ROLE]
+
+/**
+ * A person's role, as its word, and for an admin who may change it the pencil
+ * that turns it into a select. `explain` (a person's page) says under the role
+ * what it may do, and in the edit what the role chosen would; removing the role
+ * says what that takes away before Save.
+ */
+export function RoleEdit({
+  account: a,
+  editable,
+  explain = false,
+  className,
+}: {
+  account: ApiAccount
+  editable: boolean
+  explain?: boolean
+  className?: string
+}) {
   const g = useConsole()
   const update = useUpdateAccount()
   const { editing, pencil, open, close } = useEditing()
@@ -68,6 +88,8 @@ export function RoleEdit({ account: a, editable, className }: { account: ApiAcco
           onCancel={cancel}
           pending={update.isPending}
           error={error}
+          saveLabel={explain && role === NO_ROLE && now !== NO_ROLE ? "Remove role" : "Save"}
+          pendingLabel={explain && role === NO_ROLE && now !== NO_ROLE ? "Removing…" : "Saving…"}
           className={className}
         >
           <RoleSelect
@@ -81,20 +103,41 @@ export function RoleEdit({ account: a, editable, className }: { account: ApiAcco
             }}
             autoFocus
           />
+          {explain &&
+            (role === NO_ROLE && now !== NO_ROLE ? (
+              <ConsequenceList
+                label={`What removing ${a.username}’s role does`}
+                className="text-xs"
+                items={[
+                  { key: "now", when: "Next request", what: `${a.username} keeps signing in, with no access to anything.` },
+                  { key: "undo", when: "Undo", what: "Choose a role again here." },
+                ]}
+              />
+            ) : (
+              <p className="text-xs text-foreground/60">{roleWhat(role)}</p>
+            ))}
         </EditForm>
       ) : (
-        <motion.span key="view" {...swap} className={cn("flex min-h-7 items-center gap-1.5", className)}>
-          <span>{roleWord(a.role)}</span>
-          {editable && (
-            <EditButton
-              ref={pencil}
-              label={`${a.username}’s role`}
-              onClick={() => {
-                setRole(now)
-                open()
-              }}
-            />
-          )}
+        <motion.span key="view" {...swap} className={cn("flex min-w-0 flex-col gap-0.5", className)}>
+          <span className="flex min-h-7 items-center gap-1.5">
+            <span className={cn(explain && "font-medium")}>{roleWord(a.role)}</span>
+            {editable && (
+              <EditButton
+                ref={pencil}
+                label={`${a.username}’s role`}
+                onClick={() => {
+                  setRole(now)
+                  open()
+                }}
+              />
+            )}
+            {explain && (
+              <InfoTip label={now === NO_ROLE ? "About having no role" : `About the ${roleWord(now)} role`}>
+                Each role includes the permissions of the roles below it.
+              </InfoTip>
+            )}
+          </span>
+          {explain && <span className="text-xs text-foreground/60">{roleWhat(now)}</span>}
         </motion.span>
       )}
     </AnimatePresence>
@@ -133,40 +176,47 @@ export const rowAction =
   "ml-auto pointer-fine:opacity-0 pointer-fine:group-hover/row:opacity-100 pointer-fine:group-focus-within/row:opacity-100 pointer-fine:focus-visible:opacity-100"
 
 /**
- * Locked out by Keycloak's brute-force detection, as the dot and the word, and
- * for an admin who may the button that lets them in. Unlocking takes nothing
- * away -- it clears the failures -- so it asks nothing first.
+ * Unlock, for an admin who may: it clears Keycloak's failed attempts, takes
+ * nothing away, and so asks nothing first. Named for whom it lets in.
  */
-export function Lockout({ account: a, canUnlock, className }: { account: ApiAccount; canUnlock: boolean; className?: string }) {
+export function UnlockButton({ account: a, className }: { account: ApiAccount; className?: string }) {
   const g = useConsole()
   const unlock = useUnlockAccount()
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={unlock.isPending}
+      focusableWhenDisabled
+      className={cn("data-disabled:opacity-50", className)}
+      onClick={(e) => {
+        // In a row that opens the person: the button is the row's exception.
+        e.stopPropagation()
+        unlock.mutate(a.id, {
+          onSuccess: () => g.flash(`${a.username} unlocked. Failed sign-in attempts cleared.`),
+          onError: (err) => g.flash(err.message),
+        })
+      }}
+    >
+      {unlock.isPending ? <Spinner data-icon="inline-start" aria-hidden /> : <LockOpenIcon data-icon="inline-start" />}
+      {unlock.isPending ? "Unlocking…" : "Unlock"}
+    </Button>
+  )
+}
+
+/**
+ * Locked out by Keycloak's brute-force detection, as the dot (High) and the
+ * word, and for an admin who may the button that lets them in.
+ */
+export function Lockout({ account: a, canUnlock, className }: { account: ApiAccount; canUnlock: boolean; className?: string }) {
   if (!a.lockedOut) return null
   return (
     <span className={cn("inline-flex flex-wrap items-center gap-2", className)}>
       <span className="inline-flex items-center gap-1.5 font-medium">
-        <StatusDot tone="bad" className="size-2" />
+        <StatusDot tone="warn" className="size-2" />
         Locked out
       </span>
-      {canUnlock && (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={unlock.isPending}
-          focusableWhenDisabled
-          className="data-disabled:opacity-50"
-          onClick={(e) => {
-            // In a row that opens the person: the button is the row's exception.
-            e.stopPropagation()
-            unlock.mutate(a.id, {
-              onSuccess: () => g.flash(`${a.username} unlocked. Failed sign-in attempts cleared.`),
-              onError: (err) => g.flash(err.message),
-            })
-          }}
-        >
-          {unlock.isPending ? <Spinner data-icon="inline-start" aria-hidden /> : <LockOpenIcon data-icon="inline-start" />}
-          {unlock.isPending ? "Unlocking…" : "Unlock"}
-        </Button>
-      )}
+      {canUnlock && <UnlockButton account={a} />}
     </span>
   )
 }

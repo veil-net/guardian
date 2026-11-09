@@ -374,9 +374,13 @@ export function useRefreshTelemetry(realmId: string) {
   return useRefresh([telemetryKeys.telemetry(realmId), telemetryKeys.hour(realmId), nodeKeys.nodes(realmId)])
 }
 
-/** Manage's two records, accounts' and certificates', read again on the operator's ask: every page loaded so far. */
-export function useRefreshManageRecords() {
-  return useRefresh([accountKeys.events, pkiKeys.events])
+/**
+ * Manage's records, accounts' and certificates', and the control record of
+ * each realm in `realmIds`, read again on the operator's ask: every page
+ * loaded so far.
+ */
+export function useRefreshManageRecords(realmIds: string[] = []) {
+  return useRefresh([accountKeys.events, pkiKeys.events, ...realmIds.map((id) => controlKeys.events(id))])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

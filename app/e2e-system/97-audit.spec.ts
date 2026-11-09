@@ -131,7 +131,7 @@ test("accounts show each person's last sign-in, and an admin can let a locked-ou
   await expect(admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("cell").nth(3)).toHaveText(/^\d{1,2} \w{3} \d{4}/)
   await evidence(admin, "97-people-last-sign-in")
   await admin.getByRole("row", { name: "sysadmin", exact: true }).getByRole("link").first().click()
-  await expect(admin.getByRole("region", { name: "Profile", exact: true })).toContainText(/Last sign-in\s*\d{1,2} \w{3} \d{2}:\d{2} UTC/)
+  await expect(admin.getByRole("region", { name: "Sign-in", exact: true })).toContainText(/Last sign-in\s*\d{1,2} \w{3} \d{2}:\d{2} UTC/)
   await evidence(admin, "97-person")
   await admin.goto("/manage/activity?record=accounts")
   await expect(admin.getByRole("main").getByRole("row").filter({ hasText: "Unlocked Avery Auditor" }).first()).toContainText("Done")

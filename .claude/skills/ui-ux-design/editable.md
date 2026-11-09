@@ -27,18 +27,18 @@ serve are done from conflux, and those edits disappear from the console.
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
 | Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
 | Access header and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
-| People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save |
-| People table, Status; a person's page, beside the state | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
-| People table, Last sign-in; a person's Profile, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |
-| People table, row menu; a person's Profile | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu, or the Profile's buttons; reset and delete confirm |
+| People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save (on the person's page with what the role may do, and Remove role after its consequences) |
+| People table, State; a person's Account actions | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, or among the account's actions, then a confirm with its consequences |
+| People table, State; Manage overview, Accounts needing attention; a person's Needs attention and Sign-in, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |
+| People table, row menu; a person's Account actions | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu, or the account's actions (an end section); reset and delete confirm with their consequences |
 | People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `StepsForm` dialog |
 | Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `StepsForm` dialog; a key made here handed over once |
-| Certificate sheet, header; Manage overview, Certificates to renew | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
-| Certificate sheet, header | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, type the name to confirm |
+| Certificate sheet, footer; Certificates, row menu; Manage overview, Certificates to renew; a person's Certificates and Needs attention | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
+| Certificate sheet, footer; Certificates, row menu | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, its consequences, type the name to confirm |
 | Authorities page | new authority | `POST /pki/authorities` | `useCreateAuthority` | admin | `StepsForm` dialog |
-| Authority card | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
-| Authority card, Revocation list | lifetimes (issues for, lists valid) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
-| Authority card | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
+| Authority card, Purpose | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
+| Authority card, Default validity | lifetimes (certificates, revocation lists) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
+| Authority card, Revocation list | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
 | Discover, TLS endpoints | watch, probe, probe all, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
 | Tests page and a test's sheet, Owner | who answers for a test | `PATCH /audit/tests/:id { owner }` | `useConfigureAuditTest` | admin; an enabled account, or nobody | inline select of the enabled people, Save |
 | Tests page and a test's sheet, Deadline | the days it may stay wrong, past which it reads overdue | `PATCH /audit/tests/:id { deadlineDays }` | `useConfigureAuditTest` | admin; 1 to 365 days, or none | inline number, empty for none, Save |

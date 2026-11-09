@@ -1,10 +1,11 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
+import { ChevronRightIcon, MoreHorizontalIcon } from "lucide-react"
 import { cn } from "cn"
-import { ChevronRightIcon, DownloadIcon, MoreHorizontalIcon } from "lucide-react"
 
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import {
   DropdownMenu,
@@ -16,40 +17,40 @@ import {
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
+  CertExpiry,
   CertStatusMark,
   endpointName,
-  expiryNote,
   expiryText,
   PROFILE_LABEL,
+  REASON_LABEL,
   STATUS_LABEL,
 } from "@/components/console/certificates/vocabulary"
-import { ClassMark } from "@/components/console/class-mark"
+import { Algorithm } from "@/components/console/class-mark"
+import { endpointStatus } from "@/components/console/discover/endpoints"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useAddressParams } from "@/components/console/discover/scope"
 import {
   dataPanel,
   dataPanelBody,
-  FigureStrip,
-  Meter,
   RowOpenButton,
   rowOpenProps,
   Segmented,
+  StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
   TableRows,
 } from "@/components/console/primitives"
-import { certificateFileHref, certificatesCsvHref, useRefreshCertificates } from "@/hooks/use-certificates"
+import { certificateFileHref, useRefreshCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuthority, ApiCertificate, ApiEndpoint, CertStatus } from "@/lib/guardian/api-types"
-import { daysLeft, fdate, plural } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
+import { fdate, plural } from "@/lib/guardian/format"
 
 type StatusFilter = "all" | CertStatus
 type KeyFilter = "any" | "pqc" | "classical"
 
-const STATUSES: StatusFilter[] = ["all", "valid", "expiring", "revoked", "expired"]
+const STATUSES: StatusFilter[] = ["all", "valid", "expiring", "expired", "revoked"]
 const KEYS: KeyFilter[] = ["any", "pqc", "classical"]
 
 /** What the Certificates page's address holds: its status, key and authority, so a link opens any of them. */
@@ -79,88 +80,53 @@ const parse = (sp: URLSearchParams): CertificatesParams => ({
 const inStatus = (f: StatusFilter, c: ApiCertificate) =>
   f === "all" || (f === "valid" ? c.status === "valid" || c.status === "expiring" : c.status === f)
 
-/** The figures over the table: what is valid, what ends soon, how much is quantum-safe, and what fails. */
-export function CertificateStats({
+/** What a served-on endpoint's status leads to: TLS endpoints narrowed to that status. */
+export const endpointsHref = (e: Pick<ApiEndpoint, "outcome">) =>
+  `/discover/endpoints${e.outcome === "fails" ? "?filter=failing" : e.outcome === "holds" ? "?filter=passing" : e.outcome === "unreachable" ? "?filter=unreachable" : ""}`
+
+/** The page's line: how many certificates from how many authorities, and what has lapsed or ends soon. */
+export function certificatesSummary(certs: ApiCertificate[], authorities: number) {
+  const expired = certs.filter((c) => c.status === "expired").length
+  const expiring = certs.filter((c) => c.status === "expiring").length
+  const from = `${plural(certs.length, "certificate")} from ${plural(authorities, "authority", "authorities")}`
+  if (!expired && !expiring) return `${from}; none expired or expiring within 30 days.`
+  return `${from}; ${[expired && `${expired} expired`, expiring && `${expiring} ${expiring === 1 ? "expires" : "expire"} within 30 days`]
+    .filter(Boolean)
+    .join(" and ")}.`
+}
+
+/**
+ * Every certificate the authorities here issued, soonest to end first: its
+ * names and profile, its key and class, its time left in the time-left colour,
+ * its status, and where it is served with how the latest probe went.
+ */
+export function CertificateTable({
   certs,
   authorities,
   endpoints,
-  onEndpoints,
 }: {
   certs: ApiCertificate[]
   authorities: ApiAuthority[]
   endpoints: ApiEndpoint[]
-  onEndpoints: string
 }) {
-  const live = certs.filter((c) => c.status === "valid" || c.status === "expiring")
-  const expiring = certs.filter((c) => c.status === "expiring").sort((a, b) => a.notAfter.localeCompare(b.notAfter))
-  const safe = certs.filter((c) => c.authentication === "pqc").length
-  const probed = endpoints.filter((e) => e.outcome !== null)
-  const failing = probed.filter((e) => e.outcome !== "holds").length
-  const soonest = expiring[0]
-  return (
-    <FigureStrip
-      label="At a glance"
-      className="sm:grid-cols-2 lg:grid-cols-4"
-      figures={[
-        {
-          key: "valid",
-          label: "Issued and valid",
-          value: live.length,
-          of: `of ${certs.length}`,
-          note: `Across ${authorities.length} authorit${authorities.length === 1 ? "y" : "ies"}`,
-          href: certificatesHref({ status: "valid" }),
-        },
-        {
-          key: "expiring",
-          label: "Expiring in 30 days",
-          value: expiring.length,
-          tone: expiring.length ? "warn" : "default",
-          note: soonest ? `Soonest: ${soonest.commonName.split(".").slice(0, 2).join(".")}, in ${plural(daysLeft(soonest.notAfter), "day")}` : "None",
-          href: certificatesHref({ status: "expiring" }),
-        },
-        {
-          key: "safe",
-          label: "Quantum-safe authentication",
-          info: {
-            label: "About quantum-safe authentication",
-            text: "Signed with ML-DSA from root to leaf, so no certificate in the chain can be forged by a quantum computer.",
-          },
-          value: safe,
-          of: `of ${certs.length}`,
-          children: <Meter value={certs.length ? (safe / certs.length) * 100 : 0} tone="ok" label="Quantum-safe share" className="mt-1" />,
-        },
-        {
-          key: "endpoints",
-          label: "Endpoints failing post-quantum",
-          value: failing,
-          of: `of ${probed.length}`,
-          tone: failing ? "bad" : "default",
-          note: "Of the endpoints probed",
-          href: onEndpoints,
-        },
-      ]}
-    />
-  )
-}
-
-/** Every certificate the authorities here issued, soonest to end first. */
-export function CertificateTable({ certs, authorities }: { certs: ApiCertificate[]; authorities: ApiAuthority[] }) {
   const g = useConsole()
   const refresh = useRefreshCertificates()
   const [query, setQuery] = React.useState("")
   const [params, set] = useAddressParams(parse, certificatesHref)
   const { status, key } = params
   const authority = authorities.some((a) => a.id === params.authority) ? params.authority : "all"
+  const probed = new Map(endpoints.map((e) => [e.id, e]))
 
   const q = query.trim().toLowerCase()
-  const narrowedBy = (c: ApiCertificate) =>
-    (key === "any" || c.keyClass === key) &&
-    (authority === "all" || c.authorityId === authority) &&
-    (!q ||
-      c.commonName.toLowerCase().includes(q) ||
-      c.names.some((n) => n.toLowerCase().includes(q)) ||
-      c.serial.toLowerCase().replace(/:/g, "").includes(q.replace(/:/g, "")))
-  const pool = certs.filter(narrowedBy)
+  const matches = (c: ApiCertificate) =>
+    !q ||
+    c.commonName.toLowerCase().includes(q) ||
+    c.names.some((n) => n.toLowerCase().includes(q)) ||
+    c.serial.toLowerCase().replace(/:/g, "").includes(q.replace(/:/g, ""))
+  const ofKey = (c: ApiCertificate) => key === "any" || c.keyClass === key
+  const ofAuthority = (c: ApiCertificate) => authority === "all" || c.authorityId === authority
+  const pool = certs.filter((c) => matches(c) && ofKey(c) && ofAuthority(c))
+  const keyPool = certs.filter((c) => matches(c) && ofAuthority(c) && inStatus(status, c))
   const rows = pool.filter((c) => inStatus(status, c))
   const { pageRows, pager } = usePager(rows, 10, `${status}|${key}|${authority}|${q}`)
   const narrowed = status !== "all" || key !== "any" || authority !== "all" || q !== ""
@@ -170,12 +136,11 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
   }
 
   return (
-    <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
+    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Name, address or serial" label="Search certificates" />
         <Segmented
           className="max-w-full overflow-x-auto"
-          listClassName="max-sm:w-full"
           label="Status"
           value={status}
           onValueChange={(s) => set({ status: s })}
@@ -185,13 +150,13 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
             count: pool.filter((c) => inStatus(s, c)).length,
           }))}
         />
-        <NativeSelect size="sm" aria-label="Key" value={key} onChange={(e) => set({ key: e.target.value as KeyFilter })}>
+        <NativeSelect size="sm" aria-label="Key" className="max-sm:w-full sm:w-40" value={key} onChange={(e) => set({ key: e.target.value as KeyFilter })}>
           <NativeSelectOption value="any">Any key</NativeSelectOption>
-          <NativeSelectOption value="pqc">Quantum-safe keys</NativeSelectOption>
-          <NativeSelectOption value="classical">Classical keys</NativeSelectOption>
+          <NativeSelectOption value="pqc">Post-quantum keys · {keyPool.filter((c) => c.keyClass === "pqc").length}</NativeSelectOption>
+          <NativeSelectOption value="classical">Classical keys · {keyPool.filter((c) => c.keyClass === "classical").length}</NativeSelectOption>
         </NativeSelect>
         {authorities.length > 1 && (
-          <NativeSelect size="sm" aria-label="Authority" value={authority} onChange={(e) => set({ authority: e.target.value })}>
+          <NativeSelect size="sm" aria-label="Authority" className="max-sm:w-full sm:w-48" value={authority} onChange={(e) => set({ authority: e.target.value })}>
             <NativeSelectOption value="all">All authorities</NativeSelectOption>
             {authorities.map((a) => (
               <NativeSelectOption key={a.id} value={a.id}>
@@ -200,11 +165,12 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
             ))}
           </NativeSelect>
         )}
+        {narrowed && rows.length > 0 && (
+          <Button variant="ghost" size="sm" onClick={clear}>
+            Clear filters
+          </Button>
+        )}
         <TableRefresh refresh={refresh} label="Refresh certificates" />
-        <a href={certificatesCsvHref} download className={buttonVariants({ variant: "outline", size: "sm" })}>
-          <DownloadIcon data-icon="inline-start" />
-          Export CSV
-        </a>
       </DataToolbar>
 
       <div className={cn("flex-1", dataPanelBody)}>
@@ -216,17 +182,15 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
           ))}
         </ul>
 
-        <Table className="min-w-230 max-md:hidden">
+        <Table className="min-w-240 max-md:hidden">
           <TableHeader>
             <TableRow className={tableHeadRow}>
-              <TableHead className={tableHead}>Name</TableHead>
-              <TableHead className={cn(tableHead, "w-24")}>Profile</TableHead>
-              <TableHead className={cn(tableHead, "w-38")}>Key</TableHead>
-              <TableHead className={cn(tableHead, "w-44")}>Authority</TableHead>
-              <TableHead className={cn(tableHead, "w-28")}>Expires</TableHead>
-              <TableHead className={cn(tableHead, "w-24")}>Status</TableHead>
-              <TableHead className={cn(tableHead, "w-44")}>Served on</TableHead>
-              <TableHead className={cn(tableHead, "w-12")}>
+              <TableHead className={tableHead}>Certificate</TableHead>
+              <TableHead className={cn(tableHead, "w-34")}>Key</TableHead>
+              <TableHead className={cn(tableHead, "w-44")}>Time left</TableHead>
+              <TableHead className={cn(tableHead, "w-36")}>Status</TableHead>
+              <TableHead className={cn(tableHead, "w-56")}>Served on</TableHead>
+              <TableHead className={cn(tableHead, "w-14")}>
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -235,50 +199,72 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
             {pageRows.map((c) => {
               const openIt = () => g.openCertificate(c.serial)
               const open = rowOpenProps(openIt)
-              const quiet = c.status === "revoked" || c.status === "expired"
+              const revoked = c.status === "revoked"
               const others = c.names.filter((n) => n !== c.commonName).length
               return (
-                <TableRow key={c.serial} {...open} className={cn(open.className, quiet && "text-muted-foreground")}>
+                <TableRow key={c.serial} {...open} className={cn(open.className, "hover:bg-muted")}>
                   <TableCell className={tableCell}>
                     <div className="min-w-0">
-                      <RowOpenButton name={c.commonName} onOpen={openIt} className="font-mono text-sm font-medium">
+                      <RowOpenButton name={c.commonName} onOpen={openIt} className={cn("block font-mono font-medium", revoked && "text-foreground/60")}>
                         {c.commonName}
                       </RowOpenButton>
-                      {others > 0 && (
-                        <div className="text-xs text-muted-foreground">
-                          +{others} more name{others === 1 ? "" : "s"}
-                        </div>
-                      )}
+                      <div className="truncate text-xs text-muted-foreground">
+                        {PROFILE_LABEL[c.profile]} · {c.issuer}
+                        {others > 0 && ` · +${plural(others, "name")}`}
+                      </div>
                     </div>
                   </TableCell>
-                  <TableCell className={cn(tableCell, "text-xs")}>{PROFILE_LABEL[c.profile]}</TableCell>
                   <TableCell className={tableCell}>
-                    <span className="inline-flex items-center gap-1.5 text-xs">
-                      <span className="font-mono">{c.keyAlgorithm}</span>
-                      <ClassMark cls={c.keyClass} />
+                    <Algorithm name={c.keyAlgorithm} cls={c.keyClass} stack />
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <CertExpiry c={c} date />
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <span className="flex flex-col gap-0.5">
+                      <CertStatusMark c={c} />
+                      {revoked && <span className="text-xs text-muted-foreground">{revokedWhy(c)}</span>}
                     </span>
                   </TableCell>
-                  <TableCell className={cn(tableCell, "text-xs")}>{c.issuer}</TableCell>
-                  <TableCell className={tableCell}>
-                    <div className="font-mono text-xs">{fdate(c.status === "revoked" ? c.revokedAt! : c.notAfter)}</div>
-                    <div className={cn("text-xs", c.status === "expiring" ? toneText.warn : "text-muted-foreground")}>{expiryNote(c)}</div>
-                  </TableCell>
-                  <TableCell className={tableCell}>
-                    <CertStatusMark c={c} />
-                  </TableCell>
-                  <TableCell className={cn(tableCell, "max-w-44 font-mono text-xs")}>
+                  <TableCell className={cn(tableCell, "max-w-56")}>
                     {c.servedOn.length ? (
-                      c.servedOn.map((e) => (
-                        <div key={e.id} className="truncate" title={endpointName(e)}>
-                          {endpointName(e)}
-                        </div>
-                      ))
+                      c.servedOn.map((ref) => {
+                        const e = probed.get(ref.id)
+                        const st = e ? endpointStatus(e) : null
+                        return (
+                          <span key={ref.id} className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate font-mono text-xs" title={endpointName(ref)}>
+                              {endpointName(ref)}
+                            </span>
+                            {e && st && (
+                              <Link
+                                href={endpointsHref(e)}
+                                onClick={(ev) => ev.stopPropagation()}
+                                className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/60 underline-offset-4 outline-none hover:underline focus-visible:underline"
+                              >
+                                <StatusDot tone={st.tone} className="size-2" />
+                                <span className="truncate" title={e.outcome === "fails" ? `${st.word}: ${st.why}` : undefined}>
+                                  {st.word}
+                                  {e.outcome === "fails" ? `: ${st.why.charAt(0).toLowerCase()}${st.why.slice(1)}` : ""}
+                                </span>
+                                <span className="sr-only"> on {endpointName(ref)}</span>
+                              </Link>
+                            )}
+                          </span>
+                        )
+                      })
                     ) : (
-                      <span className="text-muted-foreground">—</span>
+                      <span className="text-xs text-muted-foreground">—</span>
                     )}
                   </TableCell>
                   <TableCell className={tableCell}>
-                    <CertificateActions c={c} />
+                    <span className="flex items-center justify-end gap-1">
+                      <CertificateActions c={c} />
+                      <ChevronRightIcon
+                        aria-hidden
+                        className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                      />
+                    </span>
                   </TableCell>
                 </TableRow>
               )
@@ -291,6 +277,10 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
     </Card>
   )
 }
+
+/** Why a revoked certificate ended: when, and the reason. */
+const revokedWhy = (c: ApiCertificate) =>
+  `${c.revokedAt ? fdate(c.revokedAt) : "Revoked"}${c.revocationReason ? ` · ${REASON_LABEL[c.revocationReason] ?? c.revocationReason}` : ""}`
 
 /** The row's menu: open it, take a copy, renew or revoke it, as the role may. */
 function CertificateActions({ c }: { c: ApiCertificate }) {
@@ -323,7 +313,7 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
   )
 }
 
-/** One certificate on a phone: the whole row opens it. */
+/** One certificate on a phone: the whole row opens it, with its status, key and time left. */
 export function CertificateListItem({ c, onOpen }: { c: ApiCertificate; onOpen: () => void }) {
   return (
     <button
@@ -340,9 +330,8 @@ export function CertificateListItem({ c, onOpen }: { c: ApiCertificate; onOpen: 
           <CertStatusMark c={c} className="shrink-0" />
         </span>
         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="font-mono">{c.keyAlgorithm}</span>
-          <ClassMark cls={c.keyClass} />
-          <span className={c.status === "expiring" ? toneText.warn : "text-muted-foreground"}>· {expiryText(c)}</span>
+          <Algorithm name={c.keyAlgorithm} cls={c.keyClass} />
+          <span className="text-muted-foreground">· {expiryText(c)}</span>
           <span className="text-muted-foreground">· {PROFILE_LABEL[c.profile]}</span>
         </span>
       </span>

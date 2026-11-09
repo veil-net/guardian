@@ -1,19 +1,17 @@
 "use client"
 
 import * as React from "react"
-import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon, ListFilterIcon, XIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Checkbox } from "@/components/ui/checkbox"
-import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Algorithm } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { InfoTip } from "@/components/console/info-tip"
+import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
   KEX_WORDS,
   kexClass,
@@ -43,7 +41,6 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
-import { useIsMobile } from "@/hooks/use-mobile"
 import type { ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { Refresh } from "@/hooks/use-refresh"
 import type { InventorySource } from "@/lib/guardian/api-types"
@@ -78,16 +75,6 @@ const WHO: { value: WhoFilter; label: string }[] = [
 ]
 
 type FacetId = "risk" | "blocker" | "protocol" | "kex" | "source"
-
-interface Facet {
-  id: FacetId
-  title: string
-  info?: { label: string; text: string }
-  /** Each choice: its words, the level's mark where the choice is a level, and what choosing it would leave. */
-  options: { value: string; words: string; mark?: React.ReactNode; count: number | null }[]
-  chosen: string[]
-  toggle: (value: string, on: boolean) => void
-}
 
 /**
  * The inventory's connections: every service pair in the window, narrowed by
@@ -149,7 +136,7 @@ export function InventoryConnections({
       return { [id]: on ? [...chosen.filter((x) => x !== value), value] : chosen.filter((x) => x !== value) } as Partial<InventoryParams>
     })
 
-  const facets: Facet[] = [
+  const facets: Facet<FacetId>[] = [
     {
       id: "risk",
       title: "Risk",
@@ -251,31 +238,10 @@ export function InventoryConnections({
 
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
-          <Button
-            variant="outline"
-            size="sm"
-            className="lg:hidden"
-            aria-haspopup="dialog"
-            aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen(true)}
-          >
-            <ListFilterIcon data-icon="inline-start" />
-            Filters
-            {chips.length > 0 && (
-              <>
-                <span className="min-w-5 bg-foreground px-1 text-center font-mono text-background">{chips.length}</span>
-                <span className="sr-only"> active</span>
-              </>
-            )}
-          </Button>
+          <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
           <TableSearch value={query} onChange={setQuery} placeholder="Server, application or group" label="Search connections" />
           {chips.map((c) => (
-            <span key={c.id} className="inline-flex h-7 items-center gap-1 border bg-muted/50 pr-0.5 pl-2 text-xs">
-              {c.title}: {c.words.join(", ")}
-              <Button variant="ghost" size="icon-xs" aria-label={`Remove the ${c.title.toLowerCase()} filter`} onClick={c.clear}>
-                <XIcon />
-              </Button>
-            </span>
+            <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}
           {chips.length > 0 && rows.length > 0 && (
             <Button variant="ghost" size="sm" onClick={clear}>
@@ -285,7 +251,13 @@ export function InventoryConnections({
           <TableRefresh refresh={refresh} label="Refresh connections" />
         </DataToolbar>
 
-        <FilterSheet open={filtersOpen} onOpenChange={setFiltersOpen} facets={facets} shown={rows.length} onClear={chips.length > 0 ? clear : undefined} />
+        <FilterSheet
+          open={filtersOpen}
+          onOpenChange={setFiltersOpen}
+          facets={facets}
+          shown={plural(rows.length, "connection")}
+          onClear={chips.length > 0 ? clear : undefined}
+        />
 
         <div className={cn("flex-1", dataPanelBody)}>
           <ul aria-label="Connections" className="divide-y md:hidden">
@@ -342,83 +314,6 @@ const RiskWords: Record<string, string> = {
 const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {
   const realm = g.realmById(realmId)
   return realm ? g.realmLabel(realm) : realmId
-}
-
-/**
- * The facets: each a titled group of choices, a row each of its box, the
- * level's mark where the choice is a level, its words and what choosing it
- * would leave. The rows are 32 px tall, 44 on a phone, where a thumb picks them.
- */
-function Facets({ facets, className }: { facets: Facet[]; className?: string }) {
-  const id = React.useId()
-  return (
-    <div className={cn("flex flex-col gap-3", className)}>
-      {facets.map((f) => (
-        <fieldset key={f.id} className="flex flex-col border-b pb-3 last:border-0 last:pb-0">
-          <legend className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
-            {f.title}
-            {f.info && <InfoTip label={f.info.label}>{f.info.text}</InfoTip>}
-          </legend>
-          {f.options.map((o) => {
-            const box = `${id}-${f.id}-${o.value}`
-            const on = f.chosen.includes(o.value)
-            return (
-              <div key={o.value} className="flex min-h-8 items-center gap-2.5 text-sm max-md:min-h-11">
-                <Checkbox id={box} checked={on} onCheckedChange={(v) => f.toggle(o.value, v === true)} />
-                <label htmlFor={box} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                  {o.mark}
-                  <span className="min-w-0 flex-1">{o.words}</span>{" "}
-                  {o.count !== null && <span className="text-xs text-muted-foreground tabular-nums">{o.count}</span>}
-                </label>
-              </div>
-            )
-          })}
-        </fieldset>
-      ))}
-    </div>
-  )
-}
-
-/**
- * The facets where the column beside the table has no room: a sheet from the
- * bottom on a phone (from the side on a tablet), with Clear filters at its top
- * and, at its foot, the connections the choices leave, which closes it.
- */
-function FilterSheet({
-  open,
-  onOpenChange,
-  facets,
-  shown,
-  onClear,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  facets: Facet[]
-  shown: number
-  onClear?: () => void
-}) {
-  const phone = useIsMobile()
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side={phone ? "bottom" : "right"} className="gap-0 data-[side=bottom]:max-h-[calc(100svh-2.5rem)]">
-        {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
-        <SheetHeader className="flex-row items-center gap-1 border-b py-2 pr-12">
-          <SheetTitle className="flex-1 text-base font-semibold">Filters</SheetTitle>
-          {onClear && (
-            <Button variant="ghost" onClick={onClear}>
-              Clear filters
-            </Button>
-          )}
-        </SheetHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          <Facets facets={facets} />
-        </div>
-        <SheetFooter className="mt-0 border-t">
-          <SheetClose render={<Button size="lg" />}>Show {plural(shown, "connection")}</SheetClose>
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
-  )
 }
 
 /** Under a service: its application, its realm when the page reads every realm, and the network it was observed on. */

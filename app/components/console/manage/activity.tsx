@@ -13,9 +13,11 @@ import Link from "next/link"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { endpointName, GENERATED_KEY, PROBE_RESULT, REASON_LABEL } from "@/components/console/certificates/vocabulary"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { endpointName, GENERATED_KEY, PROBE_RESULT, PROFILE_LABEL, REASON_LABEL } from "@/components/console/certificates/vocabulary"
 import { personHref, personName, roleSaid, roleWord } from "@/components/console/manage/vocabulary"
-import { StatusDot } from "@/components/console/primitives"
+import { StatusDot, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { ACTION, detailOf, OUTCOME } from "@/components/console/realm-control"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
@@ -25,15 +27,16 @@ import type {
   ApiAccountEvent,
   ApiAuthority,
   ApiCertificate,
+  ApiControlEvent,
   ApiKeycloakChange,
   ApiPkiEvent,
   ApiSignIn,
 } from "@/lib/guardian/api-types"
 import { ftime } from "@/lib/guardian/format"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { Tone } from "@/lib/guardian/tone"
 import type { ConfluxNode } from "@/lib/guardian/types"
 
-export type RecordKind = "Account" | "Certificate" | "Sign-in" | "Keycloak" | "Node"
+export type RecordKind = "Account" | "Certificate" | "Control" | "Sign-in" | "Keycloak" | "Node"
 
 export interface Outcome {
   word: string
@@ -53,6 +56,8 @@ export interface ActivityEntry {
   outcome: Outcome
   /** Why it failed, in the API's words, under the sentence. */
   problem?: string | null
+  /** A quiet line of what it came to: the certificate's profile and authority, a block's reason and reach. */
+  detail?: string | null
   from: string | null
 }
 
@@ -66,6 +71,10 @@ export interface ActivityContext {
   authority: (id: string) => ApiAuthority | undefined
   openCertificate: (serial: string) => void
   openNode: (id: string) => void
+  /** A node's name, by its id, while it is listed. */
+  nodeName: (id: string) => string | undefined
+  /** A realm's name, by its id. */
+  realmName: (id: string) => string
 }
 
 /** The people, certificates and authorities the role may read, by what a record names them by. */
@@ -81,6 +90,11 @@ export function useActivityContext(): ActivityContext {
     authority: (id) => authorities.data?.[id],
     openCertificate: g.openCertificate,
     openNode: (id) => g.openNode(id),
+    nodeName: (id) => g.nodeById(id)?.name,
+    realmName: (id) => {
+      const r = g.realmById(id)
+      return r ? r.name : id
+    },
   }
 }
 
@@ -254,6 +268,7 @@ export function pkiEntry(e: ApiPkiEvent, ctx: ActivityContext): ActivityEntry {
     }
   })()
   const outcome = e.outcome === "failed" ? FAILED : DONE
+  const certified = ["issued", "renewed", "revoked", "served"].includes(e.action) && cert
   return {
     key: `pki:${e.id}`,
     at: e.at,
@@ -263,6 +278,41 @@ export function pkiEntry(e: ApiPkiEvent, ctx: ActivityContext): ActivityEntry {
     words: `${actorWords(e.actor, ctx)} ${line.words} ${outcome.word} ${e.message ?? ""}`,
     outcome,
     problem: e.outcome === "failed" ? (e.message ?? "Rejected by conflux") : null,
+    detail: certified ? `${PROFILE_LABEL[cert.profile]} · ${cert.issuer}` : null,
+    from: e.sourceAddr,
+  }
+}
+
+const CONTROL_WORD: Record<ApiControlEvent["outcome"], string> = { done: "Done", refused: "Refused", failed: "Failed" }
+
+/**
+ * One line of a realm's control record: what an operator did to a node there
+ * through the realm's admin node, its realm named after it, and what it came
+ * to (anchor's answer, or its words for a refusal).
+ */
+export function controlEntry(e: ApiControlEvent, realmId: string, ctx: ActivityContext): ActivityEntry {
+  const verb = ACTION[e.action]
+  const said = verb.charAt(0).toUpperCase() + verb.slice(1)
+  const name = e.nodeId ? ctx.nodeName(e.nodeId) : undefined
+  const realm = ctx.realmName(realmId)
+  const node = e.nodeId && name ? <Opens name={name} label="Open node" onOpen={() => ctx.openNode(e.nodeId!)} /> : null
+  const target = e.action === "credential-issued" ? "" : name ? ` ${name}` : e.nodeId ? " a node" : ""
+  const outcome: Outcome = { word: CONTROL_WORD[e.outcome], tone: OUTCOME[e.outcome] }
+  return {
+    key: `control:${realmId}:${e.id}`,
+    at: e.at,
+    record: "Control",
+    actor: e.actor,
+    what: (
+      <>
+        {said}
+        {node ? <> {node}</> : target} in {realm}
+      </>
+    ),
+    words: `${actorWords(e.actor, ctx)} ${said}${target} in ${realm} ${outcome.word} ${detailOf(e)}`,
+    outcome,
+    problem: e.outcome === "done" ? null : (e.message ?? null),
+    detail: e.outcome === "done" ? detailOf(e) || null : null,
     from: e.sourceAddr,
   }
 }
@@ -287,7 +337,7 @@ export function signInEntry(s: ApiSignIn): ActivityEntry {
         : refused
           ? `Sign-in refused${s.error ? `: ${SIGN_IN_ERROR[s.error] ?? s.error.replaceAll("_", " ")}` : ""}`
           : s.type.toLowerCase().replaceAll("_", " ")
-  const outcome: Outcome = refused ? { word: "Refused", tone: "bad" } : DONE
+  const outcome: Outcome = refused ? { word: "Refused", tone: "warn" } : DONE
   return {
     key: `sign-in:${s.id}`,
     at: s.at,
@@ -385,36 +435,51 @@ export function RecordBadge({ record, className }: { record: RecordKind; classNa
   )
 }
 
+/** Why a line failed, under it: the critical mark and the API's words in the page's colour. */
+function Problem({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="mt-0.5 flex items-start gap-1.5 text-xs">
+      <StatusDot tone="bad" className="mt-1 size-1.5" />
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+    </span>
+  )
+}
+
 /** When, who and where from, in one quiet line under what was done. */
-export function entryMeta(e: ActivityEntry, ctx: ActivityContext, { who = true }: { who?: boolean } = {}) {
+export function entryMeta(e: ActivityEntry, ctx: ActivityContext, { who = true, when = true }: { who?: boolean; when?: boolean } = {}) {
   const a = e.actor ? ctx.person(e.actor) : undefined
-  return [`${ftime(e.at)} UTC`, who && (a ? personName(a) : (e.actor ?? "guardian")), e.from && `from ${e.from}`].filter(Boolean).join(" · ")
+  return [when && `${ftime(e.at)} UTC`, who && (a ? `by ${personName(a)}` : `by ${e.actor ?? "guardian"}`), e.from && `from ${e.from}`]
+    .filter(Boolean)
+    .join(" · ")
 }
 
 /**
- * A short run of the record, newest first: each line's record, what was done
- * with who and when under it, and how it ended. An overview's and a person's.
+ * A run of the record as a phone reads it, newest first: each line's record,
+ * what was done with who and when under it, and how it ended.
  */
 export function ActivityList({
   entries,
   ctx,
   label,
   self,
+  className,
 }: {
   entries: ActivityEntry[]
   ctx: ActivityContext
   label: string
   /** The person whose page it is: their own lines leave their name out. */
   self?: string
+  className?: string
 }) {
   return (
-    <ol aria-label={label}>
+    <ol aria-label={label} className={className}>
       {entries.map((e) => (
         <li key={e.key} className="flex items-start gap-3 border-b px-4 py-2.5 last:border-b-0">
           <RecordBadge record={e.record} className="mt-0.5 max-sm:hidden" />
           <span className="min-w-0 flex-1">
             <span className="block text-sm wrap-anywhere">{e.what}</span>
-            {e.problem && <span className={cn("block text-xs", toneText.bad)}>{e.problem}</span>}
+            {e.problem && <Problem>{e.problem}</Problem>}
+            {e.detail && <span className="block text-xs wrap-anywhere text-muted-foreground">{e.detail}</span>}
             <span className="block text-xs text-muted-foreground">
               <span className="sm:hidden">{e.record} · </span>
               {entryMeta(e, ctx, { who: !self || e.actor !== self })}
@@ -424,5 +489,80 @@ export function ActivityList({
         </li>
       ))}
     </ol>
+  )
+}
+
+/**
+ * The record as a table, newest first: when, (who), what with what it came to
+ * under it, which record, how it ended, (where from); on a phone, the list.
+ * Activity shows who and where from as columns; a person's page under what was
+ * done, leaving out their own name.
+ */
+export function ActivityTable({
+  entries,
+  ctx,
+  label,
+  self,
+  wide = false,
+  animateKey = "rows",
+  className,
+}: {
+  entries: ActivityEntry[]
+  ctx: ActivityContext
+  label: string
+  self?: string
+  /** Who and where from as columns of their own: Activity's. */
+  wide?: boolean
+  /** The operator's own choice that replaced the rows: they fade in. */
+  animateKey?: React.Key
+  className?: string
+}) {
+  return (
+    <div className={className}>
+      <ActivityList entries={entries} ctx={ctx} label={label} self={self} className="md:hidden" />
+      <Table aria-label={label} className={cn("max-md:hidden", wide ? "min-w-200" : "min-w-140")}>
+        <TableHeader>
+          <TableRow className={tableHeadRow}>
+            <TableHead className={cn(tableHead, "w-28")}>When (UTC)</TableHead>
+            {wide && <TableHead className={cn(tableHead, "w-36")}>Actor</TableHead>}
+            <TableHead className={tableHead}>What</TableHead>
+            <TableHead className={cn(tableHead, "w-24")}>Record</TableHead>
+            <TableHead className={cn(tableHead, "w-28")}>Outcome</TableHead>
+            {wide && <TableHead className={cn(tableHead, "w-28")}>Source</TableHead>}
+          </TableRow>
+        </TableHeader>
+        <TableRows animateKey={animateKey}>
+          {entries.map((e) => {
+            const meta = wide ? null : entryMeta(e, ctx, { when: false, who: !self || e.actor !== self })
+            return (
+              <TableRow key={e.key} className="hover:bg-muted/50">
+                <TableCell className={cn(tableCell, "align-baseline font-mono text-xs text-muted-foreground tabular-nums")}>{ftime(e.at)}</TableCell>
+                {wide && (
+                  <TableCell className={cn(tableCell, "align-baseline text-sm")}>
+                    <Actor username={e.actor} ctx={ctx} />
+                  </TableCell>
+                )}
+                <TableCell className={cn(tableCell, "align-baseline whitespace-normal")}>
+                  <span className="block text-sm wrap-anywhere">{e.what}</span>
+                  {e.problem && <Problem>{e.problem}</Problem>}
+                  {(e.detail || meta) && (
+                    <span className="block text-xs wrap-anywhere text-muted-foreground">{[e.detail, meta].filter(Boolean).join(" · ")}</span>
+                  )}
+                </TableCell>
+                <TableCell className={cn(tableCell, "align-baseline text-xs text-foreground/60")}>{e.record}</TableCell>
+                <TableCell className={cn(tableCell, "align-baseline")}>
+                  <OutcomeMark outcome={e.outcome} />
+                </TableCell>
+                {wide && (
+                  <TableCell className={cn(tableCell, "align-baseline font-mono text-xs tabular-nums", !e.from && "text-muted-foreground")}>
+                    {e.from ?? "—"}
+                  </TableCell>
+                )}
+              </TableRow>
+            )
+          })}
+        </TableRows>
+      </Table>
+    </div>
   )
 }
