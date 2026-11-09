@@ -133,7 +133,7 @@ export function RoleEdit({
             )}
             {explain && (
               <InfoTip label={now === NO_ROLE ? "About having no role" : `About the ${roleWord(now)} role`}>
-                {roleWhat(now)} Each role includes the permissions of the roles below it.
+                Each role includes the permissions of the roles below it.
               </InfoTip>
             )}
           </span>

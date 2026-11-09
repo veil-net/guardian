@@ -81,7 +81,7 @@ const inStatus = (f: StatusFilter, c: ApiCertificate) =>
   f === "all" || (f === "valid" ? c.status === "valid" || c.status === "expiring" : c.status === f)
 
 /** What a served-on endpoint's status leads to: TLS endpoints narrowed to that status. */
-const endpointsHref = (e: ApiEndpoint) =>
+export const endpointsHref = (e: Pick<ApiEndpoint, "outcome">) =>
   `/discover/endpoints${e.outcome === "fails" ? "?filter=failing" : e.outcome === "holds" ? "?filter=passing" : e.outcome === "unreachable" ? "?filter=unreachable" : ""}`
 
 /** The page's line: how many certificates from how many authorities, and what has lapsed or ends soon. */

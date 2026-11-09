@@ -225,9 +225,15 @@ function AttentionGroup({
 
 const opener = "underline-offset-4 outline-none hover:underline focus-visible:underline"
 
-/** An item's title, and wide the link or button that opens it. */
+/** An item's title: wide, the link or button that opens it, when it opens; on a phone the row is that. */
 function Title({ i, phone }: { i: AttentionItem; phone: boolean }) {
-  if (phone || !i.open) return <>{i.title}</>
+  if (phone || !i.open)
+    return (
+      <span className={cn(!phone && "truncate")}>
+        {phone && i.open && <span className="sr-only">Open </span>}
+        {i.title}
+      </span>
+    )
   const words = (
     <>
       <span className="sr-only">Open </span>
@@ -235,11 +241,11 @@ function Title({ i, phone }: { i: AttentionItem; phone: boolean }) {
     </>
   )
   return "href" in i.open ? (
-    <Link href={i.open.href} className={opener}>
+    <Link href={i.open.href} className={cn(opener, "block truncate")}>
       {words}
     </Link>
   ) : (
-    <button type="button" onClick={i.open.onOpen} className={cn(opener, "cursor-pointer text-left")}>
+    <button type="button" onClick={i.open.onOpen} className={cn(opener, "block max-w-full cursor-pointer truncate text-left")}>
       {words}
     </button>
   )
@@ -249,10 +255,7 @@ function Title({ i, phone }: { i: AttentionItem; phone: boolean }) {
 function Words({ i, phone, layout }: { i: AttentionItem; phone: boolean; layout: Layout }) {
   return (
     <span className="flex min-w-0 flex-col gap-0.5 text-sm">
-      <span className={cn(!phone && "truncate")}>
-        {phone && i.open && <span className="sr-only">Open </span>}
-        <Title i={i} phone={phone} />
-      </span>
+      <Title i={i} phone={phone} />
       {phone && layout === "area" ? (
         // No column header on a phone: a clock says "left", and an item with none names its action.
         <span className="text-xs text-muted-foreground">

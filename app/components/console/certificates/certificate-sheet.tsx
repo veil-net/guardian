@@ -16,6 +16,7 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { TabsContent } from "@/components/ui/tabs"
+import { endpointsHref } from "@/components/console/certificates/certificates-tab"
 import {
   CertStatusMark,
   cnOf,
@@ -528,6 +529,9 @@ function EndpointCard({ e }: { e: ApiEndpoint }) {
       <div className="flex flex-wrap items-center gap-2 border-b py-1.5 pr-1.5 pl-3">
         <span className="font-mono text-sm font-medium">{endpointName(e)}</span>
         <span className="text-xs text-muted-foreground">{e.probedAt ? `Probed ${ago(e.probedAt)}` : "Not probed yet"}</span>
+        <Link href={endpointsHref(e)} onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
+          TLS endpoints
+        </Link>
         {g.can.commission && (
           <Button
             size="sm"
@@ -572,6 +576,7 @@ function EndpointCard({ e }: { e: ApiEndpoint }) {
 const eventTone = (e: ApiPkiEvent): Tone => (e.outcome === "failed" ? "bad" : e.action === "probe-failed" ? "warn" : e.action === "probe-held" ? "ok" : "muted")
 
 function History({ c }: { c: ApiCertificateDetail }) {
+  const g = useConsole()
   const id = React.useId()
   return (
     <SheetSection
@@ -579,7 +584,7 @@ function History({ c }: { c: ApiCertificateDetail }) {
       title="History"
       meta="Newest first"
       action={
-        <Link href="/manage/activity?record=certificates" className={cn(linkText, "text-xs font-medium")}>
+        <Link href="/manage/activity?record=certificates" onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
           All activity
         </Link>
       }
