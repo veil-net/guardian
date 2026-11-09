@@ -19,6 +19,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   let settings: LoginSettings = {
     live: false,
     host: DEPLOYMENT.host,
+    name: DEPLOYMENT.name,
+    tier: DEPLOYMENT.tier,
+    profile: DEPLOYMENT.profile,
     identityMode: DEPLOYMENT.identityMode,
     error: signInError(error),
   }
@@ -26,11 +29,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     // Keycloak out of reach: the sign-in page, which says so when it fails.
     if (await currentSession().catch(() => undefined)) redirect("/overview")
     const c = liveConfig()
-    settings = { live: true, host: new URL(c.appUrl).host, identityMode: c.identityMode, error: signInError(error) }
+    // No route answers before sign-in with the deployment's name or tier: the host and the profile say where this is.
+    settings = { live: true, host: new URL(c.appUrl).host, profile: c.profile, identityMode: c.identityMode, error: signInError(error) }
   }
   return (
     <div className="flex min-h-svh flex-col items-center justify-center bg-muted px-6 py-10">
-      <div className="w-full max-w-sm md:max-w-4xl">
+      <div className="w-full max-w-md md:max-w-240">
         <LoginForm settings={settings} />
       </div>
     </div>

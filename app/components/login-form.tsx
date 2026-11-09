@@ -2,11 +2,12 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
+import { CircleAlertIcon, LockIcon, ScrollTextIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { VeilnetMark } from "@/components/veilnet-mark"
 import { useForgetSession } from "@/hooks/use-console"
@@ -33,19 +34,32 @@ export interface LoginSettings {
   /** Live: the BFF runs the authorization-code flow and Keycloak asks for the password. */
   live: boolean
   host: string
+  /** The deployment's name and tier: known on fixtures; live, no route answers before sign-in. */
+  name?: string
+  tier?: string | null
+  profile?: string
   identityMode: Deployment["identityMode"]
   /** Why the last sign-in came back: the sentence for the callback's code. */
   error?: string
 }
 
+/** What Keycloak asks for after Sign in, in order. */
+const ASKS: Record<Deployment["identityMode"], string[]> = {
+  standalone: ["Consent to the system-use notice", "Username and password", "One-time code from your authenticator app"],
+  brokered: ["Consent to the system-use notice", "Your agency’s sign-in, or a break-glass account’s username and password"],
+}
+
 /**
+ * The console's sign-in page: where this is (the deployment and its address),
+ * why the last sign-in came back, the use notice, what Keycloak will ask for
+ * in order, and Sign in.
+ *
  * Standalone sign-in is username, password and TOTP against Keycloak. Brokered
  * sign-in hands off to the agency IdP, with the local break-glass account
- * behind a toggle for when that IdP is down.
- *
- * Live, those are Keycloak's own page: this one starts the authorization-code
- * flow, because the realm allows no password grant and the console never sees
- * a password. On fixtures the prototype's form stands in.
+ * behind a toggle for when that IdP is down. Live, those are Keycloak's own
+ * page: this one starts the authorization-code flow, because the realm allows
+ * no password grant and the console never sees a password. On fixtures the
+ * prototype's form stands in for Keycloak's.
  */
 export function LoginForm({
   settings,
@@ -58,6 +72,7 @@ export function LoginForm({
   const { live, host } = settings
   const standalone = settings.identityMode === "standalone"
   const signIn = () => router.push("/overview")
+  const about = [settings.tier, settings.profile].filter(Boolean).join(" · ")
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -67,46 +82,65 @@ export function LoginForm({
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
       <Card className="overflow-hidden p-0">
-        <CardContent className="grid p-0 md:grid-cols-2">
-          <div className="flex flex-col gap-5 p-6 md:p-8">
-            <div className="flex flex-col items-center gap-2 text-center">
-              <span className="-mr-px text-xs font-semibold tracking-widest text-muted-foreground uppercase">
-                VeilNet Guardian
-              </span>
-              <h1 className="text-2xl font-bold">Sign in</h1>
-              <p className="text-balance text-muted-foreground">{host}</p>
+        <CardContent className="grid p-0 md:min-h-150 md:grid-cols-[minmax(0,1fr)_25rem]">
+          <div className="flex min-w-0 flex-col gap-6 p-6 md:px-12 md:py-10">
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted-foreground">VeilNet Guardian</span>
+              <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
             </div>
 
-            {settings.error && <FieldError className="text-center">{settings.error}</FieldError>}
+            <section aria-label="Deployment" className="flex items-center gap-3 border bg-background px-3.5 py-3">
+              <span className="flex size-10 shrink-0 items-center justify-center bg-primary text-primary-foreground">
+                <ShieldCheckIcon aria-hidden className="size-5" />
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-base font-semibold">{settings.name ?? host}</span>
+                {about && <span className="text-xs text-muted-foreground">{about}</span>}
+              </span>
+              {settings.name && (
+                <span className="ml-auto inline-flex min-w-0 items-center gap-1.5 font-mono text-xs text-foreground/60 max-sm:hidden">
+                  <LockIcon aria-hidden className="size-3 shrink-0" />
+                  <span className="truncate">{host}</span>
+                </span>
+              )}
+            </section>
 
-            {live && standalone && (
-              <div className="flex flex-col gap-3">
-                <a href="/api/auth/login" className={buttonVariants({ size: "lg" })}>
-                  Sign in
-                </a>
-                <p className="text-center text-xs text-muted-foreground">
-                  Keycloak prompts for your username, password and one-time code. The console never receives your
-                  password.
-                </p>
+            {settings.error && (
+              <div role="alert" className="flex items-start gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
+                <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+                <span>{settings.error}</span>
               </div>
             )}
 
-            {!standalone && (
-              <div className="flex flex-col gap-3">
-                {live ? (
-                  <a href="/api/auth/login" className={buttonVariants({ size: "lg" })}>
-                    Sign in with agency SSO
-                  </a>
-                ) : (
-                  <Button size="lg" onClick={signIn}>
-                    Sign in with agency SSO
-                  </Button>
-                )}
-                <p className="text-center text-xs text-muted-foreground">
-                  Authentication is handled by your agency&apos;s identity provider. The console never receives your
-                  password.
+            <section aria-labelledby="use-notice" className="flex gap-3 border-l-2 border-foreground/60 bg-muted px-4 py-3.5">
+              <ScrollTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-foreground/60" />
+              <div className="flex min-w-0 flex-col gap-1">
+                <h2 id="use-notice" className="text-xs font-semibold text-foreground/60">
+                  Use notice
+                </h2>
+                <p className="text-sm">
+                  Authorised use only. Sign-ins and actions on this console are logged and audited by the operator of this
+                  deployment.
                 </p>
               </div>
+            </section>
+
+            {live && (
+              <section aria-labelledby="asks" className="flex flex-col gap-2.5">
+                <h2 id="asks" className="text-xs font-medium text-muted-foreground">
+                  Keycloak then asks for
+                </h2>
+                <ol className="flex flex-col gap-2">
+                  {ASKS[settings.identityMode].map((ask, i) => (
+                    <li key={ask} className="flex items-center gap-2.5 text-sm">
+                      <span aria-hidden className="flex size-5 shrink-0 items-center justify-center bg-muted font-mono text-xs font-medium text-foreground/60">
+                        {i + 1}
+                      </span>
+                      {ask}
+                    </li>
+                  ))}
+                </ol>
+              </section>
             )}
 
             {!live && (standalone || breakGlass) && (
@@ -142,36 +176,49 @@ export function LoginForm({
                     />
                     <FieldDescription>From your authenticator app. Required at every sign-in.</FieldDescription>
                   </Field>
-                  <Button type="submit">{standalone ? "Sign in" : "Sign in with break-glass account"}</Button>
+                  <Button type="submit" size="lg">
+                    {standalone ? "Sign in" : "Sign in with break-glass account"}
+                  </Button>
                 </FieldGroup>
               </form>
             )}
 
-            {!standalone && live && (
-              <p className="text-center text-xs text-muted-foreground">
-                Break-glass accounts sign in on the Keycloak page, below the agency option.
+            <div className="mt-auto flex flex-col gap-3">
+              {live && (
+                <a href="/api/auth/login" className={cn(buttonVariants({ size: "lg" }), "h-10 w-full")}>
+                  {standalone ? "Sign in" : "Sign in with agency SSO"}
+                </a>
+              )}
+              {!live && !standalone && (
+                <>
+                  <Button size="lg" className="h-10 w-full" onClick={signIn}>
+                    Sign in with agency SSO
+                  </Button>
+                  <Button
+                    variant="outline"
+                    aria-expanded={breakGlass}
+                    aria-controls={breakGlass ? "password-sign-in" : undefined}
+                    onClick={() => setBreakGlass((v) => !v)}
+                  >
+                    {breakGlass ? "Hide break-glass sign-in" : "Break-glass sign-in"}
+                  </Button>
+                </>
+              )}
+              {live && !standalone && (
+                <p className="text-center text-xs text-muted-foreground">
+                  Break-glass accounts sign in on the Keycloak page, below the agency option.
+                </p>
+              )}
+              <p className="inline-flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
+                <LockIcon aria-hidden className="size-3 shrink-0" />
+                The console never receives your password.
               </p>
-            )}
-
-            {!standalone && !live && (
-              <Button
-                variant="outline"
-                aria-expanded={breakGlass}
-                aria-controls={breakGlass ? "password-sign-in" : undefined}
-                onClick={() => setBreakGlass((v) => !v)}
-              >
-                {breakGlass ? "Hide break-glass sign-in" : "Break-glass sign-in"}
-              </Button>
-            )}
+            </div>
           </div>
 
           <AuthMarkPanel nodeCount={80} innerCount={22} speed={0.18} glow={1} />
         </CardContent>
       </Card>
-      <p className="px-6 text-center text-xs/relaxed text-balance text-foreground/60">
-        Authorised use only. Sign-ins and actions on this console are logged and audited by the operator of this
-        deployment.
-      </p>
     </div>
   )
 }
