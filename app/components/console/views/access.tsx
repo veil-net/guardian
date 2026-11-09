@@ -28,7 +28,7 @@ import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
+import { toneBadge, toneText } from "@/lib/guardian/tone"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -67,7 +67,7 @@ function Access() {
         }}
       >
         <ScopeControls>
-          <Badge variant="secondary" className={g.cliControl ? undefined : softBadge}>
+          <Badge variant="secondary" className={g.cliControl ? toneBadge.muted : softBadge}>
             {g.cliControl ? "Control from the CLI" : "Control from this console"}
           </Badge>
           <RealmChoice value={realmId} all={false} onChange={(id) => set({ realm: id })} />

@@ -38,7 +38,7 @@ import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } fro
 import { fdate } from "@/lib/guardian/format"
 import { useConsole, useRefreshFleet, type RealmView as OverlayRealmView } from "@/hooks/use-console"
 import { useRenameRealm } from "@/hooks/use-realms"
-import { toneText } from "@/lib/guardian/tone"
+import { meterTone, toneText } from "@/lib/guardian/tone"
 
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
 export function RealmView({ realmId }: { realmId: string }) {
@@ -196,7 +196,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             value: r.days,
             of: r.days === 1 ? "day" : "days",
             tone: r.tone,
-            children: <Meter value={r.pct} tone={r.tone} label={`${r.label} delegation remaining`} />,
+            children: <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.label} delegation remaining`} />,
           },
           { key: "blocks", label: "Blocks in force", value: blocks, href: `/protect/access?realm=${encodeURIComponent(r.id)}` },
         ]}
@@ -321,7 +321,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                 <span className={cn("font-mono text-2xl font-semibold", toneText[r.tone])}>{r.days}</span>
                 <span className="text-sm text-muted-foreground">days left</span>
               </div>
-              <Meter value={r.pct} tone={r.tone} label="Delegation remaining" />
+              <Meter value={r.pct} tone={meterTone(r.tone)} label="Delegation remaining" />
               <FactList
                 className="border-t pt-2.5"
                 keyClassName="w-21"

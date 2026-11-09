@@ -62,6 +62,7 @@ import {
 import { useConsole } from "@/hooks/use-console"
 import type { ApiCatalogue, ApiEvidenceItem, ApiPack } from "@/lib/guardian/api-types"
 import { fdate, ftime } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const KINDS: { value: EvidenceParams["kind"]; label: string }[] = [
@@ -503,7 +504,9 @@ function SigningKeys() {
               <span className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-sm font-medium">{k.algorithm}</span>
                 {k.retiredAt ? (
-                  <Badge variant="outline">Retired {fdate(k.retiredAt)}</Badge>
+                  <Badge variant="outline" className={toneBadge.muted}>
+                    Retired {fdate(k.retiredAt)}
+                  </Badge>
                 ) : (
                   <Badge variant="secondary" className={softBadge}>
                     Active

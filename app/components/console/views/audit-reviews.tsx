@@ -39,6 +39,7 @@ import { reviewCsvHref, useRefreshReviews, useReview, useReviews } from "@/hooks
 import { useConsole } from "@/hooks/use-console"
 import type { ApiReview, ApiReviewDetail, ApiReviewItem } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
 
 const head = tableHead
 const cell = tableCell
@@ -238,7 +239,9 @@ function ReviewState({ r }: { r: ApiReview }) {
 function NoIndependentReviewer() {
   return (
     <span className="inline-flex items-center gap-1.5">
-      <Badge variant="outline">No independent reviewer</Badge>
+      <Badge variant="outline" className={toneBadge.warn}>
+        No independent reviewer
+      </Badge>
       <InfoTip label="About no independent reviewer">
         Closed by the admin who started it because no other admin was enabled, or closed with an account no other admin
         could decide left undecided. The evidence records this.

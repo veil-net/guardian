@@ -23,7 +23,7 @@ import type {
   ApiReviewItem,
 } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { Tone } from "@/lib/guardian/tone"
 
 export interface Said {
   tone: Tone
@@ -35,7 +35,7 @@ export function Mark({ said, className }: { said: Said; className?: string }) {
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
       <StatusDot tone={said.tone} className="size-2" />
-      <span className={cn("truncate", said.tone === "bad" && toneText.bad)}>{said.word}</span>
+      <span className="truncate">{said.word}</span>
     </span>
   )
 }

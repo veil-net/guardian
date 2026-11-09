@@ -17,7 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
 import { enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
-import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
+import { toneBadge, toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
 /** A page's outer column, with the rise-in every page enters with. */
 export function Page({ className, ...props }: HTMLMotionProps<"div">) {
@@ -427,8 +427,13 @@ export function Meter({
  */
 export const linkText = "text-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
 
-/** A badge in the accent's tint, for a mark that is good news or a role: genesis, root key held here. */
-export const softBadge = "bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary"
+/**
+ * A badge in the accent's tint, for a mark that is good news or a role:
+ * genesis, root key held here, server ready. The soft status badge's healthy
+ * tone (`toneBadge` in `tone.ts`): the tint, the accent's square mark, and the
+ * words in the page's own colour.
+ */
+export const softBadge = toneBadge.ok
 
 export function StatusDot({ tone, className, label }: { tone: Tone; className?: string; label?: string }) {
   return (

@@ -2,8 +2,7 @@
 
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
-import { Meter, softBadge, StatusDot } from "@/components/console/primitives"
+import { Meter, StatusDot } from "@/components/console/primitives"
 import type {
   ApiCertificate,
   ApiEndpoint,
@@ -15,7 +14,7 @@ import type {
   RevocationReason,
 } from "@/lib/guardian/api-types"
 import { daysLeft, fdate, getNow, ms } from "@/lib/guardian/format"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import { meterTone, toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
 /** The certificates page's words, once, so the table, the sheet and the dialogs say the same. */
 
@@ -105,27 +104,30 @@ export const CA_KEY_CHOICES: { value: KeyAlgorithm; label: string }[] = [
 
 export const isPqcKey = (algorithm: string) => algorithm.toUpperCase().startsWith("ML-DSA") || algorithm.startsWith("ml-dsa")
 
-/** A cryptographic class as a badge says it. */
-export const CLASS_WORD: Record<string, string> = { pqc: "PQC", hybrid: "Hybrid", classical: "Classical" }
+/** A cryptographic class as its words say it. */
+export const CLASS_WORD: Record<string, string> = { pqc: "Post-quantum", hybrid: "Hybrid", classical: "Classical" }
 
-/** `pqc` in the accent's tint, `classical` outlined in the destructive colour: a word either way. */
+/**
+ * A cryptographic class as plain words with its square mark, beside the
+ * algorithm it qualifies: post-quantum and hybrid in the accent (quantum-safe),
+ * classical at High. Not a badge: the words are a quiet note, the mark carries
+ * the level.
+ */
 export function ClassTag({ cls, className }: { cls: string | undefined | null; className?: string }) {
   if (!cls) return null
-  const pqc = cls === "pqc" || cls === "hybrid"
+  const safe = cls === "pqc" || cls === "hybrid"
   return (
-    <Badge
-      variant={pqc ? "secondary" : "outline"}
-      className={cn("font-normal", pqc ? softBadge : "text-destructive", className)}
-    >
+    <span className={cn("inline-flex shrink-0 items-center gap-1.5 font-sans text-xs font-normal whitespace-nowrap text-foreground/60", className)}>
+      <span aria-hidden className={cn("size-1.5 shrink-0", toneFill[safe ? "ok" : "warn"])} />
       {CLASS_WORD[cls] ?? cls.charAt(0).toUpperCase() + cls.slice(1)}
-    </Badge>
+    </span>
   )
 }
 
-/** A certificate's state, as a dot and its word. */
+/** A certificate's state, as a dot and its word: the dot carries the level, the word is the page's colour. */
 export function CertStatusMark({ c, className }: { c: Pick<ApiCertificate, "status">; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", toneText[STATUS_TONE[c.status]], className)}>
+    <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", className)}>
       <StatusDot tone={STATUS_TONE[c.status]} />
       {STATUS_LABEL[c.status]}
     </span>
@@ -141,7 +143,7 @@ export function certShort(c: Pick<ApiCertificate, "status" | "notAfter">) {
 
 /**
  * Its time left as a credential's always reads: a meter of its life still to
- * run, and the days beside it, warning within 30.
+ * run, the accent while it is healthy, and the days beside it, warning within 30.
  */
 export function CertExpiry({ c, className }: { c: Pick<ApiCertificate, "status" | "notAfter" | "notBefore" | "commonName">; className?: string }) {
   const life = Math.max(1, ms(c.notAfter) - ms(c.notBefore))
@@ -150,7 +152,7 @@ export function CertExpiry({ c, className }: { c: Pick<ApiCertificate, "status" 
   return (
     <span className={cn("flex min-w-0 items-center gap-2", className)}>
       <span className="min-w-10 flex-1">
-        <Meter value={c.status === "revoked" ? 0 : (left / life) * 100} tone={tone} label={`${c.commonName} time left`} />
+        <Meter value={c.status === "revoked" ? 0 : (left / life) * 100} tone={meterTone(tone)} label={`${c.commonName} time left`} />
       </span>
       <span className={cn("w-13 shrink-0 text-right font-mono text-xs", toneText[tone])}>{certShort(c)}</span>
     </span>

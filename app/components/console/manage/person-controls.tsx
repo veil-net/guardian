@@ -29,7 +29,6 @@ import { StatusDot } from "@/components/console/primitives"
 import { useSignOutAccount, useUnlockAccount, useUpdateAccount } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
-import { toneText } from "@/lib/guardian/tone"
 
 /** A person's role, as its word, and for an admin who may change it the pencil that turns it into a select. */
 export function RoleEdit({ account: a, editable, className }: { account: ApiAccount; editable: boolean; className?: string }) {
@@ -144,7 +143,7 @@ export function Lockout({ account: a, canUnlock, className }: { account: ApiAcco
   if (!a.lockedOut) return null
   return (
     <span className={cn("inline-flex flex-wrap items-center gap-2", className)}>
-      <span className={cn("inline-flex items-center gap-1.5 font-medium", toneText.bad)}>
+      <span className="inline-flex items-center gap-1.5 font-medium">
         <StatusDot tone="bad" className="size-2" />
         Locked out
       </span>

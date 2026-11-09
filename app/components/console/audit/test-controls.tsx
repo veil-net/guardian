@@ -24,7 +24,6 @@ import { useConfigureAuditTest, useRunAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import type { ApiAuditTest } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
 
 /** Who answers for a test: their username, and for an admin the pencil that turns it into the enabled people. */
 export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
@@ -176,10 +175,10 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
   )
 }
 
-/** Wrong for longer than its deadline allows: the dot and the word. */
+/** Wrong for longer than its deadline allows: the dot and the word, the word in the page's colour. */
 export function Overdue({ className }: { className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", toneText.bad, className)}>
+    <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", className)}>
       <StatusDot tone="bad" className="size-2" />
       Overdue
     </span>
@@ -221,7 +220,7 @@ export function TestStatusCell({ test }: { test: ApiAuditTest }) {
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="inline-flex items-center gap-1.5">
         <StatusDot tone={said.tone} className="size-2" />
-        <span className={cn(said.tone === "bad" && toneText.bad)}>{said.word}</span>
+        <span>{said.word}</span>
       </span>
       {test.since && test.status !== "passing" && (
         <span className="text-xs text-muted-foreground">since {fdate(test.since)}</span>

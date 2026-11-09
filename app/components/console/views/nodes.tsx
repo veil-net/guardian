@@ -44,6 +44,7 @@ import {
 } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { getNow, plural } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
@@ -264,7 +265,9 @@ function Machines() {
                           Observing
                         </Badge>
                       ) : observer === "Not reporting" ? (
-                        <Badge variant="outline">Not reporting</Badge>
+                        <Badge variant="outline" className={toneBadge.muted}>
+                          Not reporting
+                        </Badge>
                       ) : (
                         <span className="text-muted-foreground">{observer ?? "—"}</span>
                       )}

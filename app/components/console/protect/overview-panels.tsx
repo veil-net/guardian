@@ -35,7 +35,7 @@ import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import type { ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
 import { ago, ftime, plural, tierLabel } from "@/lib/guardian/format"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import { meterTone, toneBadge, toneText, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(id)}`
@@ -475,7 +475,9 @@ export function CareCard({ className }: { className?: string }) {
                   <span className="block truncate text-xs text-muted-foreground">{care.why}</span>
                 </span>
                 {care.rank === 4 ? (
-                  <Badge variant="outline">No export</Badge>
+                  <Badge variant="outline" className={toneBadge.muted}>
+                    No export
+                  </Badge>
                 ) : (
                   <CredentialMeter n={n} className="w-36 shrink-0 max-sm:w-24" />
                 )}
@@ -579,7 +581,7 @@ export function CredentialCard({ className }: { className?: string }) {
             {c.days < 0 ? `days since it expired on ${c.notAfterLabel}` : `days until ${c.notAfterLabel}`}
           </span>
         </div>
-        <Meter value={c.pct} tone={c.tone} label="Realm credential remaining" />
+        <Meter value={c.pct} tone={meterTone(c.tone)} label="Realm credential remaining" />
         <FactList
           className="mt-1 border-t pt-3"
           keyClassName="w-24"

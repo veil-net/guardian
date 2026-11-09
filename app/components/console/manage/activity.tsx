@@ -366,10 +366,10 @@ export function machineEntries(
 
 export const newestFirst = (x: ActivityEntry, y: ActivityEntry) => y.at.localeCompare(x.at) || y.key.localeCompare(x.key)
 
-/** How it ended, as the dot and the word. */
+/** How it ended, as the dot and the word: the dot carries the level, the word is the page's colour. */
 export function OutcomeMark({ outcome, className }: { outcome: Outcome; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs whitespace-nowrap", outcome.tone !== "ok" && toneText[outcome.tone], className)}>
+    <span className={cn("inline-flex items-center gap-1.5 text-xs whitespace-nowrap", className)}>
       <StatusDot tone={outcome.tone} className="size-2" />
       {outcome.word}
     </span>

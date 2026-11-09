@@ -39,7 +39,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
 import { useRenewalHistory } from "@/hooks/use-renewals"
 import { daysLeft, fdate, ftime } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
+import { meterTone, toneBadge, toneText } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import type { RenewalRecord } from "@/lib/guardian/types"
 import type { NodeTab } from "@/stores/ui"
@@ -120,7 +120,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
           <StateMark state={state} />
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
-          {n.revoked && n.block && <Badge variant="destructive">Blocked</Badge>}
+          {n.revoked && n.block && (
+            <Badge variant="outline" className={toneBadge.bad}>
+              Blocked
+            </Badge>
+          )}
           {!t.silent && (
             <span className="text-muted-foreground">
               · {REACH_SAID[t.reach]} · last seen {t.last}
@@ -196,7 +200,7 @@ function OverviewTab({ n }: { n: NodeView }) {
             {credNote}
           </InfoTip>
         </div>
-        <Meter value={n.pct} tone={n.credTone} label="Credential remaining" />
+        <Meter value={n.pct} tone={meterTone(n.credTone)} label="Credential remaining" />
       </div>
 
       <FactGrid
