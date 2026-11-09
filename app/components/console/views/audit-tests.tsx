@@ -8,7 +8,16 @@ import { cn } from "cn"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { lastRun, Overdue, RunTestsButton, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
+import {
+  everyWords,
+  lastRun,
+  nextRun,
+  Overdue,
+  RunTestsButton,
+  scheduleWords,
+  TestDeadlineEdit,
+  TestOwnerEdit,
+} from "@/components/console/audit/test-controls"
 import { TestSheet } from "@/components/console/audit/test-sheet"
 import {
   AREA_WORD,
@@ -75,19 +84,21 @@ const cell = tableCell
 export function AuditTestsView() {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
-  const ran = lastRun(Object.values(tests.data ?? {}))
+  const all = Object.values(tests.data ?? {})
+  const schedule = nextRun(all)
+  const ran = lastRun(all)
+  // When they last ran and run next, as the API schedules them: in the header, and a phone's toolbar.
+  const runs = schedule && `${ran ? `Last run ${ftime(ran)} UTC` : "Not run yet"} · ${scheduleWords(schedule)}`
   const header = (
     <PageHeader
       title="Tests"
       description="Automated checks of guardian's own records, mapped to framework requirements."
       info={{
         label: "About audit tests",
-        text: "Tests run hourly and on demand by a manager. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.",
+        text: `Tests run ${schedule ? everyWords(schedule.everySeconds) : "on a schedule"} and on demand by a manager. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.`,
       }}
     >
-      {g.can.audit && ran && (
-        <span className="text-xs text-muted-foreground tabular-nums max-md:hidden">Last run {ftime(ran)} UTC · hourly</span>
-      )}
+      {g.can.audit && runs && <span className="text-xs text-muted-foreground tabular-nums max-md:hidden">{runs}</span>}
       <RunTestsButton />
     </PageHeader>
   )
@@ -103,7 +114,7 @@ export function AuditTestsView() {
     <Page className="flex-1">
       {header}
       <ProductPages product="audit" />
-      <Tests ran={ran} />
+      <Tests runs={runs} />
     </Page>
   )
 }
@@ -112,7 +123,7 @@ export function AuditTestsView() {
 const inFramework = (catalogue: ApiCatalogue | undefined, t: ApiAuditTest, framework: string) =>
   !framework || requirementsOf(catalogue, t.id).some((r) => r.framework.id === framework)
 
-function Tests({ ran }: { ran: string | null }) {
+function Tests({ runs }: { runs: string | null }) {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
   const catalogue = useAuditCatalogue(g.can.audit)
@@ -174,7 +185,7 @@ function Tests({ ran }: { ran: string | null }) {
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          <span className="ml-auto text-xs text-muted-foreground tabular-nums md:hidden">{ran ? `Last run ${ftime(ran)} UTC · hourly` : null}</span>
+          <span className="ml-auto text-xs text-muted-foreground tabular-nums md:hidden">{runs}</span>
           <TableRefresh refresh={refresh} label="Refresh tests" className="max-md:ml-0" />
         </DataToolbar>
 

@@ -116,6 +116,7 @@ auditKeys.tests                      ["audit", "tests"]
 auditKeys.test(id)                   ["audit", "tests", testId]
 auditKeys.audits                     ["audit", "audits"]
 auditKeys.auditOf(id)                ["audit", "audits", auditId]
+auditKeys.auditEvidence(id)          ["audit", "audits", auditId, "evidence"]
 meKeys.me                            ["auth", "me"]
 ```
 

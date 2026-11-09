@@ -6,7 +6,7 @@ import { cn } from "cn"
 
 import { buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Overdue, RunTestsButton, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
+import { Overdue, RunTestsButton, scheduleWords, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
 import {
   AREA_HREF,
   AREA_WORD,
@@ -27,6 +27,8 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiAuditTest, ApiAuditTestDetail } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
+
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /**
  * One test: how it stands, since when and when it last ran, overdue or not,
@@ -147,7 +149,7 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
             <dt className="text-xs/5 text-muted-foreground">Tested</dt>
             <dd className="tabular-nums">{test.checkedAt ? `${plural(test.total, "item")} in the last run` : "Not run yet"}</dd>
             <dt className="text-xs/5 text-muted-foreground">Runs</dt>
-            <dd>Hourly, and on demand by a manager</dd>
+            <dd className="tabular-nums">{sentence(scheduleWords({ at: test.nextRunAt, everySeconds: test.everySeconds }))}, and on demand by a manager</dd>
             <dt className="text-xs/5 text-muted-foreground">Unreadable source</dt>
             <dd>Marked Needs attention, never Passing</dd>
             <dt className="text-xs/5 text-muted-foreground">Remediation in</dt>

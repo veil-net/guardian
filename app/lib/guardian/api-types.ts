@@ -928,6 +928,13 @@ export interface ApiEvidenceItem {
   available: boolean
 }
 
+/**
+ * `GET /audit/audits/:id/evidence`: an item the audit's frameworks call on, as
+ * the catalogue names it. Whether this guardian makes it is the deployment's,
+ * and not the audit's to say.
+ */
+export type ApiAuditEvidenceItem = Omit<ApiEvidenceItem, "available">
+
 /** `GET /audit/packs`: one evidence pack built, from the record. */
 export interface ApiPack {
   id: string
@@ -1002,6 +1009,10 @@ export interface ApiAuditTest {
   /** When it came to be in this status. */
   since: string | null
   checkedAt: string | null
+  /** When the next scheduled run falls; null before the API's schedule has started. */
+  nextRunAt: string | null
+  /** How far apart the scheduled runs are, in seconds. */
+  everySeconds: number
   total: number
   found: number
   owner: string | null
@@ -1015,7 +1026,7 @@ export interface ApiAuditTestDetail extends ApiAuditTest {
   history: { at: string; status: "passing" | "attention" | "failing"; total: number; found: number }[]
 }
 
-/** `GET /audit/audits`: an audit an outside auditor works in. */
+/** An audit an outside auditor works in. */
 export interface ApiAudit {
   id: string
   name: string
@@ -1044,6 +1055,17 @@ export interface ApiAuditRequest {
   decidedBy: string | null
   decidedAt: string | null
   comments: { at: string; author: string; body: string }[]
+}
+
+/**
+ * `GET /audit/audits`, and `POST /audit/audits`'s answer: an audit with who is
+ * admitted now, how many were removed, and its requests counted by status.
+ */
+export interface ApiAuditSummary extends ApiAudit {
+  /** The current members' usernames, in the order they were admitted. */
+  admitted: string[]
+  removed: number
+  requestCounts: Record<ApiAuditRequest["status"], number>
 }
 
 /** `GET /audit/audits/:id`. */

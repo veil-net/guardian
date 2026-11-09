@@ -23,7 +23,7 @@ import { useAccounts } from "@/hooks/use-accounts"
 import { useConfigureAuditTest, useRunAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import type { ApiAuditTest } from "@/lib/guardian/api-types"
-import { fdate } from "@/lib/guardian/format"
+import { fdate, until } from "@/lib/guardian/format"
 
 /** Who answers for a test: their username, and for an admin the pencil that turns it into the enabled people. */
 export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
@@ -224,6 +224,27 @@ export const lastRun = (tests: Pick<ApiAuditTest, "checkedAt">[]) =>
     .filter((x): x is string => !!x)
     .sort()
     .at(-1) ?? null
+
+/** When the tests run by themselves, as the API schedules them: how often, and when next. Null before they are read. */
+export const nextRun = (tests: Pick<ApiAuditTest, "nextRunAt" | "everySeconds">[]) => {
+  const [first] = tests
+  if (!first) return null
+  const at = tests
+    .map((t) => t.nextRunAt)
+    .filter((x): x is string => !!x)
+    .sort()[0]
+  return { at: at ?? null, everySeconds: first.everySeconds }
+}
+
+/** "every hour", "every 2 hours", "every 30 minutes": how often scheduled runs come. */
+export function everyWords(seconds: number) {
+  const [n, unit] = seconds % 3600 === 0 ? [seconds / 3600, "hour"] : seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"]
+  return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`
+}
+
+/** The schedule as a line says it: "every hour, next run in 12m". */
+export const scheduleWords = (schedule: { at: string | null; everySeconds: number }) =>
+  schedule.at ? `${everyWords(schedule.everySeconds)}, next run ${until(schedule.at)}` : everyWords(schedule.everySeconds)
 
 /** A test's status as it reads in a row: the dot and the word, and since when. */
 export function TestStatusCell({ test }: { test: ApiAuditTest }) {

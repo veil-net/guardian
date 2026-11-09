@@ -58,6 +58,18 @@ export function ago(iso: string | null) {
   return `${Math.round(h / 24)}d ago`
 }
 
+/** `in 45s`, `in 12m`, `in 3h`, `in 2d`: `ago` for an instant still to come; `now` once it has come. */
+export function until(iso: string) {
+  const s = Math.round((ms(iso) - getNow()) / 1000)
+  if (s <= 0) return "now"
+  if (s < 60) return `in ${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `in ${m}m`
+  const h = Math.round(m / 60)
+  if (h < 48) return `in ${h}h`
+  return `in ${Math.round(h / 24)}d`
+}
+
 /** How long something has been up, in its two largest units: `3d 4h`, `4h 12m`, `12m`, `45s`. */
 export function uptime(seconds: number) {
   const d = Math.floor(seconds / 86_400)

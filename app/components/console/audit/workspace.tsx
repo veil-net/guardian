@@ -41,7 +41,6 @@ import {
   frameworkWord,
   KIND_WORD,
   Mark,
-  packItems,
   periodWords,
   REACH_WORD,
   reachOf,
@@ -53,26 +52,28 @@ import { FormField, ProblemText, problemOf, type FieldProblem } from "@/componen
 import { EditForm } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
 import { Blocked, Loading, Note } from "@/components/console/primitives"
+import { ReadError } from "@/components/console/states"
 import { Thread, type ThreadEntry } from "@/components/console/thread"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
-import { auditEvidenceHref, useAuditCatalogue, useAuditMember, useAuditRequest, useCloseAudit, useCreateAudit } from "@/hooks/use-audit"
+import {
+  auditEvidenceHref,
+  useAuditCatalogue,
+  useAuditEvidence,
+  useAuditMember,
+  useAuditRequest,
+  useCloseAudit,
+  useCreateAudit,
+} from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
-import type { ApiAuditDetail, ApiAuditRequest, ApiCatalogue, ApiEvidenceItem } from "@/lib/guardian/api-types"
+import type { ApiAuditDetail, ApiAuditEvidenceItem, ApiAuditRequest } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
+import type { ById } from "@/lib/query"
 import { useUiStore } from "@/stores/ui"
 import { NoMatch } from "@/components/console/data-toolbar"
 
-/** The initialisms in an item's id, as its name says them. */
-const INITIALISMS: Record<string, string> = { cbom: "CBOM", tls: "TLS", ism: "ISM" }
-
-/** An evidence item by its name, or its id said plainly where the catalogue is not this reader's to read: `tls-probes` is "TLS probes". */
-export const itemName = (catalogue: ApiCatalogue | undefined, id: string) =>
-  catalogue?.evidence.find((e) => e.id === id)?.name ??
-  id
-    .split("-")
-    .map((w, i) => INITIALISMS[w] ?? (i === 0 ? `${w.charAt(0).toUpperCase()}${w.slice(1)}` : w))
-    .join(" ")
+/** An evidence item by the name the audit's own list gives it (`useAuditEvidence`): its id only until that list is in. */
+const itemName = (items: ById<ApiAuditEvidenceItem> | undefined, id: string) => items?.[id]?.name ?? id
 
 /** Whether this operator is one of the audit's own auditors: an outside auditor admitted to it, and not removed. */
 export const auditorOf = (a: ApiAuditDetail, op: { externalAuditor: boolean; session: { username: string } }) =>
@@ -505,28 +506,23 @@ function CloseAuditForm({ audit, done }: { audit: ApiAuditDetail; done: () => vo
 
 /**
  * What an audit's auditors download, for its period whatever is asked: each
- * item its frameworks call on -- or, for an outside auditor, who may not read
- * the catalogue, each item an answer pointed at. The pack is the page's.
+ * item its frameworks call on, as the audit's own list names it -- the same
+ * for an outside auditor, who reads no catalogue, as for the console's own
+ * roles. The pack is the page's.
  */
 export function AuditEvidence({ audit }: { audit: ApiAuditDetail }) {
-  const op = useOperator()
-  const catalogue = useAuditCatalogue(op.can.audit)
-  const items: { id: string; name: string; kind: ApiEvidenceItem["kind"] | null }[] = op.can.audit
-    ? packItems(catalogue.data, audit.frameworks)
-    : [...new Set(audit.requests.flatMap((r) => r.evidence))].map((id) => ({ id, name: itemName(undefined, id), kind: null }))
-  if (op.can.audit && catalogue.isPending) return <Loading label="Loading evidence…" lines={4} className="p-4" />
-  if (!items.length) return <NoMatch className="py-6">No evidence cited yet. Answers point at the evidence they rest on.</NoMatch>
+  const evidence = useAuditEvidence(audit.id)
+  if (evidence.isPending) return <Loading label="Loading evidence…" lines={4} className="p-4" />
+  if (evidence.error) return <ReadError title="Evidence could not be loaded" error={evidence.error} retry={evidence} />
   return (
     <ul aria-label="Audit evidence" className="divide-y">
-      {items.map((e) => (
+      {Object.values(evidence.data).map((e) => (
         <li key={e.id} className="flex items-center gap-3 py-1.5 pr-2 pl-4 transition-colors hover:bg-muted/50">
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-sm">{e.name}</span>
-            {e.kind && (
-              <span className="text-xs text-muted-foreground">
-                {KIND_WORD[e.kind]} · {REACH_WORD[reachOf({ id: e.id, kind: e.kind })]}
-              </span>
-            )}
+            <span className="text-xs text-muted-foreground">
+              {KIND_WORD[e.kind]} · {REACH_WORD[reachOf(e)]}
+            </span>
           </span>
           <a
             href={auditEvidenceHref(audit.id, e.id)}
@@ -610,18 +606,35 @@ const WAITING: Partial<Record<ApiAuditRequest["status"], string>> = {
  * One request and its conversation: what was asked, then what happened to it
  * in order (comments, the answer with the evidence it points at, the
  * auditor's decision) as a `Thread`, what it waits on next, and what this
- * operator may do to it, in place.
+ * operator may do to it, in place. The one the address names (`addressed`)
+ * opens there: in view and focused, and for a manager who may answer it, its
+ * answer already open.
  */
-export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; request: ApiAuditRequest }) {
+export function RequestItem({ audit, request: r, addressed = false }: { audit: ApiAuditDetail; request: ApiAuditRequest; addressed?: boolean }) {
   const op = useOperator()
-  const catalogue = useAuditCatalogue(op.can.audit)
+  const evidence = useAuditEvidence(audit.id)
   const act = useAuditRequest()
-  const [form, setForm] = React.useState<"answer" | "comment" | null>(null)
   const closed = closedReason(audit)
   const answers = op.can.commission
   const decides = auditorOf(audit, op)
   const comments = answers || decides
+  const [form, setForm] = React.useState<"answer" | "comment" | null>(addressed && answers && !closed ? "answer" : null)
   const id = React.useId()
+  const item = React.useRef<HTMLLIElement>(null)
+  // Opened from a link that names it: brought into view under the console's header and the page's own (its
+  // scroll margin), and focused, so the keyboard and a screen reader start there. Two frames on, since the
+  // page's header measures itself (`--page-header`, which the margin reads) only as a frame lays out: after
+  // this effect, when the header has just mounted or grown with the audit.
+  React.useEffect(() => {
+    if (!addressed) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        item.current?.scrollIntoView({ block: "start" })
+        item.current?.focus({ preventScroll: true })
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [addressed])
 
   const decide = (decision: "accepted" | "rejected") =>
     act.mutate(
@@ -652,10 +665,10 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
                       href={auditEvidenceHref(audit.id, e)}
                       download
                       className={cn(buttonVariants({ variant: "outline", size: "xs" }), "font-normal")}
-                      aria-label={`Download ${itemName(catalogue.data, e)} for ${audit.name}`}
+                      aria-label={`Download ${itemName(evidence.data, e)} for ${audit.name}`}
                     >
                       <DownloadIcon data-icon="inline-start" />
-                      {itemName(catalogue.data, e)}
+                      {itemName(evidence.data, e)}
                     </a>
                   </li>
                 ))}
@@ -679,7 +692,13 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
   ].sort((a, b) => a.sort.localeCompare(b.sort))
 
   return (
-    <li aria-labelledby={`${id}-title`} className="flex flex-col gap-3 px-4 py-4">
+    <li
+      ref={item}
+      id={`request-${r.id}`}
+      tabIndex={-1}
+      aria-labelledby={`${id}-title`}
+      className="flex scroll-mt-[calc(4.5rem+var(--page-header,0px))] flex-col gap-3 px-4 py-4 outline-none focus-visible:bg-muted/50"
+    >
       <div className="flex items-start gap-3">
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 id={`${id}-title`} className="text-sm font-semibold">
@@ -697,7 +716,7 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
 
       <AnimatePresence mode="wait" initial={false}>
         {form === "answer" ? (
-          <AnswerForm key="answer" audit={audit} request={r} catalogue={catalogue.data} done={() => setForm(null)} />
+          <AnswerForm key="answer" audit={audit} request={r} items={evidence.data} done={() => setForm(null)} />
         ) : form === "comment" ? (
           <CommentForm key="comment" audit={audit} request={r} done={() => setForm(null)} />
         ) : (
@@ -750,15 +769,16 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
   )
 }
 
+/** An answer, pointing at evidence: only the items the audit's frameworks call on, as the API accepts no other. */
 function AnswerForm({
   audit,
   request: r,
-  catalogue,
+  items,
   done,
 }: {
   audit: ApiAuditDetail
   request: ApiAuditRequest
-  catalogue: ApiCatalogue | undefined
+  items: ById<ApiAuditEvidenceItem> | undefined
   done: () => void
 }) {
   const op = useOperator()
@@ -766,9 +786,6 @@ function AnswerForm({
   const [answer, setAnswer] = React.useState(r.answer ?? "")
   const [evidence, setEvidence] = React.useState<string[]>(r.evidence)
   const [error, setError] = React.useState("")
-  // The audit's own frameworks' items first; any other item may be pointed at too.
-  const own = new Set(packItems(catalogue, audit.frameworks).map((e) => e.id))
-  const items = [...(catalogue?.evidence ?? [])].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
 
   async function save() {
     if (!answer.trim()) return setError("Enter an answer.")
@@ -809,13 +826,13 @@ function AnswerForm({
           Supporting evidence <span className="font-normal text-muted-foreground tabular-nums">· {evidence.length} selected</span>
         </legend>
         <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-          {items.map((e) => (
+          {Object.values(items ?? {}).map((e) => (
             <label key={e.id} className="flex cursor-pointer items-center gap-2 text-xs">
               <Checkbox
                 checked={evidence.includes(e.id)}
                 onCheckedChange={(v) => setEvidence((now) => (v === true ? [...now, e.id] : now.filter((x) => x !== e.id)))}
               />
-              <span className={cn(!own.has(e.id) && "text-muted-foreground")}>{e.name}</span>
+              <span>{e.name}</span>
             </label>
           ))}
         </div>
