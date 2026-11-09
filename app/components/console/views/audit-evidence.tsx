@@ -20,22 +20,24 @@ import {
   KIND_WORD,
   Mark,
   PACK_SAID,
+  periodDays,
   periodWords,
   REACH_WORD,
   reachOf,
   requirementsFor,
+  SIGNING_KEY,
   type EvidenceParams,
 } from "@/components/console/audit/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
+import { FilterChip } from "@/components/console/facets"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
-  dataPanel,
-  dataPanelBody,
   Loading,
   Note,
   Page,
@@ -62,7 +64,7 @@ import {
 } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiCatalogue, ApiEvidenceItem, ApiPack } from "@/lib/guardian/api-types"
-import { fdate, ftime } from "@/lib/guardian/format"
+import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
@@ -86,14 +88,23 @@ const head = tableHead
 const cell = tableCell
 
 /**
- * Everything guardian can hand an auditor: each item with how far it reaches,
- * downloaded on its own for a period and realm; a signed pack of them, built in
- * steps; the packs built, each with its manifest and signatures; and the keys
- * that sign them, which an admin rotates. Auditor and up.
+ * Everything guardian can hand an auditor: the period every download covers in
+ * the header, beside Build evidence pack; the packs built, each with how it
+ * settled, its manifest and signatures, or a way to build it again; the keys
+ * that sign them, which an admin rotates; and each evidence item with how far
+ * it reaches and the requirements it bears on, downloaded on its own for the
+ * period and the realm scope. Auditor and up.
  */
 export function AuditEvidenceView() {
   const g = useConsole()
-  const [params] = useScopedParams(parse, evidencePageHref)
+  const [params, set] = useScopedParams(parse, evidencePageHref)
+  // The days as typed, held here: the address follows a moment behind, and a
+  // date input given its stale value back would lose what was typed.
+  const [days, setDays] = React.useState({ from: params.from, to: params.to })
+  const setDay = (which: "from" | "to", day: string) => {
+    setDays((d) => ({ ...d, [which]: day }))
+    set({ [which]: day })
+  }
   const header = (
     <PageHeader
       title="Evidence"
@@ -105,20 +116,56 @@ export function AuditEvidenceView() {
       }}
     >
       {g.can.audit && (
-        <Button
-          onClick={() =>
-            g.openModal({
-              kind: "evidence-pack",
-              frameworks: params.framework ? [params.framework] : undefined,
-              from: params.from || undefined,
-              to: params.to || undefined,
-              realm: params.realm,
-            })
-          }
-        >
-          <PackageIcon data-icon="inline-start" />
-          Build evidence pack
-        </Button>
+        <>
+          {/* What every download is for, in the address so a link keeps it: the realm is the scope's. */}
+          <div role="group" aria-label="Download period" className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              From
+              <Input
+                type="date"
+                value={days.from}
+                onChange={(e) => setDay("from", e.target.value)}
+                className="h-8 w-36 font-normal text-foreground tabular-nums max-sm:w-full"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              To
+              <Input
+                type="date"
+                value={days.to}
+                onChange={(e) => setDay("to", e.target.value)}
+                className="h-8 w-36 font-normal text-foreground tabular-nums max-sm:w-full"
+              />
+            </label>
+            {(days.from || days.to) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="max-sm:flex-none"
+                onClick={() => {
+                  setDays({ from: "", to: "" })
+                  set({ from: "", to: "" })
+                }}
+              >
+                Clear dates
+              </Button>
+            )}
+          </div>
+          <Button
+            onClick={() =>
+              g.openModal({
+                kind: "evidence-pack",
+                frameworks: params.framework ? [params.framework] : undefined,
+                from: params.from || undefined,
+                to: params.to || undefined,
+                realms: params.realm !== ALL_REALMS ? [params.realm] : undefined,
+              })
+            }
+          >
+            <PackageIcon data-icon="inline-start" />
+            Build evidence pack
+          </Button>
+        </>
       )}
     </PageHeader>
   )
@@ -134,35 +181,29 @@ export function AuditEvidenceView() {
     <Page className="flex-1">
       {header}
       <ProductPages product="audit" />
-      <Library />
-      <Packs />
-      <SigningKeys />
+      <div className="flex flex-wrap items-start gap-4">
+        <Packs className="min-w-0 grow-999 basis-160" />
+        <SigningKeys className="min-w-0 grow basis-84" />
+      </div>
+      <Library params={params} set={set} />
     </Page>
   )
 }
 
-/** The frameworks an item bears on, each with how many of its requirements. */
-function frameworkCounts(catalogue: ApiCatalogue | undefined, id: string) {
+/** The frameworks an item bears on, each with its requirements by id. */
+function bearsOn(catalogue: ApiCatalogue | undefined, id: string) {
   const bears = requirementsFor(catalogue, id)
-  return [...new Set(bears.map((b) => b.framework.id))].map((f) => ({ f, n: bears.filter((b) => b.framework.id === f).length }))
+  return [...new Set(bears.map((b) => b.framework.id))].map((f) => ({ f, ids: bears.filter((b) => b.framework.id === f).map((b) => b.control.id) }))
 }
 
-function Library() {
+function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<EvidenceParams>) => void }) {
   const g = useConsole()
   const items = useEvidenceItems(g.can.audit)
   const catalogue = useAuditCatalogue(g.can.audit)
-  const [params, set] = useScopedParams(parse, evidencePageHref)
   const [query, setQuery] = React.useState("")
-  // The days as typed, held here: the address follows a moment behind, and a
-  // date input given its stale value back would lose what was typed.
-  const [days, setDays] = React.useState({ from: params.from, to: params.to })
-  const setDay = (which: "from" | "to", day: string) => {
-    setDays((d) => ({ ...d, [which]: day }))
-    set({ [which]: day })
-  }
   const { kind, framework, realm } = params
   const period = { from: dayStart(params.from), to: dayAfter(params.to) }
-  const realmName = realm === ALL_REALMS ? "all realms" : (g.realmById(realm) ? g.realmLabel(g.realmById(realm)!) : realm)
+  const realmName = realm === ALL_REALMS ? "all realms" : g.realmById(realm) ? g.realmLabel(g.realmById(realm)!) : realm
 
   const all = Object.values(items.data ?? {})
   const ofFramework = all.filter((e) => !framework || requirementsFor(catalogue.data, e.id).some((r) => r.framework.id === framework))
@@ -190,58 +231,13 @@ function Library() {
       ...(period.to ? { to: period.to } : {}),
       ...(realm !== ALL_REALMS ? { realms: [realm] } : {}),
     })
+  const words = periodWords(period)
 
   return (
-    <Card className={cn("gap-0 py-0", dataPanel)}>
-      <PanelHeader
-        title={
-          <span className="inline-flex items-center gap-1.5">
-            Evidence items
-            <InfoTip label="About download scope">
-              A log contains every record in the period. A snapshot reflects the state at download; the cryptographic
-              inventory covers the last 90 days observed, and the TLS endpoint tests each endpoint&apos;s latest probe.
-            </InfoTip>
-          </span>
-        }
-        meta={`Scope: ${periodWords(period)} · ${realmName}`}
-      />
-      {/* What every download is for: the period, and the realm the scope names, in the address so a link keeps them. */}
-      <div role="group" aria-label="Download scope" className="flex flex-wrap items-end gap-3 border-b px-4 py-3">
-        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:flex-1">
-          From
-          <Input
-            type="date"
-            value={days.from}
-            max={days.to || undefined}
-            onChange={(e) => setDay("from", e.target.value)}
-            className="h-8 w-40 font-normal text-foreground max-sm:w-full"
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground max-sm:flex-1">
-          To
-          <Input
-            type="date"
-            value={days.to}
-            min={days.from || undefined}
-            onChange={(e) => setDay("to", e.target.value)}
-            className="h-8 w-40 font-normal text-foreground max-sm:w-full"
-          />
-        </label>
-        {(days.from || days.to) && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setDays({ from: "", to: "" })
-              set({ from: "", to: "" })
-            }}
-          >
-            Clear dates
-          </Button>
-        )}
-      </div>
+    <Card className="gap-0 py-0">
+      <PanelHeader title="Evidence items" meta={`Downloads cover ${words.charAt(0).toLowerCase()}${words.slice(1)}, ${realmName}`} />
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Evidence or requirement" label="Search evidence" />
+        <TableSearch value={query} onChange={setQuery} placeholder="Evidence item or requirement" label="Search evidence" />
         <Segmented
           className="max-w-full overflow-x-auto"
           label="Filter evidence"
@@ -257,9 +253,16 @@ function Library() {
             </NativeSelectOption>
           ))}
         </NativeSelect>
+        {framework && <FilterChip title="Framework" words={[frameworkWord(framework)]} onClear={() => set({ framework: "" })} />}
+        {narrowed && (
+          <Button variant="link" size="sm" className="px-1 dark:text-sidebar-primary" onClick={clear}>
+            Clear all
+          </Button>
+        )}
+        <span className="ml-auto text-xs text-muted-foreground tabular-nums">{plural(rows.length, "item")}</span>
       </DataToolbar>
 
-      <div className={cn("flex-1", dataPanelBody)}>
+      <div>
         {/* A phone lists the items with their download; nothing opens from them. */}
         <ul aria-label="Evidence" className="divide-y md:hidden">
           {pageRows.map((e) => (
@@ -278,10 +281,18 @@ function Library() {
         <Table className="min-w-250 text-sm max-md:hidden">
           <TableHeader>
             <TableRow className={tableHeadRow}>
-              <TableHead className={head}>Evidence</TableHead>
-              <TableHead className={cn(head, "w-28")}>Type</TableHead>
-              <TableHead className={cn(head, "w-56")}>Scope</TableHead>
-              <TableHead className={cn(head, "w-64")}>Requirements</TableHead>
+              <TableHead className={head}>Evidence item</TableHead>
+              <TableHead className={cn(head, "w-24")}>Kind</TableHead>
+              <TableHead className={cn(head, "w-46")}>
+                <span className="inline-flex items-center gap-1.5">
+                  Reach
+                  <InfoTip label="About reach">
+                    A log holds every record in the period. A snapshot is the state at download; the cryptographic inventory covers the
+                    last 90 days observed, and the TLS endpoint tests each endpoint&apos;s latest probe.
+                  </InfoTip>
+                </span>
+              </TableHead>
+              <TableHead className={cn(head, "w-62")}>{framework ? `${frameworkWord(framework)} requirements` : "Requirements"}</TableHead>
               <TableHead className={cn(head, "w-32 text-right")}>
                 <span className="sr-only">Download</span>
               </TableHead>
@@ -289,27 +300,26 @@ function Library() {
           </TableHeader>
           <TableRows animateKey={`${kind}|${framework}|${pager.page}|${pager.size}`}>
             {pageRows.map((e) => {
-              const counts = frameworkCounts(catalogue.data, e.id)
+              const bears = bearsOn(catalogue.data, e.id)
+              const count = bears.reduce((n, b) => n + b.ids.length, 0)
+              const one = bears.find((b) => b.f === framework)
               return (
                 <TableRow key={e.id} className="hover:bg-muted/50">
                   <TableCell className={cn(cell, "whitespace-normal")}>
                     <span className="block font-medium">{e.name}</span>
                     <span className="block text-xs text-muted-foreground">{e.description}</span>
                   </TableCell>
-                  <TableCell className={cn(cell, "text-xs")}>{KIND_WORD[e.kind]}</TableCell>
-                  <TableCell className={cn(cell, "text-xs whitespace-normal")}>{REACH_WORD[reachOf(e)]}</TableCell>
-                  <TableCell className={cn(cell, "whitespace-normal")}>
-                    {counts.length ? (
-                      <span className="flex flex-wrap gap-1">
-                        {counts.map(({ f, n }) => (
-                          <Badge key={f} variant="secondary" className="gap-1.5">
-                            {frameworkWord(f)}
-                            <span className="font-mono">{n}</span>
-                          </Badge>
-                        ))}
+                  <TableCell className={cell}>{KIND_WORD[e.kind]}</TableCell>
+                  <TableCell className={cn(cell, "text-xs whitespace-normal text-foreground/60")}>{REACH_WORD[reachOf(e)]}</TableCell>
+                  <TableCell className={cn(cell, "text-xs whitespace-normal")}>
+                    {framework ? (
+                      <span className="font-mono">{one?.ids.join(", ") ?? "—"}</span>
+                    ) : count ? (
+                      <span className="text-foreground/60 tabular-nums" title={bears.map((b) => `${frameworkWord(b.f)}: ${b.ids.join(", ")}`).join(" · ")}>
+                        {count} in {plural(bears.length, "framework")}
                       </span>
                     ) : (
-                      <span className="text-xs text-muted-foreground">Included in every pack</span>
+                      <span className="text-muted-foreground">Included in every pack</span>
                     )}
                   </TableCell>
                   <TableCell className={cn(cell, "text-right")}>
@@ -351,11 +361,8 @@ function ItemDownload({ item, href }: { item: ApiEvidenceItem; href: string }) {
   )
 }
 
-/** A pack's signature algorithm as the file names it. */
-const SIG_WORD: Record<string, string> = { ES384: "ES384", "ML-DSA-87": "ML-DSA-87" }
-
-/** Every pack built, newest first: who built it, for what, how it settled, and its manifest and signatures as signed. */
-function Packs() {
+/** Every pack built, newest first: for what, when and by whom, how it settled, and its manifest and signatures or a way to build it again. */
+function Packs({ className }: { className?: string }) {
   const g = useConsole()
   const packs = usePacks(g.can.audit)
   const refresh = useRefreshPacks()
@@ -367,86 +374,117 @@ function Packs() {
     (p) => !q || `${p.builtBy} ${p.status} ${p.frameworks.map(frameworkWord).join(" ")} ${p.realms.join(" ")}`.toLowerCase().includes(q)
   )
   const { pageRows, pager } = usePager(rows, 10, q)
-  const forWhat = (p: ApiPack) =>
-    `${frameworksWords(p.frameworks)} · ${periodWords(p.period)}${p.realms.length ? ` · ${p.realms.map(realmName).join(", ")}` : ""}`
+  const scope = (p: ApiPack) => `${periodWords(p.period)} · ${p.realms.length ? p.realms.map(realmName).join(", ") : "All realms"}`
+  const again = (p: ApiPack) => {
+    const d = periodDays(p.period)
+    g.openModal({
+      kind: "evidence-pack",
+      frameworks: p.frameworks.length ? p.frameworks : undefined,
+      from: d.from || undefined,
+      to: d.to || undefined,
+      realms: p.realms.length ? p.realms : undefined,
+    })
+  }
 
   return (
-    <Card id="packs" className={cn("min-w-0 gap-0 py-0", dataPanel)}>
-      <PanelHeader title="Evidence packs" meta="Newest first, each with its signed manifest" />
+    <Card id="packs" className={cn("gap-0 py-0", className)}>
+      <PanelHeader title="Evidence packs" meta="Newest first · each built as it downloads" />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="User, framework or status" label="Search packs" />
-        <TableRefresh refresh={refresh} label="Refresh packs" />
+        <TableRefresh refresh={refresh} label="Refresh evidence packs" />
       </DataToolbar>
-      <div className={cn("flex-1", dataPanelBody)}>
-        <ul aria-label="Evidence packs" className="divide-y md:hidden">
+      <ul aria-label="Evidence packs" className="divide-y md:hidden">
+        {pageRows.map((p) => (
+          <li key={p.id} className="flex flex-col gap-1.5 px-4 py-3">
+            <span className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">{frameworksWords(p.frameworks)}</span>
+              <Mark said={PACK_SAID[p.status]} className="text-xs" />
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {scope(p)} · {ftime(p.startedAt)} UTC by <span className="font-mono">{p.builtBy}</span>
+            </span>
+            <PackNote p={p} />
+            <PackFiles p={p} onAgain={() => again(p)} />
+          </li>
+        ))}
+      </ul>
+      <Table className="text-sm max-md:hidden">
+        <TableHeader>
+          <TableRow className={tableHeadRow}>
+            <TableHead className={head}>Pack</TableHead>
+            <TableHead className={cn(head, "w-30")}>Built</TableHead>
+            <TableHead className={cn(head, "w-50")}>Status</TableHead>
+            <TableHead className={cn(head, "w-38")}>Manifest and signatures</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableRows animateKey={`${pager.page}|${pager.size}`}>
           {pageRows.map((p) => (
-            <li key={p.id} className="flex flex-col gap-1.5 px-4 py-2.5">
-              <span className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium">{fdate(p.startedAt)}</span>
-                <Mark said={PACK_SAID[p.status]} className="text-xs" />
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {forWhat(p)} · built by {p.builtBy}
-              </span>
-              {p.error && <span className="text-xs text-muted-foreground">{p.error}</span>}
-              <PackFiles p={p} />
-            </li>
-          ))}
-        </ul>
-        <Table className="min-w-200 text-sm max-md:hidden">
-          <TableHeader>
-            <TableRow className={tableHeadRow}>
-              <TableHead className={cn(head, "w-36")}>Built</TableHead>
-              <TableHead className={head}>Scope</TableHead>
-              <TableHead className={cn(head, "w-32")}>Status</TableHead>
-              <TableHead className={cn(head, "w-32")}>Signatures</TableHead>
-              <TableHead className={cn(head, "w-44")}>Downloads</TableHead>
+            <TableRow key={p.id} className="align-top hover:bg-muted/50">
+              <TableCell className={cn(cell, "whitespace-normal")}>
+                <span className="block font-medium">{frameworksWords(p.frameworks)}</span>
+                <span className="block text-xs text-muted-foreground">{scope(p)}</span>
+              </TableCell>
+              <TableCell className={cell}>
+                <span className="block text-xs/5 tabular-nums">{ftime(p.startedAt)} UTC</span>
+                <span className="block text-xs text-muted-foreground">
+                  by <span className="font-mono">{p.builtBy}</span>
+                </span>
+              </TableCell>
+              <TableCell className={cn(cell, "whitespace-normal")}>
+                <Mark said={PACK_SAID[p.status]} />
+                <PackNote p={p} />
+              </TableCell>
+              <TableCell className={cell}>
+                <PackFiles p={p} onAgain={() => again(p)} />
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableRows animateKey={`${pager.page}|${pager.size}`}>
-            {pageRows.map((p) => (
-              <TableRow key={p.id} className="hover:bg-muted/50">
-                <TableCell className={cell}>
-                  <span className="block font-mono text-xs">{ftime(p.startedAt)}</span>
-                  <span className="block text-xs text-muted-foreground">by {p.builtBy}</span>
-                </TableCell>
-                <TableCell className={cn(cell, "text-xs whitespace-normal")}>{forWhat(p)}</TableCell>
-                <TableCell className={cell}>
-                  <span className="flex items-center gap-1.5">
-                    <Mark said={PACK_SAID[p.status]} />
-                    {p.error && <InfoTip label={`Why the pack of ${fdate(p.startedAt)} was aborted`}>{p.error}</InfoTip>}
-                  </span>
-                </TableCell>
-                <TableCell className={cn(cell, "font-mono text-xs", !p.signatures.length && "text-muted-foreground")}>
-                  {p.signatures.length ? p.signatures.map((s) => SIG_WORD[s.algorithm] ?? s.algorithm).join(", ") : "None"}
-                </TableCell>
-                <TableCell className={cell}>
-                  <PackFiles p={p} />
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableRows>
-        </Table>
-        {packs.isPending && <Loading label="Loading evidence packs…" lines={3} className="p-4" />}
-        {!packs.isPending && rows.length === 0 && (
-          <NoMatch onClear={q ? () => setQuery("") : undefined}>
-            {packs.error ? packs.error.message : q ? "No evidence packs match." : "No evidence packs built."}
-          </NoMatch>
-        )}
-      </div>
+          ))}
+        </TableRows>
+      </Table>
+      {packs.isPending && <Loading label="Loading evidence packs…" lines={3} className="p-4" />}
+      {!packs.isPending && rows.length === 0 && (
+        <NoMatch onClear={q ? () => setQuery("") : undefined}>
+          {packs.error ? packs.error.message : q ? "No evidence packs match." : "No evidence packs built."}
+        </NoMatch>
+      )}
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
 }
 
-/** A pack's manifest and each signature over it, as links; a pack that did not complete has none. */
-function PackFiles({ p }: { p: ApiPack }) {
-  if (p.status !== "complete")
-    return <span className="text-xs text-muted-foreground">{p.status === "building" ? "Available on completion" : "None (aborted)"}</span>
-  const link = cn(buttonVariants({ variant: "outline", size: "xs" }), "font-normal")
+/** Under a pack's status: what signed it, why it stopped, or that it is still being built. */
+function PackNote({ p }: { p: ApiPack }) {
+  const note =
+    p.status === "complete"
+      ? p.signatures.length
+        ? `Signed with ${p.signatures.map((s) => s.algorithm).join(" and ")}`
+        : "Not signed"
+      : p.status === "aborted"
+        ? (p.error ?? "The pack was not completed.")
+        : "Available on completion"
+  return <span className="block text-xs text-muted-foreground">{note}</span>
+}
+
+/** A pack's manifest and each signature over it, as links; one that did not complete has none, and may be built again. */
+function PackFiles({ p, onAgain }: { p: ApiPack; onAgain: () => void }) {
+  if (p.status === "building") return <span className="text-xs/5 text-muted-foreground">None yet</span>
+  if (p.status === "aborted")
+    return (
+      <span className="flex flex-col items-start gap-1">
+        <span className="text-xs/5 text-muted-foreground">None</span>
+        <Button variant="outline" size="xs" onClick={onAgain}>
+          Build again
+          <span className="sr-only">
+             for {frameworksWords(p.frameworks)}, {periodWords(p.period)}
+          </span>
+        </Button>
+      </span>
+    )
+  // Each at least 24 px tall, a target a pointer and a thumb find.
+  const link = "inline-flex min-h-6 items-center text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
   const when = fdate(p.startedAt)
   return (
-    <span className="flex flex-wrap gap-1.5">
+    <span className="flex flex-wrap gap-x-2.5">
       <a href={packManifestHref(p.id)} download className={link} aria-label={`Manifest for the pack built ${when}`}>
         Manifest
       </a>
@@ -459,23 +497,38 @@ function PackFiles({ p }: { p: ApiPack }) {
   )
 }
 
+/** A fingerprint in groups of four for the eye; its text stays the hex alone, as it is copied and compared. */
+function Fingerprint({ hex, label }: { hex: string; label: string }) {
+  const groups = hex.match(/.{1,4}/g) ?? [hex]
+  return (
+    <code aria-label={label} className="min-w-0 flex-1 font-mono text-xs/5 wrap-anywhere text-foreground/60">
+      {groups.map((x, n) => (
+        <span key={n} className="mr-1 inline-block">
+          {x}
+        </span>
+      ))}
+    </code>
+  )
+}
+
 /** The keys packs are signed with, retired ones too: what a pack's key is checked against. */
-function SigningKeys() {
+function SigningKeys({ className }: { className?: string }) {
   const g = useConsole()
   const keys = useSigningKeys(g.can.audit)
   const sorted = Object.values(keys.data ?? {}).sort((a, b) => Number(!!a.retiredAt) - Number(!!b.retiredAt) || b.createdAt.localeCompare(a.createdAt))
   return (
-    <Card className="min-w-0 gap-0 py-0">
+    <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader
         title={
           <span className="inline-flex items-center gap-1.5">
             Signing keys
             <InfoTip label="About the signing keys">
-              Verify a pack&apos;s signing key against this list, retrieved with your own account, not only against the copy
-              in the pack. Each fingerprint is the SHA-256 of the key.
+              Verify a pack&apos;s signing key against this list, read with your own account, not only against the copy in the pack.
+              Each fingerprint is the SHA-256 of the key.
             </InfoTip>
           </span>
         }
+        meta="SHA-256"
         action={
           g.can.realm && (
             <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "rotate-keys" })}>
@@ -490,9 +543,9 @@ function SigningKeys() {
       ) : keys.error ? (
         <Note>{keys.error.message}</Note>
       ) : (
-        <ul aria-label="Signing keys" className="grid md:grid-cols-2">
+        <ul aria-label="Signing keys" className="divide-y">
           {sorted.map((k) => (
-            <li key={`${k.id}-${k.createdAt}`} className="flex min-w-0 flex-col gap-1.5 border-t px-4 py-3 first:border-t-0 md:odd:border-r md:nth-2:border-t-0">
+            <li key={`${k.id}-${k.createdAt}`} className="flex min-w-0 flex-col gap-1.5 px-4 py-3">
               <span className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-sm font-medium">{k.algorithm}</span>
                 {k.retiredAt ? (
@@ -506,10 +559,15 @@ function SigningKeys() {
                 )}
                 <span className="ml-auto text-xs text-muted-foreground">Created {fdate(k.createdAt)}</span>
               </span>
+              {SIGNING_KEY[k.algorithm] && (
+                <span className="flex items-center gap-1.5 text-xs text-foreground/60">
+                  {SIGNING_KEY[k.algorithm].family}
+                  <span aria-hidden>·</span>
+                  <ClassMark cls={SIGNING_KEY[k.algorithm].cls} />
+                </span>
+              )}
               <span className="flex items-start gap-1">
-                <code aria-label={`${k.algorithm} key fingerprint`} className="min-w-0 flex-1 font-mono text-xs wrap-anywhere text-muted-foreground">
-                  {k.id}
-                </code>
+                <Fingerprint hex={k.id} label={`${k.algorithm} key fingerprint`} />
                 <CopyButton value={k.id} label={`Copy ${k.algorithm} key fingerprint`} />
               </span>
             </li>
@@ -519,3 +577,4 @@ function SigningKeys() {
     </Card>
   )
 }
+

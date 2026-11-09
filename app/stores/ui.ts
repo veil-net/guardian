@@ -25,7 +25,7 @@ type Overlay =
   | { kind: "new-authority" }
   | { kind: "watch-endpoint" }
   /** A signed evidence pack, in steps: for these frameworks, and the period and realm the page showed, if any. */
-  | { kind: "evidence-pack"; frameworks?: string[]; from?: string; to?: string; realm?: string }
+  | { kind: "evidence-pack"; frameworks?: string[]; from?: string; to?: string; realms?: string[] }
   | { kind: "rotate-keys" }
   | { kind: "start-review" }
   | { kind: "new-audit" }
