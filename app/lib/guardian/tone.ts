@@ -11,8 +11,8 @@
  *
  * Two contrast rules keep text at WCAG AA, which the e2e suite checks:
  * secondary text on a `bg-muted` surface is `text-foreground/60` rather than
- * `text-muted-foreground`, and destructive text never sits on a destructive
- * tint in the light theme.
+ * `text-muted-foreground`, and a badge's words are the page's own colour on
+ * its tint, never the tint's colour.
  */
 export type Tone = "ok" | "warn" | "bad" | "muted" | "default"
 
@@ -37,6 +37,29 @@ export const toneFill: Record<Tone, string> = {
 export const toneForDays = (d: number): Tone => (d < 0 ? "bad" : d <= 7 ? "warn" : "default")
 
 /**
+ * A meter of time left (a node credential, a certificate, a delegation, the
+ * realm credential), by its tone: `toneForDays` warns as it always has, and a
+ * healthy one fills with the accent rather than the page's own colour.
+ */
+export const meterTone = (t: Tone): Tone => (t === "default" ? "ok" : t)
+
+/**
+ * A status badge, by tone: the level's colour as a soft tint behind words in
+ * the page's own colour, and its 6 px square mark ahead of them. No red text,
+ * no solid red fill and no red outline: the tint and the mark carry the level,
+ * the word says it. Critical is the destructive tint, High the same at 60%,
+ * Medium the page's colour, healthy the accent's, and inactive the muted
+ * surface. Each tint is weighed per theme, so the levels read alike in both.
+ */
+export const toneBadge: Record<Tone, string> = {
+  ok: "gap-1.5 border-transparent bg-sidebar-primary/12 text-foreground before:size-1.5 before:shrink-0 before:bg-sidebar-primary",
+  warn: "gap-1.5 border-transparent bg-destructive/10 text-foreground before:size-1.5 before:shrink-0 before:bg-destructive/60 dark:bg-destructive/13",
+  bad: "gap-1.5 border-transparent bg-destructive/12 text-foreground before:size-1.5 before:shrink-0 before:bg-destructive dark:bg-destructive/26",
+  muted: "gap-1.5 border-transparent bg-muted text-foreground before:size-1.5 before:shrink-0 before:bg-muted-foreground",
+  default: "gap-1.5 border-transparent bg-foreground/24 text-foreground before:size-1.5 before:shrink-0 before:bg-foreground dark:bg-foreground/16",
+}
+
+/**
  * The PQC inventory's risk tiers, on the same four states: exposed now is
  * failed, quantum-vulnerable needs attention, post-quantum but not NIST's is
  * plain, quantum-safe is healthy, and what could not be seen is muted, never
@@ -55,25 +78,22 @@ export const riskTone: Record<RiskTier, Tone> = {
 }
 
 /**
- * A risk badge, by tier, over the outline badge's own shape. Critical is the
- * one solid fill: white on the light theme's red, and the page's own dark on
- * the dark theme's brighter red, which white would not reach AA on. High is
- * outlined in red, Medium a plain outline, Quantum-safe the accent's tint,
- * Not assessed muted, and No cryptography muted with a dashed outline, so the
- * two never read as one.
+ * A risk badge, by tier: the soft status badge of its tone, its mark included.
+ * Not assessed is the muted fill; No cryptography has no fill and a dashed
+ * outline instead, so the two never read as one.
  */
 export const riskBadge: Record<RiskTier, string> = {
-  critical: "border-transparent bg-destructive text-primary-foreground dark:text-background",
-  high: "border-destructive/50 text-destructive",
-  medium: "border-border text-foreground",
-  safe: "border-transparent bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary",
-  unassessed: "border-border text-muted-foreground",
-  none: "border-dashed border-border text-muted-foreground",
+  critical: toneBadge.bad,
+  high: toneBadge.warn,
+  medium: toneBadge.default,
+  safe: toneBadge.ok,
+  unassessed: toneBadge.muted,
+  none: "gap-1.5 border-dashed border-border bg-transparent text-foreground before:size-1.5 before:shrink-0 before:bg-muted-foreground",
 }
 
-/** The dot inside a risk badge: the tier's fill, or the text's colour on the solid one. */
+/** A risk tier's mark outside a badge: the square in its tier's colour. */
 export const riskDot: Record<RiskTier, string> = {
-  critical: "bg-primary-foreground dark:bg-background",
+  critical: toneFill.bad,
   high: toneFill.warn,
   medium: toneFill.default,
   safe: toneFill.ok,

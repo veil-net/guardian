@@ -12,7 +12,9 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { RealmChoice, ScopeControls, useAddressParams } from "@/components/console/discover/scope"
+import { ScopeControls } from "@/components/console/discover/scope"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import {
@@ -69,9 +71,10 @@ export function TelemetryView() {
 
 function Telemetry() {
   const g = useConsole()
-  const [params, set] = useAddressParams(
-    (sp): TelemetryParams => ({
-      realm: sp.get("realm") ?? "",
+  // One realm at a time: the scope's, or the guardian realm while the scope is every realm.
+  const [params, set] = useScopedParams(
+    (sp, realm): TelemetryParams => ({
+      realm: realm === ALL_REALMS ? "" : realm,
       window: WINDOWS.find((w) => w === sp.get("window")) ?? "1h",
       top: TOPS.find((t) => String(t) === sp.get("top")) ?? 25,
     }),
@@ -84,7 +87,7 @@ function Telemetry() {
       return `/protect/telemetry${s ? `?${s}` : ""}`
     }
   )
-  const realmId = g.realms.some((r) => r.id === params.realm) ? params.realm : (g.rootRealm?.id ?? g.realms[0].id)
+  const realmId = params.realm || (g.rootRealm?.id ?? g.realms[0].id)
   const realm = g.realmById(realmId)
   const realmName = realm ? g.realmLabel(realm) : realmId
 
@@ -110,6 +113,7 @@ function Telemetry() {
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
+        scope={<RealmScope place="page" />}
         description={`Current readings and the last hour for nodes in ${realmName}.`}
         info={{
           label: "About telemetry",
@@ -122,7 +126,6 @@ function Telemetry() {
             In-band {inBandUp ? "running" : inBand.state}
             <span className="text-muted-foreground">· metrics store {ok ? "up" : down ? "down" : "none"}</span>
           </span>
-          <RealmChoice value={realmId} all={false} onChange={(r) => set({ realm: r })} />
         </ScopeControls>
       </PageHeader>
 

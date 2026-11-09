@@ -31,8 +31,14 @@ spinner, table, tabs, textarea, toast, tooltip.
   `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `input`,
   `ring`, `chart-1…5`, `sidebar-*`), with an opacity modifier where needed
   (`bg-destructive/10`, `text-foreground/60`).
-- Status: `toneText`, `toneFill`, `toneForDays` from `lib/guardian/tone.ts`.
-  Every status also carries a word; colour is never the only signal.
+- Status: `toneText`, `toneFill`, `toneBadge`, `toneForDays`, `meterTone` from
+  `lib/guardian/tone.ts`, within the theme: Critical is `--destructive`, High
+  `--destructive` at 60%, Medium `--foreground`, healthy `--sidebar-primary`,
+  inactive `--muted-foreground`. Every status also carries a word; colour is
+  never the only signal.
+- A status badge is soft: its level's tint behind words in the page's own
+  colour, with a 6 px square mark (`toneBadge`, `riskBadge`). No red text,
+  solid red fill or red outline on a badge.
 - `--primary` is too dark on dark surfaces: text and marks use
   `text-primary dark:text-sidebar-primary`, as `toneText.ok` does.
 - Text and icons on the accent (a teal fill: `bg-primary`, `bg-accent`,
@@ -149,11 +155,14 @@ place. The header row is sentence case, muted, on the card.
 - Every screen works at 390 px with no sideways page scroll.
 - A many-column table becomes a card list below `md` (patterns.md, Phone list);
   a table that must stay a table scrolls inside its own `overflow-x-auto` box.
-- The page header's primary action stays reachable at the top, the full width.
+- The page header's primary action stays reachable at the top, the full width,
+  pinned there as the page scrolls; the description folds away once it does.
   Toolbars wrap. Grids fall to one column.
-- The tab bar moves between pages: Dashboard, Realms, Nodes, Renewals, and
-  More for the sidebar with the rest. Nothing sits under it: the page ends
-  clear of it.
+- The tab bar moves between the products the role may use: Overview,
+  Discover, Protect, Manage and Audit (Overview and Protect for a user). Each
+  leads to its product's overview, which lists the product's own pages at its
+  top (`ProductPages`); Stack & compliance and Settings are in the account
+  menu. Nothing sits under it: the page ends clear of it.
 - A sheet comes from the bottom, under the thumb, up to just below the top.
 - Dialogs keep a `max-h` with the body scrolling and the footer pinned.
 - Touch targets: a whole list row is the target; standalone touch actions use

@@ -29,7 +29,7 @@ test("filters by outcome and realm, kept in the address", async ({ page }) => {
   await expect(tableRows(page)).toHaveCount(3)
 
   await page.getByRole("tab", { name: "Renewed" }).click()
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("")
+  await page.getByRole("combobox", { name: "Realm" }).selectOption("all")
   await expect(page.getByText("Showing 1–20 of 67")).toBeVisible()
 })
 

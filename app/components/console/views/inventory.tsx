@@ -7,10 +7,7 @@ import {
   ExportMenu,
   NeedsAuditor,
   PolicyChoice,
-  RealmChoice,
   ScopeControls,
-  useAddressParams,
-  useFallbackRealm,
   useScopeRealms,
   WindowChoice,
 } from "@/components/console/discover/scope"
@@ -21,6 +18,7 @@ import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import { Loading, Note, Page, PageHeader, Segmented } from "@/components/console/primitives"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
   useRealmInventoryMachines,
@@ -46,9 +44,9 @@ export function InventoryView() {
 
 function Inventory() {
   const g = useConsole()
-  const fallback = useFallbackRealm("first")
   const realmIds = g.realms.map((r) => r.id)
-  const [params, set] = useAddressParams((sp) => inventoryParamsFrom(sp, realmIds, fallback), inventoryHref)
+  // The realm is the scope's: one, or every realm summed.
+  const [params, set] = useScopedParams((sp, realm) => ({ ...inventoryParamsFrom(sp, realmIds, realm), realm }), inventoryHref)
   const [open, setOpen] = React.useState<OpenPair | null>(null)
 
   const realms = useScopeRealms(params.realm)
@@ -68,6 +66,7 @@ function Inventory() {
   const header = (
     <PageHeader
       title="Inventory"
+      scope={g.can.audit && <RealmScope place="page" />}
       description="Every key exchange observed in the fleet's traffic, with its quantum risk."
       info={{
         label: "About the PQC inventory",
@@ -76,7 +75,6 @@ function Inventory() {
     >
       {g.can.audit && (
         <ScopeControls>
-          <RealmChoice value={params.realm} onChange={(realm) => set({ realm })} />
           <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
           <WindowChoice value={params.window} onChange={(window) => set({ window })} />
           <ExportMenu scope={params} />

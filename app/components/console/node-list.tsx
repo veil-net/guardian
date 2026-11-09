@@ -6,7 +6,7 @@ import { cn } from "cn"
 import { Meter, StatusDot } from "@/components/console/primitives"
 import { credShort, machineState } from "@/components/console/protect/vocabulary"
 import { useConsole, type NodeView } from "@/hooks/use-console"
-import { toneText } from "@/lib/guardian/tone"
+import { meterTone, toneText } from "@/lib/guardian/tone"
 
 /** One node on a phone: the whole row opens it, and it carries its state and what needs attention. */
 export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void }) {
@@ -34,7 +34,7 @@ export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void })
       </span>
       <span className="flex w-14 shrink-0 flex-col gap-1">
         <span className={cn("text-right font-mono text-xs font-medium", toneText[n.credTone])}>{credShort(n)}</span>
-        <Meter value={n.pct} tone={n.credTone} label={`${n.name} credential remaining`} />
+        <Meter value={n.pct} tone={meterTone(n.credTone)} label={`${n.name} credential remaining`} />
       </span>
       <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
     </button>

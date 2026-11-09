@@ -15,7 +15,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   ALL_REALMS,
@@ -32,9 +31,10 @@ import { allRealmsCbomHref, inventoryExportHref } from "@/hooks/use-inventory"
 import type { InventoryPolicy, InventorySource, InventoryWindow } from "@/lib/guardian/api-types"
 
 /**
- * What every Discover page shares: the realm it reads (or every realm), the
- * window, where pairs were seen and the policy, each in the address so a link
- * opens any of them, and the controls that choose them.
+ * What every Discover page shares: the realm it reads (the top bar's scope,
+ * `realm-scope.tsx`), the window, where pairs were seen and the policy, each
+ * in the address so a link opens any of them, and the controls that choose
+ * the page's own.
  */
 
 /**
@@ -54,10 +54,9 @@ export function useAddressParams<P>(parse: (sp: URLSearchParams) => P, href: (p:
   return [params, set] as const
 }
 
-/** The realm a page opens on when the address names none: every realm, or the first sub-realm, where the workstations are. */
-export function useFallbackRealm(fallback: "all" | "first") {
+/** The realm a one-realm page shows while the scope is every realm: the first sub-realm, where the workstations are. */
+export function useFallbackRealm() {
   const g = useConsole()
-  if (fallback === "all" && g.realms.length > 1) return ALL_REALMS
   return (g.realms.find((r) => r.depth > 0) ?? g.realms[0])?.id ?? ""
 }
 
@@ -80,38 +79,6 @@ export function useRealmName() {
 /** The page header's controls, one child of its actions so a phone stacks them full width. */
 export function ScopeControls({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch">{children}</div>
-}
-
-/** The realm a page reads, or every realm. `stacked` puts its name over it, as a form lays a control out. */
-export function RealmChoice({
-  value,
-  onChange,
-  all = true,
-  stacked = false,
-}: {
-  value: string
-  onChange: (realm: string) => void
-  all?: boolean
-  stacked?: boolean
-}) {
-  const g = useConsole()
-  return (
-    <label className={stacked ? "flex flex-col gap-1.5 text-xs font-medium text-muted-foreground" : "flex items-center gap-2 text-sm font-medium"}>
-      Realm
-      <NativeSelect
-        className={stacked ? "w-48 text-sm font-normal text-foreground max-sm:w-full" : "w-44 font-normal max-sm:w-auto max-sm:flex-1"}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        {all && g.realms.length > 1 && <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>}
-        {g.realms.map((r) => (
-          <NativeSelectOption key={r.id} value={r.id}>
-            {r.depth === 0 ? "guardian realm" : `${r.name} · ${r.cidr}`}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
-    </label>
-  )
 }
 
 export function PolicyChoice({ value, onChange }: { value: InventoryPolicy; onChange: (policy: InventoryPolicy) => void }) {

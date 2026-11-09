@@ -15,13 +15,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { useAddressParams } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   dataPanel,
   dataPanelBody,
@@ -38,6 +37,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ago, ftime, short } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 import { useConsole } from "@/hooks/use-console"
@@ -52,7 +52,6 @@ const FILTERS: { value: OutcomeFilter; label: string }[] = [
   { value: "refused", label: "Refused" },
 ]
 
-const ALL_REALMS = ""
 
 /** An outcome as a column or a line says it. */
 const OUTCOME_WORD: Record<RenewalRecord["outcome"], string> = { renewed: "Renewed", refused: "Refused" }
@@ -63,9 +62,10 @@ interface RenewalsParams {
   realm: string
 }
 
-const parse = (sp: URLSearchParams): RenewalsParams => ({
+/** The address's outcome; the realm is the scope's, every realm kept as none. */
+const parse = (sp: URLSearchParams, realm: string): RenewalsParams => ({
   outcome: FILTERS.find((f) => f.value === sp.get("outcome"))?.value ?? "all",
-  realm: sp.get("realm") ?? ALL_REALMS,
+  realm: realm === ALL_REALMS ? "" : realm,
 })
 
 const renewalsHref = ({ outcome, realm }: RenewalsParams) => {
@@ -107,6 +107,7 @@ function Renewals() {
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
+        scope={g.can.audit && <RealmScope place="page" />}
         description="Every node credential renewal attempt."
         info={{
           label: "About renewals",
@@ -213,8 +214,8 @@ function RealmLogReader({
 function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string; setQuery: (q: string) => void }) {
   const g = useConsole()
   const refresh = useRefreshRenewalRecord(logs.map((l) => l.realmId))
-  const [params, set] = useAddressParams(parse, renewalsHref)
-  const realm = g.realms.some((r) => r.id === params.realm) ? params.realm : ALL_REALMS
+  const [params, set] = useScopedParams(parse, renewalsHref)
+  const realm = params.realm
   const filter = params.outcome
   const q = query.trim().toLowerCase()
 
@@ -240,7 +241,9 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
   const matching = all.filter((r) => !q || `${r.node} ${r.realm} ${r.reason} ${r.source} ${r.anchor}`.toLowerCase().includes(q))
   const rows = matching.filter((r) => filter === "all" || r.outcome === filter)
   const { pageRows, pager } = usePager(rows, 20, `${filter}|${realm}|${q}`)
-  const narrowed = filter !== "all" || realm !== ALL_REALMS || q !== ""
+  // The realm is the scope's, chosen in the top bar: clearing the record's filters leaves it.
+  const filtered = filter !== "all" || q !== ""
+  const narrowed = filtered || realm !== ""
 
   const more = wanted.some(({ read }) => read.hasNextPage)
   const reading = wanted.some(({ read }) => read.isFetchingNextPage)
@@ -296,16 +299,6 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
             count: f.value === "all" ? matching.length : matching.filter((r) => r.outcome === f.value).length,
           }))}
         />
-        {g.realms.length > 1 && (
-          <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => set({ realm: e.target.value })}>
-            <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
-            {g.realms.map((r) => (
-              <NativeSelectOption key={r.id} value={r.id}>
-                {g.realmLabel(r)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        )}
         <TableRefresh refresh={refresh} label="Refresh renewals" />
       </DataToolbar>
 
@@ -380,9 +373,9 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
         {!pending && !error && rows.length === 0 && (
           <NoMatch
             onClear={
-              narrowed
+              filtered
                 ? () => {
-                    set({ outcome: "all", realm: ALL_REALMS })
+                    set({ outcome: "all" })
                     setQuery("")
                   }
                 : undefined

@@ -12,8 +12,8 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components
 import { downloadCsv } from "@/components/console/csv"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { useAddressParams } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
   dataPanel,
@@ -30,6 +30,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import {
   CredentialMeter,
   credShort,
@@ -44,6 +45,7 @@ import {
 } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { getNow, plural } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
@@ -57,9 +59,10 @@ const FILTERS: { value: MachineFilter; label: string; test: (r: Row) => boolean 
   { value: "revoked", label: "Revoked", test: ({ n }) => n.revoked },
 ]
 
-const parse = (sp: URLSearchParams): MachinesParams => ({
+/** The address's filter and owner; the realm is the scope's, every realm kept as none. */
+const parse = (sp: URLSearchParams, realm: string): MachinesParams => ({
   filter: FILTERS.find((f) => f.value === sp.get("filter"))?.value ?? "all",
-  realm: sp.get("realm") ?? "",
+  realm: realm === ALL_REALMS ? "" : realm,
   owner: sp.get("owner") ?? "",
 })
 
@@ -78,10 +81,9 @@ function Machines() {
   const g = useConsole()
   const refresh = useRefreshFleet()
   const people = usePeople()
-  const [params, set] = useAddressParams(parse, machinesHref)
+  const [params, set] = useScopedParams(parse, machinesHref)
   const [query, setQuery] = React.useState("")
-  const realm = g.realms.some((r) => r.id === params.realm) ? params.realm : ""
-  const { filter, owner } = params
+  const { filter, realm, owner } = params
 
   const all: Row[] = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const inRealm = all.filter(({ n }) => !realm || n.realm === realm)
@@ -106,9 +108,10 @@ function Machines() {
           .includes(q)
     )
   const { pageRows, pager } = usePager(rows, 10, `${filter}|${realm}|${owner}|${q}`)
-  const narrowed = filter !== "all" || realm !== "" || owner !== "" || q !== ""
+  // The realm is the scope's, chosen in the top bar: clearing the table's filters leaves it.
+  const narrowed = filter !== "all" || owner !== "" || q !== ""
   const clear = () => {
-    set({ filter: "all", realm: "", owner: "" })
+    set({ filter: "all", owner: "" })
     setQuery("")
   }
 
@@ -141,6 +144,7 @@ function Machines() {
     <Page className="flex-1">
       <PageHeader
         title="Nodes"
+        scope={<RealmScope place="page" />}
         description="Every node commissioned by this guardian, with its current status."
         info={{
           label: "About nodes",
@@ -165,31 +169,18 @@ function Machines() {
             onValueChange={(f) => set({ filter: f })}
             items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: scoped.filter(f.test).length }))}
           />
-          {/* The realm and the owner wrap together, so neither is left alone on a line. */}
-          <div className="flex flex-wrap items-center gap-2">
-            {g.realms.length > 1 && (
-              <NativeSelect size="sm" aria-label="Realm" value={realm} onChange={(e) => set({ realm: e.target.value })}>
-                <NativeSelectOption value="">All realms</NativeSelectOption>
-                {g.realms.map((r) => (
-                  <NativeSelectOption key={r.id} value={r.id}>
-                    {g.realmLabel(r)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+          <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
+            <NativeSelectOption value="">Any owner</NativeSelectOption>
+            {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
+            {owner && !owners.some((o) => o.owner.subject === owner) && (
+              <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
             )}
-            <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
-              <NativeSelectOption value="">Any owner</NativeSelectOption>
-              {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
-              {owner && !owners.some((o) => o.owner.subject === owner) && (
-                <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
-              )}
-              {owners.map((o) => (
-                <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
-                  {ownerName(o.owner, people)} · {o.count}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
+            {owners.map((o) => (
+              <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
+                {ownerName(o.owner, people)} · {o.count}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
               <DownloadIcon data-icon="inline-start" />
@@ -264,7 +255,9 @@ function Machines() {
                           Observing
                         </Badge>
                       ) : observer === "Not reporting" ? (
-                        <Badge variant="outline">Not reporting</Badge>
+                        <Badge variant="outline" className={toneBadge.muted}>
+                          Not reporting
+                        </Badge>
                       ) : (
                         <span className="text-muted-foreground">{observer ?? "—"}</span>
                       )}

@@ -6,7 +6,7 @@ the code is the reference, and this page says when to reach for which.
 
 | Need | Use | File |
 | --- | --- | --- |
-| A page's title, one line, actions, its why | `Page`, `PageHeader` (`info` prop) | `primitives.tsx` |
+| A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
 | Helper text on demand | `InfoTip`; a field's label with its tip, `LabelWithInfo` | `info-tip.tsx` |
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
 | A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack) | `steps.tsx` |
@@ -37,13 +37,16 @@ the code is the reference, and this page says when to reach for which.
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
-| A PQC risk tier | `RiskBadge` (colours from `riskBadge`/`riskDot` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
-| Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (group in mono, `ClassTag` beside it), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |
-| What a Discover page reads: one realm or every realm, the window, where seen, the policy | `useAddressParams` (the choices in the address), `RealmChoice`, `PolicyChoice`, `WindowChoice`, `SourceChoice`, `ExportMenu`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
+| A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
+| Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (group in mono, `ClassTag` beside it: the class's words with its mark, never a badge), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx`, `certificates/vocabulary.tsx` |
+| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`), `useRealmScopeSync`; the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
+| What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice`, `ExportMenu`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
-| A good-news mark or a role | `Badge variant="secondary" className={softBadge}` | `primitives.tsx` |
+| A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
+| A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
+| A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent) | `primitives.tsx`, `lib/guardian/tone.ts` |
 | A part whose read is in flight | `Loading`; the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) | `command-palette.tsx` |
 | The products and their pages, for the rail, the sidebar, the tab bar, the palette and the breadcrumb | `useNavPages`: `products` (by role), `deployment`, `locate(path)`, `name(path)` | `components/nav-pages.tsx` |
@@ -186,7 +189,7 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
 <DataToolbar>
   <TableSearch value={query} onChange={setQuery} placeholder="Name, address or AnchorID" label="Search nodes" />
   <Segmented label="Filter nodes" value={filter} onValueChange={setFilter} items={…with counts} />
-  <NativeSelect size="sm" aria-label="Realm" …>…</NativeSelect>
+  <NativeSelect size="sm" aria-label="Owner" …>…</NativeSelect>
   <TableRefresh refresh={refresh} label="Refresh nodes" />
 </DataToolbar>
 <Table>
@@ -217,12 +220,14 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   facets open from a Filters button in the toolbar (`collapse`). Every facet
   sits in the address, as a comma-separated list.
 - **A table panel fits the window** from `md` up (`dataPanel` on the card,
-  `dataPanelBody` on what holds the table between the toolbar and the pager):
-  the toolbar, the column header row and the pager stay in place while rows
-  scroll inside, and a facet column beside it (`filterRail`) scrolls on its own,
-  never stretching the panel or the page. Nothing between the body and the
-  table scrolls on its own (no `overflow-x-auto` wrapper), or the header row
-  sticks to that instead. On a phone the page scrolls as a whole.
+  `dataPanelBody` on what holds the table between the toolbar and the pager),
+  under the pinned page header, whose height `StickyHeader` keeps in
+  `--page-header`: the toolbar, the column header row and the pager stay in
+  place while rows scroll inside, and a facet column beside it (`filterRail`)
+  scrolls on its own, never stretching the panel or the page. Nothing between
+  the body and the table scrolls on its own (no `overflow-x-auto` wrapper), or
+  the header row sticks to that instead. On a phone the page scrolls as a
+  whole.
 
 ## Phone list
 
@@ -247,8 +252,10 @@ line names (a person, a certificate) is the link or button in it. A table inside
   Revoked), its credential as `CredentialMeter`, how it is reached, its owner
   with `OwnerEdit` where a manager may hand it on.
 - A page's choices that a link can open are in the address: Nodes'
-  `?filter=&realm=&owner=`, Telemetry's `?realm=&window=&top=`, Access's
-  `?realm=` (`useAddressParams`).
+  `?filter=&owner=`, Telemetry's `?window=&top=`, and the realm scope's
+  `?realm=` beside them (`useScopedParams`). Telemetry and Access read one
+  realm: while the scope is every realm, Telemetry shows the guardian realm and
+  Access the first sub-realm, and each says which in its line.
 - The node sheet keeps its name and state in view and scrolls its tabs:
   Overview (facts, owner, now, compartments and networks, its client
   certificate), Telemetry, Flows and Access (an auditor's and up: block and
@@ -308,8 +315,9 @@ line names (a person, a certificate) is the link or button in it. A table inside
   rejected. Nothing is worked out in the browser that the API decides.
 - Choices a link opens are in the address: Tests' `?status=&framework=&test=`,
   Controls' `?framework=&status=&control=`, Evidence's
-  `?from=&to=&realm=&kind=&framework=` (the period as the picker's days; the
-  API's `to` is the instant after the last), Reviews' `?review=`.
+  `?from=&to=&kind=&framework=` with the scope's `realm` (the period as the
+  picker's days; the API's `to` is the instant after the last), Reviews'
+  `?review=`.
 - Every download is a link: an item (`evidenceHref`, for the period and realm
   on screen), a pack (`packHref`), a manifest and each signature, a review's
   CSV, an audit's item and pack. A pack's link followed, the list is read again
@@ -333,15 +341,68 @@ line names (a person, a certificate) is the link or button in it. A table inside
   opens audits and admits and removes members. A closed audit is read, not
   written: its writes stay, disabled with the reason.
 
+## The realm scope
+
+- One realm scope for every page, in the top bar beside the breadcrumb: "All
+  realms", then each active realm with its range (`RealmScope place="header"`).
+  On a phone it sits at the title's end of a page that reads a realm, pinned
+  with the page's header (`PageHeader scope={<RealmScope place="page" />}`),
+  named for a screen reader only; one select is drawn at a time. None with a
+  single realm.
+- It is shared state, an id in `useScopeStore` (`ALL_REALMS` for every realm),
+  kept in step with the address: a `?realm=` arriving (a link, the palette, a
+  reload, back) sets it; a page that reads a realm writes it into its address
+  when the address names none (`useScopedParams`, through the page's own
+  `href`), so a reload or a copied link keeps it; the top bar changes the
+  address when it names a realm, the store when it does not.
+- No page has a realm control of its own. A page that needs one realm keeps a
+  default while the scope is every realm and says which in its line; a table's
+  Clear filters leaves the scope.
+
 ## Discover's scope
 
-Every Discover page reads one realm or every realm the role can read, over a
-window, a source and a policy, all in the address (`useAddressParams`), so a
-link from one page opens the next on the same choice. Every realm is one read
-per realm, summed in the browser (`useScopedInventory`); a pair's `key` then
-carries its realm. An export is a link: one realm's CBOM and CSV, or, across
-every realm, the API's one CBOM and a CSV per realm. A page with no control for
-a choice keeps the default (the overview reads every source).
+Every Discover page reads the realm scope, over a window, a source and a
+policy, all in the address, so a link from one page opens the next on the same
+choice. Every realm is one read per realm, summed in the browser
+(`useScopedInventory`); a pair's `key` then carries its realm. An export is a
+link: one realm's CBOM and CSV, or, across every realm, the API's one CBOM and
+a CSV per realm. A page with no control for a choice keeps the default (the
+overview reads every source).
+
+## Calm severity
+
+- One scale within the theme: Critical, High, Medium, quantum-safe or healthy,
+  neutral (`tone.ts`; rules.md, rule 3). The mark and the tint carry the
+  level; the words stay the page's colour.
+- A status badge is the soft style, `toneBadge[tone]` on `Badge
+  variant="outline"`: the tint, a 6 px square mark (`before:`), the words in
+  `text-foreground`. A risk tier is the same through `RiskBadge`; No
+  cryptography has a dashed outline and no fill, Not assessed the muted fill.
+  `softBadge` is the healthy one.
+- A cryptographic class (Classical, Hybrid, Post-quantum) beside an algorithm is
+  `ClassTag`: its mark (classical at High, hybrid and post-quantum safe) and its
+  words in `text-foreground/60`, never a badge.
+- A status mark's word (`Mark`, `TestStatusCell`, `Overdue`, `CertStatusMark`,
+  `OutcomeMark`, `StateMark`, `Lockout`) is the page's colour; the dot says the
+  level.
+- A meter of time left keeps `toneForDays` and fills with the accent while
+  healthy (`meterTone`), never the page's black.
+
+## Page header
+
+- `PageHeader` (or `StickyHeader` around a header of its own) stays pinned
+  under the console's header (`top-14`) on the page's background, on a layer
+  of its own (`will-change`, so its text renders one way); once the page has
+  scrolled, a hairline and a soft shadow (a colour transition, none under
+  reduced motion). A sentinel just below where the page starts and an
+  IntersectionObserver say so, and only while the window has scrolled;
+  nothing listens to the window's scroll.
+- Its height is measured by a ResizeObserver into `--page-header`, which
+  `dataPanel` and `filterRail` subtract, so a fitted table still fits.
+- On a phone, once scrolled, the title shrinks to `text-xl` on the same line
+  height and the description folds (`HeaderFold`, inert while folded), the
+  room it took kept below the header so nothing beneath moves; the realm scope
+  at the title's end and the actions, at the full width, stay.
 
 ## Printing
 
@@ -366,7 +427,8 @@ The print button calls the browser's own print, which needs no route.
   `lift`, as `LiftLink`.
 - Rows the operator's own filter or page replaced fade in: `TableRows`.
 - A section that opens or closes in place: `collapse`, inside
-  `AnimatePresence initial={false}` (the bootstrap-admin banner).
+  `AnimatePresence initial={false}` (the bootstrap-admin banner); a pinned
+  header's description folding on a phone takes its transition (`HeaderFold`).
 - A meter fills once as its page arrives (`fill`, built into `Meter`); a later
   reading sets it without moving.
 - Edits swap with `swap`; steps slide with `stepMotion`.
@@ -407,8 +469,9 @@ The print button calls the browser's own print, which needs no route.
 - The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
   with a rule under it once the page scrolls (`useScroll`). It holds the
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath
-  People) and the jump palette's
-  button; the theme and the role are in the account menu.
+  People), the realm scope (`RealmScope`, from `md` up) and the jump
+  palette's button; the theme and the role are in the account menu. The page's own header pins
+  under it (Page header).
 - `CommandPalette` lists the products, their pages, the realms, the nodes,
   the people and the audits (once something is typed; people and audits for an
   auditor and up) and the actions the role may take (Build evidence pack for an
@@ -424,5 +487,5 @@ The print button calls the browser's own print, which needs no route.
   product's own pages with the sidebar's counts. Tapping the current product's
   tab goes back to that list. The header holds the logo, the breadcrumb, the
   palette and the account menu, which also holds Stack & compliance and
-  Settings. The page ends `pb-24` clear of the tab bar. The node sheet comes from
-  the bottom (`side="bottom"`, `top-10`, a grab mark).
+  Settings; the realm scope is in the page's header. The page ends `pb-24` clear of the tab bar. The node
+  sheet comes from the bottom (`side="bottom"`, `top-10`, a grab mark).

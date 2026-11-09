@@ -12,7 +12,7 @@ import { Meter, StatusDot } from "@/components/console/primitives"
 import { plural } from "@/lib/guardian/format"
 import type { NodeView } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import { meterTone, toneText, type Tone } from "@/lib/guardian/tone"
 import type { ConfluxNode, NodeTelemetry, Reachability } from "@/lib/guardian/types"
 import type { ById } from "@/lib/query"
 
@@ -95,12 +95,12 @@ export function credShort(n: Pick<NodeView, "revoked" | "days">) {
   return n.days < 0 ? "Expired" : `${n.days} d`
 }
 
-/** A credential, as it always reads: the meter, and its days beside it. */
+/** A credential, as it always reads: the meter, the accent while it is healthy, and its days beside it. */
 export function CredentialMeter({ n, className }: { n: NodeView; className?: string }) {
   return (
     <span className={cn("flex min-w-0 items-center gap-2", className)}>
       <span className="min-w-10 flex-1">
-        <Meter value={n.pct} tone={n.credTone} label={`${n.name} credential remaining`} />
+        <Meter value={n.pct} tone={meterTone(n.credTone)} label={`${n.name} credential remaining`} />
       </span>
       <span className={cn("w-13 shrink-0 text-right font-mono text-xs", toneText[n.credTone])}>{credShort(n)}</span>
     </span>

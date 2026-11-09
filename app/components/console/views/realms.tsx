@@ -24,7 +24,7 @@ import {
 } from "@/components/console/primitives"
 import { fdate, plural, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import { toneText } from "@/lib/guardian/tone"
+import { meterTone, toneText } from "@/lib/guardian/tone"
 
 export function RealmsView() {
   return (
@@ -234,7 +234,7 @@ function SubRealmCard({ r }: { r: RealmView }) {
             <span className={cn("ml-auto font-medium", toneText[r.tone])}>{plural(r.days, "day")}</span>
             <span className="font-mono text-muted-foreground">{r.notAfterLabel}</span>
           </div>
-          <Meter value={r.pct} tone={r.tone} label={`${r.name} delegation remaining`} />
+          <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.name} delegation remaining`} />
         </div>
       </Card>
     </LiftLink>

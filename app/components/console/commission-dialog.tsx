@@ -16,6 +16,7 @@ import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
 import { lowestFree } from "@/lib/guardian/address"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
+import { toneBadge } from "@/lib/guardian/tone"
 import type { OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
@@ -310,7 +311,9 @@ function RealmStep({
                 Genesis
               </Badge>
             ) : (
-              <Badge variant="outline">Member</Badge>
+              <Badge variant="outline" className={toneBadge.muted}>
+                Member
+              </Badge>
             ),
         }
       })}

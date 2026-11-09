@@ -9,7 +9,8 @@ import type {
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
-import { riskBadge, riskDot } from "@/lib/guardian/tone"
+import { riskBadge } from "@/lib/guardian/tone"
+import { ALL_REALMS } from "@/stores/scope"
 
 /**
  * The PQC inventory's words, in one place so every screen says them alike: a
@@ -74,11 +75,13 @@ export const WINDOW_LABEL: Record<InventoryWindow, string> = { "24h": "24 h", "7
 /** A window in running text: "over 7 days". */
 export const WINDOW_WORDS: Record<InventoryWindow, string> = { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days" }
 
-/** A risk tier as its badge. `short` drops "risk" where a column or filter already says it. */
+/**
+ * A risk tier as its badge: the tier's soft tint and mark, the words in the
+ * page's own colour. `short` drops "risk" where a column or filter already says it.
+ */
 export function RiskBadge({ risk, short = false, className }: { risk: InventoryRisk; short?: boolean; className?: string }) {
   return (
-    <Badge variant="outline" className={cn("gap-1.5", riskBadge[risk], className)}>
-      <span aria-hidden className={cn("size-1.5 shrink-0", riskDot[risk])} />
+    <Badge variant="outline" className={cn(riskBadge[risk], className)}>
       {short ? RISK_SHORT[risk] : RISK_LABEL[risk]}
     </Badge>
   )
@@ -175,8 +178,8 @@ export const keyExchangeLabel = (s: Pick<ApiInventoryService, "group" | "keyExch
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
 
-/** Every Discover page reads one realm, or every realm summed; this is the choice of them all. */
-export const ALL_REALMS = "all"
+/** Every Discover page reads one realm, or every realm summed: the scope's choice of them all. */
+export { ALL_REALMS }
 
 /** What every Discover page reads: a realm (or all of them), a window, where pairs were seen, and the policy. */
 export interface DiscoverScope {

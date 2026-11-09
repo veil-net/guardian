@@ -16,22 +16,122 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
-import { enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
-import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
+import { collapse, enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { toneBadge, toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 
 /** A page's outer column, with the rise-in every page enters with. */
 export function Page({ className, ...props }: HTMLMotionProps<"div">) {
   return <motion.div {...enter} className={cn("flex flex-col gap-4", className)} {...props} />
 }
 
+/** Whether the page has scrolled beneath its header: what `HeaderFold` and the title follow. */
+const Stuck = React.createContext(false)
+
 /**
- * A page's title, one short line under it, and its actions. Anything longer
- * than that line goes in `info`, behind the mark beside the title.
+ * What stays pinned at a page's top: under the console's header (`top-14`),
+ * on the page's own background, with a hairline and a soft shadow once the
+ * page has scrolled beneath it. A sentinel where the page starts says so, seen
+ * by an IntersectionObserver rather than a scroll listener. Its height is kept
+ * in `--page-header` on the document while it is mounted (a ResizeObserver),
+ * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
+ * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
+ * and what sits in `HeaderFold` folds away, the room it took kept below the
+ * header so nothing beneath moves; the actions stay, full width.
+ */
+export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
+  const sentinel = React.useRef<HTMLSpanElement>(null)
+  const head = React.useRef<HTMLDivElement>(null)
+  const [stuck, setStuck] = React.useState(false)
+  React.useEffect(() => {
+    const el = sentinel.current
+    if (!el) return
+    // The console's header is 3.5rem: once the sentinel has gone beneath it, the page has scrolled. A page
+    // still at its top is never taken for scrolled, whatever a first layout said.
+    const seen = new IntersectionObserver(([e]) => setStuck(!e.isIntersecting && window.scrollY > 0), {
+      rootMargin: "-56px 0px 0px 0px",
+    })
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [])
+  React.useEffect(() => {
+    const el = head.current
+    if (!el) return
+    const root = document.documentElement
+    const sized = new ResizeObserver(() => {
+      root.style.setProperty("--page-header", `${el.offsetHeight}px`)
+      // What has folded away is given back below the header, so the page beneath keeps its place: a page only
+      // just taller than the window cannot fold, lose its scroll and unfold again.
+      let folded = 0
+      for (const fold of el.querySelectorAll<HTMLElement>("[data-slot=header-fold]")) folded += fold.scrollHeight - fold.offsetHeight
+      el.style.marginBottom = folded > 1 ? `${folded}px` : ""
+    })
+    sized.observe(el)
+    return () => {
+      sized.disconnect()
+      root.style.removeProperty("--page-header")
+    }
+  }, [])
+  return (
+    <Stuck.Provider value={stuck}>
+      {/* A little below where the page starts: out of the flow, so it takes no gap. */}
+      <span ref={sentinel} aria-hidden className="pointer-events-none absolute mt-4 size-px" />
+      <div
+        ref={head}
+        data-stuck={stuck || undefined}
+        className={cn(
+          // Its own compositing layer from the start, not only once the page scrolls: its text renders one way.
+          "group/head sticky top-14 z-20 -mx-4 border-b border-transparent bg-background px-4 pt-4 pb-2 will-change-transform",
+          "transition-[border-color,box-shadow] duration-200 ease-out motion-reduce:transition-none data-stuck:border-border data-stuck:shadow-sm",
+          "print:static print:mx-0 print:border-0 print:px-0 print:shadow-none",
+          className
+        )}
+      >
+        {children}
+      </div>
+    </Stuck.Provider>
+  )
+}
+
+/**
+ * Part of a pinned header that folds away on a phone once the page has
+ * scrolled (the description), so the title and the actions keep the room.
+ * Folded, it is inert: nothing in it takes focus unseen. It clips only while
+ * folded or folding, so a focus ring inside it shows whole.
+ */
+export function HeaderFold({ className, children }: { className?: string; children: React.ReactNode }) {
+  const stuck = React.useContext(Stuck)
+  const phone = useIsMobile()
+  const folded = stuck && phone
+  const [moving, setMoving] = React.useState(false)
+  return (
+    <motion.div
+      data-slot="header-fold"
+      initial={false}
+      animate={folded ? { height: 0, opacity: 0 } : { height: "auto", opacity: 1 }}
+      transition={collapse.transition}
+      onAnimationStart={() => setMoving(true)}
+      onAnimationComplete={() => setMoving(false)}
+      inert={folded}
+      className={cn((folded || moving) && "overflow-hidden", className)}
+    >
+      {children}
+    </motion.div>
+  )
+}
+
+/**
+ * A page's title, one short line under it, and its actions, pinned at the
+ * top as the page scrolls (`StickyHeader`). Anything longer than that line
+ * goes in `info`, behind the mark beside the title. A page that reads the
+ * realm scope passes its select as `scope`, drawn at the title's end on a
+ * phone (`RealmScope place="page"`); from `md` up the top bar has it.
  */
 export function PageHeader({
   title,
   description,
   info,
+  scope,
   children,
   className,
 }: {
@@ -39,21 +139,29 @@ export function PageHeader({
   description?: React.ReactNode
   /** The why of the page, for the mark beside its title. */
   info?: { label: string; text: React.ReactNode }
+  /** The realm scope's select, for a page that reads it. */
+  scope?: React.ReactNode
   children?: React.ReactNode
   className?: string
 }) {
   return (
-    <div className={cn("flex flex-wrap items-end gap-4", className)}>
-      <div className="min-w-0 max-w-3xl">
+    <StickyHeader className={cn("flex flex-wrap items-end gap-x-4 gap-y-3", className)}>
+      <div className={cn("min-w-0 max-w-3xl", scope && "max-md:w-full")}>
         <div className="flex items-center gap-1.5">
-          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+          {/* Smaller once scrolled on a phone, on the same line height: the header folds only where HeaderFold says. */}
+          <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl/8">{title}</h1>
           {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+          {scope}
         </div>
-        {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
+        {description && (
+          <HeaderFold>
+            <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
+          </HeaderFold>
+        )}
       </div>
-      {/* On a phone the action takes the width: a big target at the top, where the page starts. */}
+      {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
       {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
-    </div>
+    </StickyHeader>
   )
 }
 
@@ -427,8 +535,13 @@ export function Meter({
  */
 export const linkText = "text-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
 
-/** A badge in the accent's tint, for a mark that is good news or a role: genesis, root key held here. */
-export const softBadge = "bg-primary/10 text-primary dark:bg-sidebar-primary/15 dark:text-sidebar-primary"
+/**
+ * A badge in the accent's tint, for a mark that is good news or a role:
+ * genesis, root key held here, server ready. The soft status badge's healthy
+ * tone (`toneBadge` in `tone.ts`): the tint, the accent's square mark, and the
+ * words in the page's own colour.
+ */
+export const softBadge = toneBadge.ok
 
 export function StatusDot({ tone, className, label }: { tone: Tone; className?: string; label?: string }) {
   return (
@@ -508,7 +621,8 @@ export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
 
 /**
  * A table panel that fits the window from `md` up, below the console's sticky
- * header (3.5rem) and above the page's bottom margin: its toolbar and pager stay in
+ * header (3.5rem) and the page's own (`--page-header`, which `StickyHeader`
+ * measures) and above the page's bottom margin: its toolbar and pager stay in
  * place, and its rows scroll inside it under a column header that stays. On a
  * phone the page scrolls as a whole. `dataPanel` goes on the card,
  * `dataPanelBody` on what holds the table between the toolbar and the pager. The
@@ -518,7 +632,7 @@ export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
  * table may scroll on its own (no `overflow-x-auto` wrapper), or the header row
  * sticks to that instead.
  */
-export const dataPanel = "md:max-h-[calc(100svh-6rem)]"
+export const dataPanel = "md:max-h-[calc(100svh-6rem-var(--page-header,0px))]"
 export const dataPanelBody = cn(
   "md:min-h-0 md:flex-1 md:overflow-auto",
   "md:[&_[data-slot=table-container]]:overflow-visible",
@@ -526,8 +640,13 @@ export const dataPanelBody = cn(
   "md:[&_[data-slot=table-header]]:bg-card md:[&_[data-slot=table-header]]:shadow-[inset_0_-1px_0_var(--border)]"
 )
 
-/** A filter column beside a table panel: it stays in view below the console's header, and scrolls within itself when it is longer than the window. */
-export const filterRail = "lg:sticky lg:top-18 lg:max-h-[calc(100svh-6rem)] lg:overflow-y-auto lg:pr-1"
+/**
+ * A filter column beside a table panel: it stays in view below the console's
+ * header and the page's, and scrolls within itself when it is longer than the
+ * window.
+ */
+export const filterRail =
+  "lg:sticky lg:top-[calc(4.5rem+var(--page-header,0px))] lg:max-h-[calc(100svh-6rem-var(--page-header,0px))] lg:overflow-y-auto lg:pr-1"
 
 /**
  * A table's body whose rows fade in when the operator's own filter, search or

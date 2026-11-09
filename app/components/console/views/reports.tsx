@@ -11,10 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import {
   NeedsAuditor,
   PolicyChoice,
-  RealmChoice,
   SourceChoice,
-  useAddressParams,
-  useFallbackRealm,
   useRealmName,
   useScopeRealms,
   useScopeWords,
@@ -22,6 +19,7 @@ import {
 } from "@/components/console/discover/scope"
 import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import { RequireCredential } from "@/components/console/first-run"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import {
   ALL_REALMS,
   cryptographicPairs,
@@ -78,9 +76,9 @@ const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
 function Reports() {
   const g = useConsole()
-  const fallback = useFallbackRealm("all")
   const ids = g.realms.map((r) => r.id)
-  const [scope, set] = useAddressParams((sp) => scopeFrom(sp, ids, fallback), (p) => discoverHref("/discover/reports", p))
+  // The realm is the scope's; the rest are this page's own.
+  const [scope, set] = useScopedParams((sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm }), (p) => discoverHref("/discover/reports", p))
   const filters: InventoryFilters = { window: scope.window, source: scope.source, policy: scope.policy }
   const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.audit })
   const each = useRealmInventories(ids, filters, { enabled: g.can.audit })
@@ -90,6 +88,7 @@ function Reports() {
     <PageHeader
       className="print:hidden"
       title="Reports"
+      scope={g.can.audit && <RealmScope place="page" />}
       description="Export the CBOM, the inventory and a readiness summary as evidence."
     />
   )
@@ -108,7 +107,6 @@ function Reports() {
       <section aria-label="Export filters" className="print:hidden">
         <Card className="gap-3 px-4">
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3 max-sm:flex-col max-sm:items-stretch">
-            <RealmChoice stacked value={scope.realm} onChange={(realm) => set({ realm })} />
             <Choice label="Policy">
               <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
             </Choice>

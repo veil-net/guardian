@@ -21,10 +21,7 @@ import {
 import {
   NeedsAuditor,
   PolicyChoice,
-  RealmChoice,
   ScopeControls,
-  useAddressParams,
-  useFallbackRealm,
   useRealmName,
   useScopeRealms,
   WindowChoice,
@@ -35,6 +32,7 @@ import { ServiceSheet, type OpenPair } from "@/components/console/inventory/serv
 import { ALL_REALMS, discoverHref, inventoryHref, scopeFrom } from "@/components/console/inventory/vocabulary"
 import { stagger, staggerItem } from "@/components/console/motion"
 import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import { useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
@@ -55,11 +53,10 @@ export function DiscoverView() {
 
 function Discover() {
   const g = useConsole()
-  const fallback = useFallbackRealm("all")
   const ids = g.realms.map((r) => r.id)
-  // Every pair, wherever it was seen: the inventory narrows that.
-  const [scope, set] = useAddressParams(
-    (sp) => ({ ...scopeFrom(sp, ids, fallback), source: "all" as const }),
+  // Every pair, wherever it was seen: the inventory narrows that. The realm is the scope's.
+  const [scope, set] = useScopedParams(
+    (sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm, source: "all" as const }),
     (p) => discoverHref("/discover", p)
   )
   const [open, setOpen] = React.useState<OpenPair | null>(null)
@@ -72,10 +69,13 @@ function Discover() {
   const cbom = scope.realm === ALL_REALMS ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)
 
   const header = (
-    <PageHeader title="Discover" description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints.">
+    <PageHeader
+      title="Discover"
+      description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints."
+      scope={g.can.audit && <RealmScope place="page" />}
+    >
       {g.can.audit && (
         <ScopeControls>
-          <RealmChoice value={scope.realm} onChange={(realm) => set({ realm })} />
           <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
           <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
           {/* A link: the browser saves the CycloneDX file the API names. */}

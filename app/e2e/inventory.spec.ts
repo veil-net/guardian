@@ -46,8 +46,9 @@ const openPair = (page: Page, service: string) =>
 const search = (page: Page) => page.getByRole("searchbox", { name: "Search connections" })
 
 test.describe("connections", () => {
+  // office, as the address names it: the top bar's realm scope opens there.
   test.beforeEach(async ({ page }) => {
-    await page.goto("/discover/inventory")
+    await page.goto("/discover/inventory?realm=office")
   })
 
   test("every pair, narrowed by risk, remediation, protocol, search and network", async ({ page }) => {
@@ -201,7 +202,7 @@ test("every realm, one realm at a time, summed, with the API's one CBOM of them 
 })
 
 test("algorithms: every group agreed, each leading to its connections", async ({ page }) => {
-  await page.goto("/discover/inventory?tab=algorithms")
+  await page.goto("/discover/inventory?realm=office&tab=algorithms")
   const tabs = page.getByRole("tablist", { name: "View" })
   await expect(tabs.getByRole("tab", { name: /^Algorithms \d+$/ })).toHaveAttribute("aria-selected", "true")
   await expect(page.getByText(/^Showing \d+–\d+ of \d+$/)).toBeVisible()
@@ -215,7 +216,7 @@ test("algorithms: every group agreed, each leading to its connections", async ({
 
 test.describe("observers", () => {
   test("who observes, who was never asked, and who is not reporting", async ({ page }) => {
-    await page.goto("/discover/inventory?tab=observers")
+    await page.goto("/discover/inventory?realm=office&tab=observers")
     const coverage = page.getByRole("tablist", { name: "Filter by coverage" })
     await expect(coverage.getByRole("tab", { name: "Observing 4" })).toBeVisible()
     await coverage.getByRole("tab", { name: "Not observing 1" }).click()
@@ -245,7 +246,7 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
 })
 
 test("a window and a realm are asked of the API", async ({ page }) => {
-  await page.goto("/discover/inventory")
+  await page.goto("/discover/inventory?realm=office")
   await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24 h" }).click()
   // 10.20.0.32:443 was last seen five days ago.
   await expect(showing(page, 30)).toBeVisible()
@@ -261,7 +262,9 @@ test.describe("roles", () => {
     await page.goto("/overview")
     await openPage(page, "Discover", "Inventory")
     await expect(page).toHaveURL(/\/discover\/inventory$/)
-    await expect(page.getByText("4 of 6 nodes reporting")).toBeVisible()
+    // The top bar's scope opens on every realm.
+    await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("all")
+    await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
     if (isMobile(page)) return
     await page.keyboard.press("Control+k")
     const palette = dialog(page, "Search or jump to")
