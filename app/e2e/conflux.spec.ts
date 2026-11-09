@@ -53,7 +53,7 @@ test("a user reads the builds, with no check to make", async ({ page }) => {
 test("the commissioned dialog offers the machine's build, and the commands follow it", async ({ page }) => {
   await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Commission node" }).click()
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   const shown = dialog(page, "gateway-3 commissioned")

@@ -1,13 +1,14 @@
 import { readFile } from "node:fs/promises"
 
-import { asRole, expect, nodeSheet, tableRows, test } from "./fixtures"
+import { asRole, chooseRealm, expect, nodeSheet, tableRows, test } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/protect/renewals")
 })
 
 test("lists the record newest first, twenty to a page", async ({ page }) => {
-  await expect(page.getByText("71 entries · newest first")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
+  await expect(page.getByText("Newest first · all realms")).toBeVisible()
   await expect(tableRows(page)).toHaveCount(20)
   await expect(tableRows(page).first()).toContainText("23 Sep 04:02")
   await expect(tableRows(page).first()).toContainText("node is revoked")
@@ -21,7 +22,7 @@ test("filters by outcome and realm, kept in the address", async ({ page }) => {
   await expect(tableRows(page).filter({ hasText: "token belongs to this node but names anchor" })).toHaveCount(1)
   await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused$/)
 
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
+  await chooseRealm(page, "field")
   await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused&realm=field$/)
   await expect(tableRows(page)).toHaveCount(3)
   await page.reload()
@@ -29,7 +30,7 @@ test("filters by outcome and realm, kept in the address", async ({ page }) => {
   await expect(tableRows(page)).toHaveCount(3)
 
   await page.getByRole("tab", { name: "Renewed" }).click()
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("all")
+  await chooseRealm(page, "all")
   await expect(page.getByText("Showing 1–20 of 67")).toBeVisible()
 })
 
@@ -43,10 +44,11 @@ test("exports a realm's whole record as the API's CSV, one file a realm", async 
   await page.keyboard.press("Escape")
 
   // One realm: its file, every outcome, whatever the filter.
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
-  await expect(page.getByText("23 entries · newest first")).toBeVisible()
+  await chooseRealm(page, "field")
+  await expect(page.getByText("Showing 1–20 of 23")).toBeVisible()
+  await expect(page.getByText("Newest first · field")).toBeVisible()
   await page.getByRole("tab", { name: "Refused" }).click()
-  await expect(page.getByText("3 entries · newest first")).toBeVisible()
+  await expect(page.getByText("Showing 1–3 of 3")).toBeVisible()
   const link = page.getByRole("link", { name: "Export CSV" })
   await expect(link).toHaveAttribute("href", "/api/guardian/realms/field/renewals/history.csv?")
   const [download] = await Promise.all([page.waitForEvent("download"), link.click()])
@@ -67,7 +69,7 @@ test("reads older entries a page at a time, merging every realm's in order", asy
   await page.goto("/protect/renewals")
 
   const older = page.getByRole("button", { name: "Load older" })
-  const entries = async () => Number((await page.getByText(/^\d+ entries · newest first$/).textContent())!.split(" ")[0])
+  const entries = async () => Number((await page.getByText(/^Showing \d+–\d+ of \d+$/).textContent())!.split(" ").at(-1))
   await expect(older).toBeVisible()
   await expect(page.getByText("Older entries are available.")).toBeVisible()
   let read = await entries()
@@ -80,7 +82,7 @@ test("reads older entries a page at a time, merging every realm's in order", asy
     await expect.poll(entries).toBeGreaterThan(read)
     read = await entries()
   }
-  await expect(page.getByText("71 entries · newest first")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
   await expect(older).toHaveCount(0)
 })
 
@@ -94,10 +96,16 @@ test("searches the record, and a node name opens that node", async ({ page }) =>
 
 test("the last day at a glance, and each outcome as a dot and its word", async ({ page }) => {
   const day = page.getByRole("region", { name: "Last 24 hours" })
-  await expect(day).toContainText("Refused, 24 h4")
+  await expect(day).toContainText("Renewed · 24 h301")
+  await expect(day).toContainText("Refused · 24 h4")
   await expect(day).toContainText("Latest refusalrugged-05")
   await expect(day).toContainText("node is revoked")
-  await expect(tableRows(page).first().locator("td").nth(3)).toHaveText("Refused")
+  await expect(day.getByRole("img", { name: /^Renewals by hour over the last 24 hours: 301 renewed, .*; 4 refused, at / })).toBeVisible()
+  await expect(tableRows(page).first().locator("td").nth(2)).toHaveText("Refused")
+  // The refused figure leads to them.
+  await day.getByRole("button", { name: "Show refused" }).click()
+  await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused$/)
+  await expect(tableRows(page)).toHaveCount(4)
 })
 
 test("a user is told the record is an auditor's, with no figures from it", async ({ page }) => {

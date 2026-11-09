@@ -48,7 +48,7 @@ test("an admin opens an audit in steps; none is admitted without an outside audi
   await form.getByLabel("From").fill("2026-01-01")
   await form.getByLabel("To", { exact: true }).fill("2026-12-31")
   await form.getByRole("button", { name: "Next" }).click()
-  await expect(form.getByRole("definition")).toHaveText([/^CPS 234 review 2026\s*Edit$/, /^CPS 234\s*Edit$/, /^1 Jan 2026 to 31 Dec 2026\s*Edit$/])
+  await expect(form.getByRole("definition")).toHaveText([/^CPS 234 review 2026\s*Change$/, /^CPS 234\s*Change$/, /^1 Jan 2026 to 31 Dec 2026\s*Change$/])
   await form.getByRole("button", { name: "Create audit" }).click()
   await expect(toast(page, "CPS 234 review 2026 created. Admit external auditors from the audit page.")).toBeVisible()
   await expect(page).toHaveURL(/\/audit\/audits\/[0-9a-f-]{36}$/)

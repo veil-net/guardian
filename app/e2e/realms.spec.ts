@@ -1,15 +1,20 @@
-import { dialog, expect, expectNoOverlay, guardianAs, holdAnswers, isMobile, sidebar, tabBar, tableRows, test, toast } from "./fixtures"
+import { dialog, expect, expectNoOverlay, guardianAs, holdAnswers, isMobile, sidebar, tabBar, test, toast } from "./fixtures"
 
 test("the tree shows the guardian realm over its sub-realms", async ({ page }) => {
   await page.goto("/protect/realms")
   const main = page.locator("main")
-  const root = main.getByRole("link", { name: /Guardian realm/ })
-  await expect(root).toContainText("Root key held here")
-  await expect(root).toContainText("Genesis nodes")
+  // A row a realm, the sub-realms under the guardian realm; on a phone, an indented list of links.
+  if (!isMobile(page)) {
+    const tree = main.getByRole("table")
+    await expect(tree.getByRole("row").nth(1)).toContainText("Guardian realm")
+    await expect(tree.getByRole("row").nth(1)).toContainText("Root key held here")
+    await expect(tree.getByRole("row").nth(1)).toContainText("Genesis nodes")
+    await expect(tree.getByRole("row", { name: /^lab/ })).toContainText("Shared with office")
+  } else await expect(main.getByRole("link", { name: /^Guardian realm/ })).toBeVisible()
   for (const name of ["office", "field", "lab"]) {
     await expect(main.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible()
   }
-  await expect(page.getByText("Range shared with lab")).toBeVisible()
+  await expect(main.getByRole("region", { name: "Realms at a glance" })).toContainText("7 dlab, until 1 Oct 2026")
   await main.getByRole("link", { name: /^field/ }).click()
   await expect(page).toHaveURL(/\/protect\/realms\/field$/)
 })
@@ -44,25 +49,36 @@ test("an overlay realm lists its machines, its figures lead on, and a machine op
   await page.goto("/protect/realms/office")
   await expect(page.getByText("6 commissioned · all members")).toBeVisible()
   const figures = page.getByRole("region", { name: "office at a glance" })
+  // The realm's nodes; its recent renewals are a table of their own.
+  const nodeRows = () => page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Nodes/ }) }).locator("tbody tr")
   await expect(figures).toContainText("5of 6")
-  await expect(figures.getByRole("progressbar", { name: "office delegation remaining" })).toBeVisible()
-  await expect(tableRows(page)).toHaveCount(6)
-  await expect(tableRows(page).filter({ hasText: "gateway-2" })).toContainText("Morgan Hale")
-  await expect(tableRows(page).filter({ hasText: "ws-ops-03" })).toContainText("Not reporting")
+  await expect(figures.getByRole("img", { name: "office delegation remaining" })).toBeVisible()
+  await expect(figures.getByRole("group", { name: "Delegation · Left" })).toContainText("85 duntil 18 Dec 2026")
+  await expect(nodeRows()).toHaveCount(6)
+  await expect(nodeRows().filter({ hasText: "gateway-2" })).toContainText("Morgan Hale")
+  await expect(nodeRows().filter({ hasText: "ws-ops-03" })).toContainText("Not reporting")
   await page.getByRole("searchbox", { name: "Search nodes in office" }).fill("gateway")
-  await expect(tableRows(page)).toHaveCount(2)
+  await expect(nodeRows()).toHaveCount(2)
   await page.getByRole("button", { name: "Open gateway-2" }).click()
   await expect(page.getByRole("heading", { name: "gateway-2", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
-  await figures.getByRole("link", { name: "Credentials needing attention" }).click()
+  await figures.getByRole("link", { name: /^Expiring/ }).click()
   await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring&realm=office$/)
   await expect(page.getByRole("tab", { name: "Expiring 1" })).toHaveAttribute("aria-selected", "true")
 })
 
+test("archiving waits until no node in the realm is active, and says so beside the button", async ({ page }) => {
+  await page.goto("/protect/realms/office")
+  const end = page.getByRole("region", { name: "Archive office" })
+  await expect(end).toContainText("no further nodes can be commissioned into it")
+  await expect(end.getByRole("button", { name: "Archive realm" })).toBeDisabled()
+  await expect(end.getByRole("button", { name: "Archive realm" })).toHaveAccessibleDescription("Revoke its 6 active nodes first.")
+})
+
 test("commissioning from an overlay realm starts in that realm", async ({ page }) => {
   await page.goto("/protect/realms/field")
-  await page.getByRole("button", { name: "Commission into field" }).click()
-  await expect(dialog(page, "Commission a node").getByRole("radio", { name: /^field/ })).toBeChecked()
+  await page.getByRole("button", { name: "Commission node" }).click()
+  await expect(dialog(page, "Commission node").getByRole("radio", { name: /^field/ })).toBeChecked()
 })
 
 test("mints, renames and archives a sub-realm", async ({ page }) => {
@@ -88,15 +104,15 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await expect(form.getByRole("alert")).toHaveText("Host bits are set. Use 10.40.0.0/24.")
   await range.fill("10.40.0.0/24")
   await next.click()
-  await expect(form).toContainText("Minting uses a delegation level")
+  await expect(form).toContainText("Creating a sub-realm uses a delegation level")
   await expect(form.getByRole("definition").filter({ hasText: "10.40.0.0/24" })).toBeVisible()
-  await form.getByRole("button", { name: "Mint sub-realm" }).click()
+  await form.getByRole("button", { name: "Create sub-realm" }).click()
 
   await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
   // The dialog closes as any does, over the new realm's page: its review's own
-  // "Edit name" is gone before the page's is asked for.
+  // "Change name" is gone before the page's "Edit name" is asked for.
   await expect(form).toBeHidden()
-  await expect(toast(page, "Sub-realm depot minted")).toBeVisible()
+  await expect(toast(page, "Sub-realm depot created")).toBeVisible()
   await expect(page.getByText("No nodes commissioned")).toBeVisible()
   // The header names where it is, beneath Protect's Realms.
   const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
@@ -121,7 +137,9 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await expect(page.getByText("East depot scanners")).toBeVisible()
   await expectNoOverlay(page)
 
-  await page.getByRole("button", { name: "Archive" }).click()
+  // Archiving is the page's last section, and with no node in it, open to an admin.
+  await page.getByRole("region", { name: "Archive depot east" }).getByRole("button", { name: "Archive realm" }).click()
+  await expect(dialog(page, "Archive depot east?")).toContainText("Not possible. The delegation level it used is not restored.")
   await dialog(page, "Archive depot east?").getByRole("button", { name: "Archive realm" }).click()
   await expect(page).toHaveURL(/\/protect\/realms$/)
   await expect(page.getByText("archived 23 Sep 2026")).toBeVisible()
@@ -133,7 +151,7 @@ test("mints, renames and archives a sub-realm", async ({ page }) => {
   await again.getByRole("button", { name: "Next" }).click()
   await again.getByLabel("Address range", { exact: true }).fill("10.41.0.0/24")
   await again.getByRole("button", { name: "Next" }).click()
-  await again.getByRole("button", { name: "Mint sub-realm" }).click()
+  await again.getByRole("button", { name: "Create sub-realm" }).click()
   await expect(page).toHaveURL(/\/protect\/realms\/depot-2$/)
 })
 
@@ -147,13 +165,13 @@ test("minting a sub-realm keeps the console up while the new realm's reads come 
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByLabel("Address range", { exact: true }).fill("10.40.0.0/24")
   await form.getByRole("button", { name: "Next" }).click()
-  await form.getByRole("button", { name: "Mint sub-realm" }).click()
+  await form.getByRole("button", { name: "Create sub-realm" }).click()
 
   // The dialog closes as any does and the new realm opens, in the console as it stood: the shell, not its skeleton.
   await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
   await expect(page.getByRole("heading", { level: 1, name: "depot", exact: true })).toBeVisible()
   await expectNoOverlay(page)
-  await expect(toast(page, "Sub-realm depot minted")).toBeVisible()
+  await expect(toast(page, "Sub-realm depot created")).toBeVisible()
   await expect(isMobile(page) ? tabBar(page) : sidebar(page)).toBeVisible()
   await expect(page.getByRole("status").filter({ hasText: "Loading fleet data" })).toHaveCount(0)
 
@@ -163,7 +181,7 @@ test("minting a sub-realm keeps the console up while the new realm's reads come 
 
 test("the guardian realm cannot be renamed or archived", async ({ page }) => {
   await page.goto("/protect/realms/g")
-  await expect(page.getByRole("button", { name: "Commission genesis node" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Commission node" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Edit name" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Archive" })).toHaveCount(0)
 })

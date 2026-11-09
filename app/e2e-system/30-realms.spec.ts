@@ -33,14 +33,14 @@ test("an admin mints two sub-realms, and the form refuses what the API would", a
     await page.goto("/protect/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const dialog = page.getByRole("dialog", { name: "New sub-realm" })
-    // Name, then range, then the review that mints it.
+    // Name, then range, then the review that creates it.
     await dialog.getByLabel("Name", { exact: true }).fill(r.name)
     await dialog.getByLabel("Description").fill(r.description)
     await dialog.getByRole("button", { name: "Next" }).click()
     await dialog.getByLabel("Address range", { exact: true }).fill(r.cidr)
     await dialog.getByRole("button", { name: "Next" }).click()
     if (r.name === "office") await evidence(page, "11-new-sub-realm")
-    await dialog.getByRole("button", { name: "Mint sub-realm" }).click()
+    await dialog.getByRole("button", { name: "Create sub-realm" }).click()
     await expect(page).toHaveURL(/\/protect\/realms\/[0-9a-f-]{36}$/)
     await expect(page.getByRole("heading", { level: 1, name: r.name })).toBeVisible()
   }

@@ -24,8 +24,12 @@ const realm = (form: import("@playwright/test").Locator, name: string) =>
   form.getByRole("radio", { name: new RegExp(`^${name}`) })
 
 test("one step at a time, with the way back to each", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
-  await expect(form.getByText("Choose a realm")).toBeVisible()
+  const form = dialog(page, "Commission node")
+  // The labelled step header says where the flow is.
+  await expect(form.getByText("Step 1 of 4")).toBeVisible()
+  await expect(form.getByRole("group", { name: "Realm" })).toBeVisible()
+  // Each realm says how long its delegation, or the realm credential, has left.
+  await expect(form.getByText("Delegation 7 d")).toBeVisible()
   await expect(realm(form, "office")).toBeChecked()
   await expect(form.getByRole("button", { name: "Back", exact: true })).toHaveCount(0)
 
@@ -45,11 +49,11 @@ test("one step at a time, with the way back to each", async ({ page }) => {
   await expect(form).toContainText("10.20.0.2 · lowest free")
 
   // A choice in the review leads back to the step that made it, and a done step is a way back too.
-  await form.getByRole("button", { name: "Edit name" }).click()
+  await form.getByRole("button", { name: "Change name" }).click()
   await expect(form.getByLabel("Name", { exact: true })).toHaveValue("gateway-3")
-  // A wide screen numbers the steps, and a done one leads back; a phone says "Step 2 of 4" and has Back.
+  await expect(form.getByText("Step 2 of 4")).toBeVisible()
+  // A wide screen names each step under its bar, and a done one leads back; a phone has Back.
   if (isMobile(page)) {
-    await expect(form.getByText("Step 2 of 4")).toBeVisible()
     await form.getByRole("button", { name: "Back", exact: true }).click()
   } else {
     await form.getByRole("button", { name: "Back to Realm" }).click()
@@ -58,7 +62,7 @@ test("one step at a time, with the way back to each", async ({ page }) => {
 })
 
 test("the compartment offered follows the realm picked, until the operator writes one", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   const next = form.getByRole("button", { name: "Next" })
   const back = form.getByRole("button", { name: "Back", exact: true })
   const compartments = form.getByLabel("Compartments", { exact: true })
@@ -78,7 +82,7 @@ test("the compartment offered follows the realm picked, until the operator write
 })
 
 test("commissions a member, hands over its manifest once, and lists it", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await expect(realm(form, "office")).toBeChecked()
   await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByLabel("Name", { exact: true })).toBeFocused()
@@ -128,7 +132,7 @@ test("commissions a member, hands over its manifest once, and lists it", async (
 
 test("a manifest that lands after its dialog was closed is never shown", async ({ page }) => {
   const release = await holdAnswers(page, "**/api/guardian/realms/*/nodes", "POST")
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(form.getByRole("button", { name: "Signing…" })).toBeVisible()
@@ -150,7 +154,7 @@ test("a manifest that lands after its dialog was closed is never shown", async (
 })
 
 test("refuses what the API would refuse, with the reason, before moving on", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   const next = form.getByRole("button", { name: "Next" })
   const error = form.getByRole("alert")
   await next.click()
@@ -158,6 +162,9 @@ test("refuses what the API would refuse, with the reason, before moving on", asy
 
   await next.click()
   await expect(error).toHaveText("Enter a name for the node.")
+  // Said under the field it belongs to, which is marked invalid and described by it.
+  await expect(name).toHaveAttribute("aria-invalid", "true")
+  await expect(name).toHaveAccessibleDescription(/Enter a name for the node\.$/)
 
   await name.fill("gate/way")
   await next.click()
@@ -171,6 +178,8 @@ test("refuses what the API would refuse, with the reason, before moving on", asy
   await form.getByLabel("Compartments", { exact: true }).fill("office, has space")
   await next.click()
   await expect(error).toContainText("Compartment “has space” contains an unsupported character")
+  await expect(form.getByLabel("Compartments", { exact: true })).toHaveAttribute("aria-invalid", "true")
+  await expect(name).not.toHaveAttribute("aria-invalid", "true")
 
   await form.getByLabel("Compartments", { exact: true }).fill("office")
   await form.getByLabel(/Overlay address/).fill("10.30.0.9")
@@ -190,7 +199,7 @@ test("refuses what the API would refuse, with the reason, before moving on", asy
 })
 
 test("a genesis node asks for its public address instead of compartments", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await realm(form, "guardian realm").check()
   await expect(form.locator("label").filter({ has: page.getByRole("radio", { name: /^guardian realm/ }) })).toContainText("Genesis")
   await form.getByRole("button", { name: "Next" }).click()
@@ -207,17 +216,17 @@ test("a genesis node asks for its public address instead of compartments", async
 })
 
 test("observe traffic is on unless unticked, and the machine is brought up as it says", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByLabel("Name", { exact: true }).fill("kiosk-1")
   await form.getByRole("button", { name: "Next" }).click()
   // Still the API's `flows`: one switch for flow records and the PQC inventory.
   const observe = form.getByRole("checkbox", { name: "Observe traffic" })
   await expect(observe).toBeChecked()
-  await expect(form.getByText("Auditors can see its connections, traffic volume and quantum risk.")).toBeVisible()
+  await expect(form.getByText("Auditors see its connections, traffic volume and quantum risk, never the content.")).toBeVisible()
   await observe.uncheck()
   await form.getByRole("button", { name: "Next" }).click()
-  await expect(form.getByRole("definition").filter({ hasText: /^Off\s*Edit$/ })).toBeVisible()
+  await expect(form.getByRole("definition").filter({ hasText: /^Off\s*Change$/ })).toBeVisible()
 
   const [sent] = await Promise.all([
     page.waitForRequest((r) => r.url().endsWith("/nodes") && r.method() === "POST"),
@@ -230,7 +239,7 @@ test("observe traffic is on unless unticked, and the machine is brought up as it
 })
 
 test("cancel commissions nothing", async ({ page }) => {
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByLabel("Name", { exact: true }).fill("never-made")
   await form.getByRole("button", { name: "Cancel" }).click()

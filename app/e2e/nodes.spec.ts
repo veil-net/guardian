@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { asRole, dialog, expect, expectNoOverlay, expectRefusal, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { asRole, chooseRealm, dialog, expect, expectNoOverlay, expectRefusal, expectScope, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 /** Morgan Hale's Keycloak id, as the fixture accounts carry it. */
 const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
@@ -26,13 +26,13 @@ test("search matches name, address, AnchorID and owner, and says when nothing do
 })
 
 test("a realm narrows the list and its counts, and the address keeps it", async ({ page }) => {
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("field")
+  await chooseRealm(page, "field")
   await expect(page).toHaveURL(/\/protect\/nodes\?realm=field$/)
   await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
   await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).first()).toContainText("field")
   await page.reload()
-  await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("field")
+  await expectScope(page, "field")
 })
 
 test("refresh reads the fleet again, and says when", async ({ page }) => {
@@ -88,7 +88,7 @@ test("pages ten at a time, or more on request", async ({ page }) => {
 })
 
 test("exports the rows on screen as CSV", async ({ page }) => {
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("office")
+  await chooseRealm(page, "office")
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()])
   expect(download.suggestedFilename()).toBe("nodes-2026-09-23.csv")
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
@@ -198,7 +198,7 @@ test("a row opens its machine by pointer or keyboard, and Escape closes it", asy
   await expect(sheet).toContainText("conflux up --subnet 192.168.20.0/24")
   await expect(sheet).toContainText("Connected")
   await expect(sheet.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
-  await expect(sheet.getByRole("region", { name: "gateway-1 details" })).toContainText("Connections")
+  await expect(sheet.getByRole("region", { name: "gateway-1 details" })).toContainText("Owner and placement")
   await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await expect(sheet.getByRole("region", { name: "Connectivity" }).getByText("Connections")).toBeVisible()
   await sheet.getByRole("tab", { name: "Renewals" }).click()
@@ -239,7 +239,14 @@ test.describe("revoking", () => {
 
     const confirm = dialog(page, "Revoke ws-ops-03?")
     const stop = confirm.getByRole("button", { name: "Revoke node" })
-    await expect(confirm).toContainText("keeps its current credential until 27 Sep 2026")
+    // What it does, in order: now, when its credential runs out, and whether it can be undone.
+    const what = confirm.getByRole("definition")
+    await expect(what).toHaveText([
+      "Its next renewal is refused. Its telemetry credential is removed, so telemetry stops.",
+      "Its current credential expires, in 3 days, and it stops working. Until then it can still reach office.",
+      "Not possible. To return the node to service, commission it again; it receives a new AnchorID.",
+    ])
+    await expect(confirm.getByRole("term")).toHaveText(["Now", "27 Sep 2026", "Undo"])
     await expect(stop).toBeDisabled()
     await confirm.getByLabel(/to confirm/).fill("ws-ops-0")
     await expect(stop).toBeDisabled()

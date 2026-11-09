@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, test, toast } from "./fixtures"
+import { asRole, chooseRealm, dialog, expect, isMobile, test, toast } from "./fixtures"
 
 /**
  * Evidence over the fixture deployment: eighteen items, each downloaded on its
@@ -31,7 +31,7 @@ test("every item, what it covers, and its download for the period and realm the 
   await covers.getByLabel("To").fill("2026-06-30")
   // The realm is the top bar's scope, which the address keeps beside the period.
   await expect(covers.getByRole("combobox")).toHaveCount(0)
-  await page.getByRole("combobox", { name: "Realm" }).selectOption("office")
+  await chooseRealm(page, "office")
   await expect(page).toHaveURL(/\/audit\/evidence\?from=2026-01-01&to=2026-06-30&realm=office$/)
   await expect(library).toContainText("Scope: 1 Jan 2026 to 30 Jun 2026 · office")
   // The period's last day is the picker's; the API's `to` is the instant after it.
@@ -73,7 +73,7 @@ test("a pack in steps: frameworks, period and realms, what goes in and what cann
   await form.getByRole("button", { name: "Next" }).click()
 
   const review = form.getByRole("definition")
-  await expect(review).toHaveText([/^CPS 230\s*Edit$/, /^1 Jan 2026 to 31 Mar 2026\s*Edit$/, /^office\s*Edit$/])
+  await expect(review).toHaveText([/^CPS 230\s*Change$/, /^1 Jan 2026 to 31 Mar 2026\s*Change$/, /^office\s*Change$/])
   await expect(form.getByRole("list", { name: "Pack contents" }).getByRole("listitem")).toHaveText([
     /^Node inventory\s*As at download$/,
     /^Credential renewals\s*All records in the period$/,
@@ -86,7 +86,7 @@ test("a pack in steps: frameworks, period and realms, what goes in and what cann
   await expect(form.getByRole("note", { name: "Unavailable items" })).toHaveCount(0)
 
   // SOC 2 does, and no review closed in the first quarter.
-  await form.getByRole("button", { name: "Edit frameworks" }).click()
+  await form.getByRole("button", { name: "Change frameworks" }).click()
   await form.getByRole("checkbox", { name: "SOC 2" }).click()
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByRole("button", { name: "Next" }).click()

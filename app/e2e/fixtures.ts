@@ -268,6 +268,33 @@ export async function discoverScope(page: Page, change: { realm?: string; policy
   await closeScope(page)
 }
 
+/**
+ * Chooses the realm scope as the viewport offers it: the top bar's select on a
+ * wide screen; on a phone, the button at the title's end ("Realm: All
+ * realms"), opening the scope sheet, whose radio lands as it is chosen.
+ */
+export async function chooseRealm(page: Page, realm: string) {
+  if (!isMobile(page)) return page.getByRole("combobox", { name: "Realm" }).selectOption(realm)
+  await page.getByRole("button", { name: /^Realm: / }).click()
+  const sheet = dialog(page, "Scope")
+  // The choice is the address's, which follows the click a moment later: a click, then the state.
+  const radio = sheet.locator(`input[type=radio][value="${realm}"]`)
+  await radio.click()
+  await expect(radio).toBeChecked()
+  await sheet.getByRole("button", { name: "Done" }).click()
+  await expect(sheet).toHaveCount(0)
+}
+
+/** The realm scope a Protect page reads, as the viewport shows it: the top bar's select, or the scope sheet's choice. */
+export async function expectScope(page: Page, realm: string) {
+  if (!isMobile(page)) return expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue(realm)
+  await page.getByRole("button", { name: /^Realm: / }).click()
+  const sheet = dialog(page, "Scope")
+  await expect(sheet.locator(`input[type=radio][value="${realm}"]`)).toBeChecked()
+  await sheet.getByRole("button", { name: "Done" }).click()
+  await expect(sheet).toHaveCount(0)
+}
+
 /** The realm a Discover page reads, as the viewport shows it: the top bar's select, or the scope sheet's choice. */
 export async function expectRealm(page: Page, realm: string) {
   if (!isMobile(page)) return expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue(realm)

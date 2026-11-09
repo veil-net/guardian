@@ -50,7 +50,7 @@ test("an admin blocks a running machine from the console, and the realm shuts it
 
   const admin = await as("sysadmin")
   const db = await openNode(admin, "db", "Access")
-  await db.getByRole("button", { name: "Block", exact: true }).click()
+  await db.getByRole("button", { name: "Block node", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Block db?" })
   await dialog.getByLabel("Reason").fill("system suite: shut out while it runs")
   await evidence(admin, "55-block-dialog")

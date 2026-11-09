@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, nodeSheet, test } from "./fixtures"
+import { asRole, dialog, expect, expectScope, isMobile, nodeSheet, test } from "./fixtures"
 
 /**
  * The suite's home: each product's posture in a figure tile from the reads the
@@ -70,13 +70,13 @@ test("needs attention groups by severity, worst first, and each row leads to whe
   // The realm the links above named is the top bar's scope now: the record opens on it, and its address keeps it.
   await rows.filter({ hasText: "refused in the last 24 h" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/protect\/renewals\?realm=office$/)
-  await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("office")
+  await expectScope(page, "office")
 })
 
 test("the main action is commissioning, for a manager and up", async ({ page }) => {
   await page.goto("/overview")
   await page.getByRole("button", { name: "Commission node" }).click()
-  await expect(dialog(page, "Commission a node")).toBeVisible()
+  await expect(dialog(page, "Commission node")).toBeVisible()
 })
 
 test("the whole fleet's CBOM downloads from the header @desktop", async ({ page }) => {

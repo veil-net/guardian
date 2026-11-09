@@ -90,17 +90,21 @@ test("a sub-realm is archived only once nothing in it is active", async ({ as })
   const admin = await as("sysadmin")
   const lab = load().realms.lab
   await admin.goto(`/protect/realms/${lab}`)
-  await admin.getByRole("button", { name: "Archive" }).click()
-  await admin.getByRole("dialog", { name: "Archive lab?" }).getByRole("button", { name: "Archive realm" }).click()
-  await expect(admin.locator("[data-slot=toast]").filter({ hasText: /Realm has 2 active nodes\./ })).toBeVisible()
+  // While nodes are active the page says so beside the button, which stays disabled: the API refuses it the same way.
+  const archive = admin.getByRole("button", { name: "Archive realm" })
+  await expect(archive).toBeDisabled()
+  await expect(admin.getByText("Revoke its 2 active nodes first.")).toBeVisible()
+  const refused = await call(admin, "DELETE", `/realms/${lab}`)
+  expect(refused.status).toBe(409)
+  expect(JSON.stringify(refused.body)).toMatch(/Realm has 2 active nodes\./)
   await evidence(admin, "31-archive-refused")
-  await admin.keyboard.press("Escape")
 
   for (const name of ["lab-1", "lab-2"]) {
     expect((await call(admin, "DELETE", `/realms/${lab}/nodes/${node(name).id}`)).status, `revoke ${name}`).toBe(200)
   }
   await admin.goto(`/protect/realms/${lab}`)
-  await admin.getByRole("button", { name: "Archive" }).click()
+  await expect(archive).toBeEnabled()
+  await archive.click()
   await admin.getByRole("dialog", { name: "Archive lab?" }).getByRole("button", { name: "Archive realm" }).click()
   await expect(admin).toHaveURL(/\/protect\/realms$/)
   await expect(admin.getByRole("main").getByRole("link", { name: /^lab/ })).toHaveCount(0)
