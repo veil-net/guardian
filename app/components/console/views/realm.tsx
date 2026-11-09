@@ -23,10 +23,12 @@ import {
   dataPanelBody,
   FactList,
   FigureStrip,
+  HeaderFold,
   Meter,
   Page,
   PanelHeader,
   RowOpenButton,
+  StickyHeader,
   TableRows,
   rowOpenProps,
   tableCell,
@@ -107,7 +109,8 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
 
   return (
     <Page>
-      <div className="flex flex-wrap items-start gap-3.5">
+      {/* Pinned as the page scrolls; on a phone the realm ID and the description fold away once it has. */}
+      <StickyHeader className="flex flex-wrap items-start gap-3.5">
         <Link href="/protect/realms" aria-label="Back to Realms" className={cn(buttonVariants({ variant: "outline", size: "icon" }), "mt-0.5")}>
           <ChevronLeftIcon />
         </Link>
@@ -135,27 +138,32 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             </InlineEdit>
             <Badge variant="secondary">{r.isRoot ? "Genesis tier · depth 0" : `Sub-realm · depth ${r.depth}`}</Badge>
           </div>
-          <div className="font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
+          <HeaderFold>
+            <div className="font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
+          </HeaderFold>
           {(r.desc || editable) && (
-            <InlineEdit
-              label="description"
-              value={r.desc}
-              canEdit={editable}
-              multiline
-              maxLength={256}
-              className="mt-1"
-              onSave={async (description) => {
-                await rename.mutateAsync({ realmId: r.id, name: r.name, description })
-                g.flash("Description saved.")
-              }}
-            >
-              <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>
-                {r.desc || "No description"}
-              </p>
-            </InlineEdit>
+            <HeaderFold>
+              <InlineEdit
+                label="description"
+                value={r.desc}
+                canEdit={editable}
+                multiline
+                maxLength={256}
+                className="mt-1"
+                onSave={async (description) => {
+                  await rename.mutateAsync({ realmId: r.id, name: r.name, description })
+                  g.flash("Description saved.")
+                }}
+              >
+                <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>
+                  {r.desc || "No description"}
+                </p>
+              </InlineEdit>
+            </HeaderFold>
           )}
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        {/* On a phone the actions take the width, pinned at the top. */}
+        <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">
           {editable && (
             <Button variant="destructive" onClick={() => g.openModal({ kind: "archive-realm", realmId: r.id })}>
               Archive
@@ -168,7 +176,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             </Button>
           )}
         </div>
-      </div>
+      </StickyHeader>
 
       <FigureStrip
         label={`${r.label} at a glance`}
