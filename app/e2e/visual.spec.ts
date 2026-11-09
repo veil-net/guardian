@@ -163,6 +163,15 @@ test.describe("screens @visual", () => {
     await expect(form).toHaveScreenshot("audit-pack.png")
   })
 
+  test("closing an audit", async ({ page }) => {
+    await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")
+    await page.getByRole("button", { name: "Close audit" }).click()
+    const confirm = dialog(page, "Close SOC 2 Type II · FY2026?")
+    await expect(confirm).toContainText("A closed audit cannot be opened again.")
+    await settle(page)
+    await expect(confirm).toHaveScreenshot("audit-close.png")
+  })
+
   test("an outside auditor's console", async ({ page }) => {
     await asRole(page, "external-auditor")
     await page.goto("/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001")

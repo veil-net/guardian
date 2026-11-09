@@ -45,7 +45,8 @@ async function decide(page: Page, scope: Locator, username: string, decision: "K
 test("the reviews newest first, and the open one below with what bears on each account", async ({ page }) => {
   await page.goto("/audit/reviews")
   await expect(page.getByRole("heading", { level: 1, name: "Access reviews" })).toBeVisible()
-  const list = isMobile(page) ? page.getByRole("list", { name: "Reviews" }).getByRole("listitem") : page.locator("main table").first().locator("tbody tr")
+  const all = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "All reviews", exact: true }) })
+  const list = isMobile(page) ? page.getByRole("list", { name: "Reviews" }).getByRole("listitem") : all.locator("tbody tr")
   await expect(list).toHaveText([/November 2026.*Open/, /Q3 2026.*Closed/, /Q2 2026.*Closed/])
   if (!isMobile(page)) {
     await expect(list.nth(1)).toContainText("No independent reviewer")
@@ -55,6 +56,9 @@ test("the reviews newest first, and the open one below with what bears on each a
       "href",
       `/api/guardian/audit/reviews/${B003}/review.csv`
     )
+    // The one open above is marked in the list.
+    await expect(list.first()).toHaveAttribute("aria-current", "true")
+    await expect(list.first()).toContainText("Shown above")
   }
 
   const card = reviewCard(page, "Access review · November 2026")
@@ -62,7 +66,16 @@ test("the reviews newest first, and the open one below with what bears on each a
   const filter = card.getByRole("tablist", { name: "Filter accounts" })
   for (const name of ["All 6", "Undecided 4", "Decided 2"]) await expect(filter.getByRole("tab", { name })).toBeVisible()
   await expect(account(card, page, "m.hale")).toContainText(/Keep.*by kc-break-glass, 2 Nov 2026/)
-  await expect(account(card, page, "j.wren")).toContainText(isMobile(page) ? "disabled · 2 nodes · 3 certificates" : "Manager · disabled")
+  await expect(account(card, page, "j.wren")).toContainText(
+    isMobile(page) ? "disabled · 2 nodes · 3 certificates" : /j\.wren\s*disabled\s*Manager\s*2\s*nodes\s*3\s*certificates\s*2\s*changes\s*17 Sep 2026/
+  )
+  // How far it has got, and who may still decide what: her own row is nobody's.
+  await expect(card).toContainText(/2 of 6\s*decided/)
+  await expect(card).toContainText(/2\s*decided\s*3\s*for you to decide\s*1\s*no eligible reviewer/)
+  await expect(card.getByRole("img", { name: "2 of 6 decided, 3 for you to decide, 1 no eligible reviewer" })).toBeVisible()
+  await expect(card.getByRole("note")).toHaveText(
+    "Separation of duties. Your account stays undecided: the only other admin, kc-break-glass, started this review. Closing records no independent reviewer."
+  )
   const [file] = await Promise.all([page.waitForEvent("download"), card.getByRole("link", { name: "Export CSV" }).click()])
   expect(file.suggestedFilename()).toBe(`access-review-${B003}.csv`)
 })
@@ -75,6 +88,7 @@ test("an admin decides every account another admin may not, then closes the revi
   await expect(card.getByRole("button", { name: "Edit decision for r.okafor" })).toBeDisabled()
   // Closing waits for every row some admin may decide.
   await expect(card.getByRole("button", { name: "Close review" })).toBeDisabled()
+  await expect(card.getByText("3 accounts are still undecided.").filter({ visible: true })).toBeVisible()
   const early = await write(page, baseURL, "POST", `${B003}/close`, {})
   expect(early.status()).toBe(409)
   expect(((await early.json()) as { message: string }).message).toBe("3 accounts are still undecided.")
@@ -89,12 +103,19 @@ test("an admin decides every account another admin may not, then closes the revi
   await card.getByRole("button", { name: "Close review" }).click()
   const close = dialog(page, "Close Access review · November 2026?")
   await expect(close).toContainText("Once closed, no decision can be changed")
+  await expect(close.getByRole("definition")).toHaveText([
+    "Once closed, no decision can be changed, and nothing more is decided in it.",
+    "Access in People is not changed; apply the decisions there.",
+    "This cannot be undone.",
+  ])
   await expect(close).toContainText("1 account no other admin can decide stays undecided. The review records that it had no independent reviewer.")
   await close.getByLabel("Note").fill("Quarterly review")
   await close.getByRole("button", { name: "Close review" }).click()
   await expect(toast(page, "Access review · November 2026 closed. No independent reviewer is recorded.")).toBeVisible()
   await expect(card).toContainText("closed by r.okafor")
   await expect(card.getByText("No independent reviewer")).toBeVisible()
+  await expect(card).toContainText("Closed with r.okafor undecided: no other admin could decide it.")
+  await expect(card).toContainText(/5\s*decided\s*1\s*left undecided/)
   await expect(account(card, page, "r.okafor")).toContainText("Undecided")
   await expect(card.getByRole("button", { name: /^(Edit decision|Close review)/ })).toHaveCount(0)
 
@@ -146,6 +167,7 @@ test("a review closed with no other admin says it had no independent reviewer", 
   const card = reviewCard(page, "Access review · Q2 2026")
   await expect(card).toContainText("closed by r.okafor, 30 Jun 2026")
   await expect(card.getByText("No independent reviewer")).toBeVisible()
+  await expect(card).toContainText("Closed by r.okafor, who started it: no other admin was enabled.")
   // Her own row, and the other admin's, which she as the starter could not decide.
   await expect(account(card, page, "r.okafor")).toContainText("Undecided")
   await expect(account(card, page, "kc-break-glass")).toContainText("Undecided")
