@@ -5,7 +5,6 @@ import { cn } from "cn"
 import { Meter, StatusDot } from "@/components/console/primitives"
 import type {
   ApiCertificate,
-  ApiEndpoint,
   ApiPkiEvent,
   CertProfile,
   CertStatus,
@@ -117,13 +116,6 @@ export function CertStatusMark({ c, className }: { c: Pick<ApiCertificate, "stat
   )
 }
 
-/** How long a live certificate has left, short: "9 d", "expired", "revoked". */
-export function certShort(c: Pick<ApiCertificate, "status" | "notAfter">) {
-  if (c.status === "revoked") return "revoked"
-  const d = daysLeft(c.notAfter)
-  return d < 0 ? "expired" : `${d} d`
-}
-
 /** Its days as the time-left column says them: "9 d", "3 d ago", or a dash once revoked. */
 export function certDays(c: Pick<ApiCertificate, "status" | "notAfter">) {
   if (c.status === "revoked") return "—"
@@ -174,27 +166,8 @@ export function expiryText(c: Pick<ApiCertificate, "status" | "notAfter" | "revo
   return d === 0 ? "today" : d === 1 ? "in a day" : `in ${d} days`
 }
 
-/** The line under an expiry date in the table: how far off, or why it ended. */
-export function expiryNote(c: Pick<ApiCertificate, "status" | "notAfter" | "revocationReason">) {
-  if (c.status === "revoked") return REASON_LABEL[c.revocationReason ?? ""] ?? c.revocationReason ?? "revoked"
-  const d = daysLeft(c.notAfter)
-  if (d < 0) return `${-d} day${d === -1 ? "" : "s"} ago`
-  return d === 0 ? "today" : d === 1 ? "in a day" : `in ${d} days`
-}
-
 export const endpointName = (e: { host: string; port: number }) =>
   `${e.host.includes(":") ? `[${e.host}]` : e.host}:${e.port}`
-
-/** What a probe's requirement came to, in a few words. */
-export function requirementText(e: Pick<ApiEndpoint, "outcome" | "report">) {
-  if (!e.outcome) return "Not probed"
-  if (e.outcome === "holds") {
-    return e.report?.chainValid && e.report.authentication === "pqc"
-      ? "Pass: post-quantum key exchange and authentication"
-      : "Pass: post-quantum key exchange"
-  }
-  return e.report?.problem ?? OUTCOME_LABEL[e.outcome]
-}
 
 /** One line of a certificate's record. */
 export function eventText(e: ApiPkiEvent): string {
