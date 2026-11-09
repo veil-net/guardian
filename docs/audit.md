@@ -171,6 +171,12 @@ signing with ML-DSA -- each tied in the catalogue to
 the requirements it bears on. They run hourly, and when a manager asks
 (`POST /audit/tests/run`).
 
+- **When they run.** The first run is a minute after the API starts, and then
+  one an hour, counted from the start. Each test says when the next of those
+  falls (`nextRunAt`) and how far apart they are (`everySeconds`); a run a
+  manager asks for moves neither. Kept by the API that runs the timers, so it
+  starts again with it.
+
 - **A status, and what it found.** `failing` is a control not holding;
   `attention` is something a person should look at, including a source that
   could not be read this run (Keycloak, an admin node), which is never taken as
@@ -196,12 +202,19 @@ period. Outside auditors join it by an admin admitting their account
   lists the audits they are in and gets 404 for any other, so cannot learn what
   else exists; removed, they read nothing of it. Everyone at auditor and above
   reads every audit.
+- **The list counts each audit** (`GET /audit/audits`): who is admitted now
+  (`admitted`, their usernames), how many were removed (`removed`) and its
+  requests by status (`requestCounts`), counted by the database across the
+  list rather than read audit by audit. An outside auditor's counts are of its
+  own audits, and say no more than each one's page shows it.
 - **Its period and frameworks, whatever is asked.** An item read through an
   audit (`/audit/audits/:id/evidence/:item`) and a pack built through it
   (`…/packs/new`) are for the audit's period, and an item its frameworks do not
   call on is a 404: a CPS 230 audit's auditors read nothing of who signed in.
-  An answer cites only those items too. Its auditors check a pack's key at
-  `GET /audit/audits/:id/signing-keys`.
+  An answer cites only those items too. `GET /audit/audits/:id/evidence` names
+  them -- each item's id, name, kind and description, as the catalogue has it --
+  which is how an outside auditor, who reads no catalogue, knows them. Its
+  auditors check a pack's key at `GET /audit/audits/:id/signing-keys`.
 - **Outside, and independent.** An account holding a role of the ladder is not
   admitted as an audit's auditor, and nobody accepts or rejects an answer they
   gave.
