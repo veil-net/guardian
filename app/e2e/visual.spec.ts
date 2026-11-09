@@ -46,6 +46,7 @@ test.describe("screens @visual", () => {
     ["manage", "/manage"],
     ["people", "/manage/people"],
     ["person", "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"],
+    ["person-locked", "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003"],
     ["certificates", "/manage/certificates"],
     ["authorities", "/manage/authorities"],
     ["activity", "/manage/activity"],
@@ -121,6 +122,8 @@ test.describe("screens @visual", () => {
     await page.getByRole("button", { name: /^Open intranet\.office\.example\.gov/ }).click()
     const sheet = page.locator("[data-slot=sheet-content]")
     await expect(sheet).toContainText("Public key pin")
+    // At rest before anything in it is pressed: a press on a sheet still sliding in is retried.
+    await expect(sheet).not.toHaveAttribute("data-starting-style")
     await settle(page)
     await expect(sheet).toHaveScreenshot("certificate-sheet.png")
     await sheet.getByRole("button", { name: "Revoke" }).click()
@@ -176,6 +179,41 @@ test.describe("screens @visual", () => {
     await expect(row.getByRole("form", { name: "Edit s.ibarra’s role" })).toBeVisible()
     await settle(page)
     await expect(page.locator("main [data-slot=card]")).toHaveScreenshot("people-role.png")
+  })
+
+  test("create account and its temporary password", async ({ page }) => {
+    await page.goto("/manage/people")
+    await page.getByRole("button", { name: "Create account" }).click()
+    const form = dialog(page, "Create account")
+    await expect(form).not.toHaveAttribute("data-starting-style")
+    await form.getByRole("button", { name: "Next" }).click()
+    await expect(form.getByRole("alert")).toBeVisible()
+    await settle(page)
+    await expect(form).toHaveScreenshot("account-person.png")
+    await form.getByLabel("Username").fill("a.kim")
+    await form.getByLabel("First name").fill("Ari")
+    await form.getByLabel("Last name").fill("Kim")
+    await form.getByRole("button", { name: "Next" }).click()
+    await form.getByRole("button", { name: "Next" }).click()
+    await form.getByRole("button", { name: "Create account" }).click()
+    const shown = dialog(page, "Temporary password for a.kim")
+    await expect(shown).toContainText("Pending setup")
+    await settle(page)
+    await expect(shown).toHaveScreenshot("account-password.png")
+  })
+
+  test("certificate issued", async ({ page }) => {
+    await page.goto("/manage/certificates")
+    await page.getByRole("button", { name: "Issue certificate" }).click()
+    const issue = dialog(page, "Issue certificate")
+    await issue.getByLabel("Or paste the request").fill("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n")
+    await expect(issue.getByText(/^Signature verified\./)).toBeVisible()
+    for (let i = 0; i < 3; i++) await issue.getByRole("button", { name: "Next" }).click()
+    await issue.getByRole("button", { name: "Issue certificate" }).click()
+    const done = dialog(page, "Certificate issued")
+    await expect(done).toContainText("Recorded in the certificate log.")
+    await settle(page)
+    await expect(done).toHaveScreenshot("certificate-issued.png")
   })
 
   test("issue certificate", async ({ page }) => {

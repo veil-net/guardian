@@ -171,6 +171,34 @@ export const nodeSheet = (page: Page, name: string) => page.locator("[data-slot=
   has: page.getByRole("heading", { name, exact: true }),
 })
 
+/**
+ * A facet's choice as the viewport offers it (Activity's, a table with facets
+ * beside it): beside the table on a wide screen, in the Filters sheet on a
+ * phone, which this opens. Its name is its words and its count.
+ */
+export async function facet(page: Page, label: string) {
+  if (isMobile(page)) {
+    if (!(await dialog(page, "Filters").isVisible())) await page.getByRole("button", { name: /^Filters/ }).click()
+    await expect(dialog(page, "Filters")).toBeVisible()
+  }
+  return page.getByRole("checkbox", { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d+$`) })
+}
+
+/**
+ * Ticks or clears a facet's choice, then waits for the address to follow; a
+ * phone's sheet then closes on the rows it leaves (`Show 4 entries`).
+ */
+export async function pickFacet(page: Page, label: string, on = true) {
+  const box = await facet(page, label)
+  await box.click()
+  if (on) await expect(box).toBeChecked()
+  else await expect(box).not.toBeChecked()
+  if (isMobile(page)) {
+    await dialog(page, "Filters").getByRole("button", { name: /^Show \d+ / }).click()
+    await expect(dialog(page, "Filters")).toHaveCount(0)
+  }
+}
+
 /** Rows of the first table on the page, header excluded. */
 export const tableRows = (page: Page) => page.locator("table tbody tr")
 

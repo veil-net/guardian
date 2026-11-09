@@ -1,14 +1,14 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, test } from "./fixtures"
 
 /**
  * Certificate management over the fixture deployment: two authorities
  * (Northern Command, two tiers; Lab, one), 24 certificates — 20 valid, 3 of
- * them expiring, 2 revoked, 2 expired, 21 quantum-safe — and 6 endpoints, 3 of
- * which fail the post-quantum requirement. The endpoints are Discover's page
- * now (endpoints.spec.ts), and the authorities Manage's own (authorities.spec.ts);
- * the figures here lead there.
+ * them expiring, 2 revoked, 2 expired, 21 on post-quantum keys — and 6
+ * endpoints, 3 of which fail the post-quantum requirement. The endpoints are
+ * Discover's page (endpoints.spec.ts), and the authorities Manage's own
+ * (authorities.spec.ts); a served certificate's probe leads there.
  */
 
 /** "Showing 1–10 of 24": how many rows the filters leave. */
@@ -27,19 +27,20 @@ async function open(page: Page, cn: string) {
 }
 
 test.describe("certificates", () => {
-  test("the figures, then every certificate, soonest to end first", async ({ page }) => {
+  test("the line, then every certificate, soonest to end first", async ({ page }) => {
     await page.goto("/manage/certificates")
     await expect(page.getByRole("heading", { level: 1, name: "Certificates" })).toBeVisible()
-    await expect(page.getByText("Across 2 authorities")).toBeVisible()
-    await expect(page.getByText("Soonest: git.office, in 9 days")).toBeVisible()
-    await expect(page.getByText("Of the endpoints probed")).toBeVisible()
+    await expect(page.getByText("24 certificates from 2 authorities; 2 expired and 3 expire within 30 days.")).toBeVisible()
+    await expect(page.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", "/api/guardian/pki/certificates/export.csv")
     await expect(showing(page, 24)).toBeVisible()
 
     const status = page.getByRole("tablist", { name: "Status" })
-    for (const name of ["All 24", "Valid 20", "Expiring 3", "Revoked 2", "Expired 2"])
+    for (const name of ["All 24", "Valid 20", "Expiring 3", "Expired 2", "Revoked 2"])
       await expect(status.getByRole("tab", { name, exact: true })).toBeVisible()
     // No tabs of pages any more: the authorities are Manage's own page, the endpoints Discover's.
     await expect(page.getByRole("tablist", { name: "View" })).toHaveCount(0)
+    // The keys' select counts each.
+    await expect(page.getByRole("combobox", { name: "Key" }).getByRole("option")).toHaveText(["Any key", "Post-quantum keys · 21", "Classical keys · 3"])
     // Each filter sits in the address, so a link opens it.
     await status.getByRole("tab", { name: "Expiring 3", exact: true }).click()
     await expect(page).toHaveURL(/\/manage\/certificates\?status=expiring$/)
@@ -54,15 +55,30 @@ test.describe("certificates", () => {
     await expect(page.getByRole("combobox", { name: "Key" })).toHaveValue("classical")
   })
 
-  test("the figures lead to their lists", async ({ page }) => {
+  test("each row's time left, status and where it is served, as the row says them @desktop", async ({ page }) => {
     await page.goto("/manage/certificates")
-    const strip = page.getByRole("region", { name: "At a glance" })
-    await strip.getByRole("link", { name: "Expiring in 30 days" }).click()
-    await expect(page).toHaveURL(/\/manage\/certificates\?status=expiring$/)
-    await expect(showing(page, 3)).toBeVisible()
-    await strip.getByRole("link", { name: "Issued and valid" }).click()
-    await expect(page).toHaveURL(/\/manage\/certificates\?status=valid$/)
-    await expect(showing(page, 20)).toBeVisible()
+    const row = (cn: string) => page.getByRole("row").filter({ has: opener(page, cn) })
+    await expect(row("staging.office.example.gov").getByRole("cell").nth(2)).toHaveText(/10 d ago\s*13 Sep 2026$/)
+    await expect(row("staging.office.example.gov").getByRole("cell").nth(3)).toHaveText("Expired")
+    await expect(row("git.office.example.gov").getByRole("cell").nth(2)).toHaveText(/[^\d]9 d\s*2 Oct 2026$/)
+    await expect(row("ldap.office.example.gov").getByRole("cell").nth(1)).toHaveText(/ECDSA P-384\s*Classical/)
+    await expect(row("mail.example.gov").getByRole("cell").nth(3)).toHaveText(/Revoked\s*17 Sep 2026 · superseded/)
+    // Where it is served, and how the latest probe went: that leads to TLS endpoints on its status.
+    await expect(row("nexus.office.example.gov").getByRole("cell").nth(4)).toContainText("nexus.office.example.gov:8443")
+    await expect(row("nexus.office.example.gov").getByRole("cell").nth(4)).toContainText("Failing")
+  })
+
+  test("a served certificate's probe leads to TLS endpoints, on its status", async ({ page }) => {
+    await page.goto("/manage/certificates?status=expiring")
+    if (isMobile(page)) {
+      // A phone's card opens the sheet, where the endpoint's probe is.
+      await opener(page, "nexus.office.example.gov").click()
+      await sheet(page).getByRole("tab", { name: "Endpoints 1" }).click()
+      await expect(sheet(page).getByRole("region", { name: "nexus.office.example.gov:8443" })).toContainText("Failing")
+      return
+    }
+    await page.getByRole("link", { name: /^Failing: .* on nexus\.office\.example\.gov:8443$/ }).click()
+    await expect(page).toHaveURL(/\/discover\/endpoints\?filter=failing$/)
   })
 
   test("a serial, with or without its colons, finds its certificate", async ({ page }) => {
@@ -84,6 +100,11 @@ test.describe("certificates", () => {
     await expect(s.getByText("41:24:71:9C:0E:5B:AA:13:7F:22:C8:61:D0:4E:9A:AB")).toBeVisible()
     await expect(s.getByText("https://guardian.example.gov/ca/northern-command/ca.crl")).toBeVisible()
 
+    // The chain checked now, at the top whichever tab is open.
+    await expect(s.getByRole("status")).toContainText(/^Chain verified for intranet\.office\.example\.gov as a server certificate, against CRL 14: not revoked\./)
+    await expect(s).toContainText(/Valid to\s*\d{1,2} \w{3} \d{2}:\d{2} UTC/)
+    await expect(s).toContainText(/Renewal window\s*Opens \d{1,2} \w{3} 2026, 30 days before expiry/)
+
     await s.getByRole("tab", { name: "Chain" }).click()
     await expect(s.getByText("ML-DSA from root to leaf. No certificate in this chain can be forged by a quantum computer.")).toBeVisible()
     await expect(
@@ -94,12 +115,15 @@ test.describe("certificates", () => {
 
     await s.getByRole("tab", { name: "Endpoints 1" }).click()
     await expect(s.getByRole("region", { name: "intranet.office.example.gov:443" })).toBeVisible()
-    await expect(s.getByText("Pass: post-quantum key exchange and authentication")).toBeVisible()
+    await expect(s.getByRole("region", { name: "intranet.office.example.gov:443" })).toContainText(
+      /Passing\s*Post-quantum key exchange and authentication/
+    )
 
     await s.getByRole("tab", { name: "History" }).click()
     await expect(s.getByText("Issued by r.okafor from a signing request")).toBeVisible()
     await expect(s.getByText("First served on intranet.office.example.gov:443, replacing ECDSA P-256")).toBeVisible()
 
+    // Its files, beside Renew and Revoke at its foot.
     await s.getByRole("button", { name: "Download" }).click()
     await expect(page.getByRole("menuitem", { name: "Certificate and chain PEM" })).toHaveAttribute(
       "href",
@@ -112,10 +136,14 @@ test.describe("certificates", () => {
     await page.getByRole("button", { name: "Issue certificate" }).click()
     const d = dialog(page, "Issue certificate")
     await d.getByText("Generate a key pair").click()
+    // Each step by its name, and each problem under its field.
+    await expect(d.getByText("Step 1 of 4")).toBeVisible()
+    await expect(d.getByRole("list", { name: "Steps" })).toContainText(/Key source.*Subject and names.*Authority.*Review/)
     await d.getByLabel("PKCS#12 passphrase").fill("short")
     await d.getByLabel("Confirm passphrase").fill("short")
     await d.getByRole("button", { name: "Next" }).click()
     await expect(d.getByText("The passphrase must be at least 8 characters.")).toBeVisible()
+    await expect(d.getByLabel("PKCS#12 passphrase")).toHaveAttribute("aria-invalid", "true")
     await d.getByLabel("PKCS#12 passphrase").fill("a passphrase of mine")
     await d.getByLabel("Confirm passphrase").fill("a passphrase of mine")
     await d.getByRole("button", { name: "Next" }).click()
@@ -126,6 +154,7 @@ test.describe("certificates", () => {
     await d.getByPlaceholder("DNS name or IP address").fill("not a name!")
     await d.getByRole("button", { name: "Add" }).click()
     await expect(d.getByText("not a name! is not a valid DNS name or IP address.")).toBeVisible()
+    await expect(d.getByPlaceholder("DNS name or IP address")).toHaveAttribute("aria-invalid", "true")
     await d.getByPlaceholder("DNS name or IP address").fill("")
     await d.getByRole("button", { name: "Next" }).click()
     await d.getByRole("button", { name: "Next" }).click()
@@ -139,6 +168,9 @@ test.describe("certificates", () => {
     await expect(done.getByRole("button", { name: "Download wiki2.office.example.gov.p12" })).toBeVisible()
     await expect(done).toContainText("Shown once. Download it now; it cannot be retrieved later.")
     await expect(done.getByText("wiki2.office.example.gov:443 is now probed for it every 6 hours.")).toBeVisible()
+    await expect(done).toContainText(/Authority\s*Northern Command Issuing CA/)
+    await done.getByRole("button", { name: "Download wiki2.office.example.gov.p12" }).click()
+    await expect(done.getByRole("status")).toHaveText("Downloaded")
     await done.getByRole("button", { name: "Done" }).click()
     await expect(done).toBeHidden()
 
@@ -173,6 +205,11 @@ test.describe("certificates", () => {
     await open(page, "nexus.office.example.gov")
     await sheet(page).getByRole("button", { name: "Revoke" }).click()
     const d = dialog(page, "Revoke nexus.office.example.gov?")
+    // What revoking does, in order, before the name is typed.
+    await expect(d.getByRole("term")).toHaveText(["Now", "Served", "Undo"])
+    await expect(d.getByRole("definition").first()).toHaveText(
+      "Northern Command publishes revocation list 15; clients that check it reject this certificate."
+    )
     await expect(d.getByText(/Still served on nexus\.office\.example\.gov:8443/)).toBeVisible()
     const revoke = d.getByRole("button", { name: "Revoke certificate" })
     await expect(revoke).toBeDisabled()
@@ -182,7 +219,7 @@ test.describe("certificates", () => {
     const done = dialog(page, "Certificate revoked")
     await expect(done.getByText(/key compromise\. Revocation list 15 published/)).toBeVisible()
     await done.getByRole("button", { name: "Close" }).first().click()
-    await expect(sheet(page).getByText(/^\d{1,2} \w{3} \d{4} · key compromise$/)).toBeVisible()
+    await expect(sheet(page).getByText(/^Revoked \d{1,2} \w{3} \d{4} · key compromise$/)).toBeVisible()
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
   })
 

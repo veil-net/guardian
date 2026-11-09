@@ -1,29 +1,37 @@
-import { asRole, dialog, expect, openPage, test, toast } from "./fixtures"
+import { asRole, dialog, expect, facet, isMobile, openPage, test, toast } from "./fixtures"
 
 /**
  * The authorities, Manage's own page: Northern Command (a root and an issuing
- * CA) and Lab (one tier), each with its tiers, counts and lists. An admin makes
+ * CA) and Lab (one tier), each a card with its hierarchy down to what it
+ * issued, and its revocation list. An admin makes
  * one in steps, writes what it is for, sets its lifetimes and publishes its
  * lists again; a manager and an auditor read.
  */
 
-test("the figures, then each authority's tiers, counts and lists", async ({ page }) => {
+test("the line, then each authority's hierarchy, what it issued and its list", async ({ page }) => {
   await page.goto("/manage/authorities")
   await expect(page.getByRole("heading", { level: 1, name: "Authorities" })).toBeVisible()
-  const strip = page.getByRole("region", { name: "At a glance" })
-  await expect(strip).toContainText(/Authorities\s*2\s*2 fully post-quantum/)
-  await expect(strip).toContainText(/Issued\s*24\s*20 valid/)
-  await expect(strip).toContainText(/Next CRL update\s*29 Sep 2026/)
-  await strip.getByRole("link", { name: "Revoked", exact: true }).click()
-  await expect(page).toHaveURL(/\/manage\/certificates\?status=revoked$/)
-  await expect(page.getByText(/^Showing \d+–\d+ of 2$/)).toBeVisible()
+  await expect(page.getByText("2 certificate authorities, both post-quantum from root to leaf.")).toBeVisible()
 
-  await page.goto("/manage/authorities")
   const nc = page.getByRole("region", { name: "Northern Command" })
   await expect(nc.getByText("Root CA and issuing CA · created", { exact: false })).toBeVisible()
-  await expect(nc.getByText("Fully post-quantum")).toBeVisible()
+  await expect(nc.getByText("Post-quantum from root to leaf")).toBeVisible()
+  // Its hierarchy, root first, each key sealed here, down to what it issued.
+  const tiers = nc.getByRole("list", { name: "Northern Command hierarchy" })
+  await expect(tiers.getByText("Northern Command Root CA", { exact: true })).toBeVisible()
+  await expect(tiers.getByText("Northern Command Issuing CA", { exact: true })).toBeVisible()
+  await expect(tiers.getByText("Key sealed")).toHaveCount(2)
   await expect(nc.getByText("signs the issuing CA and its own CRL")).toBeVisible()
+  await expect(tiers).toContainText(/Certificates issued.*22\s*issued · 19 valid/)
+  await expect(tiers.getByRole("img")).toHaveAccessibleName("19 valid, 1 expired, 2 revoked")
+  // Its list: the number and the next update as figures, then where it is served.
+  await expect(nc).toContainText(/CRL number\s*14\s*2 revoked/)
+  await expect(nc).toContainText(/Next update\s*29 Sep\s*in 6 days/)
   await expect(nc.getByText("https://guardian.example.gov/ca/northern-command/ca.crl")).toBeVisible()
+
+  await nc.getByRole("link", { name: "View certificates" }).click()
+  await expect(page).toHaveURL(/\/manage\/certificates\?authority=/)
+  await expect(page.getByText(/^Showing \d+–\d+ of 22$/)).toBeVisible()
 })
 
 test("an admin publishes the lists again", async ({ page }) => {
@@ -43,7 +51,9 @@ test("an admin publishes the lists again", async ({ page }) => {
 test("a write is on the record at once, though the record was read before it", async ({ page }) => {
   // The record read first and kept, then the write made without leaving the page: the record follows it.
   await page.goto("/manage/activity?record=certificates")
-  await expect(page.getByRole("tablist", { name: "Record" }).getByRole("tab", { name: "Certificates 34" })).toHaveAttribute("aria-selected", "true")
+  await expect(await facet(page, "Certificates")).toBeChecked()
+  await expect(page.getByText(/^Showing \d+–\d+ of 34$/)).toBeVisible()
+  if (isMobile(page)) await page.keyboard.press("Escape")
   await openPage(page, "Manage", "Authorities")
   const nc = page.getByRole("region", { name: "Northern Command" })
   await nc.getByRole("button", { name: "Publish revocation list" }).click()
@@ -58,12 +68,12 @@ test("a write is on the record at once, though the record was read before it", a
 test("an admin edits the lifetimes, and what it is for, in place", async ({ page }) => {
   await page.goto("/manage/authorities")
   const lab = page.getByRole("region", { name: "Lab", exact: true })
-  await expect(lab.getByText("Certificates 30 days by default · CRLs 7 days")).toBeVisible()
+  await expect(lab).toContainText(/Default validity\s*Certificates 30 days · revocation lists 7 days/)
   await lab.getByRole("button", { name: "Edit validity" }).click()
   const form = lab.getByRole("form", { name: "Edit validity" })
   await form.getByRole("combobox").first().selectOption("90")
   await form.getByRole("button", { name: "Save" }).click()
-  await expect(lab.getByText("Certificates 90 days by default · CRLs 7 days")).toBeVisible()
+  await expect(lab.getByText("Certificates 90 days · revocation lists 7 days")).toBeVisible()
 
   const nc = page.getByRole("region", { name: "Northern Command" })
   await expect(nc.getByText("No purpose set")).toBeVisible()
