@@ -17,16 +17,16 @@ serve are done from conflux, and those edits disappear from the console.
 | --- | --- | --- | --- | --- | --- |
 | Realm page title | sub-realm name | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline text, beside the title |
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
-| Realm page header | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin | destructive, confirm dialog |
-| Realms page | new sub-realm | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
+| Realm page, its last section | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin; no active node (disabled with the reason until then, as the API refuses it) | `EndSection`, destructive, confirm dialog |
+| Realms page | new sub-realm (Create sub-realm) | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
 | Node sheet (Overview), Nodes and realm tables, a person's Nodes, Owner | who answers for the node | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked node keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
-| Node sheet (Overview), Compartments; Access, each node's compartments | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
+| Node sheet (Overview), Compartments; Access, each node's row of the reach grid | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
 | Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the node |
 | Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
 | Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
-| Access and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
+| Access header and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
 | People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save |
 | People table, Status; a person's page, beside the state | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, then a confirm |
 | People table, Last sign-in; a person's Profile, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |

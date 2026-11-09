@@ -137,10 +137,11 @@ events). A pending button shows a `Spinner` and says what it is doing
 ## 8. Complex flows are steps
 
 Any flow with more than one group of decisions, or more than four fields, is a
-`StepsForm` flow (patterns.md): one group per step, a progress header, Back and
-Next, a review step that lists every choice with a way back to change it, and
-the final button named for what it does ("Commission and sign"). Each step
-validates before Next. Commissioning a node, minting a sub-realm,
+`StepsForm` flow (patterns.md): one group per step, a labelled progress header
+("Step 2 of 4 · Identity"), Back and Next, a review step that lists every
+choice with a Change back to it, and the final button named for what it does
+("Commission and sign"). Each step validates before Next, and says a field's
+problem under that field. Commissioning a node, creating a sub-realm,
 creating an account and issuing a control credential are built this way.
 
 ## 9. Tables: pagination, filters, search, refresh

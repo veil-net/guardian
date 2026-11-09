@@ -9,13 +9,21 @@ the code is the reference, and this page says when to reach for which.
 | A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
 | Helper text on demand | `InfoTip`; a field's label with its tip, `LabelWithInfo` | `info-tip.tsx` |
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
-| A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack) | `steps.tsx` |
+| A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack); the labelled step header is `StepsHeader` | `steps.tsx` |
+| A field with its hint, and the problem with it said under it | `FormField` (label, tip, hint, `problem`, `after`; the input gets `aria-invalid` and `aria-describedby`), `ProblemText` (a problem in words, the mark first), `FieldProblem` + `problemOf` | `form-field.tsx` |
+| What a destructive confirmation does, in order | `ConsequenceList` (Now, a date, Undo) | `consequence-list.tsx` |
+| What ends a record, as the last section of its page | `EndSection` (its consequence, the destructive button, disabled with its `reason` beside it) | `end-section.tsx` |
+| Rows that are a tree (realms, a chain of authorities) | `treeRows` (order and lines), `TreeCell` (the first cell, indented, its lines drawn), `treeIndent` (a phone's indented list) | `tree-table.tsx` |
+| A fitted table page's figures in one short strip, and a day by hour | `CompactStrip` (`CompactFigure`: label, figure, mark, note or action), `HourBars` (a bar an hour, parts stacked, legend and ticks) | `compact-strip.tsx` |
+| Where nodes sit and who reaches whom, edited in place with a preview | `ReachGrid` (a row a node, its compartments moved in place, a cell a pair; the typed set previewed before Move), `exchange` | `reach-grid.tsx` |
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
-| A node row on a phone | `NodeListItem` (its state's dot and word, its credential's meter) | `node-list.tsx` |
-| A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `CredentialMeter`, `observerOf`, `ownerName`, `careOf`; a link to Nodes with its filter, realm and owner, `machinesHref` | `protect/vocabulary.tsx` |
+| A node row on a phone | `NodeListItem` (its name and days, its state's dot and word with its realm and meter, its observer and address) | `node-list.tsx` |
+| A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `REACH_SAID`, `CredentialMeter` (the meter in its level, the days in the page's colour), `observerOf`, `ownerName`, `careOf`; links to Nodes with its filter, realm and owner, `machinesHref`, and to a realm, `realmHref` | `protect/vocabulary.tsx` |
+| A node's facts that change, in its sheet | `PlacementRows` (owner, compartments, networks), `NodeAccess`, `ControlRow` (a fact's row: name and tip, value and pencil) | `node-controls.tsx` |
+| How a control order went | `ControlOutcome` (Done, Refused, Failed as the dot and the word), `ACTION`, `detailOf`; a realm's blocks, `BlocksCard` (`title`) | `realm-control.tsx` |
 | Who answers for a node, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
 | Where a node sits, moved in place | `CompartmentsEdit` (the sheet's row, each node on Access) | `node-controls.tsx` |
 | A person as Manage says them: their state, their role in a word, their square, their page; what they own, commissioned and issued; what an admin may change on them | `personState` + `PersonStateMark` (Active, Pending setup, Disabled), `roleWord`, `roleSaid`, `ROLE_WHAT`, `Initials`, `personHref`, `ownedBy`, `commissionedBy`, `issuedBy`, `changeable`, `peopleHref` | `manage/vocabulary.tsx` |
@@ -24,14 +32,14 @@ the code is the reference, and this page says when to reach for which.
 | Issue certificate and New authority, by role, disabled with the reason | `IssueCertificateButton`, `NewAuthorityButton`, `useCertBlock` | `certificates/actions.tsx` |
 | A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days), `certShort`; the Certificates page with its filters, `certificatesHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
-| A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, a link or a toggle, the figure and its context, the bar, the counts); a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
-| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action) | `attention-list.tsx` |
+| A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, a link or a toggle, the figure and its context, the bar or a `picture` such as a sparkline, the counts, each with or without a mark); five to a row, `narrow`; a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
+| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action); one kind of thing with a column of its own (a node's credential), `column` + `aside`, and a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
-| Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices) | `primitives.tsx` |
+| Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
 | A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
-| The overlay's last hour, a realm's or every realm's | `HourCard` with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
-| Realms and their nodes as a tree | `NetworkMap`, `RealmBox` (the name leads to the realm, each chip opens its node), `MapLegend` | `protect/overview-panels.tsx` |
+| The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
+| Realms and their nodes as a tree | `NetworkMap` (with how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it, a sub-realm's delegation as a meter) | `protect/overview-panels.tsx` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
@@ -48,8 +56,8 @@ the code is the reference, and this page says when to reach for which.
 | An algorithm and its class (classical, hybrid, post-quantum) | `ClassMark` (the class's mark and words, never a badge), `Algorithm` (the name in mono with its `ClassMark`; `stack` under it, `lead` before the mark: "TLS 1.2 ·"), `CLASS_WORD`, `safeClass` | `class-mark.tsx` |
 | The migration plan, worked out in the browser | `planOf` (two phases, `PHASES`: exposed now, then harvest now, decrypt later, each by at-risk flows), `stepOf`, `changeWords` | `discover/plan.ts` |
 | A TLS endpoint's status, and the table of them | `endpointStatus` (the dot, the word and why), `authClass`, `byStatus`, `EndpointTable` | `discover/endpoints.tsx` |
-| This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `HealthCard` (Protect), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
-| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
+| This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `StackCard` and `HealthCard` (Stack & compliance), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
+| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`, a button opening the scope sheet), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
 | What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice` (`wide` in a sheet), `ExportMenu`; on a phone all of them with the realm, `ScopeSheet`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
@@ -163,13 +171,27 @@ text instead.
 ## Steps
 
 `useSteps(count)` holds the step and its direction. `StepsForm` is the whole
-dialog body: the title and one line, numbered steps (done ones lead back) or
-"Step 2 of 4 · Identity" on a phone, the step sliding in, the problem under
-it, and Cancel, Back and Next, or the action on the last step. It is one
-`form`: Enter is Next, and on the last step it is the action. Pass `check(at)`
-for each step's rules and `blocked` for a state that stops the whole flow.
-`StepsReview` is the last step: every choice with an Edit back to its step,
-and what to know before acting as its children. The worked examples:
+dialog body: the title and one line, the labelled step header (`StepsHeader`:
+"Step 2 of 4 · Identity" in words, announced as it changes, over a bar a step
+that fills as the flow moves, each step's number and name under its bar on a
+wide screen, done ones leading back), the step sliding in, and Cancel, Back
+and Next, or the action on the last step. It is one `form`: Enter is Next, and
+on the last step it is the action. Pass `check(at)` for each step's rules and
+`blocked` for a state that stops the whole flow (said at the top on the
+critical tint). `StepsReview` is the last step: every choice with a Change back
+to its step ("Change name" for a screen reader), and what to know before acting
+as its children.
+
+- **A field's problem is said under that field.** `check` returns a
+  `FieldProblem` (`{ field, message }`, the field its input's id); the dialog
+  holds it (`setProblem`) and draws each field as a `FormField` with
+  `problem={problemOf(problem, id)}`: the input marked `aria-invalid` and
+  described by its hint and its problem, the problem as `ProblemText` (the
+  critical mark, the words in the page's colour). Typing clears it. A problem
+  no field owns (the API's refusal) is the step's, under it. A re-check on the
+  last step goes back to the field's step with its problem.
+- What a value gives as it is typed (a range's addresses, what it overlaps)
+  sits under the field's hint, `FormField`'s `after`. The worked examples:
 `commission-dialog.tsx`, `realm-dialogs.tsx` (new sub-realm),
 `account-dialogs.tsx` (create account), `control-credential.tsx`, and Audit's
 `pack-dialog.tsx` (an evidence pack) and `workspace.tsx` (open an audit).
@@ -269,16 +291,36 @@ line names (a person, a certificate) is the link or button in it. A table inside
   `?realm=` beside them (`useScopedParams`). Telemetry and Access read one
   realm: while the scope is every realm, Telemetry shows the guardian realm and
   Access the first sub-realm, and each says which in its line.
-- The node sheet keeps its name and state in view and scrolls its tabs:
-  Overview (facts, owner, now, compartments and networks, its client
-  certificate), Telemetry, Flows and Access (an auditor's and up: block and
-  the record of what was done to it), Renewals. The manifest and Revoke are in
-  its footer.
-- Access is one realm: an admin's compartments, each moved in place, and the
-  grid of who reaches whom (two nodes exchange data when one carries every
-  compartment the other does); the blocks in force; what was last served from
-  here; the control record with its kinds and the API's CSV; and, with console
-  control off, the credential to act from the CLI.
+- The node sheet keeps its name, its state (and why it says nothing) and its
+  credential's level in view, and scrolls its underline tabs: Overview (its
+  credential first, then owner and placement with their pencils, the details
+  set at commissioning, its client certificate), Telemetry (now, as a designed
+  state when it has not answered, then history), Flows and Access (an
+  auditor's and up: block and the record of what was done to it), Renewals
+  (with the node's CSV). Revoke node and the manifest are in its footer.
+- Protect's overview opens with a `TileStrip` (fleet, node credentials,
+  renewals for an auditor and up, traffic now), then the nodes needing
+  attention beside the realm credential, the network map with how nodes are
+  reached in its footer, the last hour beside the latest control activity.
+  What runs the fleet (conflux, in-band telemetry, the store, health) is on
+  Stack & compliance, one link away.
+- Realms is a tree table (`TreeCell`) beside the delegation chain; a realm's
+  page is its tiles, its nodes, its facts and compartments, its recent
+  renewals, its blocks and latest control activity, and archiving as an
+  `EndSection`, disabled while it has active nodes ("Revoke its 6 active nodes
+  first.", as the API refuses it).
+- Telemetry has one window in its header (15 min, 1 h, 24 h, `?window=`): each
+  node's connections over it as a line in the readings (its own history, read
+  for the rows on screen and never polled), and the largest flows over it, each
+  with its share of the largest.
+- Access is one realm: its tiles, then an admin's `ReachGrid` (each node's
+  compartments moved in place, the grid previewing the move before it is
+  sent); the blocks in force; what was last served from here; the control
+  record with its kinds and the API's CSV; and, with console control off,
+  Issue control credential in the header.
+- Renewals is a fitted table page under a `CompactStrip` (renewed, refused with
+  Show refused, the latest refusal, `HourBars`); a refused row carries a light
+  critical tint, its mark and its word.
 
 ## Manage
 
@@ -360,8 +402,9 @@ line names (a person, a certificate) is the link or button in it. A table inside
   realms", then each active realm with its range (`RealmScope place="header"`).
   On a phone it sits at the title's end of a page that reads a realm, pinned
   with the page's header (`PageHeader scope={<RealmScope place="page" />}`),
-  named for a screen reader only; one select is drawn at a time. None with a
-  single realm.
+  a button saying the realm that opens the scope sheet from the bottom (each
+  realm a radio, Done); one control is drawn at a time. None with a single
+  realm.
 - It is shared state, an id in `useScopeStore` (`ALL_REALMS` for every realm),
   kept in step with the address: a `?realm=` arriving (a link, the palette, a
   reload, back) sets it; a page that reads a realm writes it into its address
@@ -435,7 +478,61 @@ overview reads every source).
   `OutcomeMark`, `StateMark`, `Lockout`) is the page's colour; the dot says the
   level.
 - A meter of time left keeps `toneForDays` and fills with the accent while
-  healthy (`meterTone`), never the page's black.
+  healthy (`meterTone`), never the page's black. The days beside a credential's
+  meter are the page's colour; the meter carries the level.
+- A count beside a page's name (the sidebar, a product's page list) is its
+  level's mark and the number in the item's colour, never red text.
+- An outcome (Done, Refused, Failed; Renewed, Refused) is the dot and the word
+  (`ControlOutcome`, `StateMark`); a refused row in a record adds a light
+  critical tint behind the row.
+
+## Consequence list
+
+`ConsequenceList` is what a destructive confirmation does, in order, on the
+critical tint under the dialog's title: Now (what happens at once), a date
+(what happens when the current credential runs out), Undo (whether and how it
+can be reversed). Each line is its when, muted and short, and its what, in the
+page's colour. The typed confirmation follows it ("Type ws-ops-03 to confirm",
+a hint that says whether it matches), then the destructive button named for
+what it does. Revoke node and Archive realm use it.
+
+## End section
+
+`EndSection` is the last section of a record's page when that record can be
+ended (a sub-realm archived): its title ("Archive office"), what it does and
+what it keeps in a line or two, and the destructive button that opens the
+confirmation. While the state forbids it, the button is disabled and the
+reason sits beside it, describing it, so nobody reaches a refusal.
+
+## Tree table
+
+A table of things under each other (realms) keeps its columns and draws the
+tree in its first cell: `treeRows` orders the rows depth first and works out
+each row's lines (its elbow to its parent, the line on to its next sibling,
+the ancestors' lines passing it, the line down to its first child), and
+`TreeCell` indents the row a step a level and draws them, quietly, under the
+names. The name is the row's link; the row opens it too. On a phone the rows
+are an indented list of whole-row links.
+
+## Compact strip
+
+A fitted table page keeps its room for the table: its figures are a
+`CompactStrip`, one short ruled card (label over a 24 px figure, its mark, a
+note or one action such as Show refused, an identifier in mono), and a day by
+hour is `HourBars`, a bar an hour with its parts stacked (healthy at the foot,
+a refusal on top and never thinner than a few pixels), a legend and five
+ticks, its words for a screen reader.
+
+## Reach grid
+
+`ReachGrid` joins where nodes sit and who reaches whom: a row a node, its
+compartments as chips with how they got there and its pencil, then a cell for
+every other node (the accent's tint and a tick: can exchange data; a dash:
+cannot; muted: the same node), its words for a screen reader. Editing a row
+lifts its typed set to the grid, which redraws every cell and its summary
+("Preview: 5 pairs could no longer exchange data") before Move sends it. It is
+a real table in its own scrolling box on a narrow screen, named "Nodes in
+office that can exchange data".
 
 ## Figure tiles
 
@@ -451,8 +548,10 @@ overview reads every source).
   failing" / "Show all", `aria-pressed`). On a phone the tiles stack, and a
   tile that links is a whole-row link with a chevron.
 - A tile whose read is in flight keeps its name and shows its placeholder.
-  The Overview's posture, the plan's summary and the TLS endpoints' summary
-  are strips.
+  The Overview's posture, the plan's summary, the TLS endpoints' summary and
+  every Protect page's figures (overview, Realms, a realm, Telemetry, Access)
+  are strips. A tile may draw a sparkline in the bar's place (`picture`); a
+  count with no level has no mark.
 
 ## Attention list
 
@@ -561,8 +660,9 @@ The print button calls the browser's own print, which needs no route.
   current product's name, what it is for, and its pages, its Overview first; on
   the suite's home, each product with its tagline. Collapsed, the rail alone.
   The current product and page wear `NavMark`, which slides; a page beneath
-  another (a realm under Realms) marks its parent. Badges keep their meaning:
-  expiring nodes on Nodes, refused renewals on Renewals (auditor and up).
+  another (a realm under Realms) marks its parent. Counts keep their meaning:
+  expiring nodes on Nodes, refused renewals on Renewals (auditor and up), each
+  its level's mark and the number in the item's colour.
 - The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
   with a rule under it once the page scrolls (`useScroll`). It holds the
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath
