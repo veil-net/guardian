@@ -391,15 +391,18 @@ overview reads every source).
 ## Page header
 
 - `PageHeader` (or `StickyHeader` around a header of its own) stays pinned
-  under the console's header (`top-14`) on the page's background; once the
-  page has scrolled, a hairline and a soft shadow (a colour transition, none
-  under reduced motion). A sentinel where the page starts and an
-  IntersectionObserver say so; nothing listens to the window's scroll.
-- Its height is measured once by a ResizeObserver into `--page-header`, which
+  under the console's header (`top-14`) on the page's background, on a layer
+  of its own (`will-change`, so its text renders one way); once the page has
+  scrolled, a hairline and a soft shadow (a colour transition, none under
+  reduced motion). A sentinel just below where the page starts and an
+  IntersectionObserver say so, and only while the window has scrolled;
+  nothing listens to the window's scroll.
+- Its height is measured by a ResizeObserver into `--page-header`, which
   `dataPanel` and `filterRail` subtract, so a fitted table still fits.
-- On a phone, once scrolled, the title shrinks to `text-xl` and the
-  description folds (`HeaderFold`, inert while folded); the realm scope at the
-  title's end and the actions, at the full width, stay.
+- On a phone, once scrolled, the title shrinks to `text-xl` on the same line
+  height and the description folds (`HeaderFold`, inert while folded), the
+  room it took kept below the header so nothing beneath moves; the realm scope
+  at the title's end and the actions, at the full width, stay.
 
 ## Printing
 
