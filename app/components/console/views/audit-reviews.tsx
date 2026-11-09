@@ -315,11 +315,11 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const titleId = React.useId()
   const whyId = React.useId()
   const duties = open && admin ? dutiesOf(r, me, admins) : null
-  /** Why the close waits, the CSV and the close: in the header on a wide screen, at the card's end on a phone. */
-  const actions = (place: "wide" | "phone") => (
+  /** Why the close waits, the CSV and the close, at the review's head; a phone gives each half the width. */
+  const actions = (
     <>
       {admin && open && close.refused && (
-        <span id={`${whyId}-${place}`} className="text-xs text-muted-foreground max-md:basis-full">
+        <span id={whyId} className="text-xs text-muted-foreground max-md:basis-full">
           {close.refused}
         </span>
       )}
@@ -331,7 +331,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         <Blocked reason={close.refused} className="max-md:flex-1">
           <Button
             disabled={!!close.refused}
-            aria-describedby={close.refused ? `${whyId}-${place}` : undefined}
+            aria-describedby={close.refused ? whyId : undefined}
             className="max-md:flex-1"
             onClick={() => setCloseOpen(true)}
           >
@@ -363,8 +363,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
             </span>
           )}
         </div>
-        {/* A phone has them at the card's end, where its reading ends, and its pinned header keeps Start access review. */}
-        <div className="flex flex-wrap items-center gap-2 max-md:hidden">{actions("wide")}</div>
+        <div className="flex flex-wrap items-center gap-2 max-md:w-full">{actions}</div>
       </div>
 
       <Progress r={r} me={me} admins={admins} admin={admin} />
@@ -470,7 +469,6 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         </NoMatch>
       )}
       <DataPager pager={pager} />
-      <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3 md:hidden">{actions("phone")}</div>
       {admin && open && <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />}
     </Card>
   )
