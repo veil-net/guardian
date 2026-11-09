@@ -450,6 +450,12 @@ signed in" focused, so Enter, Escape or any activity keeps the session in every
 tab (WCAG 2.2.1). A Keycloak that cannot be reached ends nothing:
 the console says so and tries again.
 
+The console's sign-in page says what Keycloak will ask for once Sign in is
+pressed, in order. Consenting to the system-use notice (AC-8) comes first, and
+is named only where the deployment's profile turns the notice on, which setup
+tells the app as `GUARDIAN_LOGIN_BANNER` from the same setting the realm's
+notice is rendered from ([deployment](deployment.md#the-login-banner)).
+
 ## x509 / CAC / PIV / smartcard
 
 **Not available behind caddy yet**: the TLS handshake that carries the card's
