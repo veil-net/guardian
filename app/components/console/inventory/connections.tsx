@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassTag } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
@@ -371,7 +371,7 @@ export function KeyExchange({ s }: { s: Pick<ScopedService, "group" | "keyExchan
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <span className={cn("font-mono text-xs", !kexClass(s) && "text-muted-foreground")}>{keyExchangeLabel(s)}</span>
-      <ClassTag cls={kexClass(s)} />
+      <ClassMark cls={kexClass(s)} />
     </span>
   )
 }

@@ -114,7 +114,7 @@ const DEADLINES = [
  * to its left; `list` in a narrow column, where the line's words would shrink
  * past reading.
  */
-export function Deadlines({ list = false }: { list?: boolean }) {
+export function Deadlines({ list = false, className }: { list?: boolean; className?: string }) {
   const from = Date.UTC(2026, 0, 1)
   const to = Date.UTC(2032, 0, 1)
   const x = (t: number) => 8 + ((t - from) / (to - from)) * 516
@@ -124,11 +124,11 @@ export function Deadlines({ list = false }: { list?: boolean }) {
   return (
     <>
       {/* A phone's width would shrink the line's words past reading: there they are a list. */}
-      <dl className={cn("flex flex-col gap-1 text-xs", !list && "sm:hidden")}>
+      <dl className={cn("flex flex-col gap-2 text-xs", !list && "sm:hidden", className)}>
         {DEADLINES.map((d) => (
-          <div key={d.label} className="flex gap-2">
+          <div key={d.label} className="flex gap-3">
             <dt className="flex-1 text-muted-foreground">{d.label}</dt>
-            <dd className="font-mono">{d.text}</dd>
+            <dd className="font-mono tabular-nums">{d.text}</dd>
           </div>
         ))}
       </dl>

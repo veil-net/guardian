@@ -17,13 +17,13 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   CertStatusMark,
-  ClassTag,
   endpointName,
   expiryNote,
   expiryText,
   PROFILE_LABEL,
   STATUS_LABEL,
 } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useAddressParams } from "@/components/console/discover/scope"
@@ -255,7 +255,7 @@ export function CertificateTable({ certs, authorities }: { certs: ApiCertificate
                   <TableCell className={tableCell}>
                     <span className="inline-flex items-center gap-1.5 text-xs">
                       <span className="font-mono">{c.keyAlgorithm}</span>
-                      <ClassTag cls={c.keyClass} />
+                      <ClassMark cls={c.keyClass} />
                     </span>
                   </TableCell>
                   <TableCell className={cn(tableCell, "text-xs")}>{c.issuer}</TableCell>
@@ -341,7 +341,7 @@ export function CertificateListItem({ c, onOpen }: { c: ApiCertificate; onOpen: 
         </span>
         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
           <span className="font-mono">{c.keyAlgorithm}</span>
-          <ClassTag cls={c.keyClass} />
+          <ClassMark cls={c.keyClass} />
           <span className={c.status === "expiring" ? toneText.warn : "text-muted-foreground"}>· {expiryText(c)}</span>
           <span className="text-muted-foreground">· {PROFILE_LABEL[c.profile]}</span>
         </span>

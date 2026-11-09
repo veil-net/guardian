@@ -8,7 +8,8 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassTag, endpointName, isPqcKey, OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
+import { endpointName, isPqcKey, OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
 import { InfoTip } from "@/components/console/info-tip"
 import { algorithmsOf } from "@/components/console/inventory/algorithms"
 import { safePct, TrendChart } from "@/components/console/inventory/charts"
@@ -301,7 +302,7 @@ export function GroupsCard({ inv, scope }: { inv: ScopedInventory; scope: Discov
                   </Link>
                 </TableCell>
                 <TableCell className={tableCell}>
-                  <ClassTag cls={a.cls} />
+                  <ClassMark cls={a.cls} />
                 </TableCell>
                 <TableCell className={cn(tableCell, "text-right font-mono")}>{a.pairs}</TableCell>
               </TableRow>

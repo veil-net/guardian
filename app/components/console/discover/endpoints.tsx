@@ -16,13 +16,13 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
-  ClassTag,
   endpointName,
   OUTCOME_LABEL,
   PROBE_RESULT,
   OUTCOME_TONE,
   requirementText,
 } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
@@ -108,7 +108,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
                   {e.report?.group && (
                     <>
                       <span className="font-mono">{e.report.group}</span>
-                      <ClassTag cls={e.report.groupClass} />
+                      <ClassMark cls={e.report.groupClass} />
                     </>
                   )}
                   <span className="text-muted-foreground">· probed {ago(e.probedAt)}</span>
@@ -160,7 +160,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
                   {e.report?.group ? (
                     <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
                       <span className="font-mono">{e.report.group}</span>
-                      <ClassTag cls={e.report.groupClass} />
+                      <ClassMark cls={e.report.groupClass} />
                     </span>
                   ) : (
                     <span className="text-xs text-muted-foreground">—</span>
@@ -170,7 +170,7 @@ export function EndpointTable({ endpoints, initial = "all" }: { endpoints: ApiEn
                   {e.report?.signature ? (
                     <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
                       <span className="font-mono">{e.report.signature}</span>
-                      <ClassTag cls={e.report.chainValid ? e.report.authentication : e.report.presentedClass} />
+                      <ClassMark cls={e.report.chainValid ? e.report.authentication : e.report.presentedClass} />
                     </span>
                   ) : (
                     <span className="text-xs text-muted-foreground">—</span>

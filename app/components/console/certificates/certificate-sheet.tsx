@@ -15,7 +15,6 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import {
-  ClassTag,
   CertStatusMark,
   cnOf,
   endpointName,
@@ -29,6 +28,7 @@ import {
   REASON_LABEL,
   requirementText,
 } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
 import { FactGrid, Loading, Meter, Note, Segmented, StatusDot, type Fact } from "@/components/console/primitives"
@@ -108,7 +108,7 @@ function CertificateBody({ c }: { c: ApiCertificateDetail }) {
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="font-mono">{c.keyAlgorithm}</span>
-            <ClassTag cls={c.keyClass} />
+            <ClassMark cls={c.keyClass} />
           </span>
         </div>
         <div className="flex flex-wrap gap-2 pt-1">
@@ -295,7 +295,7 @@ function Chain({ c }: { c: ApiCertificateDetail }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-start gap-2 bg-muted p-3 text-xs/relaxed">
-        <ClassTag cls={c.authentication} />
+        <ClassMark cls={c.authentication} />
         <span className="text-foreground/60">
           {c.authentication === "pqc"
             ? "ML-DSA from root to leaf. No certificate in this chain can be forged by a quantum computer."
@@ -394,8 +394,8 @@ function EndpointCard({ e }: { e: ApiEndpoint }) {
         className="p-3 lg:grid-cols-2"
         facts={[
           { k: "TLS", v: r?.version ? `${r.version} · ${r.cipher}` : "—" },
-          { k: "Key exchange", v: r?.group ? <span className="inline-flex items-center gap-1.5">{r.group} <ClassTag cls={r.groupClass} /></span> : "—" },
-          { k: "Signature", v: r?.signature ? <span className="inline-flex items-center gap-1.5">{r.signature} <ClassTag cls={r.signatureClass} /></span> : "—" },
+          { k: "Key exchange", v: r?.group ? <span className="inline-flex items-center gap-1.5">{r.group} <ClassMark cls={r.groupClass} /></span> : "—" },
+          { k: "Signature", v: r?.signature ? <span className="inline-flex items-center gap-1.5">{r.signature} <ClassMark cls={r.signatureClass} /></span> : "—" },
           {
             k: "Requirement",
             v: (

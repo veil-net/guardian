@@ -37,6 +37,17 @@ export const toneFill: Record<Tone, string> = {
 export const toneForDays = (d: number): Tone => (d < 0 ? "bad" : d <= 7 ? "warn" : "default")
 
 /**
+ * Time left on what a person renews (a certificate, the realm credential) on
+ * the severity scale: expired is Critical, within 7 days High, within 30 days
+ * Medium, and later healthy. Nodes renew themselves, so their credentials keep
+ * `toneForDays`. A meter takes it as it is: Medium fills with the page's colour.
+ */
+export const timeLeftTone = (d: number): Tone => (d < 0 ? "bad" : d <= 7 ? "warn" : d <= 30 ? "default" : "ok")
+
+/** The words of `timeLeftTone`'s levels, for its badge. */
+export const timeLeftWord = (d: number) => (d < 0 ? "Expired" : d <= 7 ? "Within 7 days" : d <= 30 ? "Within 30 days" : "Valid")
+
+/**
  * A meter of time left (a node credential, a certificate, a delegation, the
  * realm credential), by its tone: `toneForDays` warns as it always has, and a
  * healthy one fills with the accent rather than the page's own colour.

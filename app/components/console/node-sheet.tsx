@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ClassTag } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
 import { NodeAccess, NodeControls } from "@/components/console/node-controls"
@@ -330,7 +330,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
             {cert.issuer} · {cert.keyAlgorithm} · issued {fdate(cert.issuedAt)}
           </span>
         </span>
-        <ClassTag cls={cert.keyClass} />
+        <ClassMark cls={cert.keyClass} />
         <span className={cn("font-mono text-xs", days < 0 && toneText.bad)}>{days < 0 ? "Expired" : `${days} d`}</span>
         <Button
           size="sm"

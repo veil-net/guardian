@@ -37,7 +37,8 @@ type Coverage = InventoryParams["coverage"]
 const STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
   observing: { label: "Observing", tone: "ok" },
   "not-observing": { label: "Not observing", tone: "muted" },
-  silent: { label: "Not reporting", tone: "warn" },
+  // As Discover's coverage says it: asked and silent is Medium, never the red of a risk.
+  silent: { label: "Not reporting", tone: "default" },
 }
 
 /** Those that need something done first: the observer off, then not reporting, then the rest by name. */
