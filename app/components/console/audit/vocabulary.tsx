@@ -14,13 +14,16 @@ import { cn } from "cn"
 
 import { StatusDot } from "@/components/console/primitives"
 import type {
+  ApiAudit,
   ApiAuditRequest,
   ApiAuditTest,
   ApiCatalogue,
   ApiCatalogueControl,
   ApiEvidenceItem,
   ApiPack,
+  ApiReview,
   ApiReviewItem,
+  ApiSigningKey,
 } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
@@ -107,17 +110,32 @@ export const reachOf = (item: Pick<ApiEvidenceItem, "id" | "kind">): Reach =>
 
 export const KIND_WORD: Record<ApiEvidenceItem["kind"], string> = { snapshot: "Snapshot", log: "Log", document: "Document" }
 
+/** A pack as the record settled it. One aborted is no risk, only a download that ended: neutral, with its reason. */
 export const PACK_SAID: Record<ApiPack["status"], Said> = {
   building: { tone: "muted", word: "Building" },
   complete: { tone: "ok", word: "Complete" },
-  aborted: { tone: "bad", word: "Aborted" },
+  aborted: { tone: "muted", word: "Aborted" },
 }
 
+/** A request: open waits on a manager, answered on the audit's auditors, who accept or reject it. */
 export const REQUEST_SAID: Record<ApiAuditRequest["status"], Said> = {
   open: { tone: "warn", word: "Open" },
-  answered: { tone: "default", word: "Answered" },
+  answered: { tone: "muted", word: "Answered" },
   accepted: { tone: "ok", word: "Accepted" },
   rejected: { tone: "bad", word: "Rejected" },
+}
+
+/** An access review: open with decisions to make, or closed. */
+export const reviewSaid = (r: Pick<ApiReview, "status">): Said =>
+  r.status === "open" ? { tone: "warn", word: "Open" } : { tone: "ok", word: "Closed" }
+
+/** An audit: open while its auditors work in it, closed once it is read and nothing more. */
+export const auditSaid = (a: Pick<ApiAudit, "status">): Said => (a.status === "open" ? { tone: "ok", word: "Open" } : { tone: "muted", word: "Closed" })
+
+/** A pack's signing key as its algorithm is known: the family and its class (`ClassMark`). */
+export const SIGNING_KEY: Record<ApiSigningKey["algorithm"], { family: string; cls: "classical" | "pqc" }> = {
+  ES384: { family: "ECDSA P-384", cls: "classical" },
+  "ML-DSA-87": { family: "FIPS 204", cls: "pqc" },
 }
 
 export type Decision = NonNullable<ApiReviewItem["decision"]>
@@ -148,6 +166,12 @@ export const dayAfter = (day: string) => {
   d.setUTCDate(d.getUTCDate() + 1)
   return d.toISOString().replace(".000Z", "Z")
 }
+
+/** A period's instants as the date inputs hold its days: what a pack built again asks for. */
+export const periodDays = (period: { from?: string | null; to?: string | null }) => ({
+  from: period.from ? period.from.slice(0, 10) : "",
+  to: period.to ? lastDayOf(period.to) : "",
+})
 
 /** An exclusive end as the last day it covers. */
 export const lastDayOf = (iso: string) => {

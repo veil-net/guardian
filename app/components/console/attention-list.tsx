@@ -38,6 +38,8 @@ export interface AttentionBand {
   key: string
   word: string
   tone: Tone
+  /** Its word for more than one, in the header's badge: "Needs attention" counts "5 need attention". */
+  many?: string
 }
 
 /** One of the list's own columns, between the item and its action. */
@@ -120,7 +122,7 @@ export function AttentionList({
   const id = React.useId()
   const layout: Layout = columns ? "columns" : column ? "aside" : "area"
   const acted = items.some((i) => i.action)
-  const groups = (bands ?? ATTENTION_LEVELS.map((level) => ({ key: level, ...LEVEL[level] })))
+  const groups = (bands ?? ATTENTION_LEVELS.map((level): AttentionBand => ({ key: level, ...LEVEL[level] })))
     .map((b) => ({ ...b, items: items.filter((i) => (bands ? i.band : i.level) === b.key) }))
     .filter((g) => g.items.length)
   // The item, then area and time left, the list's own column or its own columns, then the action.
@@ -142,7 +144,7 @@ export function AttentionList({
                 {badges &&
                   groups.map((g) => (
                     <Badge key={g.key} variant="outline" className={cn(toneBadge[g.tone], "tabular-nums max-sm:hidden")}>
-                      {g.items.length} {g.word.toLowerCase()}
+                      {g.items.length} {(g.items.length === 1 ? g.word : (g.many ?? g.word)).toLowerCase()}
                     </Badge>
                   ))}
                 {action && <span className={cn(badges && groups.length > 0 && "ml-2")}>{action}</span>}
