@@ -372,9 +372,9 @@ function RecordCard({
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="sr-only">Open </span>
                       <span className="truncate font-mono font-medium">{r.node}</span>
-                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
+                      <span className="ml-auto shrink-0 font-mono text-xs text-foreground/60">{ftime(r.at)}</span>
                     </span>
-                    <span className={cn("block truncate text-xs", r.outcome === "refused" ? "text-foreground" : "text-muted-foreground")}>
+                    <span className={cn("block truncate text-xs", r.outcome === "refused" ? "text-foreground" : "text-foreground/60")}>
                       {r.outcome === "refused" ? r.reason : OUTCOME_WORD.renewed} · {r.realm} · <span className="font-mono">{r.source}</span>
                     </span>
                   </span>
