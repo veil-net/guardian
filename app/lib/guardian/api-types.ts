@@ -792,7 +792,15 @@ export interface ApiProbeReport {
   presentedClass?: string
   chainValid?: boolean
   authentication?: string
+  /** Only where the chain verified to an authority here. */
   leafSerial?: string
+  /**
+   * The certificate served, dated and named whether or not its chain verified
+   * (RFC 3339 UTC; the issuer as a DN). Absent from a probe by a conflux before 1.1.0.
+   */
+  leafNotBefore?: string
+  leafNotAfter?: string
+  leafIssuer?: string
   problem?: string
 }
 
