@@ -58,7 +58,8 @@ export function Facets({ facets, className }: { facets: Facet[]; className?: str
             {f.info && <InfoTip label={f.info.label}>{f.info.text}</InfoTip>}
           </legend>
           {f.options.map((o) => {
-            const box = `${id}-${f.id}-${o.value}`
+            // A value can hold a space ("Not confirmed"); an id cannot, or its label lets go of it.
+            const box = `${id}-${f.id}-${o.value.replace(/[^\w-]/g, "_")}`
             const on = f.chosen.includes(o.value)
             return (
               <div key={o.value} className="flex min-h-8 items-center gap-2.5 text-sm max-md:min-h-11">
