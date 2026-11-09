@@ -2,15 +2,15 @@
 
 import * as React from "react"
 import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon, ListFilterIcon, XIcon } from "lucide-react"
-import { AnimatePresence, motion } from "motion/react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassMark } from "@/components/console/class-mark"
+import { Algorithm } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
@@ -29,13 +29,26 @@ import {
   type InventoryParams,
   type WhoFilter,
 } from "@/components/console/inventory/vocabulary"
-import { collapse } from "@/components/console/motion"
-import { dataPanel, dataPanelBody, Eyebrow, filterRail, RowOpenButton, softBadge, TableRows, rowOpenProps, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import {
+  dataPanel,
+  dataPanelBody,
+  filterRail,
+  RowOpenButton,
+  softBadge,
+  StatusDot,
+  TableRows,
+  rowOpenProps,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { Refresh } from "@/hooks/use-refresh"
 import type { InventorySource } from "@/lib/guardian/api-types"
-import { ago } from "@/lib/guardian/format"
+import { ago, plural } from "@/lib/guardian/format"
+import { riskTone } from "@/lib/guardian/tone"
 
 type SortKey = "risk" | "service" | "machines" | "seen"
 interface Sort {
@@ -70,7 +83,8 @@ interface Facet {
   id: FacetId
   title: string
   info?: { label: string; text: string }
-  options: { value: string; label: React.ReactNode; words: string; count: number | null }[]
+  /** Each choice: its words, the level's mark where the choice is a level, and what choosing it would leave. */
+  options: { value: string; words: string; mark?: React.ReactNode; count: number | null }[]
   chosen: string[]
   toggle: (value: string, on: boolean) => void
 }
@@ -145,8 +159,8 @@ export function InventoryConnections({
       },
       options: RISKS.map((r) => ({
         value: r,
-        label: <RiskBadge risk={r} short />,
         words: RiskWords[r],
+        mark: <StatusDot tone={riskTone[r]} className="size-2" />,
         count: pool("risk").filter((s) => s.risk === r).length,
       })),
       chosen: risk,
@@ -159,7 +173,7 @@ export function InventoryConnections({
         label: "About remediation",
         text: "Server: the server declined the client's post-quantum offer. Client: the client made no post-quantum offer. Server ready (update client): the server already negotiates post-quantum with other clients, so a client update is sufficient.",
       },
-      options: WHO.map((w) => ({ value: w.value, label: w.label, words: w.label, count: pool("blocker").filter((s) => isWho(s, w.value)).length })),
+      options: WHO.map((w) => ({ value: w.value, words: w.label, count: pool("blocker").filter((s) => isWho(s, w.value)).length })),
       chosen: blocker,
       toggle: toggler("blocker"),
     },
@@ -173,7 +187,7 @@ export function InventoryConnections({
         ...protocol
           .filter((p) => !PROTOCOLS.some((x) => x.key === p) && !all.some((s) => protocolGroup(s).key === p))
           .map((p) => [p, { label: p, n: 0 }] as const),
-      ].map(([value, { label }]) => ({ value, label, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
+      ].map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
     },
@@ -182,7 +196,6 @@ export function InventoryConnections({
       title: "Key exchange",
       options: present((s) => s.keyExchange, (s) => sentence(KEX_WORDS[s.keyExchange] ?? s.keyExchange)).map(([value, { label }]) => ({
         value,
-        label,
         words: label,
         count: pool("kex").filter((s) => s.keyExchange === value).length,
       })),
@@ -195,7 +208,6 @@ export function InventoryConnections({
       info: { label: "About the network", text: "Where the traffic was observed: on a node's host network, or on the overlay between nodes." },
       options: (["interfaces", "overlay"] as const).map((src) => ({
         value: src,
-        label: src === "interfaces" ? "Host network" : "Overlay",
         words: src === "interfaces" ? "Host network" : "Overlay",
         count: sourceCount(src),
       })),
@@ -232,7 +244,7 @@ export function InventoryConnections({
   const sortBy = (by: SortKey) => setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: by === "machines" || by === "seen" }))
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
+    <div className="grid items-start gap-4 lg:grid-cols-[14.5rem_minmax(0,1fr)]">
       <aside aria-label="Filters" className={cn("max-lg:hidden", filterRail)}>
         <Facets facets={facets} />
       </aside>
@@ -243,12 +255,18 @@ export function InventoryConnections({
             variant="outline"
             size="sm"
             className="lg:hidden"
+            aria-haspopup="dialog"
             aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen((o) => !o)}
+            onClick={() => setFiltersOpen(true)}
           >
             <ListFilterIcon data-icon="inline-start" />
             Filters
-            {chips.length > 0 && <span className="font-mono">{chips.length}</span>}
+            {chips.length > 0 && (
+              <>
+                <span className="min-w-5 bg-foreground px-1 text-center font-mono text-background">{chips.length}</span>
+                <span className="sr-only"> active</span>
+              </>
+            )}
           </Button>
           <TableSearch value={query} onChange={setQuery} placeholder="Server, application or group" label="Search connections" />
           {chips.map((c) => (
@@ -267,13 +285,7 @@ export function InventoryConnections({
           <TableRefresh refresh={refresh} label="Refresh connections" />
         </DataToolbar>
 
-        <AnimatePresence initial={false}>
-          {filtersOpen && (
-            <motion.div key="filters" {...collapse} className="border-b lg:hidden">
-              <Facets facets={facets} className="p-4" />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <FilterSheet open={filtersOpen} onOpenChange={setFiltersOpen} facets={facets} shown={rows.length} onClear={chips.length > 0 ? clear : undefined} />
 
         <div className={cn("flex-1", dataPanelBody)}>
           <ul aria-label="Connections" className="divide-y md:hidden">
@@ -332,26 +344,31 @@ const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {
   return realm ? g.realmLabel(realm) : realmId
 }
 
-/** The facets: each a titled group of choices with what choosing it would leave. */
+/**
+ * The facets: each a titled group of choices, a row each of its box, the
+ * level's mark where the choice is a level, its words and what choosing it
+ * would leave. The rows are 32 px tall, 44 on a phone, where a thumb picks them.
+ */
 function Facets({ facets, className }: { facets: Facet[]; className?: string }) {
   const id = React.useId()
   return (
-    <div className={cn("flex flex-col gap-4", className)}>
+    <div className={cn("flex flex-col gap-3", className)}>
       {facets.map((f) => (
-        <fieldset key={f.id} className="flex flex-col gap-1 border-b pb-4 last:border-0 last:pb-0">
-          <legend className="mb-1.5 flex items-center gap-1.5">
-            <Eyebrow>{f.title}</Eyebrow>
+        <fieldset key={f.id} className="flex flex-col border-b pb-3 last:border-0 last:pb-0">
+          <legend className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+            {f.title}
             {f.info && <InfoTip label={f.info.label}>{f.info.text}</InfoTip>}
           </legend>
           {f.options.map((o) => {
             const box = `${id}-${f.id}-${o.value}`
             const on = f.chosen.includes(o.value)
             return (
-              <div key={o.value} className="flex min-h-7 items-center gap-2.5 text-sm">
+              <div key={o.value} className="flex min-h-8 items-center gap-2.5 text-sm max-md:min-h-11">
                 <Checkbox id={box} checked={on} onCheckedChange={(v) => f.toggle(o.value, v === true)} />
                 <label htmlFor={box} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                  <span className="min-w-0 flex-1">{o.label}</span>{" "}
-                  {o.count !== null && <span className="font-mono text-xs text-muted-foreground">{o.count}</span>}
+                  {o.mark}
+                  <span className="min-w-0 flex-1">{o.words}</span>{" "}
+                  {o.count !== null && <span className="text-xs text-muted-foreground tabular-nums">{o.count}</span>}
                 </label>
               </div>
             )
@@ -362,18 +379,55 @@ function Facets({ facets, className }: { facets: Facet[]; className?: string }) 
   )
 }
 
+/**
+ * The facets where the column beside the table has no room: a sheet from the
+ * bottom on a phone (from the side on a tablet), with Clear filters at its top
+ * and, at its foot, the connections the choices leave, which closes it.
+ */
+function FilterSheet({
+  open,
+  onOpenChange,
+  facets,
+  shown,
+  onClear,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  facets: Facet[]
+  shown: number
+  onClear?: () => void
+}) {
+  const phone = useIsMobile()
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side={phone ? "bottom" : "right"} className="gap-0 data-[side=bottom]:max-h-[calc(100svh-2.5rem)]">
+        {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
+        <SheetHeader className="flex-row items-center gap-1 border-b py-2 pr-12">
+          <SheetTitle className="flex-1 text-base font-semibold">Filters</SheetTitle>
+          {onClear && (
+            <Button variant="ghost" onClick={onClear}>
+              Clear filters
+            </Button>
+          )}
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <Facets facets={facets} />
+        </div>
+        <SheetFooter className="mt-0 border-t">
+          <SheetClose render={<Button size="lg" />}>Show {plural(shown, "connection")}</SheetClose>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
 /** Under a service: its application, its realm when the page reads every realm, and the network it was observed on. */
 const seenOn = (s: ScopedService, realm: string | null) =>
   [s.application ?? "Unidentified application", realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
 
-/** The key exchange, in mono, and its class beside it. */
-export function KeyExchange({ s }: { s: Pick<ScopedService, "group" | "keyExchange"> }) {
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span className={cn("font-mono text-xs", !kexClass(s) && "text-muted-foreground")}>{keyExchangeLabel(s)}</span>
-      <ClassMark cls={kexClass(s)} />
-    </span>
-  )
+/** The key exchange, in mono, and its class mark beside it, or under it (`stack`) in a table's cell. */
+export function KeyExchange({ s, stack = false }: { s: Pick<ScopedService, "group" | "keyExchange">; stack?: boolean }) {
+  return <Algorithm name={keyExchangeLabel(s)} cls={kexClass(s)} muted={!kexClass(s)} stack={stack} />
 }
 
 /** The side that must change (the remediation), and that the server is ready where it is. */
@@ -400,7 +454,7 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
-          className="block max-w-72 font-mono"
+          className="block max-w-72 font-mono font-medium"
         >
           {serviceName(s)}
         </RowOpenButton>
@@ -411,7 +465,7 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
       <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
       {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
       <TableCell className={cn(tableCell, "whitespace-normal")}>
-        <KeyExchange s={s} />
+        <KeyExchange s={s} stack />
       </TableCell>
       <TableCell className={tableCell}>
         <RiskBadge risk={s.risk} short />
@@ -419,34 +473,41 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
       <TableCell className={tableCell}>
         <WhoMustChange s={s} />
       </TableCell>
-      <TableCell className={cn(tableCell, "text-right font-mono")}>{s.machines}</TableCell>
-      <TableCell className={cn(tableCell, "text-xs text-muted-foreground")}>{ago(s.lastSeen)}</TableCell>
+      <TableCell className={cn(tableCell, "text-right tabular-nums")}>{s.machines}</TableCell>
+      <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>{ago(s.lastSeen)}</TableCell>
     </TableRow>
   )
 }
 
-/** One pair on a phone: the row opens it; its key exchange, risk, remediation and when it was last seen. */
+/** One pair on a phone, a card the whole row opens: the service, its application, protocol and key exchange, its risk and remediation. */
 function ConnectionListItem({ s, onOpen }: { s: ScopedService; onOpen: (s: ScopedService) => void }) {
   return (
     <button
       type="button"
       onClick={() => onOpen(s)}
-      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+      className="flex w-full items-center gap-3 py-3 pr-2 pl-4 text-left outline-none active:bg-muted focus-visible:bg-muted"
     >
-      <span className="min-w-0 flex-1">
-        <span className="block truncate font-mono">
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="truncate font-mono font-medium">
           <span className="sr-only">Open </span>
           {serviceName(s)}
         </span>
-        <span className="block truncate font-mono text-xs text-muted-foreground">
-          {s.application ?? "unidentified"} · {keyExchangeLabel(s)}
+        <span className="truncate text-xs text-muted-foreground">
+          <span className="font-mono">{s.application ?? "unidentified"}</span> · {protocolLabel(s)} ·{" "}
+          <span className="font-mono text-foreground/60">{keyExchangeLabel(s)}</span>
         </span>
-      </span>
-      <span className="flex shrink-0 flex-col items-end gap-1 text-xs">
-        <RiskBadge risk={s.risk} short />
-        <span className="text-muted-foreground">
-          {s.blocker ? `${WHO_LABEL[s.blocker]} · ` : ""}
-          {ago(s.lastSeen)}
+        <span className="flex min-h-5.5 flex-wrap items-center gap-2 text-xs">
+          <RiskBadge risk={s.risk} short />
+          {s.blocker && (
+            <span className="whitespace-nowrap">
+              <span className="text-muted-foreground">Remediation</span> {WHO_LABEL[s.blocker]}
+            </span>
+          )}
+          {s.serverReady && (
+            <Badge variant="secondary" className={softBadge}>
+              Server ready
+            </Badge>
+          )}
         </span>
       </span>
       <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />

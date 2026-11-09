@@ -7,7 +7,7 @@ import {
   ExportMenu,
   NeedsAuditor,
   PolicyChoice,
-  ScopeControls,
+  ScopeSheet,
   useScopeRealms,
   WindowChoice,
 } from "@/components/console/discover/scope"
@@ -17,8 +17,8 @@ import { CoverageLine, NothingAssessed } from "@/components/console/inventory/em
 import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
-import { Loading, Note, Page, PageHeader, Segmented } from "@/components/console/primitives"
-import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { Loading, Note, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
+import { useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
   useRealmInventoryMachines,
@@ -63,23 +63,18 @@ function Inventory() {
   const refresh = useRefreshInventories(realms, filters)
   const refreshMachines = useRefreshInventoryMachines(realms, params.window)
 
+  // The policy and the window sit at the end of the views' row; on a phone, in the scope sheet with the realm.
   const header = (
     <PageHeader
       title="Inventory"
-      scope={g.can.audit && <RealmScope place="page" />}
+      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
       description="Every key exchange observed in the fleet's traffic, with its quantum risk."
       info={{
         label: "About the PQC inventory",
         text: "Built from key exchanges that nodes with the observer enabled record in transit. A service pair is one application and the service it connects to.",
       }}
     >
-      {g.can.audit && (
-        <ScopeControls>
-          <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
-          <WindowChoice value={params.window} onChange={(window) => set({ window })} />
-          <ExportMenu scope={params} />
-        </ScopeControls>
-      )}
+      {g.can.audit && <ExportMenu scope={params} />}
     </PageHeader>
   )
 
@@ -94,11 +89,9 @@ function Inventory() {
 
   const data = report.data
   const tabs = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <Segmented
+    <div className="flex flex-col gap-3">
+      <UnderlineTabs
         label="View"
-        listClassName="max-sm:w-full"
-        className="max-sm:w-full"
         value={params.tab}
         onValueChange={(tab: InventoryParams["tab"]) => set({ tab })}
         items={[
@@ -106,8 +99,15 @@ function Inventory() {
           { value: "algorithms", label: "Algorithms", count: data ? algorithmsOf(data.services).length : undefined },
           { value: "observers", label: "Observers", count: data?.coverage.machines },
         ]}
+        end={
+          <div className="flex flex-wrap items-center gap-2 max-md:hidden">
+            <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
+            <WindowChoice value={params.window} onChange={(window) => set({ window })} />
+          </div>
+        }
       />
-      {data && <CoverageLine coverage={data.coverage} className="ml-auto max-sm:ml-0" />}
+      {/* What every figure below is read against: over the facets, or the table where there are none. */}
+      {data && <CoverageLine coverage={data.coverage} />}
     </div>
   )
 
@@ -147,7 +147,13 @@ function Inventory() {
       {header}
       {tabs}
       {body}
-      <ServiceSheet open={open} window={params.window} policy={params.policy} onClose={() => setOpen(null)} />
+      <ServiceSheet
+        open={open}
+        window={params.window}
+        policy={params.policy}
+        plan={data && { services: data.services, realm: params.realm }}
+        onClose={() => setOpen(null)}
+      />
     </Page>
   )
 }
