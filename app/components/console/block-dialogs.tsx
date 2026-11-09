@@ -12,9 +12,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { ProblemText } from "@/components/console/form-field"
 import { useBlockNode, useUnblockNode } from "@/hooks/use-control"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -130,7 +131,7 @@ function BlockForm({ n }: { n: NodeView }) {
             ))}
           </NativeSelect>
         </Field>
-        {error && <FieldError>{error}</FieldError>}
+        {error && <ProblemText>{error}</ProblemText>}
       </FieldGroup>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
