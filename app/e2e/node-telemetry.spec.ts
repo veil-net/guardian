@@ -2,8 +2,9 @@ import { expect, nodeSheet, test } from "./fixtures"
 
 /**
  * A machine's sheet: its name and state always in view, then its tabs, each
- * scrolling on its own — its facts, its telemetry now as gauges and over time
- * as line charts, and its flows with their filters. Opened from the Telemetry page.
+ * scrolling on its own — its credential and facts, its telemetry now as gauges
+ * and over time as line charts, and its flows with their filters. Opened from
+ * the Telemetry page.
  */
 test.beforeEach(async ({ page }) => {
   await page.goto("/protect/telemetry")
@@ -14,9 +15,11 @@ test("shows the machine's facts, then its telemetry as gauges", async ({ page })
   const sheet = nodeSheet(page, "genesis-1")
   await expect(sheet.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
   const facts = sheet.getByRole("region", { name: "genesis-1 details" })
+  // Its credential first, then who owns it and where it sits, then what it was commissioned as.
+  await expect(facts.getByRole("heading", { level: 3 })).toHaveText(["Credential", "Owner and placement", "Details"])
   await expect(facts).toContainText("AnchorID")
-  await expect(facts).toContainText("days left on its credential")
-  await expect(facts).toContainText("From the realm's admin node")
+  await expect(facts).toContainText("days left · not after")
+  await expect(sheet).toContainText("public address · last seen")
 
   await sheet.getByRole("tab", { name: "Telemetry" }).click()
   await expect(sheet.getByRole("tab", { name: "Telemetry" })).toHaveAttribute("aria-selected", "true")

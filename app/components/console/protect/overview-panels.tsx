@@ -1,69 +1,126 @@
 "use client"
 
 /**
- * Protect's overview, panel by panel: the network map, node reachability, the
- * last hour, the fleet's services, the nodes needing attention,
- * the latest control activity, and this guardian's own realm credential,
- * renewals and health. Every figure is a read the console already makes; each
- * panel leads to the page that lists what it counts.
+ * Protect's overview, panel by panel: the nodes needing attention, the
+ * network map with how its nodes are reached, the last hour, the latest
+ * control activity, and this guardian's own realm credential; and the
+ * services behind it, which Stack & compliance shows. Every figure is a read
+ * the console already makes; each panel leads to the page that lists what it
+ * counts.
  */
 import * as React from "react"
 import Link from "next/link"
-import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, XAxis } from "recharts"
+import { Line, LineChart } from "recharts"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { ChartContainer } from "@/components/ui/chart"
+import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
 import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
+import { FactList, linkText, Loading, Meter, PanelHeader, softBadge, StatusDot, ToneMark } from "@/components/console/primitives"
 import {
-  BarList,
-  FactList,
-  FigureList,
-  linkText,
-  Loading,
-  Meter,
-  PanelHeader,
-  softBadge,
-  StatusDot,
-} from "@/components/console/primitives"
-import { careOf, CredentialMeter, machinesHref, REACH_ORDER, REACH_WORD } from "@/components/console/protect/vocabulary"
-import { ACTION, detailOf, OUTCOME } from "@/components/console/realm-control"
+  careOf,
+  credShort,
+  CredentialMeter,
+  machinesHref,
+  machineState,
+  REACH_ORDER,
+  REACH_SAID,
+  realmHref,
+} from "@/components/console/protect/vocabulary"
+import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
-import type { ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
-import { ago, ftime, plural, tierLabel } from "@/lib/guardian/format"
-import { timeLeftTone, timeLeftWord, toneBadge, toneText, type Tone } from "@/lib/guardian/tone"
+import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
+import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
-
-export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(id)}`
 
 type Reading = { n: NodeView; t: NodeTelemetry }
 
-/** A node on the map: its tone, from its credential, its block and whether it is reporting. */
-function chipTone({ n, t }: Reading): Tone {
-  if (n.block || n.days < 0) return "bad"
-  if (n.days <= 7) return "warn"
-  return t.silent ? "muted" : "ok"
-}
-
-/** What a chip's tone means, for the legend and a screen reader. */
-const CHIP_WORD: Record<Tone, string> = {
-  ok: "connected",
-  muted: "not reporting",
-  warn: "credential expires within 7 days",
-  bad: "credential expired or node blocked",
-  default: "",
-}
-
 /** How many nodes a realm's box names before it says how many more. */
-const CHIPS = 18
+const LISTED = 18
+
+/** "18 Dec": a date in the year shown, short. */
+const dayMonth = (iso: string) => fdate(iso).split(" ").slice(0, 2).join(" ")
+
+/** What a node's row on the map says after its name: how it is reached, or why it says nothing. */
+function mapMeta({ n, t }: Reading) {
+  if (t.silent) return t.why === "export off" ? "no telemetry export" : machineState(n, t).word
+  if (n.genesis) return `${t.reach === "public" ? "public" : REACH_SAID[t.reach]}${t.relay > 0 ? ` · relays ${t.relay}` : ""}`
+  if (t.reach === "symmetric NAT") return "relayed"
+  return n.exports ? "" : "no telemetry export"
+}
+
+/** One node on the map: its state's dot, its name and how it is reached, its credential's days; it opens the node. */
+function MapNode({ x }: { x: Reading }) {
+  const g = useConsole()
+  const { n } = x
+  const state = machineState(n, x.t)
+  const meta = mapMeta(x)
+  const flagged = n.credTone !== "default"
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => g.openNode(n.id)}
+        className="grid h-8 w-full grid-cols-[0.5rem_minmax(0,1fr)_auto] items-center gap-2.5 px-2 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted"
+      >
+        <StatusDot tone={state.tone} className="size-2" />
+        <span className="min-w-0 truncate">
+          <span className="sr-only">Open </span>
+          <span className="font-mono">{n.name}</span>
+          {meta && <span className="text-xs text-muted-foreground"> · {meta}</span>}
+          {/* A node that says nothing has its state in its line already. */}
+          {!x.t.silent && <span className="sr-only">, {state.word.toLowerCase()}</span>}
+        </span>
+        <span className={cn("flex items-center gap-1.5 font-mono text-xs tabular-nums", !flagged && "text-foreground/60")}>
+          <ToneMark tone={n.credTone} />
+          {credShort(n)}
+          <span className="sr-only"> credential left</span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+/** A realm's nodes on the map, the first of them by name and a link to the rest. */
+function MapNodes({ r, active, className }: { r: RealmView; active: Reading[]; className?: string }) {
+  if (!active.length) return <p className="px-3 py-2.5 text-xs text-muted-foreground">No nodes commissioned.</p>
+  return (
+    <ul aria-label={`Nodes in ${r.isRoot ? "guardian" : r.name}`} className={cn("p-1", className)}>
+      {active.slice(0, LISTED).map((x) => (
+        <MapNode key={x.n.id} x={x} />
+      ))}
+      {active.length > LISTED && (
+        <li className="px-2 py-1.5">
+          <Link href={machinesHref({ realm: r.id })} className={cn(linkText, "text-xs")}>
+            {active.length - LISTED} more
+          </Link>
+        </li>
+      )}
+    </ul>
+  )
+}
+
+/** "3 of 3 connected": its dot, its count in the page's colour, its words muted. */
+function Connected({ connected, of }: { connected: number; of: number }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <StatusDot tone={!of ? "muted" : connected === of ? "ok" : "muted"} className="size-2" />
+      <b className="font-semibold tabular-nums">{connected}</b>
+      <span className="text-muted-foreground">of {of} connected</span>
+    </span>
+  )
+}
 
 /**
- * One realm on the map: its name leading to its page, its range, a chip for
- * each active node (which opens it), and how many are connected.
+ * One realm on the map: its name leading to its page, its range, how many of
+ * its nodes are connected, and, for a sub-realm, its delegation as a meter;
+ * under it a row for each active node, which opens it.
  */
 export function RealmBox({ r, readings, className }: { r: RealmView; readings: Reading[]; className?: string }) {
   const g = useConsole()
@@ -71,198 +128,191 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
   const revoked = readings.length - active.length
   const connected = active.filter(({ t }) => !t.silent).length
   const relay = active.reduce((sum, { t }) => sum + (t.silent ? 0 : t.relay), 0)
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-2 border bg-card p-3", className)}>
-      <div className="flex min-w-0 items-center gap-2">
-        <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
-          {r.isRoot ? "guardian" : r.name}
-        </Link>
-        {r.isRoot && (
+  const name = (
+    <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
+      {r.isRoot ? "guardian" : r.name}
+    </Link>
+  )
+
+  if (r.isRoot) {
+    const cred = timeLeftTone(g.credential.days)
+    return (
+      <div className={cn("min-w-0 border border-t-2 border-t-sidebar-primary bg-card", className)}>
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3 py-2.5">
+          {name}
           <Badge variant="secondary" className={softBadge}>
             Genesis
           </Badge>
-        )}
-        <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
+          <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
+          <span className="ml-auto flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+            <Connected connected={connected} of={active.length} />
+            <span className="text-muted-foreground">
+              <b className="font-semibold text-foreground tabular-nums">{relay}</b> relay {relay === 1 ? "circuit" : "circuits"}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <StatusDot tone={cred} className="size-2" />
+              <span className="text-muted-foreground">Realm credential</span>
+              <b className="font-mono font-medium tabular-nums">{g.credential.days < 0 ? "Expired" : `${g.credential.days} d`}</b>
+            </span>
+          </span>
+        </div>
+        <MapNodes r={r} active={active} className="grid grid-cols-[repeat(auto-fill,minmax(13.75rem,1fr))] gap-x-2" />
       </div>
-      {active.length > 0 ? (
-        <ul aria-label={`Nodes in ${r.label}`} className="flex flex-wrap gap-1">
-          {active.slice(0, CHIPS).map((x) => (
-            <li key={x.n.id}>
-              <button
-                type="button"
-                onClick={() => g.openNode(x.n.id)}
-                className="inline-flex h-6 items-center gap-1.5 bg-muted px-1.5 font-mono text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <StatusDot tone={chipTone(x)} className="size-2" />
-                <span className="sr-only">Open </span>
-                {x.n.name}
-                <span className="sr-only">, {CHIP_WORD[chipTone(x)]}</span>
-              </button>
-            </li>
-          ))}
-          {active.length > CHIPS && (
-            <li>
-              <Link href={machinesHref({ realm: r.id })} className={cn(linkText, "inline-flex h-6 items-center px-1 text-xs")}>
-                {active.length - CHIPS} more
-              </Link>
-            </li>
-          )}
-        </ul>
-      ) : (
-        <p className="text-xs text-muted-foreground">No nodes commissioned.</p>
-      )}
-      <p className="text-xs text-muted-foreground">
-        {connected} of {active.length} connected
-        {revoked > 0 && ` · ${revoked} revoked`}
-        {r.isRoot && relay > 0 && ` · relaying ${plural(relay, "circuit")}`}
-      </p>
-      {!r.isRoot && r.tone !== "default" && (
-        <p className={cn("text-xs", toneText[r.tone])}>
-          {r.days < 0 ? `Delegation expired ${plural(-r.days, "day")} ago` : `Delegation: ${plural(r.days, "day")} left`}
-        </p>
-      )}
+    )
+  }
+
+  const extra = [r.sharesRangeWith.length ? `Range shared with ${r.sharesRangeWith.join(", ")}` : "", revoked ? `${revoked} revoked` : ""]
+    .filter(Boolean)
+    .join(" · ")
+  return (
+    <div className={cn("flex min-w-0 flex-col border bg-card", className)}>
+      <div className="flex flex-col gap-2 border-b px-3 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {name}
+          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+          <Connected connected={connected} of={active.length} />
+          {extra && <span className="text-muted-foreground">{extra}</span>}
+        </div>
+        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Delegation</span>
+          <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.name} delegation remaining`} />
+          <span className="flex items-center gap-1.5">
+            <ToneMark tone={r.tone} />
+            <b className="font-mono font-medium tabular-nums">{r.days < 0 ? "Expired" : `${r.days} d`}</b>
+            <span className="text-muted-foreground">{dayMonth(r.notAfter)}</span>
+          </span>
+        </div>
+      </div>
+      <MapNodes r={r} active={active} />
     </div>
   )
 }
 
-/** The map's key: what each chip's dot says. */
-export function MapLegend() {
+/** How the reporting nodes are reached, in a line, and what each mark on the map says. */
+function MapFooter({ readings }: { readings: Reading[] }) {
+  const live = readings.flatMap(({ n, t }) => (t.silent || n.revoked ? [] : [t]))
+  const count = (reach: string) => live.filter((t) => t.reach === reach).length
+  const parts = REACH_ORDER.filter((reach) => count(reach) > 0).map((reach) => `${count(reach)} ${REACH_SAID[reach]}`)
   return (
-    <ul aria-label="Map legend" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-      {(["ok", "muted", "warn", "bad"] as const).map((tone) => (
-        <li key={tone} className="flex items-center gap-1.5">
-          <StatusDot tone={tone} className="size-2" />
-          {CHIP_WORD[tone].charAt(0).toUpperCase() + CHIP_WORD[tone].slice(1)}
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t pt-3 text-xs">
+      <span className="text-foreground/60">
+        <b className="font-semibold text-foreground">Reached:</b> {parts.length ? parts.join(" · ") : "no node reporting"}
+        {count("symmetric NAT") > 0 && ", relayed through genesis nodes"}
+        <InfoTip label="About reachability" className="ml-1 align-middle">
+          Reachability as each node reports it. A node behind a symmetric NAT is reached through a genesis relay, which
+          forwards its traffic without being able to decrypt it.
+        </InfoTip>
+      </span>
+      <ul aria-label="Map legend" className="ml-auto flex flex-wrap gap-x-3.5 gap-y-1 text-foreground/60">
+        {(
+          [
+            ["ok", "Connected"],
+            ["muted", "Not reporting"],
+            ["bad", "Blocked"],
+          ] as const
+        ).map(([tone, word]) => (
+          <li key={tone} className="flex items-center gap-1.5">
+            <StatusDot tone={tone} className="size-2" />
+            {word}
+          </li>
+        ))}
+        <li className="flex items-center gap-1.5">
+          <span className="font-mono">27 d</span>credential left
         </li>
-      ))}
-    </ul>
+      </ul>
+    </div>
   )
 }
 
-/** The guardian realm over its sub-realms, each with its nodes. */
+/** The guardian realm over its sub-realms, each with a row for every active node, and how they are reached. */
 export function NetworkMap({ className }: { className?: string }) {
   const g = useConsole()
   const readings = (realmId: string) => g.nodes.filter((n) => n.realm === realmId).map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const root = g.realms.find((r) => r.depth === 0)
   const subs = g.realms.filter((r) => r.depth > 0)
+  const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   return (
     <Card className={cn("@container min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title="Network map"
-        meta="Realms and their nodes"
+        meta="Realms and their active nodes"
         action={
-          <Link href="/protect/realms" className={linkText}>
+          <Link href="/protect/realms" className={cn(linkText, "text-xs font-medium")}>
             Realms
           </Link>
         }
       />
-      <div className="flex flex-col gap-4 p-4">
-        <div className="flex flex-col">
-          {root && <RealmBox r={g.realmView(root)} readings={readings(root.id)} className="mx-auto w-full max-w-md" />}
-          {subs.length > 0 && (
-            <>
-              <div aria-hidden className="mx-auto h-4 w-px bg-border" />
-              <ul className="grid gap-3 border-t border-dashed pt-4 @xl:grid-cols-2 @4xl:grid-cols-3">
-                {subs.map((r) => (
-                  <li key={r.id} className="flex min-w-0">
-                    <RealmBox r={g.realmView(r)} readings={readings(r.id)} className="flex-1" />
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+      <div className="flex flex-col p-4">
+        {root && <RealmBox r={g.realmView(root)} readings={readings(root.id)} />}
+        {subs.length > 0 && (
+          <>
+            <div aria-hidden className="mx-auto h-4 w-px bg-border" />
+            <ul className="grid gap-4 border-t border-dashed @xl:grid-cols-2 @4xl:grid-cols-3">
+              {subs.map((r) => (
+                <li key={r.id} className="flex min-w-0 flex-col">
+                  <span aria-hidden className="mx-auto h-4 w-px bg-border" />
+                  <RealmBox r={g.realmView(r)} readings={readings(r.id)} className="flex-1" />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <div className="mt-3.5">
+          <MapFooter readings={all} />
         </div>
-        <MapLegend />
       </div>
     </Card>
   )
 }
 
-/** How the reporting nodes are reached now, the relayed ones by name, and what the overlay carries. */
-export function ReachCard({
-  readings,
-  title = "Node reachability",
-  figures = true,
-  className,
-}: {
-  readings: Reading[]
-  title?: string
-  /** The overlay's MTU and the networks it serves, under the bars: off where the page already says them. */
-  figures?: boolean
-  className?: string
-}) {
-  const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))
-  const count = (reach: string) => live.filter(({ t }) => t.reach === reach).length
-  const relayed = live.filter(({ t }) => t.reach === "symmetric NAT").map(({ n }) => n.name)
-  // A genesis node carries a sub-realm's circuits without being able to read them.
-  const relaying = live.filter(({ t }) => t.relay > 0).sort((x, y) => y.t.relay - x.t.relay)
-  const most = Math.max(1, ...relaying.map(({ t }) => t.relay))
-  const mtus = live.flatMap(({ t }) => (t.mtu === null ? [] : [t.mtu]))
-  const serving = live.filter(({ t }) => t.routes > 0)
-  const served = serving.reduce((sum, { t }) => sum + t.routes, 0)
-  const tones: Record<string, Tone> = { public: "ok", "cone NAT": "ok", "symmetric NAT": "warn", unknown: "muted" }
-
+/**
+ * The nodes that need someone, worst first, grouped by severity: an expired
+ * credential or a block is Critical, a credential within 7 days High, a node
+ * not reporting or not exporting Low. Each with its credential's meter and the
+ * button that opens it.
+ */
+export function NodesNeedingAttention({ className }: { className?: string }) {
+  const g = useConsole()
+  const LEVEL: Record<Tone, AttentionLevel> = { bad: "critical", warn: "high", default: "medium", muted: "low", ok: "low" }
+  const items: AttentionItem[] = g.active
+    .map(g.nodeView)
+    .map((n) => ({ n, t: g.telemetryOf(n) }))
+    .flatMap((r) => {
+      const care = careOf(r)
+      return care ? [{ ...r, care }] : []
+    })
+    .sort((a, b) => a.care.rank - b.care.rank || a.n.days - b.n.days)
+    .map(({ n, care }) => ({
+      key: n.id,
+      level: LEVEL[care.tone],
+      area: "Protect",
+      title: (
+        <>
+          <span className="font-mono font-medium">{n.name}</span> <span className="text-muted-foreground">· {n.realmName}</span>
+        </>
+      ),
+      sub: care.why,
+      action: "Open node",
+      name: n.name,
+      onOpen: () => g.openNode(n.id),
+      aside: <CredentialMeter n={n} />,
+    }))
   return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title={
-          <span className="flex items-center gap-1.5">
-            {title}
-            <InfoTip label="About reachability">
-              Reachability as each node reports it. A node behind a symmetric NAT is reached through a genesis relay,
-              which forwards its traffic without being able to decrypt it.
-            </InfoTip>
-          </span>
-        }
-        meta={`${live.length} reporting`}
-      />
-      <div className="flex flex-1 flex-col gap-3 p-4">
-        <BarList
-          label="Nodes by reachability"
-          labelClassName="w-28"
-          bars={REACH_ORDER.filter((reach) => reach !== "unknown" || count(reach) > 0).map((reach) => ({
-            key: reach,
-            name: REACH_WORD[reach],
-            value: count(reach),
-            of: live.length,
-            tone: tones[reach],
-          }))}
-        />
-        {relayed.length > 0 && (
-          <p className="text-xs text-muted-foreground">
-            Relayed:{" "}
-            {relayed.map((name, i) => (
-              <span key={name} className="font-mono whitespace-nowrap text-foreground">
-                {name}
-                {i < relayed.length - 1 ? ", " : ""}
-              </span>
-            ))}
-          </p>
-        )}
-        {relaying.length > 0 && (
-          <div className="mt-1 flex flex-col gap-2 border-t pt-3">
-            <span className="text-xs font-medium text-muted-foreground">Active relay circuits</span>
-            <BarList
-              label="Relay circuits per node"
-              labelClassName="w-28 font-mono"
-              bars={relaying.map(({ n, t }) => ({ key: n.id, name: n.name, value: t.relay, of: most, tone: "default" }))}
-            />
-          </div>
-        )}
-      </div>
-      {figures && (
-      <FigureList
-        className="grid-cols-2 border-t px-4 py-3"
-        figures={[
-          {
-            label: "Overlay MTU",
-            value: mtus.length ? (Math.min(...mtus) === Math.max(...mtus) ? Math.min(...mtus) : `${Math.min(...mtus)}–${Math.max(...mtus)}`) : "—",
-          },
-          { label: "Networks served", value: served, note: served ? `on ${plural(serving.length, "node")}` : undefined },
-        ]}
-      />
-      )}
-    </Card>
+    <AttentionList
+      className={className}
+      title="Nodes needing attention"
+      noun="node"
+      column="Credential"
+      items={items}
+      empty="All nodes are renewing and reporting."
+      action={
+        <Link href="/protect/nodes" className={cn(linkText, "text-xs font-medium")}>
+          All nodes
+        </Link>
+      }
+    />
   )
 }
 
@@ -290,11 +340,14 @@ export function HourCard({
   hour,
   pending,
   meta,
+  href,
   className,
 }: {
   hour: ApiRealmHour | undefined
   pending: boolean
   meta: string
+  /** The page that has the rest: Telemetry. */
+  href?: string
   className?: string
 }) {
   const chart: ApiMetricChart | null =
@@ -318,14 +371,19 @@ export function HourCard({
         title="Last hour"
         meta={meta}
         action={
-          chart && (
-            <span className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-              {chart.series.map((s, i) => (
+          (chart || href) && (
+            <span className="flex flex-wrap items-center gap-3.5 text-xs text-muted-foreground">
+              {chart?.series.map((s, i) => (
                 <span key={s.key} className="flex items-center gap-1.5">
                   <LineSwatch dashed={i === 1} />
                   {s.label} <b className="font-mono font-medium text-foreground">{s.points.at(-1)?.[1] ?? "—"}</b>
                 </span>
               ))}
+              {href && (
+                <Link href={href} className={cn(linkText, "text-xs font-medium")}>
+                  Telemetry
+                </Link>
+              )}
             </span>
           )
         }
@@ -360,7 +418,7 @@ function StatusRow({ tone, label, title, note }: { tone: Tone; label: string; ti
   )
 }
 
-/** What the fleet runs and what reads it: conflux, in-band telemetry, the metrics store and console control. */
+/** What the fleet runs and what reads it, on Stack & compliance: conflux, in-band telemetry, the metrics store and console control. */
 export function StackCard({ className }: { className?: string }) {
   const g = useConsole()
   const conflux = useConflux()
@@ -370,14 +428,7 @@ export function StackCard({ className }: { className?: string }) {
 
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title="Fleet services"
-        action={
-          <Link href="/deployment" className={linkText}>
-            Stack
-          </Link>
-        }
-      />
+      <PanelHeader title="Fleet services" meta="What the nodes run, and what reads them" />
       <ul>
         <StatusRow
           tone={!c ? "muted" : c.status.lastError ? "bad" : c.tag ? "ok" : "muted"}
@@ -431,78 +482,17 @@ export function StackCard({ className }: { className?: string }) {
   )
 }
 
-/** How many a summary lists before it leads to the rest. */
-const CARE_LISTED = 6
-
-/** The nodes needing attention: an expired or soon-expiring credential, a block, no reports, no export. */
-export function CareCard({ className }: { className?: string }) {
-  const g = useConsole()
-  const rows = g.active
-    .map(g.nodeView)
-    .map((n) => ({ n, t: g.telemetryOf(n) }))
-    .flatMap((r) => {
-      const care = careOf(r)
-      return care ? [{ ...r, care }] : []
-    })
-    .sort((a, b) => a.care.rank - b.care.rank || a.n.days - b.n.days)
-
-  return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title="Nodes needing attention"
-        meta={rows.length ? rows.length : undefined}
-        action={
-          <Link href="/protect/nodes" className={linkText}>
-            All nodes
-          </Link>
-        }
-      />
-      {rows.length ? (
-        <ul aria-label="Nodes needing attention">
-          {rows.slice(0, CARE_LISTED).map(({ n, care }) => (
-            <li key={n.id} className="border-b last:border-b-0">
-              <button
-                type="button"
-                onClick={() => g.openNode(n.id)}
-                className="flex w-full items-center gap-3 px-4 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted"
-              >
-                <StatusDot tone={care.tone} className="size-2 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm">
-                    <span className="sr-only">Open </span>
-                    <b className="font-mono font-medium">{n.name}</b> <span className="text-muted-foreground">· {n.realmName}</span>
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground">{care.why}</span>
-                </span>
-                {care.rank === 4 ? (
-                  <Badge variant="outline" className={toneBadge.muted}>
-                    No export
-                  </Badge>
-                ) : (
-                  <CredentialMeter n={n} className="w-36 shrink-0 max-sm:w-24" />
-                )}
-              </button>
-            </li>
-          ))}
-          {rows.length > CARE_LISTED && (
-            <li className="px-4 py-2.5">
-              <Link href={machinesHref({ filter: "expiring" })} className={linkText}>
-                {rows.length - CARE_LISTED} more
-              </Link>
-            </li>
-          )}
-        </ul>
-      ) : (
-        <p className="flex items-center gap-2.5 px-4 py-3 text-sm text-muted-foreground">
-          <StatusDot tone="ok" className="size-2" />
-          All nodes are renewing and reporting.
-        </p>
-      )}
-    </Card>
-  )
+/** What an action does to a node, as a mark: a block is critical; the rest change where or what it is. */
+const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
+  blocked: "bad",
+  unblocked: "ok",
+  "taints-moved": "muted",
+  "subnets-set": "muted",
+  "credential-issued": "muted",
+  "owner-changed": "muted",
 }
 
-/** The latest actions taken on nodes, every realm's, newest first. An auditor's and up. */
+/** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */
 export function LatestControlCard({ className }: { className?: string }) {
   const g = useConsole()
   const events = useLatestControlEvents(
@@ -515,7 +505,7 @@ export function LatestControlCard({ className }: { className?: string }) {
         title="Control activity"
         meta="Newest first"
         action={
-          <Link href="/protect/access" className={linkText}>
+          <Link href="/protect/access" className={cn(linkText, "text-xs font-medium")}>
             Access
           </Link>
         }
@@ -530,26 +520,34 @@ export function LatestControlCard({ className }: { className?: string }) {
         <ol aria-label="Latest control activity">
           {events.data.map((e) => {
             const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
+            const realm = g.realmById(e.realmId)
             return (
-              <li key={`${e.realmId}:${e.id}`} className="flex flex-col gap-0.5 border-b px-4 py-2.5 last:border-b-0">
-                <span className="text-sm">
-                  <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
-                  {node && (
-                    <>
-                      {" "}
-                      <b className="font-mono font-medium">{node.name}</b>
-                    </>
-                  )}{" "}
-                  · <span className={cn("font-medium", toneText[OUTCOME[e.outcome]])}>{e.outcome}</span>
+              <li key={`${e.realmId}:${e.id}`} className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto] items-start gap-2.5 border-b px-4 py-3 last:border-b-0">
+                <StatusDot tone={ACTION_TONE[e.action]} className="mt-1.5 size-2" />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-sm">
+                    <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
+                    {node && (
+                      <>
+                        {" "}
+                        <b className="font-mono font-medium">{node.name}</b>
+                      </>
+                    )}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {[detailOf(e), realm ? g.realmLabel(realm) : "", ago(e.at)].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {[detailOf(e), ago(e.at)].filter(Boolean).join(" · ")}
-                </span>
+                <ControlOutcome outcome={e.outcome} />
               </li>
             )
           })}
         </ol>
       )}
+      <p className="mt-auto flex items-center gap-2 border-t px-4 py-3 text-xs text-foreground/60">
+        <StatusDot tone={g.cliControl ? "muted" : "ok"} className="size-2" />
+        {g.cliControl ? "Control from the conflux CLI, with a control credential" : "Control from this console: block, compartments and networks"}
+      </p>
     </Card>
   )
 }
@@ -622,80 +620,6 @@ export function CredentialCard({ className }: { className?: string }) {
   )
 }
 
-const renewalsChart = {
-  renewed: { label: "Renewed", color: "var(--sidebar-primary)" },
-  refused: { label: "Refused", color: "var(--destructive)" },
-} satisfies ChartConfig
-
-/** The last day of renewals, by hour: renewed and refused stacked. An auditor's and up. */
-export function RenewalsCard({ className }: { className?: string }) {
-  const g = useConsole()
-  const hours = g.renewalsByHour
-  // Every six hours, and the latest one labelled "Now".
-  const ticks = [0, 6, 12, 18, hours.length - 1].map((i) => hours[i].hour)
-  // The hour under the pointer stands out; the rest step back while it is read.
-  const [hovered, setHovered] = React.useState<number | null>(null)
-  const opacity = (i: number) => (hovered === null || hovered === i ? 1 : 0.45)
-  return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title={
-          <span className="flex items-center gap-1.5">
-            Node renewals
-            <InfoTip label="About node renewals">A revoked node appears here as refused renewals; nothing is pushed to the node.</InfoTip>
-          </span>
-        }
-        meta="Last 24 hours, hourly"
-        stacked
-        action={
-          <Link href="/protect/renewals" className={linkText}>
-            Renewals
-          </Link>
-        }
-      />
-      <div className="flex flex-1 flex-col gap-3 p-4">
-        <ul className="flex gap-4 text-xs">
-          {(["renewed", "refused"] as const).map((k) => (
-            <li key={k} className="flex items-center gap-1.5">
-              <span className="size-2" style={{ background: renewalsChart[k].color }} />
-              {renewalsChart[k].label} <b className="font-mono font-medium">{k === "renewed" ? g.renewed24 : g.refused24}</b>
-            </li>
-          ))}
-        </ul>
-        <ChartContainer config={renewalsChart} className="aspect-auto h-40 w-full">
-          <BarChart
-            data={hours}
-            barCategoryGap={2}
-            margin={{ left: 16, right: 12, top: 4, bottom: 0 }}
-            onMouseMove={(state) => setHovered(state.activeTooltipIndex == null ? null : Number(state.activeTooltipIndex))}
-            onMouseLeave={() => setHovered(null)}
-          >
-            <CartesianGrid vertical={false} />
-            <XAxis
-              dataKey="hour"
-              ticks={ticks}
-              interval={0}
-              tickLine={false}
-              axisLine={false}
-              tickMargin={6}
-              tickFormatter={(v: string) => (v === ticks[ticks.length - 1] ? "Now" : v)}
-              className="font-mono"
-            />
-            <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-            {(["renewed", "refused"] as const).map((k) => (
-              <Bar key={k} dataKey={k} stackId="a" fill={`var(--color-${k})`} isAnimationActive={false}>
-                {hours.map((h, i) => (
-                  <Cell key={h.hour} fillOpacity={opacity(i)} />
-                ))}
-              </Bar>
-            ))}
-          </BarChart>
-        </ChartContainer>
-      </div>
-    </Card>
-  )
-}
-
 /** One dependency as the readiness probe last reported it: up with how long it took, down, or not reported. */
 function check(c: { status: string; latencyMs?: number } | undefined): { ver: string; tone: Tone } {
   if (!c) return { ver: "—", tone: "muted" }
@@ -744,7 +668,7 @@ function ServiceRows({ services }: { services: ReturnType<typeof useHealthServic
   )
 }
 
-/** The stack behind this guardian, as `GET /health/ready` last answered. */
+/** The stack behind this guardian, as `GET /health/ready` last answered, on Stack & compliance. */
 export function HealthCard({ className }: { className?: string }) {
   const { services, answered } = useHealthServices()
 
@@ -758,12 +682,6 @@ export function HealthCard({ className }: { className?: string }) {
           </span>
         }
         meta={<span className="font-mono">GET /health/ready · {answered}</span>}
-        stacked
-        action={
-          <Link href="/deployment" className={linkText}>
-            Details
-          </Link>
-        }
       />
       <ServiceRows services={services} />
     </Card>

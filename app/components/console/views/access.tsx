@@ -1,36 +1,26 @@
 "use client"
 
-import * as React from "react"
+import Link from "next/link"
+import { KeyRoundIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ControlCredentialCard } from "@/components/console/control-credential"
-import { ScopeControls, useFallbackRealm } from "@/components/console/discover/scope"
+import { useFallbackRealm } from "@/components/console/discover/scope"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
-import { CompartmentsEdit, currentTaints, describeTaints } from "@/components/console/node-controls"
-import {
-  Loading,
-  Note,
-  Page,
-  PageHeader,
-  PanelHeader,
-  RowOpenButton,
-  softBadge,
-  tableCell,
-  tableHead,
-  tableHeadRow,
-} from "@/components/console/primitives"
+import { currentTaints } from "@/components/console/node-controls"
+import { linkText, Loading, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
+import { exchange, ReachGrid } from "@/components/console/reach-grid"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { toneBadge, toneText } from "@/lib/guardian/tone"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -56,35 +46,54 @@ function Access() {
   )
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
+  // Sealed, and an admin's to read: where each node sits says which nodes can reach which.
+  const compartments = useRealmCompartments(realmId, g.can.realm && !!realm)
   if (!realm) return null
   const r = g.realmView(realm)
+  const rows = Object.values(compartments.data ?? {}).sort((a, b) => a.name.localeCompare(b.name))
 
   return (
     <Page>
       <PageHeader
         title="Access"
         scope={<RealmScope place="page" />}
-        description={`Compartments, reachability, blocks and control activity in ${r.label}.`}
+        description={`Compartments, blocks and control orders for nodes in ${r.label}.`}
         info={{
           label: "About access",
           text: "Each realm's admin node issues every control order: it signs node compartments, holds the blocks in force and sets the networks a node serves. Every member enforces them.",
         }}
       >
-        <ScopeControls>
-          <Badge variant="secondary" className={g.cliControl ? toneBadge.muted : softBadge}>
-            {g.cliControl ? "Control from the CLI" : "Control from this console"}
-          </Badge>
-        </ScopeControls>
+        <span className="flex items-center gap-2 text-xs text-foreground/60">
+          <StatusDot tone={g.cliControl ? "muted" : "ok"} className="size-2" />
+          {g.cliControl ? "Control from the CLI" : "Control from this console"}
+        </span>
+        {g.cliControl && g.can.commission && (
+          <Button onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
+            <KeyRoundIcon data-icon="inline-start" />
+            Issue control credential
+          </Button>
+        )}
       </PageHeader>
 
-      {g.can.realm && <CompartmentsAndReach r={r} />}
+      <AccessTiles r={r} rows={g.can.realm ? rows : null} />
 
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <BlocksCard r={r} />
-        <div className="flex min-w-0 flex-col gap-4">
-          {g.can.audit && <NetworksServed r={r} />}
-          {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
-        </div>
+      {g.can.realm &&
+        (compartments.isPending ? (
+          <Card className="gap-0 py-0">
+            <Loading label="Loading compartments…" lines={4} className="p-4" />
+          </Card>
+        ) : compartments.error ? (
+          <Note>{compartments.error.message}</Note>
+        ) : rows.length === 0 ? (
+          <Note>No active nodes in {r.label}.</Note>
+        ) : (
+          <ReachGrid r={r} rows={rows} />
+        ))}
+
+      <div className="flex flex-wrap items-start gap-4">
+        <BlocksCard r={r} title="Blocks in force" className="min-w-0 grow basis-105" />
+        {g.can.audit && <NetworksServed r={r} className="min-w-0 grow basis-105" />}
+        {g.cliControl && g.can.commission && <ControlCredentialCard r={r} issue={false} className="min-w-0 grow basis-105" />}
       </div>
 
       {g.can.audit && <ControlActivity r={r} />}
@@ -92,165 +101,95 @@ function Access() {
   )
 }
 
-/** Whether two nodes exchange data: one must carry every compartment the other does. */
-function exchange(a: string[], b: string[]) {
-  return a.every((x) => b.includes(x)) || b.every((x) => a.includes(x))
-}
-
-/** The most nodes the grid draws: past it, a grid is no longer read at a glance. */
-const GRID_MAX = 16
-
-/** Every active node's compartments, each moved in place by an admin, and the reachability matrix. */
-function CompartmentsAndReach({ r }: { r: RealmView }) {
+/**
+ * Access at a glance: where the nodes sit and who reaches whom (an admin's,
+ * from the compartments), the blocks in force, and where control is given from.
+ */
+function AccessTiles({ r, rows }: { r: RealmView; rows: ApiRealmCompartments[] | null }) {
   const g = useConsole()
-  const q = useRealmCompartments(r.id, g.can.realm)
-  const rows = Object.values(q.data ?? {}).sort((a, b) => a.name.localeCompare(b.name))
-  const groups = new Set(rows.flatMap((c) => currentTaints(c)))
-
-  return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">
-      <Card className="min-w-0 gap-0 py-0">
-        <PanelHeader
-          title={
-            <span className="flex items-center gap-1.5">
-              Compartments
-              <InfoTip label="How compartments control reachability">
-                Signed by the realm&apos;s admin node and enforced by every member. Two nodes exchange data only when one
-                carries every compartment the other carries. Moving a node requires no restart.
-              </InfoTip>
-            </span>
-          }
-          meta={q.data ? `${plural(rows.length, "node")} in ${groups.size || "the default"} ${groups.size > 1 ? "compartments" : "compartment"}` : undefined}
-        />
-        {q.isPending ? (
-          <Loading label="Loading compartments…" lines={4} className="p-4" />
-        ) : q.error ? (
-          <Note className="m-4">{q.error.message}</Note>
-        ) : rows.length === 0 ? (
-          <p className="p-4 text-xs text-muted-foreground">No active nodes in {r.label}.</p>
-        ) : (
-          <Table className="text-xs">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={cn(tableHead, "w-32")}>Node</TableHead>
-                <TableHead className={tableHead}>Compartments</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((c) => (
-                <CompartmentRow key={c.nodeId} c={c} />
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
-      <ReachGrid r={r} rows={rows} pending={q.isPending} />
-    </div>
+  const blocks = g.blocksOf(r.id).blocks.length
+  const active = g.active.filter((n) => n.realm === r.id).length
+  const tiles: Tile[] = []
+  if (rows?.length) {
+    const sets = rows.map(currentTaints)
+    const groups = new Set(sets.flat()).size + (sets.some((x) => !x.length) ? 1 : 0)
+    const moved = rows.filter((c) => c.moved).length
+    let pairs = 0
+    let apart = 0
+    for (let i = 0; i < sets.length; i++)
+      for (let j = i + 1; j < sets.length; j++) {
+        pairs++
+        if (!exchange(sets[i], sets[j])) apart++
+      }
+    tiles.push(
+      {
+        key: "compartments",
+        label: "Compartments",
+        figure: groups,
+        context: `${groups === 1 ? "compartment" : "compartments"} · ${plural(rows.length, "node")}`,
+        bar: {
+          label: `${rows.length - moved} as commissioned, ${moved} moved`,
+          parts: [
+            { key: "commissioned", value: rows.length - moved, tone: "ok" },
+            { key: "moved", value: moved, tone: "default" },
+          ],
+        },
+        counts: [
+          { key: "commissioned", n: rows.length - moved, word: "as commissioned" },
+          { key: "moved", n: moved, word: "moved" },
+        ],
+      },
+      {
+        key: "reach",
+        label: "Reachability",
+        figure: pairs - apart,
+        context: `of ${plural(pairs, "pair")} can exchange data`,
+        bar: {
+          label: `${pairs - apart} pairs can exchange data, ${apart} cannot`,
+          parts: [
+            { key: "yes", value: pairs - apart, tone: "ok" },
+            { key: "no", value: apart, tone: "muted" },
+          ],
+        },
+        counts: [
+          { key: "yes", tone: "ok", n: pairs - apart, word: "can exchange" },
+          { key: "no", tone: "muted", n: apart, word: "isolated" },
+        ],
+      }
+    )
+  }
+  tiles.push(
+    {
+      key: "blocks",
+      label: "Blocks in force",
+      figure: blocks,
+      context: blocks === 1 ? "node blocked" : "nodes blocked",
+      bar: {
+        label: `${blocks} blocked, ${active - blocks} not blocked`,
+        parts: [
+          { key: "blocked", value: blocks, tone: "bad" },
+          { key: "clear", value: Math.max(0, active - blocks), tone: "ok" },
+        ],
+      },
+      counts: [
+        ...(blocks ? [{ key: "blocked", tone: "bad" as const, n: blocks, word: "blocked" }] : []),
+        { key: "clear", tone: "ok", n: Math.max(0, active - blocks), word: "not blocked" },
+      ],
+    },
+    {
+      key: "control",
+      label: "Control",
+      figure: g.cliControl ? "CLI" : "Console",
+      context: g.cliControl ? "console control is off" : "orders sent from here",
+      bar: { label: g.cliControl ? "Control from the CLI" : "Control from this console", parts: [{ key: "c", value: 1, tone: g.cliControl ? "muted" : "ok" }] },
+      counts: [{ key: "what", n: "", word: g.cliControl ? "Act from conflux with a control credential" : "Block, compartments and networks" }],
+    }
   )
-}
-
-function CompartmentRow({ c }: { c: ApiRealmCompartments }) {
-  const g = useConsole()
-  const node = g.nodeById(c.nodeId)
-  const n = node ? g.nodeView(node) : undefined
-  return (
-    <TableRow className="hover:bg-transparent">
-      <TableCell className={cn(tableCell, "align-top")}>
-        {n ? (
-          <RowOpenButton name={n.name} onOpen={() => g.openNode(n.id)} className="h-6 font-mono font-medium underline-offset-2 hover:underline">
-            {c.name}
-          </RowOpenButton>
-        ) : (
-          <span className="font-mono font-medium">{c.name}</span>
-        )}
-      </TableCell>
-      <TableCell className={cn(tableCell, "whitespace-normal")}>
-        {n ? <CompartmentsEdit n={n} c={c} label={`compartments of ${c.name}`} /> : describeTaints(currentTaints(c))}
-      </TableCell>
-    </TableRow>
-  )
-}
-
-/** Which nodes can exchange data, worked out from where each node sits. */
-function ReachGrid({ r, rows, pending }: { r: RealmView; rows: ApiRealmCompartments[]; pending: boolean }) {
-  const drawn = rows.slice(0, GRID_MAX)
-  const apart = drawn.some((a) => drawn.some((b) => !exchange(currentTaints(a), currentTaints(b))))
-  return (
-    <Card className="min-w-0 gap-0 py-0">
-      <PanelHeader
-        title="Reachability matrix"
-        meta={drawn.length ? (apart ? "Some nodes are isolated" : "All nodes can reach each other") : undefined}
-      />
-      {pending ? (
-        <Loading label="Calculating reachability…" lines={4} className="p-4" />
-      ) : drawn.length < 2 ? (
-        <p className="p-4 text-xs text-muted-foreground">
-          The matrix needs at least two active nodes; {r.label} has {drawn.length}.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-2 p-4">
-          {/* A table that must stay a table: it scrolls inside its own box on a narrow screen. */}
-          {/* Relative, so the words for a screen reader stay inside the box that scrolls;
-              focusable, so a keyboard can scroll it too. */}
-          <div
-            role="region"
-            aria-label={`Reachability matrix for ${r.label}`}
-            tabIndex={0}
-            className="relative overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <table aria-label={`Nodes in ${r.label} that can exchange data`} className="border-collapse text-xs">
-              <thead>
-                <tr>
-                  <td className="p-1" />
-                  {drawn.map((c) => (
-                    <th key={c.nodeId} scope="col" className="px-1.5 pb-1.5 text-center font-mono font-normal whitespace-nowrap text-muted-foreground">
-                      {c.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {drawn.map((a) => (
-                  <tr key={a.nodeId}>
-                    <th scope="row" className="truncate pr-2 text-left font-mono font-normal whitespace-nowrap">
-                      {a.name}
-                    </th>
-                    {drawn.map((b) => {
-                      const self = a.nodeId === b.nodeId
-                      const yes = exchange(currentTaints(a), currentTaints(b))
-                      return (
-                        <td
-                          key={b.nodeId}
-                          className={cn("relative h-7 border text-center", self ? "bg-muted" : yes ? toneText.ok : "text-muted-foreground")}
-                        >
-                          {self ? (
-                            <span className="sr-only">Same node</span>
-                          ) : (
-                            <>
-                              <span aria-hidden>{yes ? "✓" : "—"}</span>
-                              <span className="sr-only">{yes ? "can exchange data" : "cannot exchange data"}</span>
-                            </>
-                          )}
-                        </td>
-                      )
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            ✓ Can exchange data · — Cannot exchange data
-            {rows.length > GRID_MAX && ` · first ${GRID_MAX} of ${rows.length} nodes shown`}
-          </p>
-        </div>
-      )}
-    </Card>
-  )
+  return <TileStrip label={`Access in ${r.label} at a glance`} tiles={tiles} />
 }
 
 /** The networks last set for each node from here, from the record: the node's own configuration takes precedence. */
-function NetworksServed({ r }: { r: RealmView }) {
+function NetworksServed({ r, className }: { r: RealmView; className?: string }) {
   const g = useConsole()
   const events = useControlEvents(r.id, g.can.audit)
   // The newest order to each node that went through, newest first.
@@ -259,7 +198,7 @@ function NetworksServed({ r }: { r: RealmView }) {
   const rows = [...latest.values()]
 
   return (
-    <Card className="min-w-0 gap-0 py-0">
+    <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
         title={
           <span className="flex items-center gap-1.5">
@@ -277,7 +216,19 @@ function NetworksServed({ r }: { r: RealmView }) {
       ) : events.error ? (
         <Note className="m-4">{events.error.message}</Note>
       ) : rows.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No networks have been set for nodes in {r.label} from this guardian.</p>
+        <div className="flex flex-col gap-1 p-4">
+          <p className="flex items-center gap-2 text-sm">
+            <StatusDot tone="muted" className="size-2" />
+            None set from this guardian for nodes in {r.label}.
+          </p>
+          <p className="pl-4 text-xs text-muted-foreground">
+            Nodes report the networks in their own configuration on{" "}
+            <Link href={`/protect/telemetry?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+              Telemetry
+            </Link>
+            .
+          </p>
+        </div>
       ) : (
         <ul className="divide-y">
           {rows.map((e) => {

@@ -4,7 +4,6 @@ import * as React from "react"
 import { ChevronRightIcon, DownloadIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -22,7 +21,6 @@ import {
   PageHeader,
   RowOpenButton,
   Segmented,
-  softBadge,
   TableRows,
   rowOpenProps,
   tableCell,
@@ -45,7 +43,6 @@ import {
 } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { getNow, plural } from "@/lib/guardian/format"
-import { toneBadge } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
@@ -182,11 +179,11 @@ function Machines() {
             ))}
           </NativeSelect>
           <div className="ml-auto flex items-center gap-2">
+            <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
             <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
               <DownloadIcon data-icon="inline-start" />
               Export CSV
             </Button>
-            <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
           </div>
         </DataToolbar>
 
@@ -200,17 +197,17 @@ function Machines() {
             ))}
           </ul>
 
-          <Table className="min-w-260 max-md:hidden">
+          <Table className="min-w-250 max-md:hidden">
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={head}>Node</TableHead>
                 <TableHead className={head}>Address</TableHead>
-                <TableHead className={cn(head, "w-32")}>Status</TableHead>
-                <TableHead className={cn(head, "w-36")}>Reached</TableHead>
-                <TableHead className={cn(head, "w-14 text-right")}>Peers</TableHead>
-                <TableHead className={cn(head, "w-36")}>Credential</TableHead>
-                <TableHead className={cn(head, "w-40")}>Owner</TableHead>
-                <TableHead className={cn(head, "w-28")}>Observer</TableHead>
+                <TableHead className={cn(head, "w-30")}>Status</TableHead>
+                <TableHead className={cn(head, "w-32")}>Reached</TableHead>
+                <TableHead className={cn(head, "w-13 text-right")}>Peers</TableHead>
+                <TableHead className={cn(head, "w-32")}>Credential</TableHead>
+                <TableHead className={cn(head, "w-36")}>Owner</TableHead>
+                <TableHead className={cn(head, "w-32")}>Observer</TableHead>
                 <TableHead className={cn(head, "w-6")}>
                   <span className="sr-only">Open</span>
                 </TableHead>
@@ -241,7 +238,7 @@ function Machines() {
                     <TableCell className={cn(cell, "text-xs")}>
                       <StateMark state={machineState(n, t)} />
                     </TableCell>
-                    <TableCell className={cn(cell, "text-xs", t.silent && "text-muted-foreground")}>{reachedText(t)}</TableCell>
+                    <TableCell className={cn(cell, "text-xs text-foreground/60")}>{reachedText(t)}</TableCell>
                     <TableCell className={cn(cell, "text-right font-mono text-xs")}>{t.silent ? "—" : t.peers}</TableCell>
                     <TableCell className={cell}>
                       <CredentialMeter n={n} />
@@ -250,16 +247,10 @@ function Machines() {
                       <OwnerEdit n={n} />
                     </TableCell>
                     <TableCell className={cn(cell, "text-xs")}>
-                      {observer === "Observing" ? (
-                        <Badge variant="secondary" className={softBadge}>
-                          Observing
-                        </Badge>
-                      ) : observer === "Not reporting" ? (
-                        <Badge variant="outline" className={toneBadge.muted}>
-                          Not reporting
-                        </Badge>
+                      {observer ? (
+                        <StateMark state={{ tone: observer === "Observing" ? "ok" : "muted", word: observer }} />
                       ) : (
-                        <span className="text-muted-foreground">{observer ?? "—"}</span>
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </TableCell>
                     <TableCell className={cell}>

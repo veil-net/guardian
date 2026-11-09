@@ -14,7 +14,7 @@ import { commissionToReview, dialog, expect, guardianAs, test } from "./fixtures
 const destructive = (page: Page) => page.locator("[data-slot=alert][data-variant=destructive]")
 const banner = (page: Page, text: string) => page.getByRole("alert").filter({ hasText: text })
 const credentialCard = (page: Page) =>
-  page.locator("[data-slot=card]").filter({ has: page.getByText("Realm credential", { exact: true }) })
+  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) })
 
 test("offline: a credential with no renewal pair is a fact, not an alarm", async ({ page }) => {
   await guardianAs(page, { renewal: "offline", lastRenewalAt: null, lastRenewalError: null })
@@ -47,7 +47,7 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
   await expect(banner(page, "Upstream renewal with Traveller is failing.")).toHaveCount(0)
   // Signed with the root key this host holds, whatever Traveller says.
   await page.getByRole("button", { name: "Commission node" }).click()
-  const form = dialog(page, "Commission a node")
+  const form = dialog(page, "Commission node")
   await commissionToReview(form, "gateway-3")
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await expect(dialog(page, "gateway-3 commissioned")).toBeVisible()

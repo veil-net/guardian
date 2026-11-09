@@ -19,8 +19,11 @@
  */
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
+import { ChevronDownIcon } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useAddressParams } from "@/components/console/discover/scope"
 import { useConsole } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -74,18 +77,9 @@ export function useScopedParams<P>(parse: (sp: URLSearchParams, realm: string) =
 }
 
 /**
- * The realm scope's select: every realm, then each active realm with its
- * range. From `md` up it sits in the top bar beside the breadcrumb, on every
- * page (`place="header"`); on a phone, beside the title of a page that reads a
- * realm, as the phone artboards put it, pinned with the page's header
- * (`place="page"`, through `PageHeader`'s `scope`), its name for a screen
- * reader only. One is drawn at a time, so the page has one select named
- * Realm. None with a single realm, where there is nothing to choose.
- */
-/**
  * The scope as it stands, and `choose` to change it as the top bar does: the
  * address when it names a realm (the scope then follows it), else the scope.
- * What a phone's scope sheet (`ScopeSheet`) chooses with.
+ * What a phone's scope sheets (`RealmScopeSheet`, Discover's `ScopeSheet`) choose with.
  */
 export function useRealmChoice() {
   const { realm } = useScopeNow()
@@ -101,37 +95,97 @@ export function useRealmChoice() {
   return { realm, choose }
 }
 
+/**
+ * The realm scope's select: every realm, then each active realm with its
+ * range. From `md` up it sits in the top bar beside the breadcrumb, on every
+ * page (`place="header"`); on a phone, beside the title of a page that reads a
+ * realm, as the phone artboards put it, pinned with the page's header
+ * (`place="page"`, through `PageHeader`'s `scope`): a button saying the realm
+ * that opens a sheet of them (`RealmScopeSheet`). One is drawn at a time. None
+ * with a single realm, where there is nothing to choose.
+ */
 export function RealmScope({ place }: { place: "header" | "page" }) {
   const g = useConsole()
   const { realm, choose } = useRealmChoice()
   const phone = useIsMobile()
   const id = React.useId()
   if (g.realms.length < 2 || (place === "page") !== phone) return null
+  if (place === "page") return <RealmScopeSheet />
 
-  const select = (
-    <NativeSelect id={id} value={realm} onChange={(e) => choose(e.target.value)} className={place === "header" ? "w-44" : "w-40 min-w-0"}>
-      <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
-      {g.realms.map((r) => (
-        <NativeSelectOption key={r.id} value={r.id}>
-          {`${g.realmLabel(r)} · ${r.cidr}`}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
-  )
-  // Each is hidden by the breakpoint as well, so the first paint, before the viewport is known, shows the right one.
-  return place === "header" ? (
+  // Hidden by the breakpoint as well, so the first paint, before the viewport is known, shows the right one.
+  return (
     <div className="ml-1 flex shrink-0 items-center gap-2 border-l pl-3 max-md:hidden">
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
         Realm
       </label>
-      {select}
+      <NativeSelect id={id} value={realm} onChange={(e) => choose(e.target.value)} className="w-44">
+        <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+        {g.realms.map((r) => (
+          <NativeSelectOption key={r.id} value={r.id}>
+            {`${g.realmLabel(r)} · ${r.cidr}`}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
     </div>
-  ) : (
-    <div className="ml-auto flex min-w-0 md:hidden">
-      <label htmlFor={id} className="sr-only">
-        Realm
-      </label>
-      {select}
-    </div>
+  )
+}
+
+/**
+ * The realm scope on a phone: a button at the title's end saying the realm
+ * ("All realms", "office"), opening a sheet from the bottom with every realm
+ * as a radio; a choice lands as it is made, and Done closes it.
+ */
+function RealmScopeSheet() {
+  const g = useConsole()
+  const { realm, choose } = useRealmChoice()
+  const [open, setOpen] = React.useState(false)
+  const name = React.useId()
+  const current = g.realms.find((r) => r.id === realm)
+  const words = current ? g.realmLabel(current) : "All realms"
+  return (
+    <>
+      <Button
+        variant="outline"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`Realm: ${words}`}
+        onClick={() => setOpen(true)}
+        className="ml-auto min-w-0 shrink justify-start md:hidden"
+      >
+        <span className="min-w-0 truncate">{words}</span>
+        <ChevronDownIcon data-icon="inline-end" />
+      </Button>
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side="bottom" className="max-h-[calc(100svh-2.5rem)] gap-0">
+          <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />
+          <SheetHeader className="border-b py-2 pr-12">
+            <SheetTitle className="text-base font-semibold">Scope</SheetTitle>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3">
+            <fieldset className="flex flex-col">
+              <legend className="mb-1 text-xs font-semibold">Realm</legend>
+              {[{ id: ALL_REALMS, label: "All realms", cidr: "" }, ...g.realms.map((r) => ({ id: r.id, label: g.realmLabel(r), cidr: r.cidr }))].map((r) => (
+                <label key={r.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+                  <input
+                    type="radio"
+                    name={name}
+                    value={r.id}
+                    checked={realm === r.id}
+                    onChange={() => choose(r.id)}
+                    className="size-4 shrink-0 accent-primary"
+                  />
+                  <span className="min-w-0 flex-1">{r.label}</span>{" "}
+                  {r.cidr && <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>}
+                </label>
+              ))}
+            </fieldset>
+            <p className="text-xs text-muted-foreground">Applies to every page that reads by realm.</p>
+          </div>
+          <SheetFooter className="mt-0 border-t">
+            <SheetClose render={<Button size="lg" />}>Done</SheetClose>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </>
   )
 }

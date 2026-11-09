@@ -31,7 +31,7 @@ test.describe("overlays @a11y", () => {
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
-    const form = dialog(page, "Commission a node")
+    const form = dialog(page, "Commission node")
     await expectAccessible("[data-slot=dialog-content]")
     await form.getByRole("button", { name: "Next" }).click()
     await form.getByRole("button", { name: "Next" }).click()
@@ -58,7 +58,7 @@ test.describe("overlays @a11y", () => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("tab", { name: "Access" }).click()
-    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block", exact: true }).click()
+    await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block node", exact: true }).click()
     const form = dialog(page, "Block gateway-1?")
     await form.getByRole("button", { name: "Block gateway-1" }).click()
     await expect(form.getByRole("alert")).toBeVisible()
@@ -141,16 +141,33 @@ test.describe("overlays @a11y", () => {
     await mint.getByLabel("Address range", { exact: true }).fill("10.40.0.0/24")
     await mint.getByRole("button", { name: "Next" }).click()
     await expectAccessible("[data-slot=dialog-content]")
+    // A field's problem, said under it.
+    await mint.getByRole("button", { name: "Back", exact: true }).click()
+    await mint.getByLabel("Address range", { exact: true }).fill("10.40.0.7/24")
+    await mint.getByRole("button", { name: "Next" }).click()
+    await expect(mint.getByRole("alert")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
     await page.keyboard.press("Escape")
 
+    // A realm with active nodes: archiving is disabled, with the reason beside it.
     await page.goto("/protect/realms/lab")
     await page.getByRole("button", { name: "Edit name" }).click()
     await expect(page.getByRole("form", { name: "Edit name" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Archive realm" })).toBeDisabled()
     await expectAccessible("main")
     await page.keyboard.press("Escape")
 
-    await page.getByRole("button", { name: "Archive" }).click()
-    await expect(dialog(page, "Archive lab?")).toBeVisible()
+    // One with none: its confirmation.
+    await page.goto("/protect/realms")
+    await page.getByRole("button", { name: "New sub-realm" }).click()
+    await mint.getByLabel("Name", { exact: true }).fill("depot")
+    await mint.getByRole("button", { name: "Next" }).click()
+    await mint.getByLabel("Address range", { exact: true }).fill("10.40.0.0/24")
+    await mint.getByRole("button", { name: "Next" }).click()
+    await mint.getByRole("button", { name: "Create sub-realm" }).click()
+    await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
+    await page.getByRole("button", { name: "Archive realm" }).click()
+    await expect(dialog(page, "Archive depot?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 

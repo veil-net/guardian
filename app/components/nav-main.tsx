@@ -13,8 +13,8 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { slide } from "@/components/console/motion"
+import { StatusDot } from "@/components/console/primitives"
 import type { NavItem, NavProduct } from "@/components/nav-pages"
-import { toneText } from "@/lib/guardian/tone"
 
 /**
  * The current page's mark, sliding from the page left to the one opened: in
@@ -39,16 +39,11 @@ export function NavMark({ layoutId = "nav-current", className }: { layoutId?: st
 export const navButton =
   "relative data-active:bg-transparent data-active:hover:bg-transparent data-active:[&_svg]:text-primary dark:data-active:[&_svg]:text-sidebar-primary"
 
+/** A page's count: its level's mark and the number in the item's own colour, its word for a screen reader. */
 function NavBadge({ badge }: { badge: NonNullable<NavItem["badge"]> }) {
   return (
-    <SidebarMenuBadge
-      className={cn(
-        toneText[badge.tone],
-        // The theme turns a badge to the item's text on hover and when current; a count that warns stays red.
-        (badge.tone === "warn" || badge.tone === "bad") &&
-          "peer-hover/menu-button:text-destructive peer-data-active/menu-button:text-destructive"
-      )}
-    >
+    <SidebarMenuBadge className="gap-1.5 text-foreground/60 tabular-nums">
+      <StatusDot tone={badge.tone} />
       {badge.text}
       <span className="sr-only"> {badge.label}</span>
     </SidebarMenuBadge>

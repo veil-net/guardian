@@ -71,7 +71,7 @@ test("a manager commissions every machine in the console, and each one comes up"
 
   for (const m of FLEET) {
     await mgr.getByRole("button", { name: "Commission node" }).click()
-    const form = mgr.getByRole("dialog", { name: "Commission a node" })
+    const form = mgr.getByRole("dialog", { name: "Commission node" })
     const next = form.getByRole("button", { name: "Next" })
     // Realm, identity, options, then the review that signs it.
     await form.getByRole("radio", { name: new RegExp(`^${m.realm === "root" ? "guardian realm" : m.realm}`) }).check()

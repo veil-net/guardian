@@ -65,7 +65,7 @@ test("turned off, the console acts on no machine and says where to act from", as
   // Whether the realm lets it in is on its Access tab, and lifting or laying a block is the CLI's.
   await db.getByRole("tab", { name: "Access" }).click()
   await expect(db.getByRole("definition").filter({ hasText: /blocked/i })).toBeVisible()
-  await expect(db.getByRole("button", { name: "Block", exact: true })).toHaveCount(0)
+  await expect(db.getByRole("button", { name: "Block node", exact: true })).toHaveCount(0)
   await evidence(admin, "97-console-control-off")
 })
 

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { cn } from "cn"
 import { KeyRoundIcon } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -44,23 +45,34 @@ const HOURS = [1, 4, 8, 24] as const
  * In CLI mode, where a realm's nodes are acted on from: the conflux CLI, on an
  * operator's own workstation, with a credential this guardian issues for it.
  */
-export function ControlCredentialCard({ r }: { r: RealmView }) {
+export function ControlCredentialCard({ r, issue = true, className }: { r: RealmView; issue?: boolean; className?: string }) {
   const g = useConsole()
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader title="Control from the CLI" meta="Console control is off" />
-      <div className="space-y-3 p-4 text-xs/relaxed text-muted-foreground">
+      <div className="flex flex-col items-start gap-3 p-4 text-xs/relaxed text-foreground/60">
         <p className="flex items-center gap-1.5">
-          Manage nodes in {r.name} from the conflux CLI with a control credential.
+          Block nodes, move compartments and set networks in {r.name} from the conflux CLI, with a control credential
+          valid for at most 24 hours.
           <InfoTip label="About control from the CLI">
-            This guardian&apos;s console sends no control orders. Block nodes, move compartments and set networks from
-            the conflux CLI on your own workstation, with a credential for {r.name} valid for at most 24 hours.
+            This guardian&apos;s console sends no control orders. The credential is delivered as a conflux manifest for
+            the operator&apos;s own workstation, and shown once.
           </InfoTip>
         </p>
-        <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
-          <KeyRoundIcon data-icon="inline-start" />
-          Issue control credential
-        </Button>
+        {/* Where the page header already offers it (Access), the card says what it grants instead. */}
+        {issue ? (
+          <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
+            <KeyRoundIcon data-icon="inline-start" />
+            Issue control credential
+          </Button>
+        ) : (
+          <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-foreground">
+            <dt className="text-muted-foreground">Permissions</dt>
+            <dd>Block and Compartments (Admin) · Networks (Manager)</dd>
+            <dt className="text-muted-foreground">Validity</dt>
+            <dd>1, 4, 8 or 24 hours</dd>
+          </dl>
+        )}
       </div>
     </Card>
   )

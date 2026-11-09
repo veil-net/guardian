@@ -21,7 +21,7 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
   // Whether its realm lets it in is on the sheet's Access tab, with the record of it.
   await sheet.getByRole("tab", { name: "Access" }).click()
   await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
-  await sheet.getByRole("button", { name: "Block", exact: true }).click()
+  await sheet.getByRole("button", { name: "Block node", exact: true }).click()
 
   const form = dialog(page, "Block ws-ops-02?")
   await expect(form).toContainText("is not stopped or notified")
@@ -34,12 +34,14 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
 
   await expect(toast(page, /ws-ops-02 blocked · reached \d+ members/)).toBeVisible()
   await expect(form).toBeHidden()
-  await expect(sheet.getByText("Blocked", { exact: true })).toBeVisible()
+  // Its state says so in the sheet's header, and its Access tab says why and until when.
+  await expect(sheet.getByRole("heading", { name: "ws-ops-02" }).locator("..").getByText("Blocked", { exact: true })).toBeVisible()
+  await expect(sheet.getByRole("tabpanel", { name: "Access" }).getByText("Blocked", { exact: true })).toBeVisible()
   await expect(sheet).toContainText("“Laptop left in a taxi”")
   await expect(sheet.getByRole("button", { name: "Unblock" })).toBeVisible()
   // The record on its Access tab has it, newest first.
   await expect(sheet.getByRole("region", { name: "Control activity" }).getByRole("listitem").first()).toContainText(
-    "r.okafor blocked · done"
+    "r.okafor blocked · Done"
   )
   await page.keyboard.press("Escape")
 
@@ -49,14 +51,14 @@ test("an admin blocks a node from its sheet, saying why, and the realm lists it"
   await expect(tableRows(page).filter({ hasText: "ws-ops-02" })).toContainText("Blocked")
 
   await page.goto("/protect/realms/office")
-  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByText("Blocks", { exact: true }) })
+  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Blocks( in force)?$/ }) })
   await expect(blocks).toContainText("ws-ops-02")
   await expect(blocks).toContainText("“Laptop left in a taxi”")
 })
 
 test("unblocking from the realm lets the machine back in", async ({ page }) => {
   await page.goto("/protect/realms/field")
-  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByText("Blocks", { exact: true }) })
+  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Blocks( in force)?$/ }) })
   await expect(blocks).toContainText("rugged-05")
   await blocks.getByRole("button", { name: "Unblock" }).click()
 
@@ -65,7 +67,7 @@ test("unblocking from the realm lets the machine back in", async ({ page }) => {
   await confirm.getByRole("button", { name: "Unblock rugged-05" }).click()
 
   await expect(toast(page, /rugged-05 unblocked/)).toBeVisible()
-  await expect(blocks).toContainText("No nodes are blocked in this realm.")
+  await expect(blocks).toContainText("No nodes are blocked in field.")
 })
 
 test("revoking can block at once, rather than wait for the window", async ({ page }) => {
@@ -92,7 +94,7 @@ test("blocking a genesis node says what it is", async ({ page }) => {
   await page.goto("/protect/nodes")
   await page.getByRole("button", { name: "Open genesis-2" }).click()
   await nodeSheet(page, "genesis-2").getByRole("tab", { name: "Access" }).click()
-  await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block", exact: true }).click()
+  await nodeSheet(page, "genesis-2").getByRole("button", { name: "Block node", exact: true }).click()
   await expect(dialog(page, "Block genesis-2?")).toContainText("genesis-2 is a genesis node")
 })
 
@@ -102,7 +104,7 @@ test("an action that lands after its dialog was closed leaves whatever is open n
   await page.getByRole("button", { name: "Open ws-ops-02" }).click()
   const sheet = nodeSheet(page, "ws-ops-02")
   await sheet.getByRole("tab", { name: "Access" }).click()
-  await sheet.getByRole("button", { name: "Block", exact: true }).click()
+  await sheet.getByRole("button", { name: "Block node", exact: true }).click()
   const form = dialog(page, "Block ws-ops-02?")
   await form.getByLabel("Reason").fill("Laptop left in a taxi")
   await form.getByRole("button", { name: "Block ws-ops-02" }).click()
@@ -123,13 +125,14 @@ test("every action is on record, newest first, for auditors", async ({ page }) =
   await expect(activity).toContainText("r.okafor blocked rugged-05")
   await expect(activity).toContainText("“Revoked rugged-05” · reached 4")
 
-  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByText("Blocks", { exact: true }) })
+  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Blocks( in force)?$/ }) })
   await blocks.getByRole("button", { name: "Unblock" }).click()
   await dialog(page, "Unblock rugged-05?").getByRole("button", { name: "Unblock rugged-05" }).click()
   await expect(toast(page, /rugged-05 unblocked/)).toBeVisible()
 
-  await expect(activity.locator("tbody tr").first()).toContainText("r.okafor unblocked rugged-05")
-  await expect(activity.locator("tbody tr").first()).toContainText("done")
+  // The realm's page lists the latest; Access has the whole record.
+  await expect(activity.getByRole("listitem").first()).toContainText("r.okafor unblocked rugged-05")
+  await expect(activity.getByRole("listitem").first()).toContainText("Done")
 })
 
 test("an admin moves a node to other compartments in its sheet, and the sheet says where it sits", async ({ page }) => {
@@ -167,8 +170,8 @@ test("an admin moves a node to other compartments in its sheet, and the sheet sa
   // On record by how many and at what generation, never by name.
   await page.goto("/protect/realms/office")
   const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
-  await expect(activity.locator("tbody tr").first()).toContainText("r.okafor moved the compartments of ws-ops-02")
-  await expect(activity.locator("tbody tr").first()).toContainText("1 compartment · generation 2")
+  await expect(activity.getByRole("listitem").first()).toContainText("r.okafor moved the compartments of ws-ops-02")
+  await expect(activity.getByRole("listitem").first()).toContainText("1 compartment · generation 2")
   await expect(activity).not.toContainText("finance")
 })
 
@@ -209,8 +212,8 @@ test("a gateway is given networks to serve in its sheet, and anchor's refusal is
 
   await page.goto("/protect/realms/office")
   const activity = page.locator("[data-slot=card]").filter({ has: page.getByText("Control activity", { exact: true }) })
-  await expect(activity.locator("tbody tr").first()).toContainText("r.okafor set the networks served by gateway-1")
-  await expect(activity.locator("tbody tr").first()).toContainText("serves 192.168.20.0/24")
+  await expect(activity.getByRole("listitem").first()).toContainText("r.okafor set the networks served by gateway-1")
+  await expect(activity.getByRole("listitem").first()).toContainText("serves 192.168.20.0/24")
 })
 
 test("a revoked node is neither moved nor given networks: it is blocked or left to lapse", async ({ page }) => {
@@ -237,7 +240,7 @@ test.describe("with console control off", () => {
     for (const name of ["Edit compartments", "Edit networks"]) await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0)
     await sheet.getByRole("tab", { name: "Access" }).click()
     await expect(sheet.getByRole("definition").filter({ hasText: "Not blocked" })).toBeVisible()
-    await expect(sheet.getByRole("button", { name: "Block", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Block node", exact: true })).toHaveCount(0)
     // Revoking is not realm control, and stays — without the block beside it.
     await sheet.getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke ws-ops-02?").getByRole("checkbox", { name: "Also block it now" })).toHaveCount(0)
@@ -295,9 +298,9 @@ test.describe("with console control off", () => {
 
     // On record, by whom and for which anchor; never the credential itself.
     const activity = card(page, "Control activity")
-    await expect(activity.locator("tbody tr").first()).toContainText("r.okafor issued a control credential")
-    await expect(activity.locator("tbody tr").first()).toContainText("block for ")
-    await expect(activity.locator("tbody tr").first()).toContainText("· 4 h")
+    await expect(activity.getByRole("listitem").first()).toContainText("r.okafor issued a control credential")
+    await expect(activity.getByRole("listitem").first()).toContainText("block for ")
+    await expect(activity.getByRole("listitem").first()).toContainText("· 4 h")
   })
 
   test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
@@ -319,7 +322,8 @@ test.describe("with console control off", () => {
     await issue.click()
     await expect(form.getByRole("checkbox", { name: "Block" })).not.toBeChecked()
     release()
-    await expect(card(page, "Control activity").locator("tbody tr").first()).toContainText("issued a control credential")
+    // Behind the open dialog, so read as the page holds it.
+    await expect(card(page, "Control activity").locator("li").first()).toContainText("issued a control credential")
     await expect(form).toBeVisible()
     await expect(dialog(page, "Control credential issued for office")).toHaveCount(0)
   })

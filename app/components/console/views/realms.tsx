@@ -1,30 +1,39 @@
 "use client"
 
-import { PlusIcon } from "lucide-react"
-import { motion } from "motion/react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { ChevronRightIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
-import { stagger, staggerItem } from "@/components/console/motion"
 import {
   Blocked,
   Eyebrow,
-  FigureStrip,
-  LiftLink,
+  FactList,
   Meter,
   Note,
   Page,
   PageHeader,
+  PanelHeader,
+  rowOpenProps,
   softBadge,
   StatusDot,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+  TableRows,
 } from "@/components/console/primitives"
+import { realmHref } from "@/components/console/protect/vocabulary"
+import { TreeCell, treeIndent, treeRows } from "@/components/console/tree-table"
 import { fdate, plural, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import { meterTone, toneText } from "@/lib/guardian/tone"
+import { meterTone, timeLeftTone, toneBadge, type Tone } from "@/lib/guardian/tone"
 
 export function RealmsView() {
   return (
@@ -34,18 +43,96 @@ export function RealmsView() {
   )
 }
 
+/** A realm's delegation on the time-left scale: the guardian realm's credential, or a sub-realm's delegation. */
+const delegationTone = (r: RealmView, credentialDays: number): Tone => timeLeftTone(r.isRoot ? credentialDays : r.days)
+
 function Realms() {
   const g = useConsole()
-  const root = g.realms.find((r) => r.depth === 0)
-  const subs = g.realms.filter((r) => r.depth > 0).map(g.realmView)
+  const views = g.realms.map(g.realmView)
+  const subs = views.filter((r) => !r.isRoot)
   const levelsUsed = Math.max(0, ...g.realms.map((r) => r.depth))
+  const levelsLeft = Math.max(0, g.pathLen - levelsUsed)
   const noDelegation = g.pathLen === 0
+  const credentialDays = g.credential.days
+  const daysOf = (r: RealmView) => (r.isRoot ? credentialDays : r.days)
+
+  // Who is connected, realm by realm.
+  const activeIn = (r: RealmView) => g.active.filter((n) => n.realm === r.id)
+  const heardIn = (r: RealmView) => activeIn(r).filter((n) => !g.telemetryOf(n).silent).length
+  const heard = views.reduce((sum, r) => sum + heardIn(r), 0)
+  const shared = new Set(subs.filter((r) => r.sharesRangeWith.length).map((r) => r.cidr)).size
+
+  // The delegation that ends first, and every realm's on the time-left scale.
+  const soonest = [...views].sort((a, b) => daysOf(a) - daysOf(b))[0]
+  const tones = views.map((r) => delegationTone(r, credentialDays))
+  const tally = (t: Tone) => tones.filter((x) => x === t).length
+
+  const tiles: Tile[] = [
+    {
+      key: "tree",
+      area: "Realms",
+      label: "Tree",
+      figure: views.length,
+      context: `${views.length === 1 ? "realm" : "realms"} · ${plural(g.active.length, "active node")}`,
+      counts: [
+        { key: "root", n: 1, word: "guardian realm" },
+        { key: "subs", n: subs.length, word: subs.length === 1 ? "sub-realm" : "sub-realms" },
+        ...(shared ? [{ key: "shared", n: shared, word: shared === 1 ? "shared range" : "shared ranges" }] : []),
+      ],
+    },
+    {
+      key: "connected",
+      area: "Nodes",
+      label: "Connected",
+      action: { href: "/protect/nodes", label: "Nodes" },
+      figure: heard,
+      context: `of ${plural(g.active.length, "node")} reporting`,
+      bar: {
+        label: `${heard} connected, ${g.active.length - heard} not reporting`,
+        parts: [
+          { key: "connected", value: heard, tone: "ok" },
+          { key: "silent", value: g.active.length - heard, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "connected", tone: "ok", n: heard, word: "connected" },
+        { key: "silent", tone: "muted", n: g.active.length - heard, word: "not reporting" },
+      ],
+    },
+    ...(soonest
+      ? [
+          {
+            key: "delegation",
+            area: "Delegation",
+            label: "Soonest to end",
+            action: { href: realmHref(soonest.id), label: `Open ${soonest.isRoot ? "guardian realm" : soonest.name}` },
+            figure: daysOf(soonest) < 0 ? "Expired" : `${daysOf(soonest)} d`,
+            context: `${soonest.label}, until ${soonest.isRoot ? g.credential.notAfterLabel : soonest.notAfterLabel}`,
+            bar: {
+              label: `${tally("bad") + tally("warn")} within 7 days, ${tally("default")} within 30 days, ${tally("ok")} longer`,
+              parts: [
+                { key: "bad", value: tally("bad"), tone: "bad" as const },
+                { key: "warn", value: tally("warn"), tone: "warn" as const },
+                { key: "default", value: tally("default"), tone: "default" as const },
+                { key: "ok", value: tally("ok"), tone: "ok" as const },
+              ],
+            },
+            counts: [
+              ...(tally("bad") ? [{ key: "bad", tone: "bad" as const, n: tally("bad"), word: "expired" }] : []),
+              { key: "warn", tone: "warn" as const, n: tally("warn"), word: "within 7 days" },
+              { key: "default", tone: "default" as const, n: tally("default"), word: "within 30 days" },
+              { key: "ok", tone: "ok" as const, n: tally("ok"), word: "longer" },
+            ],
+          },
+        ]
+      : []),
+  ]
 
   return (
     <Page>
       <PageHeader
         title="Realms"
-        description="The guardian realm and its sub-realms."
+        description="The guardian realm and its sub-realms, with ranges, nodes and delegation."
         info={{
           label: "About realms",
           text: "Overlay realms, separate from the Keycloak realm used for sign-in. Each sub-realm is delegated from the guardian realm, and its nodes exchange data only with each other.",
@@ -61,39 +148,7 @@ function Realms() {
         )}
       </PageHeader>
 
-      <FigureStrip
-        label="Delegation"
-        className="max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 lg:grid-cols-5"
-        figures={[
-          {
-            key: "realms",
-            label: "Realms",
-            value: g.realms.length,
-            note: g.pathLen || subs.length ? `1 guardian realm · ${plural(subs.length, "sub-realm")}` : "Guardian realm only",
-          },
-          {
-            key: "machines",
-            label: "Nodes",
-            value: g.active.length,
-            note: `Active in ${plural(g.realms.length, "realm")}`,
-            href: "/protect/nodes",
-          },
-          { key: "tier", label: "Tier", value: tierLabel(g.deployment.tier), note: "Display only; not enforced" },
-          { key: "pathlen", label: "pathLen", value: g.pathLen, note: "From the verified chain" },
-          {
-            key: "levels",
-            label: "Levels left",
-            value: Math.max(0, g.pathLen - levelsUsed),
-            note: noDelegation
-              ? subs.length > 0
-                ? "No new sub-realms"
-                : "No sub-realms"
-              : levelsUsed >= g.pathLen
-                ? "Sub-realms allowed, without nesting"
-                : "Nested sub-realms allowed",
-          },
-        ]}
-      />
+      <TileStrip label="Realms at a glance" tiles={tiles} />
 
       {/* After a downgrade the sub-realms are still here, and nothing renews them:
           they run cut at their dates (conflux-node.credential.ts, the run cut). */}
@@ -104,7 +159,7 @@ function Realms() {
           </b>
           <InfoTip label="What happens when they expire">
             This guardian&apos;s delegation now has pathLen 0, so it cannot re-sign them. Each remains valid until the
-            date on its card; after that, the sub-realm is cut from the guardian realm and its nodes continue to work
+            date in its row; after that, the sub-realm is cut from the guardian realm and its nodes continue to work
             with each other. A credential that grants a delegation level renews them again.
           </InfoTip>
         </Note>
@@ -120,25 +175,46 @@ function Realms() {
         </Note>
       )}
 
-      <div className="flex flex-col">
-        {root && <GuardianRealmCard r={g.realmView(root)} />}
-        {subs.length > 0 && (
-          <>
-            <div aria-hidden className="ml-8 h-5 border-l border-dashed border-ring" />
-            <motion.ul {...stagger} className="grid gap-4 border-t border-dashed border-ring pt-5 sm:grid-cols-2 xl:grid-cols-3">
-              {subs.map((r) => (
-                <motion.li key={r.id} {...staggerItem} className="group/sub relative">
-                  {/* The drop from the tree line, drawn over the first row only. */}
-                  <span
-                    aria-hidden
-                    className="absolute -top-5 left-8 hidden h-5 w-px bg-ring group-first/sub:block sm:group-nth-2/sub:block xl:group-nth-3/sub:block"
-                  />
-                  <SubRealmCard r={r} />
-                </motion.li>
-              ))}
-            </motion.ul>
-          </>
-        )}
+      <div className="flex flex-wrap items-start gap-4">
+        <RealmTree className="min-w-0 grow-999 basis-160" views={views} heardIn={heardIn} activeIn={activeIn} />
+
+        <Card className="min-w-0 grow basis-75 gap-0 py-0">
+          <PanelHeader title="Delegation chain" meta="From the verified chain" />
+          <div className="flex flex-col gap-3.5 p-4">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="text-3xl font-semibold tracking-tight tabular-nums">{levelsLeft}</span>
+              <span className="text-sm text-muted-foreground">{levelsLeft === 1 ? "level left" : "levels left"}</span>
+              <Badge
+                variant="outline"
+                className={cn(noDelegation ? toneBadge.muted : softBadge, "ml-auto self-center")}
+              >
+                {noDelegation ? "No sub-realms" : "New sub-realms allowed"}
+              </Badge>
+            </div>
+            <p className="text-xs text-foreground/60">
+              {noDelegation
+                ? subs.length > 0
+                  ? "No new sub-realms; the ones here are no longer renewed."
+                  : "Every node is in the guardian realm."
+                : levelsUsed >= g.pathLen
+                  ? "Sub-realms allowed, without nesting."
+                  : "Nested sub-realms allowed."}
+            </p>
+            <FactList
+              className="border-t pt-3"
+              keyClassName="w-26"
+              wrap
+              facts={[
+                { k: "pathLen", v: g.pathLen },
+                { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
+                { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
+                { k: "Guardian ID", v: g.deployment.guardianId },
+                { k: "Parent", v: g.deployment.parent },
+              ]}
+            />
+            <p className="text-xs text-muted-foreground">Creating a sub-realm uses a delegation level that archiving does not restore.</p>
+          </div>
+        </Card>
       </div>
 
       {g.archived.length > 0 && (
@@ -163,80 +239,179 @@ function Realms() {
   )
 }
 
-const cardLink = "group/card-link block outline-none"
-const cardHover =
-  "cursor-pointer transition-shadow group-hover/card-link:shadow-md group-hover/card-link:ring-primary/40 group-focus-visible/card-link:ring-2 group-focus-visible/card-link:ring-ring dark:group-hover/card-link:ring-sidebar-primary/40"
-
-/** How many of a realm's active nodes are reporting now, as a dot and words. */
-function Connected({ r }: { r: RealmView }) {
+/**
+ * The realms as a tree table: the guardian realm over its sub-realms (and
+ * theirs), each with its range, its nodes connected as a meter and its
+ * delegation left on the time-left scale. A row opens its realm's page; on a
+ * phone the rows are an indented list.
+ */
+function RealmTree({
+  views,
+  heardIn,
+  activeIn,
+  className,
+}: {
+  views: RealmView[]
+  heardIn: (r: RealmView) => number
+  activeIn: (r: RealmView) => unknown[]
+  className?: string
+}) {
   const g = useConsole()
-  const active = g.active.filter((n) => n.realm === r.id)
-  const heard = active.filter((n) => !g.telemetryOf(n).silent).length
-  const tone = !active.length ? "muted" : heard === active.length ? "ok" : heard ? "warn" : "muted"
-  return (
-    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-      <StatusDot tone={tone} className="size-2" />
-      {active.length ? `${heard} of ${active.length} connected` : "No nodes"}
-    </span>
+  const router = useRouter()
+  const rows = treeRows(
+    views,
+    (r) => r.id,
+    (r) => r.parent
   )
-}
+  const subs = views.filter((r) => !r.isRoot).length
+  const facts = (r: RealmView) => {
+    const of = activeIn(r).length
+    const heard = heardIn(r)
+    const days = r.isRoot ? g.credential.days : r.days
+    return {
+      of,
+      heard,
+      days,
+      tone: timeLeftTone(days),
+      until: r.isRoot ? `${g.credential.notAfterLabel} · Traveller` : r.notAfterLabel,
+      pct: r.isRoot ? g.credential.pct : r.pct,
+      connected: of ? `of ${of}${of - heard ? ` · ${of - heard} not reporting` : ""}` : "No nodes",
+    }
+  }
 
-function GuardianRealmCard({ r }: { r: RealmView }) {
   return (
-    <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cardLink}>
-      <Card className={cn("grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t-3 border-t-sidebar-primary p-4", cardHover)}>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold">{r.title}</h2>
-            <Badge variant="secondary" className={softBadge}>
-              Root key held here
-            </Badge>
-            <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            Genesis nodes: publicly reachable, relay for every sub-realm, carry no user data.
-          </p>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <Connected r={r} />
-            <span className="font-mono text-xs text-muted-foreground">{r.realmIdShort} · depth 0</span>
-          </div>
-        </div>
-        <div className="flex flex-col items-end gap-1">
-          <span className="font-mono text-2xl font-semibold">{r.nodeCount}</span>
-          <span className="text-xs text-muted-foreground">Genesis nodes</span>
+    <section aria-labelledby="realm-tree" className={className}>
+      <Card className="gap-0 py-0">
+        <PanelHeader
+          title={<span id="realm-tree">Realm tree</span>}
+          meta={`1 guardian realm · ${plural(subs, "sub-realm")}`}
+          action={<span className="text-xs text-muted-foreground max-lg:hidden">Sub-realm nodes exchange data only with each other</span>}
+        />
+
+        {/* A phone: each realm a whole-row link, indented under its parent. */}
+        <ul aria-label="Realm tree" className="divide-y md:hidden">
+          {rows.map(({ item: r, depth }) => {
+            const f = facts(r)
+            return (
+              <li key={r.id}>
+                <Link
+                  href={realmHref(r.id)}
+                  className="flex min-h-16 items-center gap-3 py-3 pr-2 outline-none active:bg-muted focus-visible:bg-muted"
+                  style={{ paddingLeft: `calc(1rem + ${treeIndent(depth)})` }}
+                >
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-semibold">{r.isRoot ? r.title : r.name}</span>
+                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
+                    </span>
+                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <StatusDot tone={f.of && f.heard === f.of ? "ok" : "muted"} />
+                      {f.heard} {f.connected}
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5 text-foreground">
+                        {f.tone !== "ok" && <StatusDot tone={f.tone} className="size-2" />}
+                        <span className="font-mono">{f.days < 0 ? "Expired" : `${f.days} d`}</span>
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
+
+        {/* Fixed columns: the realm's column takes the rest, its description cut to it. */}
+        <Table className="min-w-160 table-fixed max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={tableHead}>Realm</TableHead>
+              <TableHead className={cn(tableHead, "w-36")}>Range</TableHead>
+              <TableHead className={cn(tableHead, "w-42")}>Nodes connected</TableHead>
+              <TableHead className={cn(tableHead, "w-50")}>Delegation left</TableHead>
+              <TableHead className={cn(tableHead, "w-6")}>
+                <span className="sr-only">Open</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey="realms">
+            {rows.map((row) => {
+              const r = row.item
+              const f = facts(r)
+              const open = rowOpenProps(() => router.push(realmHref(r.id)))
+              return (
+                <TableRow key={r.id} {...open} className={cn(open.className, "hover:bg-muted/50")}>
+                  <TreeCell row={row} className="py-3 whitespace-normal">
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex min-w-0 flex-wrap items-center gap-2">
+                        <Link
+                          href={realmHref(r.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-semibold whitespace-nowrap underline-offset-4 outline-none hover:underline focus-visible:underline"
+                        >
+                          {r.isRoot ? r.title : r.name}
+                        </Link>
+                        {r.isRoot && (
+                          <Badge variant="secondary" className={softBadge}>
+                            Root key held here
+                          </Badge>
+                        )}
+                        <span className="truncate text-xs text-muted-foreground">{r.isRoot ? "depth 0" : `Sub-realm · depth ${r.depth}`}</span>
+                      </span>
+                      <span className="truncate text-xs text-muted-foreground" title={r.isRoot ? undefined : r.desc}>
+                        {r.isRoot ? "Genesis nodes: publicly reachable, relay for every sub-realm, carry no user data." : r.desc || "No description"}
+                      </span>
+                    </span>
+                  </TreeCell>
+                  <TableCell className={tableCell}>
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-mono text-xs">{r.cidr}</span>
+                      {r.sharesRangeWith.length > 0 && (
+                        <span className="text-xs text-muted-foreground">Shared with {r.sharesRangeWith.join(", ")}</span>
+                      )}
+                    </span>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <span className="flex flex-col gap-1.5">
+                      <span className="flex items-baseline gap-1.5">
+                        <b className="font-semibold tabular-nums">{f.heard}</b>
+                        <span className="text-xs text-muted-foreground">{r.isRoot && f.of ? `of ${f.of} genesis ${f.of === 1 ? "node" : "nodes"}` : f.connected}</span>
+                      </span>
+                      <Meter value={f.of ? (100 * f.heard) / f.of : 0} tone="ok" label={`${f.heard} of ${f.of} nodes connected in ${r.label}`} />
+                    </span>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <span className="flex flex-col gap-1.5">
+                      <span className="flex items-center gap-1.5">
+                        {f.tone !== "ok" && <StatusDot tone={f.tone} className="size-2" />}
+                        <b className="font-mono font-medium tabular-nums">{f.days < 0 ? "Expired" : `${f.days} d`}</b>
+                        <span className="truncate text-xs text-muted-foreground">{f.until}</span>
+                      </span>
+                      <Meter value={f.pct} tone={meterTone(f.tone)} label={`${r.label} delegation remaining`} />
+                    </span>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableRows>
+        </Table>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-xs text-foreground/60">
+          <span>The guardian realm renews with Traveller; each sub-realm renews here, with the root key held on this guardian.</span>
+          <span className="ml-auto flex gap-3.5">
+            <span className="flex items-center gap-1.5">
+              <StatusDot tone="warn" />
+              Within 7 days
+            </span>
+            <span className="flex items-center gap-1.5">
+              <StatusDot tone="default" />
+              Within 30 days
+            </span>
+          </span>
         </div>
       </Card>
-    </LiftLink>
-  )
-}
-
-function SubRealmCard({ r }: { r: RealmView }) {
-  return (
-    <LiftLink href={`/protect/realms/${encodeURIComponent(r.id)}`} className={cn(cardLink, "h-full")}>
-      <Card className={cn("h-full gap-2.5 p-4", cardHover)}>
-        <div className="flex items-center gap-2">
-          <h2 className="min-w-0 truncate text-base font-semibold">{r.name}</h2>
-          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
-        </div>
-        <p className="min-h-9 text-sm text-muted-foreground">{r.desc}</p>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <Connected r={r} />
-          <span className="text-xs text-muted-foreground">{plural(r.nodeCount, "node")}</span>
-          {r.sharesRangeWith.length > 0 && (
-            <Badge variant="secondary" className="font-normal">
-              Range shared with {r.sharesRangeWith.join(", ")}
-            </Badge>
-          )}
-        </div>
-        <div className="mt-auto flex flex-col gap-1.5 border-t pt-2.5">
-          <div className="flex items-baseline gap-1.5 text-xs">
-            <span className="text-muted-foreground">Delegation</span>
-            <span className={cn("ml-auto font-medium", toneText[r.tone])}>{plural(r.days, "day")}</span>
-            <span className="font-mono text-muted-foreground">{r.notAfterLabel}</span>
-          </div>
-          <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.name} delegation remaining`} />
-        </div>
-      </Card>
-    </LiftLink>
+    </section>
   )
 }

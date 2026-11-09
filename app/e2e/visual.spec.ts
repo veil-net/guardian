@@ -91,6 +91,10 @@ test.describe("screens @visual", () => {
       await page.goto("/protect/telemetry")
       await page.getByRole("button", { name: "Open genesis-1" }).click()
       const sheet = nodeSheet(page, "genesis-1")
+      // At rest before the tab is pressed: a press on a sheet still sliding in
+      // is retried, and each retry scrolls the tab strip a different way.
+      await expect(sheet).not.toHaveAttribute("data-starting-style")
+      await settle(page)
       await sheet.getByRole("tab", { name: tab }).click()
       await settle(page)
       await expect(sheet).toHaveScreenshot(`node-telemetry-${file}.png`)
@@ -186,7 +190,7 @@ test.describe("screens @visual", () => {
   test("commission and manifest", async ({ page }) => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
-    const form = dialog(page, "Commission a node")
+    const form = dialog(page, "Commission node")
     await settle(page)
     await expect(page).toHaveScreenshot("commission.png")
     await form.getByRole("button", { name: "Next" }).click()
@@ -210,7 +214,7 @@ test.describe("screens @visual", () => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("tab", { name: "Access" }).click()
-    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block", exact: true }).click()
+    await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block node", exact: true }).click()
     const block = dialog(page, "Block ws-ops-02?")
     await block.getByLabel("Reason").fill("Laptop left in a taxi")
     await settle(page)

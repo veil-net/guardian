@@ -10,30 +10,40 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { dataPanel, dataPanelBody, PanelHeader, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, PanelHeader, StatusDot, TableRows, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
 import { ftime, short } from "@/lib/guardian/format"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import type { Tone } from "@/lib/guardian/tone"
 
 /**
  * The blocks in force in a realm, as its admin node holds them: which node,
  * why, since when and until when — and, for an admin, the way to lift one.
  */
-export function BlocksCard({ r }: { r: RealmView }) {
+export function BlocksCard({ r, title = "Blocks", className }: { r: RealmView; title?: string; className?: string }) {
   const g = useConsole()
   const { blocks, unreadable, pending } = g.blocksOf(r.id)
 
   return (
-    <Card className="gap-0 py-0">
-      <PanelHeader title="Blocks" meta={unreadable ? undefined : `${blocks.length} in force`} />
+    <Card className={cn("gap-0 py-0", className)}>
+      <PanelHeader title={title} meta={unreadable ? undefined : title === "Blocks" ? `${blocks.length} in force` : `${blocks.length} in ${r.label}`} />
       {unreadable ? (
         <p className="p-4 text-xs/relaxed text-muted-foreground">{unreadable}</p>
       ) : blocks.length === 0 ? (
-        <p className="p-4 text-xs/relaxed text-muted-foreground">
-          {pending ? "Querying the realm's admin node…" : "No nodes are blocked in this realm."}
-        </p>
+        pending ? (
+          <p className="p-4 text-xs/relaxed text-muted-foreground">Querying the realm&apos;s admin node…</p>
+        ) : (
+          <div className="flex flex-col gap-1 p-4">
+            <p className="flex items-center gap-2 text-sm">
+              <StatusDot tone="ok" className="size-2" />
+              No nodes are blocked in {r.label}.
+            </p>
+            <p className="pl-4 text-xs text-muted-foreground">
+              A node is blocked from its sheet; each block in force is listed here with its reason, its length and Unblock.
+            </p>
+          </div>
+        )
       ) : (
         <ul className="divide-y">
           {blocks.map((b) => {
@@ -74,6 +84,18 @@ export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
   done: "ok",
   refused: "warn",
   failed: "bad",
+}
+
+const OUTCOME_WORD: Record<ApiControlEvent["outcome"], string> = { done: "Done", refused: "Refused", failed: "Failed" }
+
+/** How an order went, as the dot and the word: the dot carries the level, the word is the page's colour. */
+export function ControlOutcome({ outcome, className }: { outcome: ApiControlEvent["outcome"]; className?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 text-xs whitespace-nowrap", className)}>
+      <StatusDot tone={OUTCOME[outcome]} className="size-2" />
+      {OUTCOME_WORD[outcome]}
+    </span>
+  )
 }
 
 /** What it came to: anchor's answer when it went through, anchor's words when it did not. */
@@ -139,7 +161,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
 
   return (
     <Card className={cn("gap-0 py-0", dataPanel)}>
-      <PanelHeader title="Control activity" meta="Operator actions on nodes in this realm · newest first, including refusals" />
+      <PanelHeader title="Control activity" meta={`Operator actions on nodes in ${r.label} · newest first, refusals included`} />
       {all.length > 0 && (
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Operator, node or action" label="Search control activity" />
@@ -161,13 +183,17 @@ export function ControlActivity({ r }: { r: RealmView }) {
         </DataToolbar>
       )}
       {all.length === 0 ? (
-        <p className="p-4 text-xs/relaxed text-muted-foreground">
-          {events.isPending
-            ? "Loading activity…"
-            : events.error
-              ? events.error.message
-              : "No control actions recorded."}
-        </p>
+        events.isPending || events.error ? (
+          <p className="p-4 text-xs/relaxed text-muted-foreground">{events.error ? events.error.message : "Loading activity…"}</p>
+        ) : (
+          <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
+            <p className="text-sm font-medium">No control actions recorded in {r.label}</p>
+            <p className="max-w-xl text-xs text-muted-foreground">
+              Blocks, compartment moves, networks, ownership changes and control credentials are recorded here with their
+              outcome, and export as CSV.
+            </p>
+          </div>
+        )
       ) : rows.length === 0 ? (
         <NoMatch
           onClear={() => {
@@ -208,7 +234,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
                           </>
                         )}
                         {" · "}
-                        <span className={cn("font-medium", toneText[OUTCOME[e.outcome]])}>{e.outcome}</span>
+                        <ControlOutcome outcome={e.outcome} className="align-middle" />
                       </TableCell>
                       <TableCell className={cn(cell, "whitespace-normal wrap-anywhere text-muted-foreground")}>
                         {detailOf(e) || "—"}

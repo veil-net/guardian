@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ProblemText } from "@/components/console/form-field"
 import { swap } from "@/components/console/motion"
 import { Blocked } from "@/components/console/primitives"
 
@@ -128,11 +129,7 @@ export function EditForm({
       className={cn("flex min-w-0 flex-col gap-1.5", className)}
     >
       {children}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ProblemText>{error}</ProblemText>}
       <div className="flex flex-wrap items-center gap-1.5">
         <Button type="submit" size="sm" disabled={pending || disabled} focusableWhenDisabled className="data-disabled:opacity-50">
           {pending ? <Spinner data-icon="inline-start" aria-hidden /> : <CheckIcon data-icon="inline-start" />}
