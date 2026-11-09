@@ -36,7 +36,8 @@ const Stuck = React.createContext(false)
  * in `--page-header` on the document while it is mounted (a ResizeObserver),
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
- * and what sits in `HeaderFold` folds away; the actions stay, full width.
+ * and what sits in `HeaderFold` folds away, the room it took kept below the
+ * header so nothing beneath moves; the actions stay, full width.
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
   const sentinel = React.useRef<HTMLSpanElement>(null)
@@ -45,8 +46,11 @@ export function StickyHeader({ className, children }: { className?: string; chil
   React.useEffect(() => {
     const el = sentinel.current
     if (!el) return
-    // The console's header is 3.5rem: once where the page starts has gone beneath it, the page has scrolled.
-    const seen = new IntersectionObserver(([e]) => setStuck(!e.isIntersecting), { rootMargin: "-56px 0px 0px 0px" })
+    // The console's header is 3.5rem: once the sentinel has gone beneath it, the page has scrolled. A page
+    // still at its top is never taken for scrolled, whatever a first layout said.
+    const seen = new IntersectionObserver(([e]) => setStuck(!e.isIntersecting && window.scrollY > 0), {
+      rootMargin: "-56px 0px 0px 0px",
+    })
     seen.observe(el)
     return () => seen.disconnect()
   }, [])
@@ -54,7 +58,14 @@ export function StickyHeader({ className, children }: { className?: string; chil
     const el = head.current
     if (!el) return
     const root = document.documentElement
-    const sized = new ResizeObserver(() => root.style.setProperty("--page-header", `${el.offsetHeight}px`))
+    const sized = new ResizeObserver(() => {
+      root.style.setProperty("--page-header", `${el.offsetHeight}px`)
+      // What has folded away is given back below the header, so the page beneath keeps its place: a page only
+      // just taller than the window cannot fold, lose its scroll and unfold again.
+      let folded = 0
+      for (const fold of el.querySelectorAll<HTMLElement>("[data-slot=header-fold]")) folded += fold.scrollHeight - fold.offsetHeight
+      el.style.marginBottom = folded > 1 ? `${folded}px` : ""
+    })
     sized.observe(el)
     return () => {
       sized.disconnect()
@@ -63,8 +74,8 @@ export function StickyHeader({ className, children }: { className?: string; chil
   }, [])
   return (
     <Stuck.Provider value={stuck}>
-      {/* Where the page starts: out of the flow, so it takes no gap, at the top of the page's column. */}
-      <span ref={sentinel} aria-hidden className="pointer-events-none absolute size-px" />
+      {/* A little below where the page starts: out of the flow, so it takes no gap. */}
+      <span ref={sentinel} aria-hidden className="pointer-events-none absolute mt-4 size-px" />
       <div
         ref={head}
         data-stuck={stuck || undefined}
@@ -95,6 +106,7 @@ export function HeaderFold({ className, children }: { className?: string; childr
   const [moving, setMoving] = React.useState(false)
   return (
     <motion.div
+      data-slot="header-fold"
       initial={false}
       animate={folded ? { height: 0, opacity: 0 } : { height: "auto", opacity: 1 }}
       transition={collapse.transition}
@@ -136,7 +148,8 @@ export function PageHeader({
     <StickyHeader className={cn("flex flex-wrap items-end gap-x-4 gap-y-3", className)}>
       <div className={cn("min-w-0 max-w-3xl", scope && "max-md:w-full")}>
         <div className="flex items-center gap-1.5">
-          <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl">{title}</h1>
+          {/* Smaller once scrolled on a phone, on the same line height: the header folds only where HeaderFold says. */}
+          <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl/8">{title}</h1>
           {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
           {scope}
         </div>
