@@ -214,7 +214,8 @@ test("Ctrl+K jumps to a page, a node or an action from anywhere", async ({ page 
   // An action opens the flow its page opens; nothing matched says so.
   await page.keyboard.press("Control+k")
   await search.fill("zzz")
-  await expect(palette.getByText("No results for “zzz”.")).toBeVisible()
+  await expect(palette.getByRole("status")).toContainText("No results for “zzz”")
+  await expect(palette.getByRole("status")).toContainText("Search by name, address, range or realm.")
   await search.fill("commission")
   await search.press("Enter")
   await expect(dialog(page, /Commission/)).toBeVisible()

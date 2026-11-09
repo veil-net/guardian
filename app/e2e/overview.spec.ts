@@ -41,10 +41,14 @@ test("Discover sums every realm's inventory, its mix has words, and it leads to 
 
 test("needs attention groups by severity, worst first, and each row leads to where it is dealt with", async ({ page }) => {
   await page.goto("/overview")
-  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*2$/, /^High\s*4$/, /^Medium\s*4$/, /^Low\s*1$/])
+  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*2$/, /^High\s*5$/, /^Medium\s*4$/, /^Low\s*2$/])
   const critical = needsAttention(page).getByRole("list", { name: /^Critical/ }).getByRole("listitem")
   await expect(critical).toHaveCount(2)
   await expect(needsAttention(page).getByRole("list", { name: /^Low/ })).toContainText("require only a client update")
+  // The accounts, as Manage says them: locked out High, pending setup Medium, disabled with a role Low.
+  await expect(needsAttention(page).getByRole("list", { name: /^High/ })).toContainText("Sol Ibarra: locked out")
+  await expect(needsAttention(page).getByRole("list", { name: /^Medium/ })).toContainText("Thi Nguyen: pending setup")
+  await expect(needsAttention(page).getByRole("list", { name: /^Low/ })).toContainText("Jo Wren: disabled, still holds a role")
   const rows = attention(page)
   await expect(rows.first()).toContainText("rugged-04")
   await expect(rows.first()).toContainText("expired")
@@ -104,7 +108,8 @@ test("a user sees Protect alone, and nothing is asked that a user may not read",
 
 test("the bootstrap-admin question can be dismissed or followed", async ({ page }) => {
   await page.goto("/overview")
-  const banner = page.getByRole("alert").filter({ hasText: "Confirm bootstrap-admin is disabled" })
+  // A question, not a fault: a status under the page's header, which a phone folds to one line.
+  const banner = page.getByRole("status").filter({ hasText: "Confirm bootstrap-admin is disabled" })
   await expect(banner).toBeVisible()
   await banner.getByRole("button", { name: "Dismiss" }).click()
   await expect(banner).toBeHidden()

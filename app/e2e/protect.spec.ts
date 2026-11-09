@@ -74,14 +74,17 @@ test("how machines are reached is the map's footer, the relayed through genesis 
 test("the last hour is drawn summed across every realm, and what machines run is on Stack & compliance", async ({ page }) => {
   await expect(card(page, "Last hour").locator("[data-slot=chart] .recharts-line")).toHaveCount(2)
   await expect(glance(page).getByRole("img", { name: /^Connections over the last hour/ })).toBeVisible()
-  await expect(card(page, "Fleet services")).toHaveCount(0)
+  await expect(card(page, "Telemetry pipeline")).toHaveCount(0)
   await page.getByRole("main").getByRole("link", { name: "Stack & compliance" }).click()
   await expect(page).toHaveURL(/\/deployment$/)
-  const stack = card(page, "Fleet services")
-  await expect(stack).toContainText("7 builds served · updates on")
-  await expect(stack).toContainText("Admin node answering in all 4 realms")
-  await expect(stack).toContainText("16 of 17 nodes exporting")
-  await expect(stack).toContainText("Block, compartments and networks")
+  const status = page.getByRole("region", { name: "Stack status" })
+  await expect(status.getByRole("group", { name: "conflux · Release served" })).toContainText("7builds of cd4a1fb")
+  await expect(page.locator("#conflux")).toContainText("· hourly")
+  await expect(card(page, "Telemetry pipeline")).toContainText("In-band telemetry: the admin node answers in 4 of 4 realms.")
+  await expect(status.getByRole("group", { name: "Telemetry · Export" })).toContainText("16of 17 nodes exporting")
+  // Control from this console is Settings' realm control now, with the powers that permit it.
+  await page.goto("/settings?section=control")
+  await expect(page.getByRole("row", { name: /^Console control/ })).toContainText("On")
 })
 
 test("the machines that need care come worst first, grouped by severity, and each opens", async ({ page }) => {
@@ -107,11 +110,12 @@ test("the latest control activity, every realm's, leads to Access", async ({ pag
   await expect(page).toHaveURL(/\/protect\/access$/)
 })
 
-test("system health reports each service on Stack & compliance", async ({ page }) => {
+test("the platform services report each service on Stack & compliance", async ({ page }) => {
   await page.goto("/deployment")
-  const health = page.locator("[data-slot=card]").filter({ hasText: "System health" })
-  for (const s of ["postgres", "keycloak", "anchord", "metrics"]) await expect(health.getByText(s, { exact: true })).toBeVisible()
+  const health = card(page, "Platform services")
+  for (const s of ["postgres", "keycloak", "anchord", "metrics"]) await expect(health.getByRole("row", { name: new RegExp(`^${s} `) })).toBeVisible()
   await expect(health.getByText("GET /health/ready · 200")).toBeVisible()
+  await expect(health.getByRole("row", { name: /^postgres/ })).toContainText("Up")
 })
 
 test("a user sees the overlay, and nothing from a record a user may not read", async ({ page }) => {
@@ -150,9 +154,10 @@ test("a signer that keeps failing is said, and the console stays up to read the 
   await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
   await expect(page.getByRole("alert").filter({ hasText: "Signer unavailable." })).toBeVisible()
   await page.goto("/deployment")
-  const health = page.locator("[data-slot=card]").filter({ hasText: "System health" })
+  const health = card(page, "Platform services")
   await expect(health.getByText("GET /health/ready · 503")).toBeVisible()
-  await expect(health.getByRole("img", { name: "Down" })).toHaveCount(1)
+  await expect(health.getByRole("row", { name: /^anchord/ })).toContainText("Down")
+  await expect(health.getByRole("row").filter({ hasText: "Down" })).toHaveCount(1)
   await expect(health.getByText("2 ms")).toBeVisible()
   await expect(health.getByText("11 ms")).toBeVisible()
 
