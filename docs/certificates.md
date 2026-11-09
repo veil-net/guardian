@@ -16,7 +16,7 @@ does no X.509 of its own; the console's **Certificates** page is where operators
 | **Renewing** | A new certificate for the same subject, names and use, from the same authority: for the same key when the key stayed where it was made, or a new key handed over once when guardian made the old one. The old one stays valid until it lapses or is revoked. |
 | **Revoking** | Final, with a reason (superseded, key compromise, affiliation changed, cessation of operation, unspecified). The authority's list is published again at once. |
 | **Lists** | Each authority's CRL (and with two tiers its root's), published again **daily**, each valid for the authority's `crlDays` (7 by default), and by hand. |
-| **Endpoints** | Any TLS server, probed with `conflux cert probe` every **six hours** and when asked: a handshake from this guardian, nothing sent after it. It **holds** when the key exchange is ML-KEM, alone or in a hybrid (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, ML-KEM-1024), and fails on a classical one. A server certificate's name is watched on 443 as soon as it is issued. A chain that verifies to an authority here names the certificate it serves; any other is "not issued here". |
+| **Endpoints** | Any TLS server, probed with `conflux cert probe` every **six hours** and when asked: a handshake from this guardian, nothing sent after it. It **holds** when the key exchange is ML-KEM, alone or in a hybrid (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, ML-KEM-1024), and fails on a classical one. A server certificate's name is watched on 443 as soon as it is issued. A chain that verifies to an authority here names the certificate it serves, by its serial; any other is not issued here, and from conflux 1.1.0 is named by its issuer and dated from the probe, which describes the certificate the server sent whether or not its chain verifies (the report's `leafIssuer`, `leafNotBefore`, `leafNotAfter`), so its time left reads as an issued one's does. |
 
 ## Who may do what
 
@@ -90,7 +90,10 @@ and the edge's), and an endpoint it cannot reach is *unreachable*, not failing.
 older (conflux's `latest` is 1.0.0 until 1.1.0 is released) runs no toolkit: the page says so,
 nothing can be issued, revoked or probed, and the daily lists and probes wait until it can. A
 conflux not running in FIPS 140-3 mode (OpenBSD's) is refused the same way (conflux exit 70).
-`GET /pki/toolkit` says which.
+`GET /pki/toolkit` says which. A probe dates the certificate an endpoint sends from 1.1.0's release
+on (conflux `dev` since veil-net/conflux#34). A report kept from an older conflux, a `dev` build
+before that included, dates nothing: the console says only that a certificate from elsewhere was
+issued externally, until a probe by a newer conflux dates it.
 
 ## What it does not do
 
