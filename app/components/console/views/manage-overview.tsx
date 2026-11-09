@@ -16,6 +16,7 @@ import { CertExpiry, PROFILE_LABEL } from "@/components/console/certificates/voc
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import {
+  accountNeed,
   accountState,
   changeable,
   Initials,
@@ -23,7 +24,6 @@ import {
   lastSignInDate,
   NO_ROLE,
   ownedBy,
-  pendingWord,
   peopleHref,
   personHref,
   personName,
@@ -297,12 +297,13 @@ function AccountsNeedingAttention({
     href: personHref(a.id),
   })
   const items: AttentionItem[] = people.flatMap((a): AttentionItem[] => {
-    const state = accountState(a)
-    if (state === "locked") {
+    const need = accountNeed(a)
+    if (!need) return []
+    if (need.level === "high") {
       const may = changeable(a, g.can.realm, brokered)
       return [
         {
-          ...item(a, "high", "locked out", "Keycloak brute-force detection"),
+          ...item(a, need.level, need.said, need.why),
           ...(may.unlock
             ? {
                 action: "Unlock",
@@ -318,9 +319,7 @@ function AccountsNeedingAttention({
         },
       ]
     }
-    if (state === "pending") return [item(a, "medium", "pending setup", a.pending.map(pendingWord).join(", "))]
-    if (state === "disabled" && a.role) return [item(a, "low", "disabled, still holds a role", disabledBy(a))]
-    return []
+    return [item(a, need.level, need.said, need.level === "low" ? disabledBy(a) : need.why)]
   })
 
   return (

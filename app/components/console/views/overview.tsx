@@ -11,7 +11,7 @@ import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
 import { testsHref } from "@/components/console/audit/vocabulary"
-import { peopleHref, pendingWord, personHref } from "@/components/console/manage/vocabulary"
+import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
 import { CredentialCard, PlatformCard } from "@/components/console/protect/overview-panels"
 import { useNavPages, type ProductId } from "@/components/nav-pages"
@@ -363,31 +363,37 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         })
       }
 
+    // The accounts that need someone, as Manage says them: locked out High, pending setup Medium, disabled with a role Low.
     const people = Object.values(accounts.data ?? {})
-    const pending = people.filter((a) => a.enabled && a.pending.length > 0)
-    if (pending.length > LISTED)
-      attention.push({
-        key: "people",
-        level: "medium",
-        area: "Manage",
-        title: `${pending.length} accounts pending setup`,
-        action: "View people",
-        href: peopleHref({ filter: "pending" }),
-      })
-    else
-      for (const a of pending) {
-        const name = `${a.firstName} ${a.lastName}`.trim() || a.username
+    const needs = people.flatMap((a) => {
+      const need = accountNeed(a)
+      return need ? [{ a, need }] : []
+    })
+    const SUMMARY = { high: ["locked out", "locked"], medium: ["pending setup", "pending"], low: ["disabled, still holding a role", "disabled"] } as const
+    for (const level of ["high", "medium", "low"] as const) {
+      const these = needs.filter((x) => x.need.level === level)
+      if (these.length > LISTED)
         attention.push({
-          key: `account:${a.id}`,
-          level: "medium",
+          key: `people:${level}`,
+          level,
           area: "Manage",
-          title: `${name}: pending setup`,
-          sub: `Required at first sign-in: ${a.pending.map(pendingWord).join(", ")}.`,
-          action: "Open account",
-          name,
-          href: personHref(a.id),
+          title: `${these.length} accounts ${SUMMARY[level][0]}`,
+          action: "View people",
+          href: peopleHref({ filter: SUMMARY[level][1] }),
         })
-      }
+      else
+        for (const { a, need } of these)
+          attention.push({
+            key: `account:${a.id}`,
+            level,
+            area: "Manage",
+            title: `${personName(a)}: ${need.said}`,
+            sub: `${a.username} · ${need.why}`,
+            action: "Open account",
+            name: personName(a),
+            href: personHref(a.id),
+          })
+    }
   }
 
   // Audit: how guardian's own tests of its records stand.
