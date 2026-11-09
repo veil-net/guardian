@@ -10,14 +10,16 @@
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { BanIcon } from "lucide-react"
-import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { InfoTip } from "@/components/console/info-tip"
+import { ProblemText } from "@/components/console/form-field"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
+import { OwnerEdit } from "@/components/console/protect/owner"
+import { StateMark } from "@/components/console/protect/vocabulary"
 import { useMoveTaints, useNodeCompartments, useNodeSubnets, useSetSubnets } from "@/hooks/use-control"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import type { ApiCompartments, ApiSubnets } from "@/lib/guardian/api-types"
@@ -39,8 +41,8 @@ export function currentTaints(c: ApiCompartments) {
   return c.moved ? c.moved.taints : c.commissioned
 }
 
-/** One control: its name and why on the left, the value and its edit on the right. */
-function ControlRow({
+/** One row of a sheet's facts that change: its name and why on the left, the value and its edit on the right. */
+export function ControlRow({
   label,
   info,
   children,
@@ -50,12 +52,12 @@ function ControlRow({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-1 border-t py-2.5 text-xs first:border-t-0 sm:flex-row sm:gap-2.5">
-      <dt className="flex w-26 shrink-0 items-center gap-1.5 text-muted-foreground sm:h-6">
+    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-3 border-b py-2.5 text-xs max-sm:min-h-11">
+      <dt className="flex min-h-6 items-center gap-1 text-muted-foreground">
         {label}
         {info && <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip>}
       </dt>
-      <dd className="min-w-0 flex-1">{children}</dd>
+      <dd className="min-w-0">{children}</dd>
     </div>
   )
 }
@@ -96,19 +98,27 @@ function Facts({ facts }: { facts: [string, React.ReactNode][] }) {
 }
 
 /**
- * Where the node sits and what it serves, as rows of its facts, each edited in
- * place. Whether its realm lets it in is `NodeAccess`, on the sheet's Access tab.
+ * Who answers for the node, where it sits and what it serves, as rows of its
+ * facts, each edited in place: its owner (a manager's), its compartments (an
+ * admin's) and its networks (a manager's, with console control). Whether its
+ * realm lets it in is `NodeAccess`, on the sheet's Access tab.
  */
-export function NodeControls({ n }: { n: NodeView }) {
+export function PlacementRows({ n }: { n: NodeView }) {
   const g = useConsole()
   return (
     <div className="flex flex-col">
-      <dl aria-label={`${n.name} controls`} className="flex flex-col">
+      <dl aria-label={`${n.name} owner and placement`} className="flex flex-col">
+        <ControlRow
+          label="Owner"
+          info="The person responsible for this node: whoever commissioned it, until a manager transfers ownership. Ownership grants no permissions."
+        >
+          <OwnerEdit n={n} />
+        </ControlRow>
         <CompartmentsRow n={n} />
         {g.can.commission && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
       </dl>
       {g.cliControl && g.can.commission && (
-        <p className="border-t pt-2.5 text-xs/relaxed text-foreground/60">
+        <p className="pt-2.5 text-xs/relaxed text-foreground/60">
           Console control is off on this guardian. Block {n.name}, move its compartments and set its networks from
           the conflux CLI, with a control credential from Access or the realm page.
         </p>
@@ -292,9 +302,7 @@ function NetworksRow({ n }: { n: NodeView }) {
         ) : (
           <motion.div key="asking" {...swap} className="flex min-h-6 flex-wrap items-center gap-2">
             {subnets.error ? (
-              <span role="alert" className="text-destructive">
-                {subnets.error.message}
-              </span>
+              <ProblemText>{subnets.error.message}</ProblemText>
             ) : (
               <span className="flex items-center gap-1.5 text-muted-foreground">
                 <Spinner aria-hidden className="size-3.5" />
@@ -374,17 +382,20 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
   )
 }
 
-/** Whether its realm lets it in, and the one button that changes that. */
+/** Whether its realm lets it in, as the dot and the word, and the one button that changes that. */
 function AccessRow({ n }: { n: NodeView }) {
   const g = useConsole()
   const canBlock = g.can.realm && !g.cliControl
   return (
-    <ControlRow label="Access">
+    <ControlRow label="Access" info="A blocked node is rejected by every member of its realm at once, without waiting for its credential to expire.">
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1.5">
-        <span className={cn("min-w-0 flex-1", n.block && "font-mono wrap-anywhere text-destructive")}>
-          {n.block
-            ? `Blocked ${ftime(n.block.since)} · ${n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “${n.block.reason}”`
-            : "Not blocked"}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <StateMark state={n.block ? { tone: "bad", word: "Blocked" } : { tone: "ok", word: "Not blocked" }} className="text-sm" />
+          {n.block && (
+            <span className="wrap-anywhere text-muted-foreground">
+              Since {ftime(n.block.since)} · {n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “{n.block.reason}”
+            </span>
+          )}
         </span>
         {canBlock &&
           (n.block ? (
@@ -394,7 +405,7 @@ function AccessRow({ n }: { n: NodeView }) {
           ) : (
             <Button size="sm" variant="destructive" onClick={() => g.openModal({ kind: "block", nodeId: n.id })}>
               <BanIcon data-icon="inline-start" />
-              Block
+              Block node
             </Button>
           ))}
       </div>

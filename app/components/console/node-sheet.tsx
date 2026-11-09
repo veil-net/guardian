@@ -2,48 +2,48 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
+import Link from "next/link"
 import { DownloadIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ClassMark } from "@/components/console/class-mark"
+import { TabsContent } from "@/components/ui/tabs"
+import { Algorithm } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
-import { NodeAccess, NodeControls } from "@/components/console/node-controls"
+import { NodeAccess, PlacementRows } from "@/components/console/node-controls"
 import {
-  ActiveThumb,
   Eyebrow,
   FactGrid,
-  FigureList,
+  FactList,
+  linkText,
   Loading,
   Meter,
   StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
-  thumbTrigger,
+  UnderlineTabs,
 } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
 import { Note } from "@/components/console/node-telemetry/note"
-import { OwnerEdit } from "@/components/console/protect/owner"
-import { machineState, REACH_SAID, StateMark } from "@/components/console/protect/vocabulary"
-import { ACTION, detailOf, OUTCOME } from "@/components/console/realm-control"
+import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/console/protect/vocabulary"
+import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useControlEvents } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
-import { useRenewalHistory } from "@/hooks/use-renewals"
-import { daysLeft, fdate, ftime } from "@/lib/guardian/format"
-import { meterTone, toneBadge, toneText } from "@/lib/guardian/tone"
+import { renewalsCsvHref, useRenewalHistory } from "@/hooks/use-renewals"
+import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
+import { meterTone, toneBadge } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
-import type { RenewalRecord } from "@/lib/guardian/types"
+import type { NodeTelemetry, RenewalRecord } from "@/lib/guardian/types"
 import type { NodeTab } from "@/stores/ui"
-import { cn } from "cn"
 
 /**
  * Its history is charted with recharts, which nothing else on most pages
@@ -54,10 +54,11 @@ const MetricsTab = dynamic(() => import("@/components/console/node-telemetry/met
 })
 
 /**
- * One node: its name and state always in view, then its tabs, each
- * scrolling on its own — what it is and what it serves, its telemetry, its
+ * One node: its name, its state and its credential's level always in view,
+ * then its tabs under an underline, each scrolling on its own — its credential,
+ * owner and placement and what it was commissioned as, its telemetry, its
  * flows, its access and the record of it, and its renewals — and, for a
- * manager, its manifest and revoking it in the footer.
+ * manager, Revoke node and its manifest in the footer.
  */
 export function NodeSheet() {
   const g = useConsole()
@@ -91,10 +92,25 @@ export function NodeSheet() {
   )
 }
 
+/** Why a node says nothing, in a few words after its state. */
+function silentWhy(t: Extract<NodeTelemetry, { silent: true }>) {
+  if (t.detail) return t.detail
+  if (t.why === "never reported") return "no telemetry received yet"
+  if (t.why === "export off") return "no in-band response, and no OTLP export"
+  return ""
+}
+
+/** Its credential in words, where it needs someone: "Credential expires in 3 days". */
+function credentialSaid(n: NodeView) {
+  if (n.revoked || n.credTone === "default") return null
+  return n.days < 0 ? `Credential expired ${plural(-n.days, "day")} ago` : `Credential expires in ${plural(n.days, "day")}`
+}
+
 function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButtonElement> }) {
   const g = useConsole()
   const t = g.telemetryOf(n)
   const state = machineState(n, t)
+  const cred = credentialSaid(n)
 
   const tabs: { value: NodeTab; label: string; body: React.ReactNode }[] = [
     { value: "overview", label: "Overview", body: <OverviewTab n={n} /> },
@@ -112,59 +128,68 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
 
   return (
     <>
-      <SheetHeader className="gap-1 border-b pr-12">
-        <Eyebrow>
-          {n.genesis ? "Genesis node" : "Node"} · {n.realmName}
+      <SheetHeader className="gap-1 border-b px-4 py-3.5 pr-12 sm:px-5">
+        <Eyebrow className="text-foreground/60">
+          {n.genesis ? "Genesis node" : "Node"} ·{" "}
+          <Link href={realmHref(n.realm)} onClick={() => g.closeNode()} className={cn(linkText, "text-xs font-medium")}>
+            {n.realmName}
+          </Link>
         </Eyebrow>
         <SheetTitle className="font-mono text-xl font-semibold">{n.name}</SheetTitle>
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
-          <StateMark state={state} />
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <StateMark state={state} className="font-medium" />
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
           {n.revoked && n.block && (
             <Badge variant="outline" className={toneBadge.bad}>
               Blocked
             </Badge>
           )}
-          {!t.silent && (
+          {n.revoked ? (
             <span className="text-muted-foreground">
-              · {REACH_SAID[t.reach]} · last seen {t.last}
+              {n.revokedAt ? `${ftime(n.revokedAt)} · ` : ""}by {n.revokedBy}
             </span>
+          ) : t.silent ? (
+            silentWhy(t) && <span className="text-muted-foreground">{silentWhy(t)}</span>
+          ) : (
+            <span className="text-muted-foreground">
+              {REACH_SAID[t.reach]} · last seen {t.last}
+            </span>
+          )}
+          {cred && (
+            <>
+              <span aria-hidden className="text-muted-foreground max-sm:hidden">
+                ·
+              </span>
+              <StateMark state={{ tone: n.credTone, word: cred }} className="font-medium" />
+            </>
           )}
         </div>
         {n.desc && <SheetDescription>{n.desc}</SheetDescription>}
       </SheetHeader>
 
-      <Tabs
+      <UnderlineTabs
+        label={n.name}
         value={tab}
-        onValueChange={(v) => g.setDrawerTab(v as NodeTab)}
-        className="flex min-h-0 flex-1 flex-col gap-0"
-      >
-        <div className="border-b px-4 py-2.5">
-          <TabsList aria-label={n.name} className="max-w-full justify-start">
-            {tabs.map((x) => (
-              <TabsTrigger key={x.value} value={x.value} ref={tab === x.value ? tabRef : undefined} className={thumbTrigger}>
-                {tab === x.value && <ActiveThumb layoutId={`${n.id}-tab`} />}
-                <span className="relative">{x.label}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-        {tabs.map((x) => (
+        onValueChange={(v) => g.setDrawerTab(v)}
+        items={tabs.map((x) => ({ value: x.value, label: x.label }))}
+        activeRef={tabRef}
+        className="px-4 sm:px-5"
+        panels={tabs.map((x) => (
           <TabsContent
             key={x.value}
             value={x.value}
             tabIndex={0}
-            className="min-h-0 flex-1 overflow-y-auto p-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-6 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset sm:px-5"
           >
             {x.body}
           </TabsContent>
         ))}
-      </Tabs>
+      />
 
       {g.can.commission && !n.revoked && (
-        <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3">
+        <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3 sm:px-5">
           <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
-            Revoke
+            Revoke node
           </Button>
           <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
             <DownloadIcon data-icon="inline-start" />
@@ -176,133 +201,144 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   )
 }
 
-/** What it is, who answers for it, what it reports now, and where it sits and what it serves. */
-function OverviewTab({ n }: { n: NodeView }) {
-  const g = useConsole()
-  const d = n.days
-  const credNote = n.revoked
-    ? `Revoked ${n.revokedAt ? ftime(n.revokedAt) : ""} by ${n.revokedBy}. Its next renewal will be refused; it stops working when its current credential expires.`
-    : d < 0
-      ? "It can still renew after expiry, and keeps its AnchorID and address."
-      : n.genesis
-        ? "Renewed by this guardian with the guardian realm's root key. Its public address is in the bootstrap list of every manifest."
-        : "Renews automatically against this guardian. Its validity is capped by its sub-realm's delegation, not by this guardian's credential."
-
+/** A part of a sheet's tab: its small heading, a muted line beside it, the why behind a mark, an action at its end. */
+function Section({
+  id,
+  title,
+  meta,
+  info,
+  action,
+  className,
+  children,
+}: {
+  id: string
+  title: string
+  meta?: React.ReactNode
+  info?: { label: string; text: React.ReactNode }
+  action?: React.ReactNode
+  className?: string
+  children: React.ReactNode
+}) {
   return (
-    <section aria-label={`${n.name} details`} className="flex flex-col gap-6">
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-baseline gap-2">
-          <span className={cn("font-mono text-xl font-semibold", d < 0 && !n.revoked && toneText.bad)}>{Math.abs(d)}</span>
-          <span className="text-xs text-muted-foreground">
-            {d < 0 ? "days since it expired" : "days left on its credential"} · not after {fdate(n.notAfter)}
-          </span>
-          <InfoTip label="About this credential" className="self-center">
-            {credNote}
-          </InfoTip>
-        </div>
-        <Meter value={n.pct} tone={meterTone(n.credTone)} label="Credential remaining" />
-      </div>
-
-      <FactGrid
-        className="grid-cols-2 lg:grid-cols-2"
-        facts={[
-          {
-            k: "Overlay address",
-            v: n.address ? (
-              <span className="flex items-center gap-1">
-                {n.address}
-                <CopyButton value={n.address} label="Copy overlay address" />
-              </span>
-            ) : (
-              "Allocated on first renewal"
-            ),
-          },
-          { k: "Public address", v: n.publicAddr ?? "— (not used by members)" },
-          {
-            k: (
-              <span className="flex items-center gap-1.5">
-                Owner
-                <InfoTip label="About the owner">
-                  The person responsible for this node: whoever commissioned it, until a manager transfers ownership.
-                  Ownership grants no permissions.
-                </InfoTip>
-              </span>
-            ),
-            v: <OwnerEdit n={n} className="font-sans" />,
-          },
-          { k: "Commissioned", v: `${ftime(n.issuedAt)} · ${n.issuedBy}` },
-          { k: "Last renewed", v: n.renewedAgo },
-          {
-            k: "Exports",
-            v: n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "None (no OTLP export)",
-          },
-          {
-            k: "AnchorID",
-            wide: true,
-            v: (
-              <span className="flex items-start gap-1">
-                <span className="min-w-0 wrap-anywhere">{n.anchor}</span>
-                <CopyButton value={n.anchor} label="Copy AnchorID" />
-              </span>
-            ),
-          },
-        ]}
-      />
-
-      <Now n={n} />
-
-      <section aria-labelledby={`${n.id}-controls`} className="flex flex-col gap-1">
-        <h3 id={`${n.id}-controls`} className="text-sm font-semibold">
-          Compartments and networks
+    <section aria-labelledby={id} className={cn("flex flex-col gap-2.5", className)}>
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 border-b pb-2">
+        <h3 id={id} className="text-sm font-semibold">
+          {title}
         </h3>
-        <NodeControls n={n} />
-      </section>
-
-      {g.can.audit && <ClientCertificate n={n} />}
+        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
+        {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+        {action && <span className="ml-auto">{action}</span>}
+      </div>
+      {children}
     </section>
   )
 }
 
-/** The six figures it reported last, from the admin node in-band or its own export. */
-function Now({ n }: { n: NodeView }) {
+/** Its credential's level, in the words of its badge; none once it is revoked, which its state already says. */
+function credentialBadge(n: NodeView) {
+  if (n.revoked) return null
+  if (n.days < 0) return { tone: "bad" as const, word: "Expired" }
+  if (n.days <= 7) return { tone: "warn" as const, word: "Within 7 days" }
+  return { tone: "ok" as const, word: "Valid" }
+}
+
+/** Its credential first, then who answers for it and where it sits, what it was commissioned as, and its client certificate. */
+function OverviewTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  const t = g.telemetryOf(n)
+  const d = n.days
+  const level = credentialBadge(n)
+  const credNote = n.revoked
+    ? `Revoked ${n.revokedAt ? ftime(n.revokedAt) : ""} by ${n.revokedBy}. Its next renewal will be refused; it stops working when its current credential expires.`
+    : n.genesis
+      ? "Renewed by this guardian with the guardian realm's root key. Its public address is in the bootstrap list of every manifest."
+      : "Renews automatically against this guardian. Its validity is capped by its sub-realm's delegation, not by this guardian's credential."
+
   return (
-    <section aria-labelledby={`${n.id}-figures`} className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <h3 id={`${n.id}-figures`} className="text-sm font-semibold">
-          Now
-        </h3>
-        {!t.silent && (
-          <span className="text-xs text-muted-foreground">
-            {t.source === "in-band" ? "From the realm's admin node" : "From its OTLP export"} · {t.last}
+    <div aria-label={`${n.name} details`} role="region" className="flex flex-col gap-7">
+      <Section
+        id={`${n.id}-credential`}
+        title="Credential"
+        meta={`Node credential · ${plural(g.credDays, "day")} from each renewal`}
+        info={{ label: "About this credential", text: credNote }}
+      >
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">{Math.abs(d)}</span>
+          <span className="text-sm text-muted-foreground">
+            {d < 0 ? "days since it expired" : "days left"} · not after {fdate(n.notAfter)}
           </span>
-        )}
-      </div>
-      {t.silent ? (
-        <Note>
-          {t.why === "revoked"
-            ? "Revoked nodes are not queried."
-            : t.why === "never reported"
-              ? "No telemetry received yet. The node reports once conflux up is running."
-              : t.why === "export off"
-                ? "No in-band response, and no OTLP export."
-                : `Not reporting${t.detail ? `: ${t.detail}` : ""}.`}
-        </Note>
-      ) : (
-        <FigureList
-          className="grid-cols-3 gap-y-4 border p-3"
-          figures={[
-            { label: "Connections", value: t.conn },
-            { label: "Peers known", value: t.peers },
-            { label: "Neighbours", value: t.neigh },
-            { label: "Relay circuits", value: t.relay },
-            { label: "Overlay MTU", value: t.mtu ?? "—" },
-            { label: "Uptime", value: t.uptime ?? "—" },
+          {level && (
+            <Badge variant="outline" className={cn(toneBadge[level.tone], "ml-auto self-center")}>
+              {level.word}
+            </Badge>
+          )}
+        </div>
+        <Meter value={n.pct} tone={meterTone(n.credTone)} label={`Credential remaining: ${Math.max(0, d)} of ${g.credDays} days`} />
+        <FactList
+          className="mt-1"
+          keyClassName="w-28"
+          wrap
+          facts={[
+            { k: "Last renewed", v: n.lastRenewed ? `${ftime(n.lastRenewed)} · ${n.renewedAgo}` : "Not yet" },
+            {
+              k: "Renews",
+              v: n.revoked
+                ? "Not any more: its next renewal is refused"
+                : n.genesis
+                  ? "Automatically against this guardian, with the guardian realm's root key"
+                  : `Automatically against this guardian; validity capped by the ${n.realmName} delegation`,
+            },
+            {
+              k: n.revoked ? "Until" : "After expiry",
+              v: n.revoked ? `It works until ${fdate(n.notAfter)}, when its current credential expires` : "It can still renew, and keeps its AnchorID and address",
+            },
+          ].map((f) => ({ ...f, v: <span className="font-sans">{f.v}</span> }))}
+        />
+      </Section>
+
+      <Section id={`${n.id}-placement`} title="Owner and placement">
+        <PlacementRows n={n} />
+      </Section>
+
+      <Section id={`${n.id}-details`} title="Details" meta="Set at commissioning">
+        <FactGrid
+          className="grid-cols-1 sm:grid-cols-2 lg:grid-cols-2"
+          facts={[
+            {
+              k: "Overlay address",
+              v: n.address ? (
+                <span className="flex items-center gap-1 text-sm">
+                  {n.address}
+                  <CopyButton value={n.address} label="Copy overlay address" />
+                </span>
+              ) : (
+                "Allocated on first renewal"
+              ),
+            },
+            {
+              k: "Public address",
+              v: n.publicAddr ?? <span className="font-sans text-muted-foreground">Not used by members</span>,
+            },
+            { k: "Commissioned", v: `${ftime(n.issuedAt)} · ${n.issuedBy}` },
+            {
+              k: "Telemetry export",
+              v: <span className="font-sans">{n.exports ? (n.flows ? "OTLP · flow records" : "OTLP · no flow records") : "None (no OTLP export)"}</span>,
+            },
+            {
+              k: "AnchorID",
+              wide: true,
+              v: (
+                <span className="flex items-start gap-1">
+                  <span className="min-w-0 wrap-anywhere">{n.anchor}</span>
+                  <CopyButton value={n.anchor} label="Copy AnchorID" />
+                </span>
+              ),
+            },
           ]}
         />
-      )}
-    </section>
+      </Section>
+
+      {g.can.audit && <ClientCertificate n={n} />}
+    </div>
   )
 }
 
@@ -315,35 +351,26 @@ function ClientCertificate({ n }: { n: NodeView }) {
     .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))[0]
   if (!cert) return null
   const days = daysLeft(cert.notAfter)
+  const open = () => {
+    g.closeNode()
+    g.openCertificate(cert.serial)
+  }
   return (
-    <section aria-labelledby={`${n.id}-certificate`} className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <h3 id={`${n.id}-certificate`} className="text-sm font-semibold">
-          Client certificate
-        </h3>
-        <span className="text-xs text-muted-foreground">Common name matches this node</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-3 border p-3">
-        <span className="min-w-0 flex-1">
-          <span className="block font-mono text-sm font-medium">{cert.commonName}</span>
-          <span className="block text-xs text-muted-foreground">
-            {cert.issuer} · {cert.keyAlgorithm} · issued {fdate(cert.issuedAt)}
+    <Section id={`${n.id}-certificate`} title="Client certificate" meta="Common name matches this node">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 bg-card px-3 py-2.5 ring-1 ring-foreground/10 sm:grid-cols-[minmax(0,1fr)_auto_3rem_auto]">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-mono font-medium">{cert.commonName}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            {cert.issuer} · issued {fdate(cert.issuedAt)}
           </span>
         </span>
-        <ClassMark cls={cert.keyClass} />
-        <span className={cn("font-mono text-xs", days < 0 && toneText.bad)}>{days < 0 ? "Expired" : `${days} d`}</span>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            g.closeNode()
-            g.openCertificate(cert.serial)
-          }}
-        >
+        <Algorithm name={cert.keyAlgorithm} cls={cert.keyClass} className="text-xs max-sm:col-start-1" />
+        <span className="text-right font-mono text-xs tabular-nums max-sm:row-start-1 max-sm:col-start-2">{days < 0 ? "Expired" : `${days} d`}</span>
+        <Button size="sm" variant="outline" onClick={open} className="max-sm:col-start-2 max-sm:row-start-2">
           Open certificate
         </Button>
       </div>
-    </section>
+    </Section>
   )
 }
 
@@ -354,30 +381,26 @@ function AccessTab({ n }: { n: NodeView }) {
   const mine = (events.data ?? []).filter((e) => e.nodeId === n.id)
 
   return (
-    <div className="flex flex-col gap-6">
-      <NodeAccess n={n} />
-      <section aria-labelledby={`${n.id}-record`} className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <h3 id={`${n.id}-record`} className="text-sm font-semibold">
-            Control activity
-          </h3>
-          <span className="text-xs text-muted-foreground">Newest first, including refusals</span>
-        </div>
+    <div className="flex flex-col gap-7">
+      <Section id={`${n.id}-access`} title="Realm access" meta={`Whether members of ${n.realmName} accept it`}>
+        <NodeAccess n={n} />
+      </Section>
+      <Section id={`${n.id}-record`} title="Control activity" meta="Newest first, including refusals">
         {events.isPending ? (
           <Loading label="Loading activity…" lines={3} />
         ) : events.error ? (
           <Note>{events.error.message}</Note>
         ) : mine.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No control actions recorded for {n.name}.</p>
+          <p className="border border-dashed px-4 py-5 text-center text-xs text-muted-foreground">No control actions recorded for {n.name}.</p>
         ) : (
-          <ul className="flex flex-col border-t text-xs">
+          <ul className="flex flex-col text-xs">
             {mine.map((e) => (
               <li key={e.id} className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 border-b py-2">
                 <span className="w-24 shrink-0 font-mono text-muted-foreground">{ftime(e.at)}</span>
                 <span className="min-w-0 flex-1">
                   <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
                   {" · "}
-                  <span className={cn("font-medium", toneText[OUTCOME[e.outcome]])}>{e.outcome}</span>
+                  <ControlOutcome outcome={e.outcome} className="align-middle" />
                   <span className="block wrap-anywhere text-muted-foreground">{detailOf(e) || "—"}</span>
                 </span>
                 <span className="font-mono text-muted-foreground">{e.sourceAddr ?? "—"}</span>
@@ -385,22 +408,37 @@ function AccessTab({ n }: { n: NodeView }) {
             ))}
           </ul>
         )}
-      </section>
+      </Section>
     </div>
   )
 }
 
-/** Its renewals: an auditor's and up read the record, a user when it last renewed. */
+/** Its renewals: an auditor's and up read the record and its CSV, a user when it last renewed. */
 function RenewalsTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  if (!g.can.audit) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Auditor role.
-      </p>
-    )
-  }
-  return <RenewalRecordOf n={n} />
+  return (
+    <Section
+      id={`${n.id}-renewals`}
+      title="Renewals"
+      meta="Newest first"
+      action={
+        g.can.audit && (
+          <a href={renewalsCsvHref(n.realm, { node: n.id })} download className={cn(linkText, "flex items-center gap-1.5 text-xs font-medium")}>
+            <DownloadIcon aria-hidden className="size-3.5" />
+            Export CSV
+          </a>
+        )
+      }
+    >
+      {g.can.audit ? (
+        <RenewalRecordOf n={n} />
+      ) : (
+        <p className="text-sm text-foreground/60">
+          Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Auditor role.
+        </p>
+      )}
+    </Section>
+  )
 }
 
 /** Its last renewal, and every one before it on its realm's record, newest first, a page at a time. */
@@ -421,12 +459,12 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
     <div className="flex flex-col gap-4">
       <div className="flex min-w-0 items-center gap-2.5 text-xs">
         <span className="w-26 shrink-0 text-muted-foreground">Last renewal</span>
-        <StatusDot tone={last.outcome === "renewed" ? "ok" : "bad"} label={last.outcome === "renewed" ? "Renewed" : "Refused"} />
+        <StatusDot tone={last.outcome === "renewed" ? "ok" : "warn"} label={last.outcome === "renewed" ? "Renewed" : "Refused"} />
         <span className="min-w-0 flex-1">
           {line(last)} · <span className="font-mono text-muted-foreground">{ftime(last.at)}</span>
         </span>
       </div>
-      <Table className="text-xs">
+      <Table className="text-xs ring-1 ring-foreground/10">
         <TableHeader>
           <TableRow className={tableHeadRow}>
             <TableHead className={cn(tableHead, "w-28")}>When (UTC)</TableHead>
@@ -440,7 +478,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
               <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>{ftime(r.at)}</TableCell>
               <TableCell className={cn(tableCell, "whitespace-normal")}>
                 <span className="inline-flex items-center gap-1.5">
-                  <StatusDot tone={r.outcome === "renewed" ? "ok" : "bad"} />
+                  <StatusDot tone={r.outcome === "renewed" ? "ok" : "warn"} />
                   {line(r)}
                 </span>
               </TableCell>
