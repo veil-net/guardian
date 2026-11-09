@@ -3,7 +3,6 @@
 import * as React from "react"
 import { KeyRoundIcon } from "lucide-react"
 
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -39,7 +38,7 @@ export function ManifestDialog() {
       onOpenChange={(open) => !open && g.closeModal()}
       onOpenChangeComplete={(open) => !open && forget()}
     >
-      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
         {shown && node && <ManifestBody overlay={shown} n={node} />}
       </DialogContent>
     </Dialog>
@@ -86,15 +85,15 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
 
         <section aria-label="Store the manifest" className="flex flex-col gap-2">
           <Eyebrow>2 · Store the manifest</Eyebrow>
-          <Alert className="bg-muted">
-            <KeyRoundIcon className="text-destructive" />
-            {/* A manager can download it again from the node's details, on the record: so "shown once" here, not "never again". */}
-            <AlertDescription className="text-foreground">
-              <b className="font-semibold">{overlay.reissue ? "Store it securely." : "Shown once."}</b> It contains the
-              node&apos;s identity seed and renewal token: whoever holds it can act as this node and keep it renewed.
-              Protect it like an SSH host key.
-            </AlertDescription>
-          </Alert>
+          {/* A manager can download it again from the node's details, on the record: so "shown once" here, not "never again". */}
+          <div role="note" className="flex gap-2.5 bg-destructive/10 px-3 py-2.5 text-sm/relaxed dark:bg-destructive/13">
+            <KeyRoundIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+            <p>
+              <b className="font-semibold">{overlay.reissue ? "Store it securely." : "Shown once."}</b> It holds the
+              node&apos;s identity seed and renewal token: whoever has it can act as this node. Store it like an SSH host
+              key. A manager can download it again from the node&apos;s details, and every download is logged.
+            </p>
+          </div>
 
           <ManifestFile
             blob={blob}
@@ -117,8 +116,11 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
         </section>
       </div>
 
-      <DialogFooter>
-        <Button onClick={g.closeModal}>Done</Button>
+      <DialogFooter className="items-center">
+        {!overlay.reissue && <span className="text-xs text-muted-foreground sm:mr-auto">Download or copy the manifest before closing.</span>}
+        <Button variant="outline" onClick={g.closeModal}>
+          Done
+        </Button>
       </DialogFooter>
     </>
   )
