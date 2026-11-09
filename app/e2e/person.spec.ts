@@ -52,7 +52,7 @@ test("a person's account, their nodes, their certificates and what they did", as
   await expect(signIn).toContainText("Password and one-time code")
   await expect(signIn).toContainText("2 Nov 14:10 UTC")
   await expect(signIn).toContainText("Not locked out")
-  await expect(signIn).toContainText(/Refused sign-ins\s*None in the latest record/)
+  await expect(signIn).toContainText(/Refused sign-ins\s*None in their record/)
 
   // The nodes they own, and those they commissioned: gateway-2 was transferred to them.
   const machines = region(page, "Nodes")

@@ -35,18 +35,18 @@ import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type By
  * The audit area: Keycloak's own records, as guardian keeps them. Auditor and up.
  * Each collection is a map by id; the order a page shows is the page's.
  *
- *     ["audit", "catalogue"]                        what guardian evidences, framework by framework
- *     ["audit", "sign-ins", { from, to, type }]     sign-ins and their failures, newest first
- *     ["audit", "keycloak-changes", { from, to }]   changes made through Keycloak's admin API
- *     ["audit", "evidence"]                        every evidence item, by id
- *     ["audit", "packs"]                           every pack built, by id
- *     ["audit", "signing-keys"]                    the keys packs are signed with, by id
- *     ["audit", "reviews"]                         every access review, by id
- *     ["audit", "reviews", id]                     one, with its rows
- *     ["audit", "tests"]                           every test, as it last ran, by id
- *     ["audit", "tests", id]                       one, with what it found and its history
- *     ["audit", "audits"]                          the audits outside auditors work in, by id
- *     ["audit", "audits", id]                      one, with its members and requests
+ *     ["audit", "catalogue"]                             what guardian evidences, framework by framework
+ *     ["audit", "sign-ins", { from, to, type, user }]    sign-ins and their failures, newest first; one person's with user
+ *     ["audit", "keycloak-changes", { from, to }]        changes made through Keycloak's admin API
+ *     ["audit", "evidence"]                              every evidence item, by id
+ *     ["audit", "packs"]                                 every pack built, by id
+ *     ["audit", "signing-keys"]                          the keys packs are signed with, by id
+ *     ["audit", "reviews"]                               every access review, by id
+ *     ["audit", "reviews", id]                           one, with its rows
+ *     ["audit", "tests"]                                 every test, as it last ran, by id
+ *     ["audit", "tests", id]                             one, with what it found and its history
+ *     ["audit", "audits"]                                the audits outside auditors work in, by id
+ *     ["audit", "audits", id]                            one, with its members and requests
  */
 const auditKeys = {
   audit: ["audit"] as const,
@@ -64,8 +64,13 @@ const auditKeys = {
   auditOf: (id: string) => [...auditKeys.audits, id] as const,
 }
 
-/** A period, and optionally one of Keycloak's event types: `LOGIN`, `LOGIN_ERROR`, … */
-type SignInFilter = RecordRange & { type?: string }
+/**
+ * A period, and optionally one of Keycloak's event types (`LOGIN`,
+ * `LOGIN_ERROR`, …) and one person, by their Keycloak id: the API reads that
+ * person's record alone, so a person's page pages through theirs, not
+ * everyone's.
+ */
+type SignInFilter = RecordRange & { type?: string; user?: string }
 
 /**
  * `GET /audit/catalogue`: each framework's requirements, the evidence and tests

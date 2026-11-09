@@ -138,9 +138,11 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     }
   }
 
+  /** `?type` for one of Keycloak's types, and `?user` for one person's by Keycloak id, as the API filters them. */
   const filtered = (query: URLSearchParams) => {
     const type = query.get("type")
-    return signIns().filter((s) => (type ? s.type === type : s.type !== "CLIENT_LOGIN"))
+    const user = query.get("user")
+    return signIns().filter((s) => (type ? s.type === type : s.type !== "CLIENT_LOGIN") && (!user || s.userId === user))
   }
 
   // --- tests -------------------------------------------------------------

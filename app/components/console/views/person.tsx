@@ -151,13 +151,17 @@ function Person({ id }: { id: string }) {
   return <PersonPage a={a} />
 }
 
-/** Their sign-ins in the newest page of Keycloak's record, and the refused ones among them, newest first. */
+/**
+ * Their sign-ins, newest first, from their own record as Keycloak keeps it,
+ * read a page at a time as the log is, and the refused ones among them.
+ * `more` says their record goes back past what has been read.
+ */
 function useTheirSignIns(a: ApiAccount) {
   const g = useConsole()
-  const signIns = useSignIns({}, g.can.audit)
-  const theirs = (signIns.data ?? []).filter((s) => s.userId === a.id || s.username === a.username)
+  const signIns = useSignIns({ user: a.id }, g.can.audit)
+  const theirs = signIns.data ?? []
   const refused = theirs.filter((s) => s.type.endsWith("_ERROR") || !!s.error)
-  return { theirs, refused, pending: signIns.isPending }
+  return { theirs, refused, more: signIns.hasNextPage, pending: signIns.isPending }
 }
 
 /** Where a refused sign-in came from and when: "29 Oct 07:42 UTC from 10.4.0.31". */
@@ -363,8 +367,10 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
 
 /** How they sign in, as Keycloak's records say: what it still asks, when they last did, a lockout, and refusals. */
 function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
-  const { refused, pending } = useTheirSignIns(a)
+  const { theirs, refused, more, pending } = useTheirSignIns(a)
   const last = lastSignInTime(a)
+  // Said of what was read: their whole record, or its newest page when it goes back further.
+  const within = more ? `their newest ${theirs.length} sign-ins` : "their record"
   return (
     <Card role="region" aria-label="Sign-in" className="min-w-0 gap-0 py-0">
       <PanelHeader title="Sign-in" meta="From Keycloak" />
@@ -404,10 +410,11 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
               <span className="text-muted-foreground">Loading…</span>
             ) : refused.length ? (
               <span className="text-xs">
-                {refused.length} · last {whenFrom(refused[0])}
+                {refused.length}
+                {more ? ` in ${within}` : ""} · last {whenFrom(refused[0])}
               </span>
             ) : (
-              <span className="text-xs text-muted-foreground">None in the latest record</span>
+              <span className="text-xs text-muted-foreground">None in {within}</span>
             ),
           },
         ]}
@@ -734,8 +741,8 @@ const ACTIVITY_SHOWN = 12
 
 /**
  * Their recent sign-ins as Keycloak keeps them, what they did and what was
- * done to their account, from the latest page of each record: the accounts',
- * the certificates', Keycloak's sign-ins and changes, and each node's own
+ * done to their account: the latest page of their own sign-ins, and of the
+ * accounts', the certificates' and Keycloak's changes, and each node's own
  * commissioning and revocation.
  */
 function Activity({ a }: { a: ApiAccount }) {
