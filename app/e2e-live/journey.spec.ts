@@ -61,8 +61,8 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await expect(page.getByText("No nodes commissioned")).toBeVisible()
   await shot(page, "03-sub-realm")
 
-  // Commission a member node into it and take the manifest, shown once.
-  await page.getByRole("button", { name: "Commission node" }).click()
+  // Commission a member node into it and take the manifest, shown once. The header's: the empty Nodes panel offers it too.
+  await page.getByRole("button", { name: "Commission node" }).first().click()
   // In steps, from the realm it was opened in: identity, options, then the review that signs it.
   const form = page.getByRole("dialog", { name: "Commission node" })
   await form.getByRole("button", { name: "Next" }).click()

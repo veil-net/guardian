@@ -16,7 +16,6 @@ import {
   dataPanelBody,
   Loading,
   Meter,
-  Note,
   RowOpenButton,
   Segmented,
   StatusDot,
@@ -31,6 +30,7 @@ import type { Refresh } from "@/hooks/use-refresh"
 import type { ApiInventoryMachine } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 type Coverage = InventoryParams["coverage"]
 
@@ -101,9 +101,9 @@ export function InventoryMachines({
 
       <div className={cn("flex-1", dataPanelBody)}>
         {pending ? (
-          <Loading label="Loading observers…" className="p-4" />
+          <Loading label="Loading observers…" shape="rows" lines={4} />
         ) : error ? (
-          <Note className="m-4">{error.message}</Note>
+          <ReadError title="Observers could not be loaded" error={error} />
         ) : (
           <>
             <ul aria-label="Nodes" className="divide-y md:hidden">

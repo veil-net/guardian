@@ -39,7 +39,6 @@ import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
   Loading,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -66,6 +65,7 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiCatalogue, ApiEvidenceItem, ApiPack } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const KINDS: { value: EvidenceParams["kind"]; label: string }[] = [
@@ -330,11 +330,10 @@ function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<Evi
             })}
           </TableRows>
         </Table>
-        {items.isPending && <Loading label="Loading evidence…" lines={5} className="p-4" />}
-        {!items.isPending && rows.length === 0 && (
-          <NoMatch onClear={narrowed ? clear : undefined}>
-            {items.error ? items.error.message : narrowed ? "No evidence items match." : "No evidence items available."}
-          </NoMatch>
+        {items.isPending && <Loading label="Loading evidence…" shape="rows" lines={5} />}
+        {!items.isPending && items.error && <ReadError title="Evidence items could not be loaded" error={items.error} retry={items} />}
+        {!items.isPending && !items.error && rows.length === 0 && (
+          <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No evidence items match." : "No evidence items available."}</NoMatch>
         )}
       </div>
       <DataPager pager={pager} />
@@ -441,11 +440,10 @@ function Packs({ className }: { className?: string }) {
           ))}
         </TableRows>
       </Table>
-      {packs.isPending && <Loading label="Loading evidence packs…" lines={3} className="p-4" />}
-      {!packs.isPending && rows.length === 0 && (
-        <NoMatch onClear={q ? () => setQuery("") : undefined}>
-          {packs.error ? packs.error.message : q ? "No evidence packs match." : "No evidence packs built."}
-        </NoMatch>
+      {packs.isPending && <Loading label="Loading evidence packs…" shape="rows" lines={3} />}
+      {!packs.isPending && packs.error && <ReadError title="Evidence packs could not be loaded" error={packs.error} retry={packs} />}
+      {!packs.isPending && !packs.error && rows.length === 0 && (
+        <NoMatch onClear={q ? () => setQuery("") : undefined}>{q ? "No evidence packs match." : "No evidence packs built."}</NoMatch>
       )}
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
@@ -541,7 +539,7 @@ function SigningKeys({ className }: { className?: string }) {
       {keys.isPending ? (
         <Loading label="Loading signing keys…" lines={3} className="p-4" />
       ) : keys.error ? (
-        <Note>{keys.error.message}</Note>
+        <ReadError title="Signing keys could not be loaded" error={keys.error} retry={keys} />
       ) : (
         <ul aria-label="Signing keys" className="divide-y">
           {sorted.map((k) => (

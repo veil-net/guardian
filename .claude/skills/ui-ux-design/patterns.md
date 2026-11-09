@@ -21,7 +21,8 @@ the code is the reference, and this page says when to reach for which.
 | A fitted table page's figures in one short strip, and a day by hour | `CompactStrip` (`CompactFigure`: label, figure, mark, note or action), `HourBars` (a bar an hour, parts stacked, legend and ticks) | `compact-strip.tsx` |
 | Where nodes sit and who reaches whom, edited in place with a preview | `ReachGrid` (a row a node, its compartments moved in place, a cell a pair; the typed set previewed before Move), `exchange` | `reach-grid.tsx` |
 | One choice among a few cards | `ChoiceList` | `choice-list.tsx` |
-| The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` | `data-toolbar.tsx` |
+| The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` (the page's sentence, what narrowed it as `detail`, Clear filters; a panel's empty list too), `narrowedBy` | `data-toolbar.tsx` |
+| The shared states, one pattern per job | `EmptyState` (none yet: the mark on the muted square, the title and its tip, the line that fills it, its action and a note; `heading` where it stands for a page), `emptyCard`, `RoleRequired` (Auditor role required), `ReadError` (a read that failed, in its panel: what, the API's words, Retry and the status), `retryAll`, `Banner` (a deployment-wide condition under the page's header), `BannerSlot` | `states.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its name and days, its state's dot and word with its realm and meter, its observer and address) | `node-list.tsx` |
@@ -61,7 +62,7 @@ the code is the reference, and this page says when to reach for which.
 | An algorithm and its class (classical, hybrid, post-quantum) | `ClassMark` (the class's mark and words, never a badge), `Algorithm` (the name in mono with its `ClassMark`; `stack` under it, `lead` before the mark: "TLS 1.2 ·"), `CLASS_WORD`, `safeClass` | `class-mark.tsx` |
 | The migration plan, worked out in the browser | `planOf` (two phases, `PHASES`: exposed now, then harvest now, decrypt later, each by at-risk flows), `stepOf`, `changeWords` | `discover/plan.ts` |
 | A TLS endpoint's status, and the table of them | `endpointStatus` (the dot, the word and why), `authClass`, `byStatus`, `EndpointTable` | `discover/endpoints.tsx` |
-| This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `StackCard` and `HealthCard` (Stack & compliance), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
+| This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `useHealthServices` (each service's status, latency and check, Stack & compliance's table), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
 | The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`, a button opening the scope sheet), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
 | What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice` (`wide` in a sheet), `ExportMenu`; on a phone all of them with the realm, `ScopeSheet`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
@@ -70,8 +71,9 @@ the code is the reference, and this page says when to reach for which.
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
 | A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
 | A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent); what a person renews (a certificate, the realm credential), `timeLeftTone` and its badge's words, `timeLeftWord` | `primitives.tsx`, `lib/guardian/tone.ts` |
-| A part whose read is in flight | `Loading`; the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
-| Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) | `command-palette.tsx` |
+| A part whose read is in flight | `Loading` in the shape of what is coming (`shape`: `lines`, a table's `rows`, a strip's `figures`, a sheet's `facts`); the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
+| Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) |
+| Settings' sections, and a link to one | `SettingsView`'s tabs in its pinned header (`?section=`), `settingsHref` | `views/settings.tsx` | `command-palette.tsx` |
 | The products and their pages, for the rail, the sidebar, the tab bar, the palette and the breadcrumb | `useNavPages`: `products` (by role), `deployment`, `locate(path)`, `name(path)` | `components/nav-pages.tsx` |
 | A phone's way between products | `TabBar` | `components/tab-bar.tsx` |
 | A phone's way to a product's own pages | `ProductPages`, at the top of the product's overview | `components/product-pages.tsx` |
@@ -526,6 +528,65 @@ line names (a person, a certificate) is the link or button in it. A table inside
   not written: its writes stay, disabled with the reason, and it cannot be
   opened again.
 
+## Shared states
+
+One pattern per job, every page the same (`states.tsx`, `NoMatch`, `Loading`):
+
+- **None yet** is an `EmptyState` on the panel or page it stands for
+  (`emptyCard` where it replaces a whole panel): the mark of what is missing
+  on the muted square, the title ("No nodes commissioned") with its tip, one
+  line of what fills it, the one action that does (a realm's Commission node,
+  a new certificate authority; none where the page's header already holds
+  it), and a note under it. Nothing observed yet (Discover) is the same, its
+  action the observer's command with Copy and View observers.
+- **No results** is `NoMatch` under the table: the page's own sentence, what
+  narrowed it, and Clear filters. A panel's empty list ("No renewals recorded
+  in office.") says it in the same place, `className="py-6"`.
+- **Loading** keeps the part's shape: a table's toolbar and header stay and
+  its rows are placeholders (`shape="rows"`), an overview's figures are tiles
+  (`figures`), a sheet's facts are facts (`facts`); a sheet keeps the name it
+  was opened by.
+- **A read that failed** is a `ReadError` in its panel, the rest of the page
+  working: "Accounts could not be loaded", the API's words, Retry (the query's
+  `refetch`; several at once, `retryAll`) and the answer's status ("HTTP
+  503"). It is never folded into a table's no-results line.
+- **A page a role may not read** is `RoleRequired` (through `NeedsAuditor`):
+  Auditor role required, and who may.
+- **Banners** are under the page's pinned header (`BannerSlot`, which only
+  the signed-in console provides, so an outside auditor's pages have none):
+  the level's tint with a rule down its left, the condition in bold, what it
+  means, the API's words in mono, its link. The signer down is critical, an
+  alert, and cannot be dismissed; a failing renewal and a cut tree are a
+  status; bootstrap-admin can be dismissed and folds to one line on a phone.
+- **Toasts** (`g.flash`) and the idle warning are the theme's toast and
+  `IdleSignOut`'s alert dialog, unchanged.
+
+## Settings and Stack & compliance
+
+- Settings is read-only: its sections are underline tabs in its pinned header
+  (`?section=`, the realm credential when none is named), a section that needs
+  attention marked (the realm credential by its time left or a failing
+  renewal; General by a missing API URL or a Node.js image that is not
+  FIPS-validated). Each section is a table of setting (its why in a tip),
+  value and state (the dot and the word), and where on the host it is set; a
+  phone stacks the three. The realm credential opens with its days left and
+  the last renewal, and ends with how a new one is put in place on the host,
+  each command with Copy. No pencil: the API has no settings routes.
+- Stack & compliance opens with four tiles (services up, conflux builds served
+  and any release refused, nodes exporting, post-install steps verified), then
+  the checklist (each step Complete or Not verified, who verifies it, the link
+  to where it is done) beside the platform services (`useHealthServices`) and
+  the compliance profile (idle sign-out, the Node.js runtime, the SC-8 gap,
+  host prerequisites the operator's); then the conflux served, the telemetry
+  pipeline stage by stage, and the network exposure.
+- The sign-in page says where it is (the deployment, its address, tier and
+  profile; live, the host and profile, since nothing answers before sign-in),
+  why the last sign-in came back, the use notice, what Keycloak then asks for
+  in order, and Sign in. Keycloak's page is guardian's theme
+  (`keycloak/themes/guardian/login/`): the same card, the profile's notice
+  gating the form (AC-8), its colours the console's theme values copied into
+  `guardian.css`, light and dark.
+
 ## Status history
 
 `StatusHistory` is a record's changes of status, newest first: each its day in
@@ -859,8 +920,10 @@ The print button calls the browser's own print, which needs no route.
   another (a realm under Realms) marks its parent. Counts keep their meaning:
   expiring nodes on Nodes, refused renewals on Renewals (auditor and up), each
   its level's mark and the number in the item's colour.
-- The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
-  with a rule under it once the page scrolls (`useScroll`). It holds the
+- The header is sticky, with a rule under it once the page scrolls
+  (`useScroll`); from `md` up it is translucent (`bg-background/80
+  backdrop-blur-md`), and on a phone opaque, so nothing scrolled beneath it
+  takes the breadcrumb below AA (the tab bar is opaque too). It holds the
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath
   People), the realm scope (`RealmScope`, from `md` up) and the jump
   palette's button; the theme and the role are in the account menu. The page's own header pins
@@ -870,7 +933,13 @@ The print button calls the browser's own print, which needs no route.
   auditor and up) and the actions the role may take (Build evidence pack for an
   auditor and up; Start access review and Open an audit for an admin), from `useNavPages` and the console's data. A node
   opens its sheet where the operator is, a person their page; an action opens
-  the flow its page opens. It calls no route of its own.
+  the flow its page opens. It calls no route of its own. Each result says
+  where it belongs beside its name (a page's product, a realm's nodes, a
+  node's realm, a person's role), what tells it apart in mono at its end, and
+  a revoked node or a disabled account; what was typed is marked in it and
+  searched in all three. An option's name is its title, the rest its
+  description, so a spec finds "Inventory" exactly. Groups count their
+  results; the footer names the keys and counts what matched.
 - The account menu leads to the operator's own page in Manage (Your page) for
   an auditor and up, whose people it may read: under the id the session
   carries (`session.subject`), so no page reads the people for it.

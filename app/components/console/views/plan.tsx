@@ -41,11 +41,13 @@ import {
   type DiscoverScope,
 } from "@/components/console/inventory/vocabulary"
 import { collapse } from "@/components/console/motion"
-import { linkText, Loading, Meter, Note, Page, PageHeader, PanelHeader, Segmented, softBadge, StatusDot } from "@/components/console/primitives"
+import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, Segmented, softBadge, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { useScopedInventory, type ScopedInventory } from "@/hooks/use-inventory"
 import type { InventoryBlocker, InventoryPolicy } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 /**
  * The migration plan: the changes that make the at-risk traffic quantum-safe,
@@ -134,8 +136,8 @@ function Plan() {
 
   const data = inv.data
   const body = (() => {
-    if (inv.pending) return <Loading label="Loading plan…" lines={8} />
-    if (inv.error || !data) return <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
+    if (inv.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
+    if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />
     const plan = planOf(data.services)
     const step = new Map(plan.changes.map((c, i) => [c.key, i + 1]))
@@ -535,7 +537,7 @@ function Progress({ inv, step, plan, scope }: { inv: ScopedInventory; step: Map<
         <TrendChart trend={inv.trend} />
       </div>
       {rows.length === 0 ? (
-        <p className="px-4 py-4 text-sm text-muted-foreground">No changes in this window.</p>
+        <NoMatch className="py-6">No changes in this window.</NoMatch>
       ) : (
         <ul aria-label={`Changes in ${WINDOW_WORDS[inv.window]}`} className="divide-y">
           {rows.map(({ c, kind }) => {

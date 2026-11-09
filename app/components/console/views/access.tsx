@@ -21,6 +21,7 @@ import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -83,7 +84,9 @@ function Access() {
             <Loading label="Loading compartments…" lines={4} className="p-4" />
           </Card>
         ) : compartments.error ? (
-          <Note>{compartments.error.message}</Note>
+          <Card className="gap-0 py-0">
+            <ReadError title="Compartments could not be loaded" error={compartments.error} retry={compartments} />
+          </Card>
         ) : rows.length === 0 ? (
           <Note>No active nodes in {r.label}.</Note>
         ) : (
@@ -212,9 +215,9 @@ function NetworksServed({ r, className }: { r: RealmView; className?: string }) 
         meta="As last set from this guardian"
       />
       {events.isPending ? (
-        <Loading label="Loading activity…" lines={2} className="p-4" />
+        <Loading label="Loading activity…" shape="rows" lines={2} />
       ) : events.error ? (
-        <Note className="m-4">{events.error.message}</Note>
+        <ReadError title="Activity could not be loaded" error={events.error} retry={events} />
       ) : rows.length === 0 ? (
         <div className="flex flex-col gap-1 p-4">
           <p className="flex items-center gap-2 text-sm">

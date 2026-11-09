@@ -4,12 +4,12 @@ import * as React from "react"
 import { ArrowDownIcon } from "lucide-react"
 
 import { History } from "@/components/console/node-telemetry/history"
-import { Note } from "@/components/console/node-telemetry/note"
 import { Loading, StatusDot } from "@/components/console/primitives"
 import { NowGauges } from "@/components/console/node-telemetry/now-gauges"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeInBand } from "@/hooks/use-node-metrics"
 import { ago } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * A node's metrics: what it says now, as gauges from the admin node's last
@@ -69,7 +69,7 @@ function Now({ n }: { n: NodeView }) {
 
   if (n.revoked) return <Silent title="Not queried" line="Revoked nodes are not queried." />
   if (q.isPending) return <Loading label={`Querying ${n.name}…`} lines={4} />
-  if (q.error) return <Note>{q.error.message}</Note>
+  if (q.error) return <ReadError title="Node state could not be loaded" error={q.error} retry={q} className="p-0" />
 
   const { inBand, answer, failure, askedAt } = q.data
   if (!answer) {

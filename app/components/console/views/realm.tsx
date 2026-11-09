@@ -2,13 +2,12 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react"
+import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ControlCredentialCard } from "@/components/console/control-credential"
 import { DataPager, usePager } from "@/components/console/data-pager"
@@ -47,6 +46,7 @@ import { useRenameRealm } from "@/hooks/use-realms"
 import { useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
 import { ago, fdate, ftime, plural, short } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, toneBadge } from "@/lib/guardian/tone"
+import { EmptyState, ReadError } from "@/components/console/states"
 
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
 export function RealmView({ realmId }: { realmId: string }) {
@@ -67,25 +67,19 @@ function Realm({ realmId }: { realmId: string }) {
 function RealmMissing() {
   return (
     <Page>
-      <Empty>
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <BoxIcon />
-          </EmptyMedia>
-          <EmptyTitle role="heading" aria-level={1}>
-            Realm not found
-          </EmptyTitle>
-          <EmptyDescription>
-            It may have been archived, or this guardian&apos;s chain does not allow sub-realms.
-          </EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent>
+      <EmptyState
+        icon={<BoxIcon />}
+        title="Realm not found"
+        heading={1}
+        action={
           <Link href="/protect/realms" className={buttonVariants({ variant: "outline" })}>
             <ChevronLeftIcon data-icon="inline-start" />
             Realms
           </Link>
-        </EmptyContent>
-      </Empty>
+        }
+      >
+        It may have been archived, or this guardian&apos;s chain does not allow sub-realms.
+      </EmptyState>
     </Page>
   )
 }
@@ -322,15 +316,26 @@ function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[
         }
       />
       {all.length === 0 ? (
-        <Empty className="py-10">
-          <EmptyHeader className="max-w-100">
-            <EmptyTitle className="font-semibold">No nodes commissioned</EmptyTitle>
-            <EmptyDescription>
-              A gateway and every device that reaches its network must be in the same sub-realm. Plan membership before
-              commissioning.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <EmptyState
+          icon={<ServerIcon />}
+          title="No nodes commissioned"
+          info={{
+            label: "About sub-realm membership",
+            text: "A sub-realm is flat: a gateway and every device that reaches its network must be in the same sub-realm.",
+          }}
+          action={
+            g.can.commission && (
+              <Button onClick={() => g.openModal({ kind: "commission", realmId: r.id })}>
+                <PlusIcon data-icon="inline-start" />
+                Commission node
+              </Button>
+            )
+          }
+          note="Plan membership before commissioning."
+          className="py-10"
+        >
+          Commission a node to issue its credential and manifest.
+        </EmptyState>
       ) : (
         <>
           <DataToolbar>
@@ -487,9 +492,9 @@ function CompartmentsPanel({ r }: { r: OverlayRealmView }) {
       {q.isPending ? (
         <Loading label="Loading compartments…" lines={3} className="p-4" />
       ) : q.error ? (
-        <p className="p-4 text-xs text-muted-foreground">{q.error.message}</p>
+        <ReadError title="Compartments could not be loaded" error={q.error} retry={q} />
       ) : rows.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No active nodes in {r.label}.</p>
+        <NoMatch className="py-6">No active nodes in {r.label}.</NoMatch>
       ) : (
         <div className="flex flex-col gap-2.5 px-4 py-3">
           <ul className="flex flex-col gap-2.5">
@@ -533,11 +538,11 @@ function RecentRenewals({ r, renewed, refused, className }: { r: OverlayRealmVie
         }
       />
       {record.isPending ? (
-        <Loading label="Loading renewals…" lines={4} className="p-4" />
+        <Loading label="Loading renewals…" shape="rows" lines={4} />
       ) : record.error ? (
-        <p className="p-4 text-xs text-muted-foreground">{record.error.message}</p>
+        <ReadError title="Renewals could not be loaded" error={record.error} retry={record} />
       ) : recent.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No renewals recorded in {r.label}.</p>
+        <NoMatch className="py-6">No renewals recorded in {r.label}.</NoMatch>
       ) : (
         <Table className="text-xs">
           <TableHeader>
@@ -586,11 +591,11 @@ function LatestRealmControl({ r }: { r: OverlayRealmView }) {
         }
       />
       {events.isPending ? (
-        <Loading label="Loading activity…" lines={3} className="p-4" />
+        <Loading label="Loading activity…" shape="rows" lines={3} />
       ) : events.error ? (
-        <p className="p-4 text-xs text-muted-foreground">{events.error.message}</p>
+        <ReadError title="Control activity could not be loaded" error={events.error} retry={events} />
       ) : latest.length === 0 ? (
-        <p className="p-4 text-xs text-foreground/60">No control actions recorded in {r.label}.</p>
+        <NoMatch className="py-6">No control actions recorded in {r.label}.</NoMatch>
       ) : (
         <ol aria-label={`Latest control activity in ${r.label}`}>
           {latest.map((e) => {

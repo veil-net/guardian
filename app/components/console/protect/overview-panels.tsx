@@ -38,6 +38,8 @@ import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardi
 import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
+import { ReadError } from "@/components/console/states"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 type Reading = { n: NodeView; t: NodeTelemetry }
 
@@ -405,83 +407,6 @@ export function HourCard({
   )
 }
 
-/** One line of a list panel: its dot, what it is, and a muted line under it. */
-function StatusRow({ tone, label, title, note }: { tone: Tone; label: string; title: React.ReactNode; note: React.ReactNode }) {
-  return (
-    <li className="flex items-start gap-2.5 border-b px-4 py-3 last:border-b-0">
-      <StatusDot tone={tone} label={label} className="mt-1.5 size-2" />
-      <span className="flex min-w-0 flex-col">
-        <span className="text-sm">{title}</span>
-        <span className="text-xs text-muted-foreground">{note}</span>
-      </span>
-    </li>
-  )
-}
-
-/** What the fleet runs and what reads it, on Stack & compliance: conflux, in-band telemetry, the metrics store and console control. */
-export function StackCard({ className }: { className?: string }) {
-  const g = useConsole()
-  const conflux = useConflux()
-  const c = conflux.data
-  const running = g.realms.filter((r) => g.inBandOf(r.id).state === "running").length
-  const exporting = g.active.filter((n) => n.exports).length
-
-  return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader title="Fleet services" meta="What the nodes run, and what reads them" />
-      <ul>
-        <StatusRow
-          tone={!c ? "muted" : c.status.lastError ? "bad" : c.tag ? "ok" : "muted"}
-          label={!c ? "Unknown" : c.status.lastError ? "Failing" : c.tag ? "Served" : "None"}
-          title={
-            <>
-              conflux <span className="font-mono">{c?.tag ?? "—"}</span>
-              {c?.channel && <span className="text-muted-foreground"> · {c.channel}</span>}
-            </>
-          }
-          note={
-            conflux.isPending
-              ? "Loading…"
-              : c
-                ? c.status.lastError
-                  ? `Update failed: ${c.status.lastError}`
-                  : `${plural(c.binaries.length, "build")} served · updates ${c.status.updates ? "on" : "off"}`
-                : (conflux.error?.message ?? "Unavailable")
-          }
-        />
-        <StatusRow
-          tone={running === g.realms.length ? "ok" : running ? "warn" : "muted"}
-          label={running === g.realms.length ? "Running" : running ? "Partially running" : "Off"}
-          title="In-band telemetry"
-          note={
-            running === g.realms.length
-              ? `Admin node answering in ${g.realms.length === 1 ? "the realm" : `all ${g.realms.length} realms`}`
-              : `Admin node answering in ${running} of ${plural(g.realms.length, "realm")}`
-          }
-        />
-        <StatusRow
-          tone={g.store === "ok" ? "ok" : g.store === "down" ? "bad" : "muted"}
-          label={g.store === "ok" ? "Up" : g.store === "down" ? "Down" : "None"}
-          title="Telemetry store"
-          note={
-            g.store === "ok"
-              ? `${exporting} of ${plural(g.active.length, "node")} exporting`
-              : g.store === "down"
-                ? "Prometheus is unreachable; history is unavailable"
-                : "No store configured; in-band telemetry only"
-          }
-        />
-        <StatusRow
-          tone={g.cliControl ? "default" : "ok"}
-          label={g.cliControl ? "Off" : "On"}
-          title="Control from the console"
-          note={g.cliControl ? "Off; operators use the conflux CLI with a control credential" : "Block, compartments and networks"}
-        />
-      </ul>
-    </Card>
-  )
-}
-
 /** What an action does to a node, as a mark: a block is critical; the rest change where or what it is. */
 const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   blocked: "bad",
@@ -511,11 +436,11 @@ export function LatestControlCard({ className }: { className?: string }) {
         }
       />
       {events.pending ? (
-        <Loading label="Loading activity…" lines={3} className="p-4" />
+        <Loading label="Loading activity…" shape="rows" lines={3} />
       ) : events.error ? (
-        <p className="p-4 text-xs text-muted-foreground">{events.error.message}</p>
+        <ReadError title="Control activity could not be loaded" error={events.error} />
       ) : events.data.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No control actions recorded.</p>
+        <NoMatch className="py-6">No control actions recorded.</NoMatch>
       ) : (
         <ol aria-label="Latest control activity">
           {events.data.map((e) => {
@@ -621,70 +546,64 @@ export function CredentialCard({ className }: { className?: string }) {
 }
 
 /** One dependency as the readiness probe last reported it: up with how long it took, down, or not reported. */
-function check(c: { status: string; latencyMs?: number } | undefined): { ver: string; tone: Tone } {
-  if (!c) return { ver: "—", tone: "muted" }
-  if (c.status !== "up") return { ver: "Down", tone: "bad" }
-  return { ver: c.latencyMs === undefined ? "Up" : `${c.latencyMs} ms`, tone: "ok" }
+function check(c: { status: string; latencyMs?: number } | undefined): { status: string; latency?: string; tone: Tone } {
+  if (!c) return { status: "Unknown", tone: "muted" }
+  if (c.status !== "up") return { status: "Down", tone: "bad" }
+  return { status: "Up", latency: c.latencyMs === undefined ? undefined : `${c.latencyMs} ms`, tone: "ok" }
 }
 
-/** The services behind this guardian, as `GET /health/ready` last answered, each with what it is for. */
-function useHealthServices() {
+export interface HealthService {
+  name: string
+  /** What it is for. */
+  note: string
+  /** The readiness probe's name for its check, or where the store is reached. */
+  check: string
+  status: string
+  latency?: string
+  tone: Tone
+}
+
+/**
+ * The services behind this guardian, as `GET /health/ready` last answered,
+ * each with what it is for, how it stands and how long its check took; and
+ * what the probe itself answered (200 only when every check is up).
+ */
+export function useHealthServices() {
   const g = useConsole()
   const store = g.store
   const checks = g.health?.checks ?? {}
-  const services: { name: string; note: string; ver: string; tone: Tone }[] = [
-    { name: "postgres", ...check(checks.database), note: "Realms, nodes, renewal records and sealed keys" },
-    { name: "keycloak", ...check(checks.jwks), note: "Authentication: sign-in, MFA and operator roles" },
-    {
-      name: "anchord",
-      ...check(checks.anchord),
-      note: g.signerDown ? "Signer · failing, restarting" : "Signer · issues every credential here; hosts no anchor",
-    },
+  const services: HealthService[] = [
+    { name: "postgres", ...check(checks.database), check: "database", note: "Realms, nodes, renewal records" },
+    { name: "keycloak", ...check(checks.jwks), check: "jwks", note: "Sign-in, MFA and roles" },
+    { name: "anchord", ...check(checks.anchord), check: "anchord", note: g.signerDown ? "Signer · failing, restarting" : "Signer for every credential" },
     {
       name: "metrics",
-      ver: store === "ok" ? "Up" : store === "down" ? "503" : "—",
-      note: store === "none" ? "No store configured (supported)" : "Prometheus · OTLP history for every node",
-      tone: store === "ok" ? "ok" : store === "down" ? "bad" : "muted",
+      check: "prometheus:9090",
+      note: store === "none" ? "No store configured (supported)" : "Prometheus, OTLP history",
+      ...(store === "ok"
+        ? { status: "Up", tone: "ok" as const }
+        : store === "down"
+          ? { status: "Down", latency: "503", tone: "bad" as const }
+          : { status: "None", tone: "muted" as const }),
     },
   ]
-  // What the probe itself answered: 200 only when every check is up.
   const answered = !g.health ? "No response" : g.health.status === "up" ? "200" : "503"
   return { services, answered }
 }
 
 /** The services as rows: each its mark, its name, what it is for, and how it answered. */
-function ServiceRows({ services }: { services: ReturnType<typeof useHealthServices>["services"] }) {
+function ServiceRows({ services }: { services: HealthService[] }) {
   return (
     <ul>
       {services.map((v) => (
         <li key={v.name} className="flex items-center gap-2.5 border-b px-4 py-2.5 last:border-b-0">
-          <StatusDot tone={v.tone} label={v.ver} className="size-2" />
+          <StatusDot tone={v.tone} label={v.status} className="size-2" />
           <span className="w-20 shrink-0 font-mono text-xs">{v.name}</span>
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{v.note}</span>
-          <span className="font-mono text-xs text-muted-foreground">{v.ver}</span>
+          <span className="font-mono text-xs text-muted-foreground">{v.latency ?? v.status}</span>
         </li>
       ))}
     </ul>
-  )
-}
-
-/** The stack behind this guardian, as `GET /health/ready` last answered, on Stack & compliance. */
-export function HealthCard({ className }: { className?: string }) {
-  const { services, answered } = useHealthServices()
-
-  return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title={
-          <span className="flex items-center gap-1.5">
-            System health
-            <InfoTip label="About system health">The readiness probe reports which services are down, never versions or hostnames.</InfoTip>
-          </span>
-        }
-        meta={<span className="font-mono">GET /health/ready · {answered}</span>}
-      />
-      <ServiceRows services={services} />
-    </Card>
   )
 }
 

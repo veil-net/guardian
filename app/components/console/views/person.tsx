@@ -3,11 +3,11 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronLeftIcon, ChevronRightIcon, UserIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
@@ -52,7 +52,6 @@ import {
   FactList,
   linkText,
   Loading,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -72,6 +71,7 @@ import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import type { ApiAccount, ApiCertificate, ApiSignIn } from "@/lib/guardian/api-types"
 import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
 import { timeLeftTone, type Tone } from "@/lib/guardian/tone"
+import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
 
 /** Rows a person's table shows before it pages, with a search and a refresh above it. */
 const PAGE = 10
@@ -120,19 +120,32 @@ function Person({ id }: { id: string }) {
     return (
       <Page>
         <PageHeader title="Person" />
-        <Loading label="Loading account…" lines={6} />
+        <Loading label="Loading account…" shape="facts" lines={6} className="bg-card p-4 ring-1 ring-foreground/10" />
       </Page>
     )
   if (!a)
     return (
       <Page>
-        <PageHeader
-          title="Person not found"
-          description={accounts.error ? accounts.error.message : "No account has this ID. It may have been deleted."}
-        />
-        <Link href="/manage/people" className={linkText}>
-          All people
-        </Link>
+        <PageHeader title="Person not found" />
+        {accounts.error ? (
+          <Card className="gap-0 py-0">
+            <ReadError title="The account could not be loaded" error={accounts.error} retry={accounts} />
+          </Card>
+        ) : (
+          <EmptyState
+            icon={<UserIcon />}
+            title="No account has this ID"
+            className={emptyCard}
+            action={
+              <Link href="/manage/people" className={buttonVariants({ variant: "outline" })}>
+                <ChevronLeftIcon data-icon="inline-start" />
+                All people
+              </Link>
+            }
+          >
+            It may have been deleted.
+          </EmptyState>
+        )}
       </Page>
     )
   return <PersonPage a={a} />
@@ -518,7 +531,7 @@ function Machines({ a }: { a: ApiAccount }) {
         </DataToolbar>
       )}
       {all.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No nodes owned or commissioned.</p>
+        <NoMatch className="py-6">No nodes owned or commissioned.</NoMatch>
       ) : (
         <>
           <div className={cn(paged && dataPanelBody)}>
@@ -620,11 +633,11 @@ function Certificates({ a }: { a: ApiAccount }) {
         </DataToolbar>
       )}
       {certs.isPending ? (
-        <Loading label="Loading certificates…" lines={3} className="p-4" />
+        <Loading label="Loading certificates…" shape="rows" lines={3} />
       ) : certs.error ? (
-        <Note>{certs.error.message}</Note>
+        <ReadError title="Certificates could not be loaded" error={certs.error} retry={certs} />
       ) : all.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No certificates issued.</p>
+        <NoMatch className="py-6">No certificates issued.</NoMatch>
       ) : (
         <>
           <div className={cn(paged && dataPanelBody)}>
@@ -758,9 +771,9 @@ function Activity({ a }: { a: ApiAccount }) {
         }
       />
       {pending ? (
-        <Loading label="Loading activity…" lines={4} className="p-4" />
+        <Loading label="Loading activity…" shape="rows" lines={4} />
       ) : entries.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No activity recorded.</p>
+        <NoMatch className="py-6">No activity recorded.</NoMatch>
       ) : (
         <>
           <ActivityTable entries={shown} ctx={ctx} label="Latest activity" self={a.username} />

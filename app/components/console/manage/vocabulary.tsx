@@ -91,6 +91,22 @@ export function accountState(a: Pick<ApiAccount, "enabled" | "pending" | "locked
   return "active"
 }
 
+/**
+ * Why an account needs someone, as Manage's overview and the Overview both say
+ * it: locked out is High (Keycloak's brute-force detection), setup still to
+ * finish Medium (what Keycloak still asks), a disabled account still holding a
+ * role Low. Anything else needs nobody.
+ */
+export function accountNeed(
+  a: Pick<ApiAccount, "enabled" | "pending" | "lockedOut" | "role">
+): { level: "high" | "medium" | "low"; said: string; why: string } | null {
+  const state = accountState(a)
+  if (state === "locked") return { level: "high", said: "locked out", why: "Keycloak brute-force detection" }
+  if (state === "pending") return { level: "medium", said: "pending setup", why: a.pending.map(pendingWord).join(", ") }
+  if (state === "disabled" && a.role) return { level: "low", said: "disabled, still holds a role", why: `Holds the ${roleWord(a.role)} role` }
+  return null
+}
+
 /** Its state's dot and word. */
 export const personState = (a: Pick<ApiAccount, "enabled" | "pending" | "lockedOut">): PersonState => ACCOUNT_STATE[accountState(a)]
 

@@ -12,7 +12,8 @@ import { commissionToReview, dialog, expect, guardianAs, test } from "./fixtures
  */
 
 const destructive = (page: Page) => page.locator("[data-slot=alert][data-variant=destructive]")
-const banner = (page: Page, text: string) => page.getByRole("alert").filter({ hasText: text })
+/** A condition of the deployment under the page's header: a status, as nothing here blocks. */
+const banner = (page: Page, text: string) => page.getByRole("status").filter({ hasText: text })
 const credentialCard = (page: Page) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) })
 
@@ -37,14 +38,16 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
   })
   for (const path of ["/overview", "/protect", "/protect/realms"]) {
     await page.goto(path)
-    const alert = banner(page, "Upstream renewal with Traveller is failing.")
+    const alert = banner(page, "Renewal with Traveller is failing.")
     await expect(alert, path).toBeVisible()
+    await expect(alert, path).toContainText(/^Realm credential expires in \d+ days\. Renewal with Traveller is failing\./)
     await expect(alert, path).toContainText("dial tcp: i/o timeout")
+    await expect(alert.getByRole("link", { name: "View realm credential" }), path).toHaveAttribute("href", "/settings")
   }
 
   await page.goto("/protect/nodes")
   await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()
-  await expect(banner(page, "Upstream renewal with Traveller is failing.")).toHaveCount(0)
+  await expect(banner(page, "Renewal with Traveller is failing.")).toHaveCount(0)
   // Signed with the root key this host holds, whatever Traveller says.
   await page.getByRole("button", { name: "Commission node" }).click()
   const form = dialog(page, "Commission node")

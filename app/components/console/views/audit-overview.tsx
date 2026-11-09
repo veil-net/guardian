@@ -31,7 +31,7 @@ import {
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { TileStrip, type Tile, type TileCount } from "@/components/console/figure-tiles"
 import { InfoTip } from "@/components/console/info-tip"
-import { KeyFigure, linkText, Loading, Meter, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
+import { KeyFigure, linkText, Loading, Meter, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
 import {
   packManifestHref,
@@ -49,6 +49,8 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiPack, ApiReview } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 /** How many rows a side panel lists before it leads to its page. */
 const LISTED = 5
@@ -159,9 +161,9 @@ function Frameworks() {
         </span>
       </div>
       {catalogue.isPending ? (
-        <Loading label="Loading catalogue…" lines={3} className="bg-card p-4 ring-1 ring-foreground/10" />
+        <Loading label="Loading catalogue…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
       ) : catalogue.error ? (
-        <Note>{catalogue.error.message}</Note>
+        <ReadError title="The catalogue could not be loaded" error={catalogue.error} retry={catalogue} className="bg-card ring-1 ring-foreground/10" />
       ) : (
         <TileStrip label="Frameworks" tiles={tiles} min="11rem" />
       )}
@@ -185,14 +187,14 @@ function TestsNeedingAttention({ className }: { className?: string }) {
     return (
       <Card className={cn("gap-0 py-0", className)}>
         <PanelHeader title={title} />
-        <Loading label="Loading tests…" lines={4} className="p-4" />
+        <Loading label="Loading tests…" shape="rows" lines={4} />
       </Card>
     )
   if (tests.error)
     return (
       <Card className={cn("gap-0 py-0", className)}>
         <PanelHeader title={title} />
-        <Note>{tests.error.message}</Note>
+        <ReadError title="Tests could not be loaded" error={tests.error} retry={tests} />
       </Card>
     )
   const all = Object.values(tests.data ?? {})
@@ -272,7 +274,7 @@ function ReviewCard() {
       {reviews.isPending ? (
         <Loading label="Loading access reviews…" lines={3} className="p-4" />
       ) : reviews.error ? (
-        <Note>{reviews.error.message}</Note>
+        <ReadError title="Access reviews could not be loaded" error={reviews.error} retry={reviews} />
       ) : !r ? (
         <div className="flex flex-col items-start gap-2 px-4 py-3 text-sm text-muted-foreground">
           No access review yet. Evidence packs record the access review item as unavailable.
@@ -378,9 +380,9 @@ function RequestsCard() {
         }
       />
       {audits.isPending || details.pending ? (
-        <Loading label="Loading audits…" lines={3} className="p-4" />
+        <Loading label="Loading audits…" shape="rows" lines={3} />
       ) : (audits.error ?? details.error) ? (
-        <Note>{(audits.error ?? details.error)!.message}</Note>
+        <ReadError title="Audits could not be loaded" error={audits.error ?? details.error} retry={audits} />
       ) : shown.length === 0 ? (
         <p className="flex items-center gap-2.5 px-4 py-3 text-sm text-muted-foreground">
           <StatusDot tone="ok" className="size-2" />
@@ -454,11 +456,11 @@ function PacksCard() {
         }
       />
       {packs.isPending ? (
-        <Loading label="Loading evidence packs…" lines={3} className="p-4" />
+        <Loading label="Loading evidence packs…" shape="rows" lines={3} />
       ) : packs.error ? (
-        <Note>{packs.error.message}</Note>
+        <ReadError title="Evidence packs could not be loaded" error={packs.error} retry={packs} />
       ) : shown.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No evidence packs built.</p>
+        <NoMatch className="py-6">No evidence packs built.</NoMatch>
       ) : (
         <ul aria-label="Recent evidence packs" className="divide-y border-b">
           {shown.map((p) => {

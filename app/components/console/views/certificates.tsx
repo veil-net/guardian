@@ -1,15 +1,16 @@
 "use client"
 
-import { DownloadIcon } from "lucide-react"
+import { DownloadIcon, FileBadgeIcon } from "lucide-react"
 
 import { buttonVariants } from "@/components/ui/button"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { IssueCertificateButton, NewAuthorityButton, useCertBlock } from "@/components/console/certificates/actions"
 import { CertificateTable, certificatesSummary } from "@/components/console/certificates/certificates-tab"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { Loading, Note, Page, PageHeader, StatusDot } from "@/components/console/primitives"
+import { Loading, Page, PageHeader, StatusDot } from "@/components/console/primitives"
 import { certificatesCsvHref, useAuthorities, useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
+import { emptyCard, EmptyState, ReadError, retryAll } from "@/components/console/states"
+import { Card } from "@/components/ui/card"
 
 /**
  * The post-quantum certificates this guardian's authorities issue, made and
@@ -68,21 +69,20 @@ function Certificates() {
   const error = authorities.error ?? certs.error
 
   const body = (() => {
-    if (pending) return <Loading label="Loading certificates…" lines={6} />
-    if (error) return <Note>{error.message}</Note>
+    if (pending) return <Loading label="Loading certificates…" shape="rows" lines={6} className="bg-card ring-1 ring-foreground/10" />
+    if (error)
+      return (
+        <Card className="gap-0 py-0">
+          <ReadError title="Certificates could not be loaded" error={error} retry={retryAll([authorities, certs])} />
+        </Card>
+      )
     if (authorityList.length === 0)
       return (
-        <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
-          <EmptyHeader className="max-w-md">
-            <EmptyTitle className="font-semibold">No certificate authority</EmptyTitle>
-            <EmptyDescription>
-              {g.can.realm
-                ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
-                : "An admin must create a certificate authority before certificates can be issued."}
-            </EmptyDescription>
-          </EmptyHeader>
-          <NewAuthorityButton />
-        </Empty>
+        <EmptyState icon={<FileBadgeIcon />} title="No certificate authority" action={<NewAuthorityButton />} className={emptyCard}>
+          {g.can.realm
+            ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
+            : "An admin must create a certificate authority before certificates can be issued."}
+        </EmptyState>
       )
     return <CertificateTable certs={certList} authorities={authorityList} endpoints={endpointList} />
   })()

@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test"
 
-import { accountMenu, asRole, cliMode, dialog, expect, isMobile, nodeSheet, settle, test } from "./fixtures"
+import { accountMenu, asRole, cliMode, dialog, expect, expectRefusal, isMobile, nodeSheet, settle, test } from "./fixtures"
 
 /**
  * An edit form in the sheet, with its tab scrolled the one way every run: as
@@ -59,6 +59,8 @@ test.describe("screens @visual", () => {
     ["audit-workspace", "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001"],
     ["deployment", "/deployment"],
     ["settings", "/settings"],
+    ["settings-general", "/settings?section=general"],
+    ["login-error", "/login?error=expired"],
   ] as const
 
   for (const [name, path] of PAGES) {
@@ -338,6 +340,28 @@ test.describe("screens @visual", () => {
     await expect(form.getByRole("alert")).toBeVisible()
     await settle(page)
     await expect(page).toHaveScreenshot("new-sub-realm.png")
+  })
+
+  test("palette", async ({ page }) => {
+    await page.goto("/overview")
+    await expect(page.getByRole("status").filter({ hasText: /^Loading / })).toHaveCount(0)
+    await page.getByRole("button", { name: "Search or jump to" }).click()
+    const palette = dialog(page, "Search or jump to")
+    await expect(palette).not.toHaveAttribute("data-starting-style")
+    await settle(page)
+    await palette.getByRole("combobox").fill("fi")
+    await expect(palette.getByRole("option").first()).toHaveAttribute("aria-selected", "true")
+    await settle(page)
+    await expect(page).toHaveScreenshot("palette.png")
+  })
+
+  test("a read that failed", async ({ page }) => {
+    expectRefusal(page, 503)
+    await page.route("**/api/guardian/accounts", (route) => route.fulfill({ status: 503, json: { message: "Keycloak is unreachable." } }))
+    await page.goto("/manage/people")
+    await expect(page.getByRole("alert").filter({ hasText: "Accounts could not be loaded" })).toContainText("HTTP 503")
+    await settle(page)
+    await expect(page).toHaveScreenshot("read-error.png", { fullPage: true })
   })
 
   test("navigation", async ({ page }) => {

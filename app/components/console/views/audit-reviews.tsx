@@ -21,7 +21,6 @@ import {
   Loading,
   Meter,
   MixBar,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -37,6 +36,7 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiReview, ApiReviewDetail, ApiReviewItem } from "@/lib/guardian/api-types"
 import { fdate, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
 
 const head = tableHead
 const cell = tableCell
@@ -230,10 +230,11 @@ function AllReviews({
           })}
         </TableRows>
       </Table>
-      {pending && <Loading label="Loading access reviews…" lines={3} className="p-4" />}
-      {!pending && rows.length === 0 && (
+      {pending && <Loading label="Loading access reviews…" shape="rows" lines={3} />}
+      {!pending && error && <ReadError title="Access reviews could not be loaded" error={error} />}
+      {!pending && !error && rows.length === 0 && (
         <NoMatch onClear={q ? () => setQuery("") : undefined}>
-          {error ?? (q ? "No access reviews match." : "No access reviews. An admin can start one.")}
+          {q ? "No access reviews match." : "No access reviews. An admin can start one."}
         </NoMatch>
       )}
       {all.length > 0 && <DataPager pager={pager} />}
@@ -261,7 +262,11 @@ function Review({ id }: { id: string }) {
     return (
       <Card className="gap-0 py-0">
         <PanelHeader title="Access review" />
-        {review.error ? <Note>{review.error.message}</Note> : <Loading label="Loading access review…" lines={5} className="p-4" />}
+        {review.error ? (
+          <ReadError title="The access review could not be loaded" error={review.error} retry={review} />
+        ) : (
+          <Loading label="Loading access review…" lines={5} className="p-4" />
+        )}
       </Card>
     )
   return <ReviewCard r={r} />
@@ -310,11 +315,11 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const titleId = React.useId()
   const whyId = React.useId()
   const duties = open && admin ? dutiesOf(r, me, admins) : null
-  /** Why the close waits, the CSV and the close: in the header on a wide screen, at the card's end on a phone. */
-  const actions = (place: "wide" | "phone") => (
+  /** Why the close waits, the CSV and the close, at the review's head; a phone gives each half the width. */
+  const actions = (
     <>
       {admin && open && close.refused && (
-        <span id={`${whyId}-${place}`} className="text-xs text-muted-foreground max-md:basis-full">
+        <span id={whyId} className="text-xs text-muted-foreground max-md:basis-full">
           {close.refused}
         </span>
       )}
@@ -326,7 +331,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         <Blocked reason={close.refused} className="max-md:flex-1">
           <Button
             disabled={!!close.refused}
-            aria-describedby={close.refused ? `${whyId}-${place}` : undefined}
+            aria-describedby={close.refused ? whyId : undefined}
             className="max-md:flex-1"
             onClick={() => setCloseOpen(true)}
           >
@@ -358,8 +363,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
             </span>
           )}
         </div>
-        {/* A phone has them at the card's end, where its reading ends, and its pinned header keeps Start access review. */}
-        <div className="flex flex-wrap items-center gap-2 max-md:hidden">{actions("wide")}</div>
+        <div className="flex flex-wrap items-center gap-2 max-md:w-full">{actions}</div>
       </div>
 
       <Progress r={r} me={me} admins={admins} admin={admin} />
@@ -465,7 +469,6 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         </NoMatch>
       )}
       <DataPager pager={pager} />
-      <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3 md:hidden">{actions("phone")}</div>
       {admin && open && <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />}
     </Card>
   )

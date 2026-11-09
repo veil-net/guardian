@@ -57,7 +57,8 @@ export function ConsoleHeader() {
   // The suite's home and the deployment's pages stand alone; a product's pages sit beneath it.
   const grouped = product && product.id !== "overview" && product.id !== "deployment"
 
-  // The page shows through it, blurred; a rule under it once the page has moved beneath.
+  // From md up the page shows through it, blurred; on a phone it is opaque, so nothing scrolled beneath it
+  // can take the breadcrumb below AA. A rule under it once the page has moved beneath.
   const { scrollY } = useScroll()
   const [scrolled, setScrolled] = React.useState(false)
   useMotionValueEvent(scrollY, "change", (y) => setScrolled(y > 4))
@@ -65,7 +66,7 @@ export function ConsoleHeader() {
   return (
     <header
       data-scrolled={scrolled}
-      className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b border-transparent bg-background/80 px-4 backdrop-blur-md transition-colors data-[scrolled=true]:border-border print:hidden"
+      className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b border-transparent bg-background px-4 transition-colors data-[scrolled=true]:border-border md:bg-background/80 md:backdrop-blur-md print:hidden"
     >
       <SidebarTrigger className="-ml-1 max-md:hidden" />
       <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto max-md:hidden" />

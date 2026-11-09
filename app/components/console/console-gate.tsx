@@ -5,12 +5,12 @@ import { useRouter } from "next/navigation"
 import { CircleAlertIcon } from "lucide-react"
 
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError } from "@/lib/query"
 import { useConsole, useRetryConsole } from "@/hooks/use-console"
 import { FleetPoller } from "@/components/console/fleet-poller"
 import { NoRole } from "@/components/console/no-role"
+import { EmptyState } from "@/components/console/states"
 
 /**
  * Holds the console back until the first read of the fleet is in, so no page
@@ -44,18 +44,13 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
 
   if (error && (ended || !shown)) {
     return (
-      <Empty className="min-h-svh">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <CircleAlertIcon />
-          </EmptyMedia>
-          <EmptyTitle role="heading" aria-level={1}>
-            {ended ? "Your session has ended" : "Unable to load fleet data"}
-          </EmptyTitle>
-          <EmptyDescription>{ended ? "Sign in again to continue." : error.message}</EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent>
-          {ended ? (
+      <EmptyState
+        icon={<CircleAlertIcon />}
+        title={ended ? "Your session has ended" : "Unable to load fleet data"}
+        heading={1}
+        className="min-h-svh"
+        action={
+          ended ? (
             <a href="/api/auth/login" className={buttonVariants()}>
               Sign in
             </a>
@@ -63,9 +58,11 @@ export function ConsoleGate({ children }: { children: React.ReactNode }) {
             <Button variant="outline" onClick={retry}>
               Try again
             </Button>
-          )}
-        </EmptyContent>
-      </Empty>
+          )
+        }
+      >
+        {ended ? "Sign in again to continue." : error.message}
+      </EmptyState>
     )
   }
 

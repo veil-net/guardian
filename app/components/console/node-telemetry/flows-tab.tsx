@@ -20,6 +20,7 @@ import type { ApiFlow } from "@/lib/guardian/api-types"
 import { short } from "@/lib/guardian/format"
 import { bytes, compact } from "@/lib/guardian/metric-format"
 import { cn } from "cn"
+import { ReadError } from "@/components/console/states"
 
 const WINDOWS: { value: FlowWindow; label: string }[] = [
   { value: "15m", label: "15m" },
@@ -103,7 +104,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
 
   const body = (() => {
     if (q.isPending) return <Loading label="Querying Prometheus…" lines={5} />
-    if (q.error) return <Note>{q.error.message}</Note>
+    if (q.error) return <ReadError title="Flows could not be loaded" error={q.error} retry={q} className="p-0" />
     const f = q.data
     const arrived = (f.flows?.length ?? 0) + (f.circuits?.length ?? 0) > 0
     if (!f.exportsFlows && !arrived) {

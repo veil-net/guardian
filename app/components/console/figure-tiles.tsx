@@ -125,7 +125,7 @@ export function TileStrip({
               <>
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span className="text-3xl font-semibold tracking-tight tabular-nums max-md:text-2xl">{t.figure}</span>
-                  {t.context && <span className="text-sm text-muted-foreground">{t.context}</span>}
+                  {t.context && <span className="text-sm text-muted-foreground max-md:text-xs">{t.context}</span>}
                 </div>
                 {t.bar ? <MixBar label={t.bar.label} parts={t.bar.parts} /> : t.picture ? <div className="min-w-0">{t.picture}</div> : <span aria-hidden />}
                 {t.counts?.length ? <TileCounts counts={t.counts} /> : <span aria-hidden />}

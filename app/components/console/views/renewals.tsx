@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDownIcon, ChevronRightIcon, DownloadIcon, LockIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon, DownloadIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -14,7 +14,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CompactStrip, HourBars } from "@/components/console/compact-strip"
@@ -27,7 +26,6 @@ import {
   dataPanelBody,
   linkText,
   Loading,
-  Note,
   Page,
   PageHeader,
   rowOpenProps,
@@ -40,6 +38,7 @@ import {
 } from "@/components/console/primitives"
 import { StateMark } from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { ReadError, retryAll, RoleRequired } from "@/components/console/states"
 import { ago, ftime, short } from "@/lib/guardian/format"
 import { useConsole } from "@/hooks/use-console"
 import { renewalsCsvHref, useRefreshRenewalRecord, useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
@@ -124,18 +123,10 @@ function Renewals() {
           <RenewalRecordCard params={params} set={set} />
         </>
       ) : (
-        <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
-          <EmptyHeader className="max-w-md">
-            <EmptyMedia>
-              <LockIcon className="size-5 text-muted-foreground" />
-            </EmptyMedia>
-            <EmptyTitle className="font-semibold">Auditor role required</EmptyTitle>
-            <EmptyDescription>
-              The renewal record contains refusal reasons and source addresses, and is available to the Auditor, Manager
-              and Admin roles. Each node&apos;s last renewal is shown in its details.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <RoleRequired>
+          The renewal record contains refusal reasons and source addresses, and is available to the Auditor, Manager and
+          Admin roles. Each node&apos;s last renewal is shown in its details.
+        </RoleRequired>
       )}
     </Page>
   )
@@ -436,8 +427,10 @@ function RecordCard({
               })}
             </TableRows>
           </Table>
-          {pending && <Loading label="Loading renewals…" lines={5} className="p-4" />}
-          {!pending && error && <Note>{error.message}</Note>}
+          {pending && <Loading label="Loading renewals…" shape="rows" lines={5} />}
+          {!pending && error && (
+            <ReadError title="The renewal record could not be loaded" error={error} retry={retryAll(wanted.map(({ read }) => read))} />
+          )}
           {!pending && !error && rows.length === 0 && (
             <NoMatch
               onClear={

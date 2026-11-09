@@ -93,19 +93,38 @@ export function TableRefresh({ refresh, label = "Refresh", className }: { refres
 }
 
 /**
- * What a table says when a search or filter leaves nothing, with the way back.
- * Under the table rather than in it, so a phone's list and a wide screen's
- * table share the one message.
+ * What a table says when a search or filter leaves nothing, with the way back:
+ * the page's own sentence, what narrowed it (`detail`: the search and the
+ * filters, muted), and Clear filters. Under the table rather than in it, so a
+ * phone's list and a wide screen's table share the one message. With nothing
+ * narrowed, the same place says the list is empty.
  */
-export function NoMatch({ onClear, children }: { onClear?: () => void; children: React.ReactNode }) {
+export function NoMatch({
+  onClear,
+  detail,
+  className,
+  children,
+}: {
+  onClear?: () => void
+  detail?: React.ReactNode
+  className?: string
+  children: React.ReactNode
+}) {
   return (
-    <div className="flex flex-col items-center gap-2 py-9 text-center text-sm text-muted-foreground">
-      <p>{children}</p>
+    <div role="status" className={cn("flex flex-col items-center gap-2 px-4 py-9 text-center text-sm", className)}>
+      {/* What a search or filter left empty is said in the page's colour; a list with nothing in it yet, quietly. */}
+      <p className={onClear || detail ? "font-medium text-foreground" : "text-muted-foreground"}>{children}</p>
+      {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
       {onClear && (
-        <Button variant="outline" size="sm" onClick={onClear}>
+        <Button variant="outline" size="sm" className="mt-1" onClick={onClear}>
           Clear filters
         </Button>
       )}
     </div>
   )
+}
+
+/** What narrowed a table, for `NoMatch`'s detail: the search in quotes, then each filter's words. */
+export function narrowedBy(query: string, filters: (string | false | null | undefined)[]) {
+  return [query.trim() && `“${query.trim()}”`, ...filters].filter(Boolean).join(" · ") || undefined
 }

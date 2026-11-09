@@ -3,7 +3,7 @@
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
 import { cn } from "cn"
-import { ChevronDownIcon, DownloadIcon, LockIcon } from "lucide-react"
+import { ChevronDownIcon, DownloadIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -15,7 +15,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { InfoTip } from "@/components/console/info-tip"
 import {
@@ -29,6 +28,7 @@ import {
 } from "@/components/console/inventory/vocabulary"
 import { Page, Segmented } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
+import { RoleRequired } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { allRealmsCbomHref, inventoryExportHref } from "@/hooks/use-inventory"
@@ -296,20 +296,12 @@ export function ScopeSheet({
   )
 }
 
-/** A Discover page for a role that may not read it: its header, and why not. */
+/** A page for a role that may not read it: its header, and why not (`RoleRequired`). */
 export function NeedsAuditor({ header, title, text }: { header: React.ReactNode; title: string; text: string }) {
   return (
     <Page className="flex-1">
       {header}
-      <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
-        <EmptyHeader className="max-w-md">
-          <EmptyMedia>
-            <LockIcon className="size-5 text-muted-foreground" />
-          </EmptyMedia>
-          <EmptyTitle className="font-semibold">{title}</EmptyTitle>
-          <EmptyDescription>{text}</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <RoleRequired title={title}>{text}</RoleRequired>
     </Page>
   )
 }

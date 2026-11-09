@@ -22,7 +22,7 @@ import {
   type RecordKind,
 } from "@/components/console/manage/activity"
 import { personName } from "@/components/console/manage/vocabulary"
-import { dataPanel, dataPanelBody, filterRail, Loading, Note, Page, PageHeader, StatusDot } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, filterRail, Loading, Page, PageHeader, StatusDot } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { accountEventsCsvHref, useAccountEvents } from "@/hooks/use-accounts"
 import { pkiEventsCsvHref, usePkiEvents } from "@/hooks/use-certificates"
@@ -31,6 +31,7 @@ import { controlEventsCsvHref, useControlEvents } from "@/hooks/use-control"
 import { plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
+import { ReadError, retryAll } from "@/components/console/states"
 
 type RecordFilter = "accounts" | "certificates" | "control"
 
@@ -372,8 +373,8 @@ function Record({ logs, params, set }: { logs: ControlLog[]; params: ActivityPar
 
         <div className={cn("flex-1", dataPanelBody)}>
           <ActivityTable entries={pageRows} ctx={ctx} label="Activity" wide animateKey={`${filterKey}|${pager.page}|${pager.size}`} />
-          {pending && <Loading label="Loading activity…" lines={5} className="p-4" />}
-          {!pending && error && <Note>{error.message}</Note>}
+          {pending && <Loading label="Loading activity…" shape="rows" lines={5} />}
+          {!pending && error && <ReadError title="Activity could not be loaded" error={error} retry={retryAll(reads.map(({ read }) => read))} />}
           {!pending && !error && rows.length === 0 && (
             <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No entry matches." : "No activity recorded."}</NoMatch>
           )}

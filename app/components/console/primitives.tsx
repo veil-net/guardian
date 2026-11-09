@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
+import { BannerSlot } from "@/components/console/states"
 import { collapse, enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { toneBadge, toneFill, type Tone } from "@/lib/guardian/tone"
@@ -37,12 +38,14 @@ const Stuck = React.createContext(false)
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
  * and what sits in `HeaderFold` folds away, the room it took kept below the
- * header so nothing beneath moves; the actions stay, full width.
+ * header so nothing beneath moves; the actions stay, full width. The
+ * deployment's banners follow it, under it (`BannerSlot`).
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
   const sentinel = React.useRef<HTMLSpanElement>(null)
   const head = React.useRef<HTMLDivElement>(null)
   const [stuck, setStuck] = React.useState(false)
+  const banners = React.useContext(BannerSlot)
   React.useEffect(() => {
     const el = sentinel.current
     if (!el) return
@@ -89,6 +92,8 @@ export function StickyHeader({ className, children }: { className?: string; chil
       >
         {children}
       </div>
+      {/* The deployment's banners, under the header that pins: what the operator must see before the page. */}
+      {banners}
     </Stuck.Provider>
   )
 }
@@ -580,17 +585,73 @@ export function ToneMark({ tone, className }: { tone?: Tone; className?: string 
   return <StatusDot tone={tone} className={cn("size-2 align-middle", className)} />
 }
 
+/** The widths a column of placeholders cycles through, so they read as text rather than as a grid. */
+const SKETCH = ["w-1/2", "w-2/5", "w-3/5", "w-1/3"]
+
 /**
  * A part whose read is still in flight: placeholders in the shape of what is
- * coming, and the words for a screen reader. The theme's Skeleton, `lines` bars.
+ * coming, and the words for a screen reader. The theme's Skeleton, as `lines`
+ * bars (a panel's text), `rows` (a table's: a name over its meta line, a mark
+ * and its word, a meter; the toolbar and the column header stay where they
+ * are), `figures` (a strip of figure tiles: label, figure, bar) or `facts`
+ * (a sheet's names and values).
  */
-export function Loading({ label, lines = 3, className }: { label: string; lines?: number; className?: string }) {
+export function Loading({
+  label,
+  lines = 3,
+  shape = "lines",
+  className,
+}: {
+  label: string
+  /** How many: bars, rows, tiles or facts. */
+  lines?: number
+  shape?: "lines" | "rows" | "figures" | "facts"
+  className?: string
+}) {
+  const n = Array.from({ length: lines }, (_, i) => i)
   return (
-    <div role="status" className={cn("flex flex-col gap-2", className)}>
+    <div
+      role="status"
+      className={cn(
+        shape === "lines" && "flex flex-col gap-2",
+        shape === "rows" && "flex flex-col",
+        shape === "figures" && "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4",
+        shape === "facts" && "grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5",
+        className
+      )}
+    >
       <span className="sr-only">{label}</span>
-      {Array.from({ length: lines }, (_, i) => (
-        <Skeleton key={i} aria-hidden className={cn("h-4", i === 0 ? "w-1/3" : i % 2 ? "w-full" : "w-5/6")} />
-      ))}
+      {shape === "lines" &&
+        n.map((i) => <Skeleton key={i} aria-hidden className={cn("h-4", i === 0 ? "w-1/3" : i % 2 ? "w-full" : "w-5/6")} />)}
+      {shape === "rows" &&
+        n.map((i) => (
+          <div key={i} aria-hidden className="grid h-13 grid-cols-[minmax(0,1fr)_5.5rem_6rem] items-center gap-3 border-b px-4 last:border-b-0">
+            <span className="flex flex-col gap-1.5">
+              <Skeleton className={cn("h-3", SKETCH[i % 4])} />
+              <Skeleton className={cn("h-2", SKETCH[(i + 2) % 4])} />
+            </span>
+            <span className="flex items-center gap-1.5">
+              <Skeleton className="size-2 shrink-0" />
+              <Skeleton className="h-3 w-3/5" />
+            </span>
+            <Skeleton className="h-1.5 w-full" />
+          </div>
+        ))}
+      {shape === "figures" &&
+        n.map((i) => (
+          <div key={i} aria-hidden className="flex flex-col justify-center gap-2.5 border-b px-5 py-4 last:border-b-0 sm:border-r xl:border-b-0">
+            <Skeleton className="h-2.5 w-1/2" />
+            <Skeleton className="h-7 w-2/5" />
+            <Skeleton className="h-1.5 w-full" />
+          </div>
+        ))}
+      {shape === "facts" &&
+        n.map((i) => (
+          <React.Fragment key={i}>
+            <Skeleton aria-hidden className={cn("h-2.5", ["w-3/4", "w-3/5", "w-4/5"][i % 3])} />
+            <Skeleton aria-hidden className={cn("h-3", SKETCH[(i + 1) % 4])} />
+          </React.Fragment>
+        ))}
     </div>
   )
 }
@@ -755,6 +816,8 @@ export interface SegmentItem<T extends string> {
   value: T
   label: string
   count?: number
+  /** A level's mark after the label, with its words for a screen reader: "expires within 30 days". */
+  mark?: { tone: Tone; label: string }
 }
 
 /** A one-of-n filter, drawn as the theme's tab list, its thumb sliding to the choice. */
@@ -799,7 +862,8 @@ export function Segmented<T extends string>({
  * the next. `end` sits at the row's other end: the page's scope-like choices.
  * With `panels` (each a `TabsContent`) the tabs and their panels are one
  * `Tabs`, the panels under the row; `activeRef` is the chosen tab's, where a
- * sheet sends focus as it opens.
+ * sheet sends focus as it opens. `frame` wraps the row in what holds it above
+ * the panels (a page's pinned header), and `rootClassName` lays the whole out.
  */
 export function UnderlineTabs<T extends string>({
   value,
@@ -810,6 +874,8 @@ export function UnderlineTabs<T extends string>({
   className,
   panels,
   activeRef,
+  frame,
+  rootClassName,
 }: {
   value: T
   onValueChange: (value: T) => void
@@ -819,6 +885,8 @@ export function UnderlineTabs<T extends string>({
   className?: string
   panels?: React.ReactNode
   activeRef?: React.Ref<HTMLButtonElement>
+  frame?: (row: React.ReactNode) => React.ReactNode
+  rootClassName?: string
 }) {
   const id = React.useId()
   const list = (
@@ -832,6 +900,8 @@ export function UnderlineTabs<T extends string>({
           key={x.value}
           value={x.value}
           ref={x.value === value ? activeRef : undefined}
+          // A mark's words join the tab's name as one phrase: "Realm credential, expires within 30 days".
+          aria-label={x.mark ? `${x.label}${x.count !== undefined ? ` ${x.count}` : ""}, ${x.mark.label}` : undefined}
           className="h-10 flex-none rounded-none border-0 px-0.5 after:hidden focus-visible:ring-inset"
         >
           {x.label}
@@ -841,6 +911,7 @@ export function UnderlineTabs<T extends string>({
               <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
             </>
           )}
+          {x.mark && <StatusDot tone={x.mark.tone} />}
           {x.value === value && (
             <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
           )}
@@ -856,8 +927,8 @@ export function UnderlineTabs<T extends string>({
   )
   if (panels)
     return (
-      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="flex min-h-0 flex-1 flex-col gap-0">
-        {row(list)}
+      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className={rootClassName ?? "flex min-h-0 flex-1 flex-col gap-0"}>
+        {frame ? frame(row(list)) : row(list)}
         {panels}
       </Tabs>
     )

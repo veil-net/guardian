@@ -1,11 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronRightIcon, DatabaseIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -43,6 +42,7 @@ import type { ApiRealmFlow } from "@/lib/guardian/api-types"
 import { plural, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
+import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
 
 type HeardFilter = "all" | "reporting" | "silent"
 
@@ -221,16 +221,11 @@ function Telemetry() {
       )}
 
       {g.store === "none" && !inBandUp && live.length === 0 && (
-        <Empty className="bg-card px-5 py-14 ring-1 ring-foreground/10">
-          <EmptyHeader className="max-w-md">
-            <EmptyTitle className="font-semibold">No metrics store is configured</EmptyTitle>
-            <EmptyDescription>
-              Nodes are commissioned and renew without it, and every manifest still includes an export block. Set{" "}
-              <span className="font-mono">GUARDIAN_PROMETHEUS_URL</span> in secrets/.env to the stack&apos;s Prometheus
-              and re-run setup.sh.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <EmptyState icon={<DatabaseIcon />} title="No metrics store is configured" className={emptyCard}>
+          Nodes are commissioned and renew without it, and every manifest still includes an export block. Set{" "}
+          <span className="font-mono">GUARDIAN_PROMETHEUS_URL</span> in secrets/.env to the stack&apos;s Prometheus and
+          re-run setup.sh.
+        </EmptyState>
       )}
 
       {anySource && <TileStrip label={`${realmName} now`} tiles={tiles} narrow />}
@@ -555,15 +550,15 @@ function LargestFlows({
         <TableRefresh refresh={refresh} label="Refresh flows" />
       </DataToolbar>
       {flows.isPending ? (
-        <Loading label="Querying Prometheus…" lines={5} className="p-4" />
+        <Loading label="Querying Prometheus…" shape="rows" lines={5} />
       ) : flows.error ? (
-        <Note className="m-4">{flows.error.message}</Note>
+        <ReadError title="Flows could not be loaded" error={flows.error} retry={flows} />
       ) : f?.prometheus !== "ok" ? (
         <Note className="m-4">
           {f?.prometheus === "none" ? "No metrics store is configured on this deployment." : "Prometheus is unreachable."}
         </Note>
       ) : all.length === 0 ? (
-        <p className="p-4 text-xs text-muted-foreground">No flows reported in {realmName} in this window.</p>
+        <NoMatch className="py-6">No flows reported in {realmName} in this window.</NoMatch>
       ) : (
         <>
           <div className={cn("flex-1", dataPanelBody)}>

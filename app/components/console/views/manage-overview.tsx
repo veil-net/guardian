@@ -16,6 +16,7 @@ import { CertExpiry, PROFILE_LABEL } from "@/components/console/certificates/voc
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import {
+  accountNeed,
   accountState,
   changeable,
   Initials,
@@ -23,7 +24,6 @@ import {
   lastSignInDate,
   NO_ROLE,
   ownedBy,
-  pendingWord,
   peopleHref,
   personHref,
   personName,
@@ -38,6 +38,7 @@ import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
 import { fday, plural } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Manage's overview: the accounts, the certificates' time left and keys and
@@ -296,12 +297,13 @@ function AccountsNeedingAttention({
     href: personHref(a.id),
   })
   const items: AttentionItem[] = people.flatMap((a): AttentionItem[] => {
-    const state = accountState(a)
-    if (state === "locked") {
+    const need = accountNeed(a)
+    if (!need) return []
+    if (need.level === "high") {
       const may = changeable(a, g.can.realm, brokered)
       return [
         {
-          ...item(a, "high", "locked out", "Keycloak brute-force detection"),
+          ...item(a, need.level, need.said, need.why),
           ...(may.unlock
             ? {
                 action: "Unlock",
@@ -317,9 +319,7 @@ function AccountsNeedingAttention({
         },
       ]
     }
-    if (state === "pending") return [item(a, "medium", "pending setup", a.pending.map(pendingWord).join(", "))]
-    if (state === "disabled" && a.role) return [item(a, "low", "disabled, still holds a role", disabledBy(a))]
-    return []
+    return [item(a, need.level, need.said, need.level === "low" ? disabledBy(a) : need.why)]
   })
 
   return (
@@ -342,17 +342,17 @@ function PanelLoading({ title, className }: { title: string; className?: string 
   return (
     <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader title={title} />
-      <Loading label={`Loading ${title.toLowerCase()}…`} lines={4} className="p-4" />
+      <Loading label={`Loading ${title.toLowerCase()}…`} shape="rows" lines={4} />
     </Card>
   )
 }
 
-/** A panel whose read failed, saying why under its title. */
+/** A panel whose read failed, saying what and why under its title. */
 function PanelNote({ title, note, className }: { title: string; note: string; className?: string }) {
   return (
     <Card className={cn("gap-0 py-0", className)}>
       <PanelHeader title={title} />
-      <Note>{note}</Note>
+      <ReadError title={`${title} could not be loaded`} error={note} />
     </Card>
   )
 }

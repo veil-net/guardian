@@ -49,6 +49,8 @@ import type { ScopedChange, ScopedInventory, ScopedService } from "@/hooks/use-i
 import type { ApiCertificate, ApiEndpoint, InventoryRisk } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
+import { ReadError } from "@/components/console/states"
+import { NoMatch } from "@/components/console/data-toolbar"
 
 /**
  * Discover's overview, panel by panel: readiness and its trend, coverage,
@@ -246,7 +248,7 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
     <Card className="flex-1 gap-0 py-0">
       <PanelHeader title="Remediation" meta={`${plural(atRisk, "pair")} at risk`} />
       {atRisk === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No pairs at critical or high risk.</p>
+        <NoMatch className="py-6">No pairs at critical or high risk.</NoMatch>
       ) : (
         <>
           <BarList
@@ -319,7 +321,7 @@ export function GroupsCard({ inv, scope }: { inv: ScopedInventory; scope: Discov
         action={<PanelLink href={toInventory(scope, { tab: "algorithms" })}>Algorithms</PanelLink>}
       />
       {rows.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No key exchange was negotiated in this window.</p>
+        <NoMatch className="py-6">No key exchange was negotiated in this window.</NoMatch>
       ) : (
         <Table>
           <TableHeader>
@@ -380,7 +382,7 @@ export function TopExposures({
         action={<PanelLink href={toInventory(scope)}>All {inv.services.length} pairs</PanelLink>}
       />
       {rows.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No pairs at critical or high risk.</p>
+        <NoMatch className="py-6">No pairs at critical or high risk.</NoMatch>
       ) : (
         <>
           <ul aria-label="Top exposures" className="divide-y md:hidden">
@@ -528,7 +530,7 @@ export function ChangesCard({ inv }: { inv: ScopedInventory }) {
         ]}
       />
       {rows.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No changes in this window.</p>
+        <NoMatch className="py-6">No changes in this window.</NoMatch>
       ) : (
         <ul className="divide-y">
           {rows.map(({ c, kind }) => (
@@ -553,9 +555,9 @@ export function CertificatesCard({ certs, pending, error }: { certs: ApiCertific
       {pending ? (
         <Loading label="Loading certificates…" lines={4} className="p-4" />
       ) : error ? (
-        <p className="p-4 text-sm text-muted-foreground">{error.message}</p>
+        <ReadError title="Certificates could not be loaded" error={error} />
       ) : live.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No valid certificates yet.</p>
+        <NoMatch className="py-6">No valid certificates yet.</NoMatch>
       ) : (
         <div className="flex flex-col gap-4 p-4">
           <KeyFigure value={pqc} note={`of ${plural(live.length, "valid certificate")} ${pqc === 1 ? "uses" : "use"} ML-DSA keys`} />
@@ -595,9 +597,9 @@ export function EndpointsCard({ endpoints, pending, error }: { endpoints: ApiEnd
       {pending ? (
         <Loading label="Loading endpoints…" lines={4} className="p-4" />
       ) : error ? (
-        <p className="p-4 text-sm text-muted-foreground">{error.message}</p>
+        <ReadError title="TLS endpoints could not be loaded" error={error} />
       ) : endpoints.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">No endpoint is watched yet.</p>
+        <NoMatch className="py-6">No endpoint is watched yet.</NoMatch>
       ) : (
         <div className="flex flex-col gap-3 p-4">
           <KeyFigure value={passing} note={`of ${probed} probed ${passing === 1 ? "negotiates" : "negotiate"} post-quantum key exchange`} />

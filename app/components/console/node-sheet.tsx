@@ -30,7 +30,6 @@ import {
   UnderlineTabs,
 } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
-import { Note } from "@/components/console/node-telemetry/note"
 import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/console/protect/vocabulary"
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
@@ -44,6 +43,7 @@ import { meterTone, toneBadge } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import type { NodeTelemetry, RenewalRecord } from "@/lib/guardian/types"
 import type { NodeTab } from "@/stores/ui"
+import { ReadError } from "@/components/console/states"
 
 /**
  * Its history is charted with recharts, which nothing else on most pages
@@ -356,7 +356,7 @@ function AccessTab({ n }: { n: NodeView }) {
         {events.isPending ? (
           <Loading label="Loading activity…" lines={3} />
         ) : events.error ? (
-          <Note>{events.error.message}</Note>
+          <ReadError title="Control activity could not be loaded" error={events.error} retry={events} className="p-0" />
         ) : mine.length === 0 ? (
           <p className="border border-dashed px-4 py-5 text-center text-xs text-muted-foreground">No control actions recorded for {n.name}.</p>
         ) : (
@@ -416,7 +416,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
   const line = (r: RenewalRecord) => (r.outcome === "renewed" ? `Renewed · ${g.credDays} days` : `Refused · ${r.reason}`)
 
   if (record.isPending) return <Loading label="Loading renewals…" lines={4} />
-  if (record.error) return <Note>{record.error.message}</Note>
+  if (record.error) return <ReadError title="Renewals could not be loaded" error={record.error} retry={record} className="p-0" />
   if (!renewals.length) {
     return <p className="text-xs text-muted-foreground">No renewals yet. The node renews automatically once conflux up is running.</p>
   }

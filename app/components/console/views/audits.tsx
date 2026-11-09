@@ -30,7 +30,6 @@ import {
   dataPanelBody,
   linkText,
   Loading,
-  Note,
   Page,
   PageHeader,
   PanelHeader,
@@ -50,6 +49,7 @@ import { fdate } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
 import type { Tone } from "@/lib/guardian/tone"
 import { useUiStore } from "@/stores/ui"
+import { ReadError } from "@/components/console/states"
 
 const head = tableHead
 const cell = tableCell
@@ -287,16 +287,15 @@ function AuditList() {
             })}
           </TableRows>
         </Table>
-        {audits.isPending && <Loading label="Loading audits…" lines={3} className="p-4" />}
-        {!audits.isPending && rows.length === 0 && (
+        {audits.isPending && <Loading label="Loading audits…" shape="rows" lines={3} />}
+        {!audits.isPending && audits.error && <ReadError title="Audits could not be loaded" error={audits.error} retry={audits} />}
+        {!audits.isPending && !audits.error && rows.length === 0 && (
           <NoMatch onClear={narrowed ? clear : undefined}>
-            {audits.error
-              ? audits.error.message
-              : narrowed
-                ? "No audit matches. Closed audits stay listed here, read-only, with their requests and members."
-                : op.can.audit
-                  ? "No audits. An admin can create one and admit external auditors."
-                  : "You are not a member of any audit. An admin can admit your account."}
+            {narrowed
+              ? "No audit matches. Closed audits stay listed here, read-only, with their requests and members."
+              : op.can.audit
+                ? "No audits. An admin can create one and admit external auditors."
+                : "You are not a member of any audit. An admin can admit your account."}
           </NoMatch>
         )}
       </div>
@@ -340,7 +339,13 @@ export function AuditView({ id }: { id: string }) {
     return (
       <Page className="flex-1">
         <PageHeader title="Audit" />
-        {audit.error ? <Note>{audit.error.message}</Note> : <Loading label="Loading audit…" lines={6} />}
+        {audit.error ? (
+          <Card className="gap-0 py-0">
+            <ReadError title="The audit could not be loaded" error={audit.error} retry={audit} />
+          </Card>
+        ) : (
+          <Loading label="Loading audit…" shape="facts" lines={6} className="bg-card p-4 ring-1 ring-foreground/10" />
+        )}
       </Page>
     )
 
