@@ -10,7 +10,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { downloadCsv } from "@/components/console/csv"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
@@ -261,7 +261,17 @@ function Machines() {
               })}
             </TableRows>
           </Table>
-          {rows.length === 0 && <NoMatch onClear={narrowed ? clear : undefined}>No node matches.</NoMatch>}
+          {rows.length === 0 && (
+            <NoMatch
+              onClear={narrowed ? clear : undefined}
+              detail={narrowedBy(query, [
+                filter !== "all" && `Status: ${FILTERS.find((f) => f.value === filter)?.label}`,
+                owner && `Owner: ${ownerName(counted.get(owner)?.owner ?? { subject: owner, username: owner }, people)}`,
+              ])}
+            >
+              No node matches.
+            </NoMatch>
+          )}
         </div>
 
         <DataPager pager={pager} />

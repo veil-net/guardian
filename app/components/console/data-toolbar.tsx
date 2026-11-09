@@ -112,7 +112,8 @@ export function NoMatch({
 }) {
   return (
     <div role="status" className={cn("flex flex-col items-center gap-2 px-4 py-9 text-center text-sm", className)}>
-      <p className="font-medium text-foreground">{children}</p>
+      {/* What a search or filter left empty is said in the page's colour; a list with nothing in it yet, quietly. */}
+      <p className={onClear || detail ? "font-medium text-foreground" : "text-muted-foreground"}>{children}</p>
       {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
       {onClear && (
         <Button variant="outline" size="sm" className="mt-1" onClick={onClear}>

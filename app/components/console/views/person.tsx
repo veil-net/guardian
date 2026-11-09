@@ -637,7 +637,7 @@ function Certificates({ a }: { a: ApiAccount }) {
       ) : certs.error ? (
         <ReadError title="Certificates could not be loaded" error={certs.error} retry={certs} />
       ) : all.length === 0 ? (
-        <NoMatch>No certificates issued.</NoMatch>
+        <NoMatch className="py-6">No certificates issued.</NoMatch>
       ) : (
         <>
           <div className={cn(paged && dataPanelBody)}>
