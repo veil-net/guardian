@@ -77,12 +77,12 @@ export function ConsoleHeader() {
         <ShieldIcon className="size-4" />
         <span className="sr-only">{g.deployment.name}: overview</span>
       </Link>
-      {/* Each crumb gives way to the realm scope on a phone, shortened rather than pushed out of the header. */}
+      {/* On a phone the crumbs give way to the realm scope, shortened rather than pushed out of the header: the ones before the page first. */}
       <Breadcrumb className="min-w-0 max-md:flex-1">
         <BreadcrumbList className="flex-nowrap">
           {grouped && (
             <>
-              <BreadcrumbItem className="min-w-0">
+              <BreadcrumbItem className="min-w-0 shrink-4">
                 <BreadcrumbLink render={<Link href={product.href} />} className="truncate">
                   {product.title}
                 </BreadcrumbLink>
@@ -92,7 +92,7 @@ export function ConsoleHeader() {
           )}
           {beneath && page && (
             <>
-              <BreadcrumbItem className="min-w-0">
+              <BreadcrumbItem className="min-w-0 shrink-4">
                 <BreadcrumbLink render={<Link href={page.href} />} className="truncate">
                   {page.title}
                 </BreadcrumbLink>
