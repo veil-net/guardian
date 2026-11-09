@@ -31,7 +31,7 @@ import {
   type GuardianPrincipal,
 } from '../../auth/roles';
 import { rangeFilename, streamedAttachment } from '../../common/files';
-import type { Framework } from '../catalogue';
+import type { EvidenceItem, Framework } from '../catalogue';
 import { asDownload } from '../evidence/download';
 import { FRAMEWORKS } from '../evidence/evidence.dto';
 import {
@@ -41,7 +41,7 @@ import {
 import {
   WorkspaceService,
   type AuditDetail,
-  type AuditView,
+  type AuditSummary,
   type RequestView,
 } from './workspace.service';
 
@@ -97,7 +97,7 @@ export class WorkspaceController {
   create(
     @Body() body: CreateAuditDto,
     @CurrentUser() user: GuardianPrincipal,
-  ): Promise<AuditView> {
+  ): Promise<AuditSummary> {
     return this.workspace.create(
       {
         name: body.name,
@@ -109,9 +109,10 @@ export class WorkspaceController {
     );
   }
 
+  /** Every audit, or an outside auditor's own: who is admitted, and its requests by status. */
   @Get()
   @Roles(...READERS)
-  list(@CurrentUser() user: GuardianPrincipal): Promise<AuditView[]> {
+  list(@CurrentUser() user: GuardianPrincipal): Promise<AuditSummary[]> {
     return this.workspace.list(user);
   }
 
@@ -197,6 +198,20 @@ export class WorkspaceController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<RequestView> {
     return this.workspace.decide(id, requestId, body.decision, user);
+  }
+
+  /**
+   * The evidence items the audit's frameworks call on, by name: what its
+   * auditors may read through it. An outside auditor reads no catalogue, so
+   * this is how it knows them.
+   */
+  @Get(':id/evidence')
+  @Roles(...READERS)
+  evidenceItems(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<EvidenceItem[]> {
+    return this.workspace.evidenceItems(id, user);
   }
 
   /** One evidence item, for the audit's period. */
