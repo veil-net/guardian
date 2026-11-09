@@ -226,3 +226,52 @@ export async function commissionToReview(form: Locator, name: string) {
   await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByRole("button", { name: "Commission and sign" })).toBeVisible()
 }
+
+/**
+ * A Discover page's scope sheet: on a phone, the button at the title's end
+ * opens it (the realm, the policy, the window, the network); a wide screen
+ * has the top bar's realm and the header's choices, so there is nothing to
+ * open. `closeScope` closes it with Done.
+ */
+export async function openScope(page: Page) {
+  if (!isMobile(page)) return
+  await page.getByRole("button", { name: /^Scope: / }).click()
+  await expect(dialog(page, "Scope")).toBeVisible()
+}
+
+export async function closeScope(page: Page) {
+  if (!isMobile(page)) return
+  await dialog(page, "Scope").getByRole("button", { name: "Done" }).click()
+  await expect(dialog(page, "Scope")).toHaveCount(0)
+}
+
+/**
+ * Chooses a Discover page's scope as the viewport offers it: a realm (by id),
+ * a policy, a window or a network (by the words its choice shows).
+ */
+export async function discoverScope(page: Page, change: { realm?: string; policy?: string; window?: string; network?: string }) {
+  await openScope(page)
+  if (change.realm !== undefined) {
+    if (isMobile(page)) {
+      // The choice is the address's, which follows the click a moment later: a click, then the state.
+      const radio = dialog(page, "Scope").locator(`input[type=radio][value="${change.realm}"]`)
+      await radio.click()
+      await expect(radio).toBeChecked()
+    } else await page.getByRole("combobox", { name: "Realm" }).selectOption(change.realm)
+  }
+  if (change.policy) await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: change.policy }).click()
+  if (change.window) await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: change.window }).click()
+  if (change.network) {
+    if (isMobile(page)) await page.getByRole("tablist", { name: "Network" }).getByRole("tab", { name: change.network }).click()
+    else await page.getByRole("combobox", { name: "Network" }).selectOption({ label: change.network })
+  }
+  await closeScope(page)
+}
+
+/** The realm a Discover page reads, as the viewport shows it: the top bar's select, or the scope sheet's choice. */
+export async function expectRealm(page: Page, realm: string) {
+  if (!isMobile(page)) return expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue(realm)
+  await openScope(page)
+  await expect(dialog(page, "Scope").locator(`input[type=radio][value="${realm}"]`)).toBeChecked()
+  await closeScope(page)
+}

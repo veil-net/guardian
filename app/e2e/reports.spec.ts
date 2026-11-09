@@ -1,39 +1,33 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, expect, isMobile, openPage, sidebar, tabBar, test } from "./fixtures"
+import { asRole, discoverScope, expect, expectRealm, isMobile, openPage, sidebar, tabBar, test } from "./fixtures"
 
 /**
- * Discover's reports over the fixture fleet: the CBOM, the inventory CSV and
- * every certificate as links the browser saves, over the choices at the top,
- * and a one-page readiness summary the browser prints. lab has no record yet.
+ * Discover's reports over the fixture fleet: the CBOM and the inventory CSV as
+ * one matrix by realm, and every certificate, as links the browser saves over
+ * the choices at the top, and a one-page readiness summary the browser prints.
+ * lab has no record yet.
  */
 
-const downloads = (page: Page) => page.getByRole("region", { name: "Downloads", exact: true })
+const downloads = (page: Page) => page.getByRole("region", { name: "Inventory exports", exact: true })
+const file = (page: Page, name: string) => downloads(page).getByRole("link", { name, exact: true })
 
-test("one realm: each download is a link over the choices", async ({ page }) => {
+test("one realm: each download is a link over the choices, in its format's column", async ({ page }) => {
   await page.goto("/discover/reports?realm=office")
   await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible()
-  await expect(downloads(page).getByRole("link", { name: "Download CBOM" })).toHaveAttribute(
-    "href",
-    "/api/guardian/realms/office/inventory/cbom?window=7d&source=all&policy=nist"
-  )
-  await expect(downloads(page).getByRole("link", { name: "Download CSV" }).first()).toHaveAttribute(
-    "href",
-    "/api/guardian/realms/office/inventory/csv?window=7d&source=all&policy=nist"
-  )
-  await expect(downloads(page).getByRole("link", { name: "Download CSV" }).last()).toHaveAttribute("href", "/api/guardian/pki/certificates/export.csv")
+  // What each file holds, once, over the matrix.
+  await expect(downloads(page)).toContainText("CycloneDX 1.6 · JSON · every realm or one")
+  await expect(downloads(page)).toContainText("CSV · M-23-02 columns · one realm per file")
+  await expect(file(page, "Download office CBOM")).toHaveAttribute("href", "/api/guardian/realms/office/inventory/cbom?window=7d&source=all&policy=nist")
+  await expect(file(page, "Download office inventory CSV")).toHaveAttribute("href", "/api/guardian/realms/office/inventory/csv?window=7d&source=all&policy=nist")
+  await expect(page.getByRole("link", { name: "Download the certificates CSV" })).toHaveAttribute("href", "/api/guardian/pki/certificates/export.csv")
 
-  await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "30 days" }).click()
-  await page.getByRole("tablist", { name: "Network" }).getByRole("tab", { name: "Overlay" }).click()
-  await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
+  await discoverScope(page, { window: "30 days", network: "Overlay", policy: "CNSA 2.0" })
   await expect(page).toHaveURL(/\/discover\/reports\?realm=office&window=30d&source=overlay&policy=cnsa$/)
-  await expect(downloads(page).getByRole("link", { name: "Download CBOM" })).toHaveAttribute(
-    "href",
-    "/api/guardian/realms/office/inventory/cbom?window=30d&source=overlay&policy=cnsa"
-  )
-  await expect(downloads(page)).toContainText("office · 30 days · overlay · CNSA 2.0")
+  await expect(file(page, "Download office CBOM")).toHaveAttribute("href", "/api/guardian/realms/office/inventory/cbom?window=30d&source=overlay&policy=cnsa")
+  await expect(downloads(page)).toContainText("30 days to 23 Sep 2026 · CNSA 2.0 · overlay")
 
-  const [download] = await Promise.all([page.waitForEvent("download"), downloads(page).getByRole("link", { name: "Download CBOM" }).click()])
+  const [download] = await Promise.all([page.waitForEvent("download"), file(page, "Download office CBOM").click()])
   expect(download.suggestedFilename()).toMatch(/^pqc-office-.*-cbom\.json$/)
 })
 
@@ -41,27 +35,21 @@ test("every realm: the API's one CBOM, and a CSV for each realm", async ({ page 
   await page.goto("/overview")
   await openPage(page, "Discover", "Reports")
   await expect(page).toHaveURL(/\/discover\/reports$/)
-  await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("all")
-  await expect(downloads(page).getByRole("link", { name: "Download CBOM" })).toHaveAttribute(
-    "href",
-    "/api/guardian/inventory/cbom?window=7d&source=all&policy=nist"
-  )
-  // A CSV covers one realm: the inventory's is not offered across them, and says why.
-  await expect(downloads(page).getByRole("button", { name: "Download CSV" })).toBeDisabled()
+  await expectRealm(page, "all")
+  await expect(file(page, "Download all realms CBOM")).toHaveAttribute("href", "/api/guardian/inventory/cbom?window=7d&source=all&policy=nist")
+  // A CSV covers one realm: across them there is none, and the row says where they are.
+  await expect(downloads(page).getByRole("link", { name: /all realms inventory CSV/ })).toHaveCount(0)
+  await expect(downloads(page).getByText("Per realm, below").filter({ visible: true })).toHaveCount(isMobile(page) ? 0 : 1)
 
   for (const realm of ["office", "field"]) {
-    await expect(page.getByRole("link", { name: `${realm} CBOM` }).filter({ visible: true })).toHaveAttribute(
-      "href",
-      `/api/guardian/realms/${realm}/inventory/cbom?window=7d&source=all&policy=nist`
-    )
-    await expect(page.getByRole("link", { name: `${realm} CSV` }).filter({ visible: true })).toHaveAttribute(
-      "href",
-      `/api/guardian/realms/${realm}/inventory/csv?window=7d&source=all&policy=nist`
-    )
+    await expect(file(page, `Download ${realm} CBOM`)).toHaveAttribute("href", `/api/guardian/realms/${realm}/inventory/cbom?window=7d&source=all&policy=nist`)
+    await expect(file(page, `Download ${realm} inventory CSV`)).toHaveAttribute("href", `/api/guardian/realms/${realm}/inventory/csv?window=7d&source=all&policy=nist`)
   }
-  // Nothing recorded, nothing to export.
-  await expect(page.getByRole("link", { name: "lab CBOM" })).toHaveCount(0)
+  // Nothing recorded, nothing to export: said once, across its files.
+  await expect(page.getByRole("link", { name: "Download lab CBOM" })).toHaveCount(0)
   await expect(page.getByText("Nothing to export").filter({ visible: true })).toHaveCount(1)
+  // What every file is read against.
+  await expect(downloads(page)).toContainText("Built from flow records of 9 of 17 nodes.")
 })
 
 test("the readiness summary, and it prints alone", async ({ page }) => {

@@ -107,15 +107,16 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
   await aud.goto("/discover?window=24h")
   await expect(aud.getByLabel("Realm")).toHaveValue("all")
   // office's nodes reported in 65: the sum has pairs in it.
-  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/of [1-9]\d* cryptographic service pairs? (is|are) quantum-safe/)
+  await expect(aud.getByRole("region", { name: "Readiness" })).toContainText(/\d+ of [1-9]\d* cryptographic pairs?/)
   await expect(aud.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", href)
   await evidence(aud, "66-discover-overview")
 
-  // The reports: the same file, and each realm's own.
+  // The reports: the same file, and each realm's own, in one matrix by realm.
   await aud.goto("/discover/reports?window=24h")
-  await expect(aud.getByRole("region", { name: "Downloads" }).getByRole("link", { name: "Download CBOM" })).toHaveAttribute("href", href)
+  const exports = aud.getByRole("region", { name: "Inventory exports", exact: true })
+  await expect(exports.getByRole("link", { name: "Download all realms CBOM", exact: true })).toHaveAttribute("href", href)
   const office = load().realms.office
-  await expect(aud.getByRole("link", { name: "office CBOM" })).toHaveAttribute(
+  await expect(exports.getByRole("link", { name: "Download office CBOM", exact: true })).toHaveAttribute(
     "href",
     `/api/guardian/realms/${office}/inventory/cbom?window=24h&source=all&policy=nist`
   )

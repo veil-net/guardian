@@ -14,16 +14,31 @@ const filter = (page: Page) => page.getByRole("tablist", { name: "Filter endpoin
 test("every endpoint against the requirement, and a managed one opens its certificate", async ({ page }) => {
   await page.goto("/discover/endpoints")
   await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
-  await expect(page.getByRole("region", { name: "Endpoint summary" })).toContainText("of 6 probed negotiate post-quantum key exchange")
-  await expect(page.getByRole("img", { name: "3 pass, 3 fail, 0 unreachable" })).toBeVisible()
-  for (const name of ["All 6", "Failing 3", "Passing 3"]) await expect(filter(page).getByRole("tab", { name, exact: true })).toBeVisible()
+  const summary = page.getByRole("region", { name: "Endpoint summary" })
+  await expect(summary.getByRole("group", { name: "Requirement · Key exchange" })).toContainText("of 6 negotiate post-quantum key exchange")
+  await expect(summary.getByRole("img", { name: "3 passing, 3 failing, 0 unreachable" })).toBeVisible()
+  // How they authenticate, and when the certificates issued here and served on them run out.
+  await expect(summary.getByRole("group", { name: "Certificates · Authentication" })).toContainText("of 6 authenticate with ML-DSA")
+  await expect(summary.getByRole("group", { name: "Certificates · Expiry" })).toContainText("of 4 issued here expire within 30 days")
+  for (const name of ["All 6", "Failing 3", "Passing 3", "Unreachable 0"]) await expect(filter(page).getByRole("tab", { name, exact: true })).toBeVisible()
   await filter(page).getByRole("tab", { name: "Failing 3", exact: true }).click()
   await expect(page.getByText(/^Showing \d+–\d+ of 3$/)).toBeVisible()
   if (isMobile(page)) return
   await filter(page).getByRole("tab", { name: "All 6", exact: true }).click()
-  await expect(page.getByText("Issued externally")).toHaveCount(2)
+  // Each status as its dot and word, the failing ones first.
+  await expect(page.locator("table tbody tr").first()).toContainText("Failing")
+  await expect(page.getByText("Issued externally", { exact: true })).toHaveCount(2)
   await page.getByRole("button", { name: "pkg.office.example.gov", exact: true }).click()
   await expect(page.locator("[data-slot=sheet-content]").getByText("Server certificate · Northern Command Issuing CA")).toBeVisible()
+})
+
+test("the requirement's tile shows the failing ones, and again all", async ({ page }) => {
+  await page.goto("/discover/endpoints")
+  const requirement = page.getByRole("region", { name: "Endpoint summary" }).getByRole("group", { name: "Requirement · Key exchange" })
+  await requirement.getByRole("button", { name: "Show failing" }).click()
+  await expect(filter(page).getByRole("tab", { name: "Failing 3" })).toHaveAttribute("aria-selected", "true")
+  await requirement.getByRole("button", { name: "Show all" }).click()
+  await expect(filter(page).getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
 })
 
 test("the certificates' failing figure leads here, filtered to the failing ones", async ({ page }) => {

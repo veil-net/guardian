@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, nodeSheet, openPage, rail, tabBar, test } from "./fixtures"
+import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet, openPage, rail, tabBar, test } from "./fixtures"
 
 /**
  * The PQC inventory over the fixture fleet. office's nodes see 31 service
@@ -19,25 +19,31 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 
 /**
  * A facet's choice, as the viewport offers it: beside the table on a wide
- * screen, behind Filters on a phone. Its name is its words and its count.
+ * screen, in the Filters sheet on a phone. Its name is its words and its count.
  */
 async function choice(page: Page, label: string) {
   if (isMobile(page)) {
-    const filters = page.getByRole("button", { name: /^Filters/ })
-    if ((await filters.getAttribute("aria-expanded")) !== "true") await filters.click()
+    // Open, the sheet is modal: the page behind it, its Filters button too, is out of reach until it closes.
+    if (!(await dialog(page, "Filters").isVisible())) await page.getByRole("button", { name: /^Filters/ }).click()
+    await expect(dialog(page, "Filters")).toBeVisible()
   }
   return page.getByRole("checkbox", { name: new RegExp(`^${escapeRegExp(label)} \\d+$`) })
 }
 
 /**
  * Ticks or clears a choice. Its state is the address's, which follows the
- * click a moment later: so a click, then the state, rather than `check()`.
+ * click a moment later: so a click, then the state, rather than `check()`. A
+ * phone's sheet then closes on the count it leaves, back to the table.
  */
 async function pick(page: Page, label: string, on = true) {
   const box = await choice(page, label)
   await box.click()
   if (on) await expect(box).toBeChecked()
   else await expect(box).not.toBeChecked()
+  if (isMobile(page)) {
+    await dialog(page, "Filters").getByRole("button", { name: /^Show \d+ connections?$/ }).click()
+    await expect(dialog(page, "Filters")).toHaveCount(0)
+  }
 }
 
 const openPair = (page: Page, service: string) =>
@@ -53,7 +59,7 @@ test.describe("connections", () => {
 
   test("every pair, narrowed by risk, remediation, protocol, search and network", async ({ page }) => {
     await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible()
-    await expect(page.getByLabel("Realm")).toHaveValue("office")
+    await expectRealm(page, "office")
     await expect(page.getByText("4 of 6 nodes reporting")).toBeVisible()
     await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 31" })).toHaveAttribute("aria-selected", "true")
     await expect(showing(page, 31)).toBeVisible()
@@ -105,7 +111,7 @@ test.describe("connections", () => {
   })
 
   test("a policy changes which groups pass, never the rows", async ({ page }) => {
-    await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
+    await discoverScope(page, { policy: "CNSA 2.0" })
     await expect(showing(page, 31)).toBeVisible()
     // CNSA 2.0 wants ML-KEM-1024: only vault's SecP384r1MLKEM1024 still passes.
     await pick(page, "Quantum-safe")
@@ -119,17 +125,34 @@ test.describe("connections", () => {
     const sheet = dialog(page, "10.20.0.12:5432")
     await expect(sheet).toBeVisible()
     await expect(sheet.getByText("Service pair · office")).toBeVisible()
+    // Its risk as the dot and the word, then what was seen, in a line under its name.
     await expect(sheet.getByText("High risk", { exact: true })).toBeVisible()
-    await expect(sheet).toContainText("psql on 2 nodes · TLS 1.3 · observed on the host network")
+    await expect(sheet.getByText("psql on 2 nodes", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("TLS 1.3 · host network", { exact: true })).toBeVisible()
+    const tabs = sheet.getByRole("tablist", { name: "Service pair" })
+    await expect(tabs.getByRole("tab", { name: "Finding" })).toHaveAttribute("aria-selected", "true")
+    // What the risk means, first.
     const finding = sheet.getByRole("region", { name: "Finding" })
-    await expect(finding.getByText("The server must change.", { exact: true })).toBeVisible()
-    await expect(finding).toContainText("The client offered ML-KEM-768; the server chose x25519.")
     await expect(finding).toContainText("Classical key exchange: harvest now, decrypt later.")
-    await expect(finding.getByText("Certain", { exact: true })).toBeVisible()
-    await expect(sheet).toContainText("X25519MLKEM768, x25519")
+    // Which side must change, how sure, why, the change, and its step in the plan.
+    const remediation = sheet.getByRole("region", { name: "Remediation" })
+    await expect(remediation.getByText("Server", { exact: true })).toBeVisible()
+    await expect(remediation.getByText("Certain", { exact: true })).toBeVisible()
+    await expect(remediation).toContainText("The client offered ML-KEM-768; the server chose x25519.")
+    await expect(remediation).toContainText("Enable hybrid key exchange on the server")
+    await expect(remediation).toContainText("Step 9 of 15")
+    await expect(remediation).toContainText("Harvest now, decrypt later")
+    await expect(sheet.getByRole("link", { name: "Open plan step 9" })).toHaveAttribute("href", "/discover/plan?realm=office#step-9")
+    await expect(sheet.getByRole("link", { name: "Pairs on 10.20.0.12" })).toHaveAttribute("href", "/discover/inventory?realm=office&q=10.20.0.12")
+    // What the handshake agreed.
     await expect(sheet).toContainText("Not observable: TLS 1.3 encrypts the certificate")
     await expect(sheet.getByText("Observed", { exact: true })).toBeVisible()
     await expect(sheet).toContainText("NIST / OMB")
+    // The evidence: each attribute the observer recorded, by its own name too.
+    await tabs.getByRole("tab", { name: /^Evidence \d+$/ }).click()
+    await expect(sheet).toContainText("X25519MLKEM768, x25519")
+    await expect(sheet).toContainText("tls.key_share_groups")
+    await tabs.getByRole("tab", { name: "Finding" }).click()
 
     // A node that observed it opens its own sheet.
     await expect(sheet.getByRole("heading", { name: "Observed by" })).toBeVisible()
@@ -141,16 +164,18 @@ test.describe("connections", () => {
     // The registry also agrees ML-KEM with curl: node is the one holding it back.
     await search(page).fill("node")
     await expect(showing(page, 1)).toBeVisible()
-    // The row's badge; the Remediation facet's "Server ready (update client)" is another thing.
-    await expect(page.getByText("Server ready", { exact: true }).filter({ visible: true })).toHaveCount(isMobile(page) ? 0 : 1)
+    // The row's badge, in the table and on a phone's card alike; the Remediation facet's "Server ready (update client)" is another thing.
+    await expect(page.getByText("Server ready", { exact: true }).filter({ visible: true })).toHaveCount(1)
     await openPair(page, "registry.npmjs.org:443")
     const sheet = dialog(page, "registry.npmjs.org:443")
-    await expect(sheet).toContainText("The client offered no post-quantum group, so the server chose x25519.")
-    await expect(sheet.getByText("The client must change.", { exact: true })).toBeVisible()
+    const remediation = sheet.getByRole("region", { name: "Remediation" })
+    await expect(remediation).toContainText("The client offered no post-quantum group, so the server chose x25519.")
+    await expect(remediation.getByText("Client", { exact: true })).toBeVisible()
+    await expect(remediation).toContainText("Yes · it already negotiates post-quantum with other clients")
   })
 
   test("the exports download the inventory as filtered", async ({ page }) => {
-    await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
+    await discoverScope(page, { policy: "CNSA 2.0" })
     await page.getByRole("button", { name: "Export" }).click()
     const cbom = page.getByRole("menuitem", { name: /CycloneDX CBOM/ })
     const csv = page.getByRole("menuitem", { name: /Inventory \(CSV, M-23-02 columns\)/ })
@@ -179,7 +204,7 @@ test("every realm, one realm at a time, summed, with the API's one CBOM of them 
     if (/\/api\/guardian\/realms\/[^/]+\/inventory\?/.test(r.url())) asked.push(new URL(r.url()).pathname)
   })
   await page.goto("/discover/inventory?realm=all")
-  await expect(page.getByLabel("Realm")).toHaveValue("all")
+  await expectRealm(page, "all")
   await expect(showing(page, 41)).toBeVisible()
   await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
   for (const realm of ["g", "office", "field", "lab"]) expect(asked).toContain(`/api/guardian/realms/${realm}/inventory`)
@@ -247,11 +272,11 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
 
 test("a window and a realm are asked of the API", async ({ page }) => {
   await page.goto("/discover/inventory?realm=office")
-  await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24 h" }).click()
+  await discoverScope(page, { window: "24 h" })
   // 10.20.0.32:443 was last seen five days ago.
   await expect(showing(page, 30)).toBeVisible()
   await expect(page).toHaveURL(/window=24h/)
-  await page.getByLabel("Realm").selectOption("g")
+  await discoverScope(page, { realm: "g" })
   await expect(showing(page, 5)).toBeVisible()
   await expect(page).toHaveURL(/realm=g/)
 })
@@ -263,7 +288,7 @@ test.describe("roles", () => {
     await openPage(page, "Discover", "Inventory")
     await expect(page).toHaveURL(/\/discover\/inventory$/)
     // The top bar's scope opens on every realm.
-    await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("all")
+    await expectRealm(page, "all")
     await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
     if (isMobile(page)) return
     await page.keyboard.press("Control+k")

@@ -3,50 +3,52 @@ import type { Page } from "@playwright/test"
 import { asRole, dialog, expect, isMobile, nodeSheet, test } from "./fixtures"
 
 /**
- * The suite's home: each product's summary from the reads the console already
- * makes, what needs attention worst first, and the main action.
+ * The suite's home: each product's posture in a figure tile from the reads the
+ * console already makes, what needs attention grouped by severity, and the
+ * main action.
  */
-const attention = (page: Page) =>
-  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Needs attention" }) }).getByRole("listitem")
+const needsAttention = (page: Page) => page.getByRole("region", { name: "Needs attention" })
+const attention = (page: Page) => needsAttention(page).getByRole("listitem")
 
-/** A product's summary: its card on a wide screen, its row on a phone. */
+/** A product's tile in the posture strip: on a phone the whole tile is its link. */
 const area = (page: Page, product: string) =>
-  isMobile(page)
-    ? page.getByRole("region", { name: "Product summaries" }).getByRole("link", { name: new RegExp(`^${product} ·`) })
-    : page.locator("[data-slot=card]").filter({ has: page.getByRole("link", { name: `Open ${product}` }) })
+  page.getByRole("region", { name: "Posture" }).getByRole("group", { name: new RegExp(`^${product} · `) })
 
 test("each product the role may use is summed up, and leads to its product", async ({ page }) => {
   await page.goto("/overview")
   for (const product of ["Discover", "Protect", "Manage", "Audit"]) await expect(area(page, product)).toBeVisible()
 
+  // The figure in the page's colour; the counts carry the levels, each with its mark.
   const protect = area(page, "Protect")
-  if (isMobile(page)) {
-    await expect(protect).toContainText("credentials need attention")
-    await protect.click()
-  } else {
-    for (const figure of ["Expiring in 7 days", "Expired", "Blocks in force"]) await expect(protect).toContainText(figure)
-    await protect.getByRole("link", { name: "Open Protect" }).click()
-  }
+  await expect(protect).toContainText("of 17 nodes reporting")
+  for (const count of ["expired", "expire within 7 days", "blocked"]) await expect(protect.getByRole("listitem").filter({ hasText: count })).toHaveCount(1)
+  await protect.getByRole("link", { name: "Open Protect" }).click()
   await expect(page).toHaveURL(/\/protect$/)
 })
 
 test("Discover sums every realm's inventory, its mix has words, and it leads to Discover's overview", async ({ page }) => {
   await page.goto("/overview")
   const discover = area(page, "Discover")
-  await expect(discover.getByRole("img", { name: /^Risk mix: \d+ quantum-safe, \d+ medium, \d+ high, \d+ critical, \d+ not assessed, \d+ no cryptography$/ })).toBeVisible()
+  // The bar in severity order: the worst first.
+  await expect(discover.getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, \d+ quantum-safe, \d+ not assessed, \d+ no cryptography$/ })).toBeVisible()
   await expect(discover).toContainText(/\d+%/)
-  if (isMobile(page)) await discover.click()
-  else await discover.getByRole("link", { name: "Open Discover" }).click()
+  await expect(discover).toContainText("19 of 39 cryptographic pairs")
+  await discover.getByRole("link", { name: "Open Discover" }).click()
   await expect(page).toHaveURL(/\/discover$/)
   // The same sum, every realm's, on Discover's own overview.
-  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("of 39 cryptographic service pairs are quantum-safe")
+  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("19 of 39 cryptographic pairs")
 })
 
-test("needs attention lists the worst first, and each row leads to where it is dealt with", async ({ page }) => {
+test("needs attention groups by severity, worst first, and each row leads to where it is dealt with", async ({ page }) => {
   await page.goto("/overview")
+  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*2$/, /^High\s*4$/, /^Medium\s*4$/, /^Low\s*1$/])
+  const critical = needsAttention(page).getByRole("list", { name: /^Critical/ }).getByRole("listitem")
+  await expect(critical).toHaveCount(2)
+  await expect(needsAttention(page).getByRole("list", { name: /^Low/ })).toContainText("require only a client update")
   const rows = attention(page)
   await expect(rows.first()).toContainText("rugged-04")
   await expect(rows.first()).toContainText("expired")
+  await expect(rows.first()).toContainText("Expired")
 
   await rows.first().getByRole("button").click()
   await expect(nodeSheet(page, "rugged-04")).toBeVisible()

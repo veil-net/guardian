@@ -47,7 +47,7 @@ test("the machines' own TLS to the stack is listed, and assessed", async ({ as }
   // Discover's overview reads it: office's readiness, and the coverage it was built from.
   await aud.goto(`/discover?realm=${office}&window=24h`)
   const readiness = aud.getByRole("region", { name: "Readiness" })
-  await expect(readiness).toContainText(/of [1-9]\d* cryptographic service pairs? (is|are) quantum-safe/)
+  await expect(readiness).toContainText(/\d+ of [1-9]\d* cryptographic pairs?/)
   await expect(readiness).toContainText(/of \d+ nodes? reporting/)
   await evidence(aud, "65-discover-overview")
 
