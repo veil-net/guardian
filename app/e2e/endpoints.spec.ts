@@ -17,9 +17,11 @@ test("every endpoint against the requirement, and a managed one opens its certif
   const summary = page.getByRole("region", { name: "Endpoint summary" })
   await expect(summary.getByRole("group", { name: "Requirement · Key exchange" })).toContainText("of 6 negotiate post-quantum key exchange")
   await expect(summary.getByRole("img", { name: "3 passing, 3 failing, 0 unreachable" })).toBeVisible()
-  // How they authenticate, and when the certificates issued here and served on them run out.
+  // How they authenticate, and when the certificates served on them run out: the 4 issued here and the 2 from elsewhere, once each.
   await expect(summary.getByRole("group", { name: "Certificates · Authentication" })).toContainText("of 6 authenticate with ML-DSA")
-  await expect(summary.getByRole("group", { name: "Certificates · Expiry" })).toContainText("of 4 issued here expire within 30 days")
+  const expiry = summary.getByRole("group", { name: "Certificates · Expiry" })
+  await expect(expiry).toContainText(/3\s*of 6 certificates served expire within 30 days/)
+  await expect(expiry.getByRole("img", { name: "3 within 30 days, 3 later" })).toBeVisible()
   for (const name of ["All 6", "Failing 3", "Passing 3", "Unreachable 0"]) await expect(filter(page).getByRole("tab", { name, exact: true })).toBeVisible()
   await filter(page).getByRole("tab", { name: "Failing 3", exact: true }).click()
   await expect(page.getByText(/^Showing \d+–\d+ of 3$/)).toBeVisible()
@@ -27,7 +29,17 @@ test("every endpoint against the requirement, and a managed one opens its certif
   await filter(page).getByRole("tab", { name: "All 6", exact: true }).click()
   // Each status as its dot and word, the failing ones first.
   await expect(page.locator("table tbody tr").first()).toContainText("Failing")
-  await expect(page.getByText("Issued externally", { exact: true })).toHaveCount(2)
+  // A certificate from elsewhere is named by its issuer and dated from the probe, as one issued here is from its record.
+  const mail = page.locator("table tbody tr").filter({ hasText: "mail.example.gov:443" })
+  await expect(mail).toContainText("Issued by Example TLS RSA CA")
+  await expect(mail.getByTitle("CN=Example TLS RSA CA,O=Example Trust Services,C=US")).toBeVisible()
+  await expect(mail.getByRole("progressbar", { name: "mail.example.gov:443 certificate time left" })).toBeVisible()
+  await expect(mail).toContainText("304 d")
+  const own = page.locator("table tbody tr").filter({ hasText: "guardian.example.gov:443" })
+  await expect(own).toContainText("Issued by Guardian Internal CA")
+  await expect(own).toContainText("18 d")
+  await expect(page.locator("table tbody tr").filter({ hasText: "nexus.office.example.gov:8443" })).toContainText("14 d")
+  await expect(page.getByText("Issued externally", { exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "pkg.office.example.gov", exact: true }).click()
   await expect(page.locator("[data-slot=sheet-content]").getByText("Server certificate · Northern Command Issuing CA")).toBeVisible()
 })

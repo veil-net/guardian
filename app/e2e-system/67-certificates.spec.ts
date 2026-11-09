@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process"
+
 import { call } from "./support/bff"
 import { eventually } from "./support/docker"
-import { HOST } from "./support/env"
+import { CONFLUX, HOST } from "./support/env"
 import { evidence, expect, rail, test } from "./support/fixtures"
 
 /**
@@ -8,7 +10,8 @@ import { evidence, expect, rail, test } from "./support/fixtures"
  * runs, in FIPS 140-3 mode: an admin makes an authority in the console, a
  * manager issues a server certificate with a key made here and takes the key
  * away once, anyone fetches the authority's list through caddy with no
- * session, and an admin revokes, which publishes the list again.
+ * session, a manager watches caddy's own certificate, which comes from
+ * elsewhere, and an admin revokes, which publishes the list again.
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.
@@ -107,6 +110,64 @@ test("the endpoint it is served on is probed from the stack", async ({ as }) => 
   await expect(aud.locator("table tbody tr").filter({ hasText: `${CN}:443` })).toBeVisible()
   await expect(aud.getByRole("button", { name: "Watch endpoint" })).toHaveCount(0)
   await evidence(aud, "67-certificates-endpoint")
+})
+
+/** The leaf a probe names and dates, as `conflux cert probe --json` writes it. */
+interface Leaf {
+  subject: string
+  issuer: string
+  serial: string
+  notBefore: string
+  notAfter: string
+}
+
+/**
+ * The run's conflux probing `address` from the runner, as the API probes it
+ * from the stack: what that conflux's own report says. A chain that does not
+ * verify against the runner's roots is exit 3, an answer like any other.
+ */
+function confluxProbe(address: string): { leaf?: Leaf } {
+  const r = spawnSync(CONFLUX, ["cert", "probe", address, "--json", "--timeout", "10s"], { encoding: "utf8", timeout: 30_000 })
+  if (r.status !== 0 && r.status !== 3) throw new Error(`conflux cert probe ${address} exited ${r.status}: ${r.stderr}`)
+  return JSON.parse(r.stdout) as { leaf?: Leaf }
+}
+
+test("a certificate from elsewhere is dated and named from the probe, where this conflux reports its leaf", async ({ as }) => {
+  // caddy's own certificate, from the stack's CA (setup.sh), which no authority here vouches for.
+  const mgr = await as("mgr")
+  const watched = await call(mgr, "POST", "/pki/endpoints", { host: HOST, port: 443 })
+  expect(watched.status).toBe(201)
+  const e = watched.body as { outcome: string | null; served: unknown; report: Record<string, unknown> | null }
+  expect(e.outcome).not.toBeNull()
+  expect(e.outcome).not.toBe("unreachable")
+  expect(e.served).toBeNull()
+  expect(e.report).toMatchObject({ chainValid: false })
+  expect(e.report).not.toHaveProperty("leafSerial")
+
+  // Whether it dates the leaf is the conflux's to say, not a version's: conflux reports one from
+  // 1.1.0's release on (veil-net/conflux#34), so a run on conflux's `dev-latest` holds the API to
+  // it, and one on a `latest` that has none holds the API to adding nothing.
+  const { leaf } = confluxProbe(`${HOST}:443`)
+  if (leaf) {
+    expect(e.report).toMatchObject({ leafNotBefore: leaf.notBefore, leafNotAfter: leaf.notAfter, leafIssuer: leaf.issuer })
+    expect(Date.parse(String(e.report?.leafNotAfter))).toBeGreaterThan(Date.now())
+  } else {
+    for (const field of ["leafNotBefore", "leafNotAfter", "leafIssuer"]) expect(e.report).not.toHaveProperty(field)
+  }
+
+  // Discover names it by its issuer's CN and gives its time left, as it does one issued here. Its
+  // name alone, exactly: the certificate's endpoint, certs.guardian.test:443, holds it too.
+  await mgr.goto("/discover/endpoints")
+  await mgr.getByRole("searchbox", { name: "Search endpoints" }).fill(HOST)
+  const row = mgr.locator("table tbody tr").filter({ has: mgr.getByText(`${HOST}:443`, { exact: true }) })
+  await expect(row).toHaveCount(1)
+  if (leaf) {
+    const issuer = /(?:^|,)CN=([^,]+)/.exec(leaf.issuer)?.[1] ?? leaf.issuer
+    await expect(row).toContainText(`Issued by ${issuer}`)
+    await expect(row.getByRole("progressbar", { name: `${HOST}:443 certificate time left` })).toBeVisible()
+  } else {
+    await expect(row).toContainText("Issued externally")
+  }
 })
 
 test("an admin revokes it, and the list published says so", async ({ as }) => {

@@ -151,7 +151,7 @@ say "The suite"
 (umask 077 && echo '{}' >"$STATE")
 [ -z "${SYSTEM_EVIDENCE:-}" ] || mkdir -p "$SYSTEM_EVIDENCE"
 export SYSTEM_RUN="$RUN" SYSTEM_TREE="$TREE" SYSTEM_STATE="$STATE" SYSTEM_NETWORK="$NETWORK" \
-  SYSTEM_MACHINE_IMAGE="${RUN}/machine:run" SYSTEM_ARTIFACTS="$ARTIFACTS"
+  SYSTEM_MACHINE_IMAGE="${RUN}/machine:run" SYSTEM_ARTIFACTS="$ARTIFACTS" SYSTEM_CONFLUX="${WORK}/conflux"
 # No snapshot of a failing test's page for the report's "copy prompt": the
 # pages carry manifests, identity seeds and temporary passwords.
 export PLAYWRIGHT_NO_COPY_PROMPT=1
