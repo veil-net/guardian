@@ -129,6 +129,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 |---|---|
 | `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
 | `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
+| `GET /control-events`, `GET /control-events.csv` -- every realm's, archived realms' included, each action naming its realm (the file, by name) | auditor |
 | `GET /pki/events`, `GET /pki/events.csv` | auditor |
 | `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | auditor |
 | `GET /audit/sign-ins`, `GET /audit/keycloak-changes`, and their `.csv` -- Keycloak's records as guardian keeps them ([identity](identity.md#keycloaks-own-records)) | auditor |
@@ -139,7 +140,9 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
   `?limit` rows (100 by default, 1,000 at most). `next` is an opaque cursor naming the
   page's last row; passed back as `?cursor`, the next page carries on from that row, so
   rows written meanwhile neither repeat nor shift it. The `at` columns hold milliseconds,
-  what the cursor carries, so it names its row exactly.
+  what the cursor carries, so it names its row exactly. The record across realms reads
+  each realm's page through its own index, laterally, and keeps the newest of them all,
+  so its cursor is the same `(at, id)` whichever realm its last row is in.
 - **The whole period as a file.** The `.csv` beside each route takes the same range and
   streams every row in it, newest first, from one read-only snapshot
   (`REPEATABLE READ`), so a long export is one consistent picture however much is written
@@ -157,8 +160,12 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
   one object: `hours`, the last 24 hours an hour at a time, oldest first, each with how many
   renewals were `renewed` and `refused`, counted in Postgres over the realm's index, so a
   revoked node retrying every minute counts as every attempt it made; `lastRefusal`, the
-  latest refusal in those hours, or null; and `latest`, each node's latest attempt, newest
-  first. The console's figures and badges read it; its Renewals page reads the history.
+  latest refusal in those hours, or null; `latest`, each node's latest attempt, newest
+  first; and `counts`, every node's attempts ever by node id, revoked nodes' included and
+  a node with none as 0, each counted over the node's own index no further than 1,000, so
+  a count of 1,000 means at least that many and a retrying revoked node stays cheap. The
+  console's figures and badges read it, and a node sheet's Renewals tab its count; its
+  Renewals page reads the history.
 
 ### Telemetry: OpenTelemetry Collector + Prometheus
 

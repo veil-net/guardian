@@ -60,7 +60,7 @@ the code is the reference, and this page says when to reach for which.
 | A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
 | Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (`stack` in a table's cell), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |
 | An algorithm and its class (classical, hybrid, post-quantum) | `ClassMark` (the class's mark and words, never a badge), `Algorithm` (the name in mono with its `ClassMark`; `stack` under it, `lead` before the mark: "TLS 1.2 ·"), `CLASS_WORD`, `safeClass` | `class-mark.tsx` |
-| The migration plan, worked out in the browser | `planOf` (two phases, `PHASES`: exposed now, then harvest now, decrypt later, each by at-risk flows), `stepOf`, `changeWords` | `discover/plan.ts` |
+| The migration plan, worked out by the API (`GET /realms/:id/inventory/plan`) | `useScopedPlan` (each realm's in the plan's order; a pair's step from `stepByPair`); its words, `PHASES` (exposed now, then harvest now, decrypt later), `targetOf`, `changeWords` | `hooks/use-inventory.ts`, `discover/plan.ts` |
 | A TLS endpoint's status, and the table of them | `endpointStatus` (the dot, the word and why), `authClass`, `byStatus`, `EndpointTable` | `discover/endpoints.tsx` |
 | This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `useHealthServices` (each service's status, latency and check, Stack & compliance's table), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
 | The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`, a button opening the scope sheet), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
@@ -321,9 +321,9 @@ line names (a person, a certificate) is the link or button in it. A table inside
   `EndSection`, disabled while it has active nodes ("Revoke its 6 active nodes
   first.", as the API refuses it).
 - Telemetry has one window in its header (15 min, 1 h, 24 h, `?window=`): each
-  node's connections over it as a line in the readings (its own history, read
-  for the rows on screen and never polled), and the largest flows over it, each
-  with its share of the largest.
+  node's connections over it as a line in the readings (the realm's series,
+  one read for every row, polled by the table), and the largest flows over it,
+  each with its share of the largest.
 - Access is one realm: its tiles, then an admin's `ReachGrid` (each node's
   compartments moved in place, the grid previewing the move before it is
   sent); the blocks in force; what was last served from here; the control
@@ -390,10 +390,11 @@ line names (a person, a certificate) is the link or button in it. A table inside
   records as one, newest first, an `ActivityTable` beside `Facets` (record,
   outcome, actor). Logs paged apart are merged only down to the oldest entry
   read of a log that has more, so nothing reads as missing between them; Load
-  older asks each log for its next page; each realm's control log is its own
-  `useInfiniteQuery`, a component a realm. Each log's CSV is a link, the whole
-  record, beside its record's box (the control record's one per realm), and in
-  the toolbar below `lg`.
+  older asks each log for its next page. The control log is every realm's in
+  one `useInfiniteQuery` (`useAllControlEvents`), narrowed to the realm scope
+  in the browser. Each log's CSV is a link, the whole record, beside its
+  record's box (control's the scope's: one realm's file, or every realm's),
+  and in the toolbar below `lg`.
 - A person's page reads their recent sign-ins and Keycloak's changes from the
   newest page of each (the API filters neither by person), their account and
   certificate entries, and their nodes' commissioning and revocation, and

@@ -421,6 +421,7 @@ the tier they are for, except flows and the inventory, which Postgres holds:
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
 GET /realms/:realmId/telemetry/hour           the realm's last hour, summed across nodes
+GET /realms/:realmId/telemetry/series         each node's connections, ?range=1h|6h|24h|7d, by node id
 GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
 GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
@@ -442,6 +443,7 @@ The post-quantum inventory is read from Postgres, by auditors and above, over th
 GET /realms/:realmId/inventory                coverage, summary, services worst first, changes, trend
 GET /realms/:realmId/inventory/services/:id   one service pair: why, evidence, who saw it
 GET /realms/:realmId/inventory/machines       which nodes observe, and how ready each is
+GET /realms/:realmId/inventory/plan           the migration plan, and what the other policy moves
 GET /realms/:realmId/inventory/cbom           a CycloneDX 1.6 CBOM, to save
 GET /realms/:realmId/inventory/csv            one line per service pair, to save
 GET /inventory/cbom                           every realm's CBOM in one file, to save
@@ -453,6 +455,14 @@ never collide, and a cryptographic asset two realms both use listed once, with e
 cipher suite and algorithm either saw. Its metadata names how many realms, and the
 window, source and policy they were read under, as a realm's own does. The realms are read
 at once. It is checked against the bundled CycloneDX 1.6 schema like the realm's.
+
+The plan gathers the at-risk pairs into the changes that fix them: every pair at critical
+or high risk, one change per server that must change and one per application that must,
+those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
+It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
+step names its pairs by id, so a pair's sheet names its step. Beside the steps, `other`
+compares the same rows under the policy not asked for: the pairs quantum-safe under NIST
+and not under CNSA 2.0, by the group NIST read.
 
 Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
 and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's
