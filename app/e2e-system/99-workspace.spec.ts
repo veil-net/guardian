@@ -74,7 +74,11 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   expect(detailAfterAdmit.members).toEqual([expect.objectContaining({ subject: person(NAME).id, removedAt: null })])
 
   const outsider = await as(NAME)
-  expect(((await call(outsider, "GET", "/audit/audits")).body as { id: string }[]).map((a) => a.id)).toEqual([audit.id])
+  // Its audit alone, with who is admitted and nothing raised yet: the counts the list carries.
+  const none = { open: 0, answered: 0, accepted: 0, rejected: 0 }
+  expect((await call(outsider, "GET", "/audit/audits")).body).toEqual([
+    expect.objectContaining({ id: audit.id, admitted: [NAME], removed: 0, requestCounts: none }),
+  ])
   expect((await call(outsider, "GET", `/audit/audits/${other.id}`)).status).toBe(404)
 
   const asked = await call(outsider, "POST", `/audit/audits/${audit.id}/requests`, { title: "Access changes", body: "Every access change in the period, please." })
@@ -83,6 +87,10 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   expect(answered.body).toMatchObject({ status: "answered", evidence: ["access-changes"] })
   const accepted = await call(outsider, "POST", `/audit/audits/${audit.id}/requests/${asked.body.id}/decision`, { decision: "accepted" })
   expect(accepted.body).toMatchObject({ status: "accepted", decidedBy: NAME })
+  // The list counts it where it settled.
+  expect((await call(outsider, "GET", "/audit/audits")).body).toEqual([
+    expect.objectContaining({ id: audit.id, requestCounts: { ...none, accepted: 1 } }),
+  ])
   // Accepted is settled: no second answer replaces it.
   expect((await call(admin, "POST", `/audit/audits/${audit.id}/requests/${asked.body.id}/answer`, { answer: "Again.", evidence: [] })).status).toBe(409)
   // The pack's key, checked under its own account, as VERIFY.txt asks.
@@ -106,6 +114,11 @@ test("admitted, it reads its audit for the audit's period, asks, and is answered
   // nothing of who signed in.
   const narrow = (await call(admin, "POST", "/audit/audits", { name: "CPS 230", frameworks: ["cps230"], ...window })).body as { id: string }
   expect((await call(admin, "POST", `/audit/audits/${narrow.id}/members`, { account: person(NAME).id })).status).toBe(201)
+  // Its list names the items it may read, and those alone.
+  const items = (await call(outsider, "GET", `/audit/audits/${narrow.id}/evidence`)).body as { id: string; name: string }[]
+  expect(items.map((e) => e.id)).toContain("machine-inventory")
+  expect(items.map((e) => e.id)).not.toContain("sign-ins")
+  expect(items.find((e) => e.id === "machine-inventory")).toEqual(expect.objectContaining({ name: "Node inventory" }))
   expect((await outsider.request.get(`/api/guardian/audit/audits/${narrow.id}/evidence/sign-ins`)).status()).toBe(404)
   expect((await outsider.request.get(`/api/guardian/audit/audits/${narrow.id}/evidence/machine-inventory`)).status()).toBe(200)
   expect((await call(admin, "DELETE", `/audit/audits/${narrow.id}/members/${person(NAME).id}`)).status).toBe(200)

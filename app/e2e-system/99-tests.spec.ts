@@ -13,6 +13,8 @@ interface Test {
   id: string
   status: string | null
   since: string | null
+  nextRunAt: string | null
+  everySeconds: number
   total: number
   owner: string | null
   deadlineDays: number | null
@@ -25,6 +27,10 @@ test("every test runs and says how it stands; the catalogue's requirements follo
   const tests = ran.body as Test[]
   expect(tests).toHaveLength(16)
   expect(tests.every((t) => ["passing", "attention", "failing"].includes(t.status ?? ""))).toBe(true)
+  // Each says when the API runs it next, hourly: one time for all, still to come.
+  expect(tests.every((t) => t.everySeconds === 3600)).toBe(true)
+  expect(new Set(tests.map((t) => t.nextRunAt)).size).toBe(1)
+  expect(Date.parse(tests[0].nextRunAt ?? "")).toBeGreaterThan(Date.now())
 
   // Every change the suite made to an account was made by an admin, to someone else, and settled.
   for (const id of ["no-self-change", "changes-settled"]) {
