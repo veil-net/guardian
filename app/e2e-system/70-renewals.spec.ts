@@ -36,10 +36,13 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   const summary = (await call(aud, "GET", `/realms/${client.realmId}/renewals`)).body as {
     hours: { at: string; renewed: number; refused: number }[]
     latest: { id: string; nodeId: string; outcome: string }[]
+    counts: Record<string, number>
   }
   expect(summary.hours).toHaveLength(24)
   expect(summary.hours.reduce((n, h) => n + h.renewed, 0)).toBeGreaterThanOrEqual(1)
   expect(summary.latest.find((r) => r.nodeId === client.id)).toMatchObject({ id: after[0].id, outcome: "renewed" })
+  // And how many it has made, every outcome, counted to at most 1000: its sheet's Renewals tab says it.
+  expect(summary.counts[client.id]).toBeGreaterThanOrEqual(after.length)
 
   // The whole record over a period, a page at a time, carrying on by cursor.
   const since = new Date(Date.now() - 24 * 3600_000).toISOString()
