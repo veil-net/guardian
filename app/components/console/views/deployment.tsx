@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ConfluxPanel } from "@/components/console/conflux"
 import { InfoTip } from "@/components/console/info-tip"
 import { FactList, Note, Page, PageHeader, PanelHeader, StatusDot, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { HealthCard, StackCard } from "@/components/console/protect/overview-panels"
 import { useConsole } from "@/hooks/use-console"
 import { toneText, type Tone } from "@/lib/guardian/tone"
 
@@ -113,7 +114,7 @@ export function DeploymentView() {
     <Page>
       <PageHeader
         title="Stack & compliance"
-        description="Post-install checklist, configuration and network exposure."
+        description="Fleet services, system health, checklist, configuration and network exposure."
         info={{
           label: "About these checks",
           text: "Host prerequisites (FIPS kernel, encrypted volumes, time synchronization, PKI, log shipping) are the operator’s responsibility and are not verified here.",
@@ -121,6 +122,12 @@ export function DeploymentView() {
       />
 
       <ConfluxPanel />
+
+      {/* What runs the fleet and the services behind this guardian: Protect's overview leads here for them. */}
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <StackCard />
+        <HealthCard />
+      </div>
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <Card className="gap-0 py-0">
