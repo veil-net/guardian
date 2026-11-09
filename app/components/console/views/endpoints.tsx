@@ -2,32 +2,42 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { PlusIcon, TriangleAlertIcon } from "lucide-react"
+import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
-import { EndpointTable } from "@/components/console/discover/endpoints"
+import { Spinner } from "@/components/ui/spinner"
+import { certificatesHref } from "@/components/console/certificates/certificates-tab"
+import { authClass, ENDPOINT_FILTERS, EndpointTable, type EndpointFilter } from "@/components/console/discover/endpoints"
+import { endpointParts } from "@/components/console/discover/overview-panels"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import { Blocked, KeyFigure, Loading, MixBar, MixLegend, Note, Page, PageHeader } from "@/components/console/primitives"
-import { OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
-import { useCertToolkit, useEndpoints } from "@/hooks/use-certificates"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
+import { Blocked, Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { usePeople } from "@/components/console/protect/owner"
+import { safeClass } from "@/components/console/class-mark"
+import { useCertificates, useCertToolkit, useEndpoints, useProbeAll } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import type { ApiEndpoint } from "@/lib/guardian/api-types"
-import type { Tone } from "@/lib/guardian/tone"
+import type { ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
+import { daysLeft } from "@/lib/guardian/format"
 
 /**
  * The TLS endpoints this guardian probes, and whether each negotiates
  * post-quantum key exchange: what Discover sees from the outside, beside what
- * the observers see in transit. Auditors and up read them; a manager watches,
- * probes and stops watching.
+ * the observers see in transit. Its tiles say the requirement, how the
+ * endpoints authenticate and when the certificates issued here run out.
+ * Auditors and up read them; a manager watches, probes and stops watching.
  */
 export function EndpointsView() {
   const g = useConsole()
   const sp = useSearchParams()
-  const failing = sp.get("filter") === "failing"
+  // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
+  const asked = sp.get("filter") as EndpointFilter
+  const [filter, setFilter] = React.useState<EndpointFilter>(ENDPOINT_FILTERS.includes(asked) ? asked : "all")
   const toolkit = useCertToolkit({ enabled: g.can.audit })
   const endpoints = useEndpoints({ enabled: g.can.audit, poll: g.live })
-  const list = Object.values(endpoints.data ?? {}).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port)
+  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const people = usePeople()
+  const probeAll = useProbeAll()
+  const list = Object.values(endpoints.data ?? {})
   const unavailable =
     toolkit.data && !toolkit.data.available ? (toolkit.data.reason ?? "This guardian's conflux cannot issue certificates").replace(/\.$/, "") : null
 
@@ -39,6 +49,22 @@ export function EndpointsView() {
   )
   const header = (
     <PageHeader title="TLS endpoints" description="Post-quantum key exchange status of each endpoint this guardian probes.">
+      {g.can.commission && g.can.audit && (
+        <Button
+          variant="outline"
+          disabled={probeAll.isPending || list.length === 0}
+          className="data-disabled:opacity-50"
+          onClick={() =>
+            probeAll.mutate(undefined, {
+              onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
+              onError: (e) => g.flash(e.message),
+            })
+          }
+        >
+          {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+          {probeAll.isPending ? "Probing…" : "Probe all"}
+        </Button>
+      )}
       {watch && <Blocked reason={unavailable}>{watch}</Blocked>}
     </PageHeader>
   )
@@ -57,7 +83,7 @@ export function EndpointsView() {
       {header}
       {unavailable && (
         <Note role="alert" className="flex gap-2 text-foreground">
-          <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
+          <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
           {unavailable}. Endpoints cannot be probed until this is resolved.
         </Note>
       )}
@@ -67,37 +93,94 @@ export function EndpointsView() {
         <Note>{endpoints.error.message}</Note>
       ) : (
         <>
-          {list.length > 0 && <EndpointSummary endpoints={list} />}
-          <EndpointTable key={failing ? "failing" : "all"} endpoints={list} initial={failing ? "failing" : "all"} />
+          {list.length > 0 && (
+            <EndpointTiles endpoints={list} certificates={certificates.data} filter={filter} onFilter={setFilter} pending={certificates.isPending} />
+          )}
+          <EndpointTable endpoints={list} certificates={certificates.data} people={people} filter={filter} onFilter={setFilter} />
         </>
       )}
     </Page>
   )
 }
 
-/** How many pass, fail, did not answer, or wait for their first probe. */
-function EndpointSummary({ endpoints }: { endpoints: ApiEndpoint[] }) {
-  const count = (o: ApiEndpoint["outcome"]) => endpoints.filter((e) => e.outcome === o).length
-  const probed = endpoints.length - count(null)
-  const parts: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: "holds", label: OUTCOME_LABEL.holds, value: count("holds"), tone: "ok" },
-    { key: "fails", label: OUTCOME_LABEL.fails, value: count("fails"), tone: "bad" },
-    { key: "unreachable", label: OUTCOME_LABEL.unreachable, value: count("unreachable"), tone: "warn" },
-    ...(count(null) ? [{ key: "new", label: "Pending", value: count(null), tone: "muted" as const }] : []),
+/**
+ * Three figure tiles: the requirement (post-quantum key exchange), how the
+ * endpoints authenticate, and when the certificates issued here and served on
+ * them run out. The first narrows the table to the failing ones.
+ */
+function EndpointTiles({
+  endpoints,
+  certificates,
+  filter,
+  onFilter,
+  pending,
+}: {
+  endpoints: ApiEndpoint[]
+  certificates: Record<string, ApiCertificate> | undefined
+  filter: EndpointFilter
+  onFilter: (f: EndpointFilter) => void
+  pending: boolean
+}) {
+  const parts = endpointParts(endpoints)
+  const probed = endpoints.filter((e) => e.outcome !== null)
+  const passing = parts[0].n
+  const authed = probed.filter((e) => e.report?.signature)
+  const pqcAuth = authed.filter((e) => safeClass(authClass(e))).length
+  const issued = endpoints.map((e) => (e.served ? certificates?.[e.served.serial] : undefined)).filter((c): c is ApiCertificate => !!c && c.status !== "revoked")
+  const soon = issued.filter((c) => daysLeft(c.notAfter) <= 30).length
+  const external = probed.filter((e) => !e.served && e.outcome !== "unreachable").length
+  const failing = filter === "failing"
+  const tiles: Tile[] = [
+    {
+      key: "requirement",
+      area: "Requirement",
+      label: "Key exchange",
+      figure: passing,
+      context: `of ${probed.length} negotiate post-quantum key exchange`,
+      bar: { label: parts.map((p) => `${p.n} ${p.word.toLowerCase()}`).join(", "), parts: parts.map((p) => ({ key: p.key, value: p.n, tone: p.tone })) },
+      counts: parts.map((p) => ({ key: p.key, tone: p.tone, n: p.n, word: p.word.toLowerCase() })),
+      action: { label: failing ? "Show all" : "Show failing", pressed: failing, onClick: () => onFilter(failing ? "all" : "failing") },
+    },
+    {
+      key: "authentication",
+      area: "Certificates",
+      label: "Authentication",
+      figure: pqcAuth,
+      context: `of ${authed.length} authenticate with ML-DSA`,
+      bar: {
+        label: `${pqcAuth} ML-DSA, ${authed.length - pqcAuth} classical`,
+        parts: [
+          { key: "pqc", value: pqcAuth, tone: "ok" },
+          { key: "classical", value: authed.length - pqcAuth, tone: "warn" },
+        ],
+      },
+      counts: [
+        { key: "pqc", tone: "ok", n: pqcAuth, word: "ML-DSA" },
+        { key: "classical", tone: "warn", n: authed.length - pqcAuth, word: "classical" },
+      ],
+      action: { href: certificatesHref({}), label: "Certificates" },
+    },
+    {
+      key: "expiry",
+      area: "Certificates",
+      label: "Expiry",
+      state: pending ? "loading" : "ready",
+      figure: soon,
+      context: `of ${issued.length} issued here expire within 30 days`,
+      bar: {
+        label: `${soon} within 30 days, ${issued.length - soon} later`,
+        parts: [
+          { key: "soon", value: soon, tone: "default" },
+          { key: "later", value: issued.length - soon, tone: "ok" },
+        ],
+      },
+      counts: [
+        { key: "soon", tone: "default", n: soon, word: "within 30 days" },
+        { key: "later", tone: "ok", n: issued.length - soon, word: "longer" },
+        { key: "external", tone: "muted", n: external, word: "issued externally" },
+      ],
+      action: { href: certificatesHref({ status: "expiring" }), label: "Certificates", name: "expiring" },
+    },
   ]
-  return (
-    <section aria-label="Endpoint summary">
-      <Card className="flex-row flex-wrap items-center gap-x-8 gap-y-3 px-4">
-        <KeyFigure
-          value={count("holds")}
-          tone={probed && count("holds") === probed ? "ok" : "default"}
-          note={`of ${probed} probed ${count("holds") === 1 ? "negotiates" : "negotiate"} post-quantum key exchange`}
-        />
-        <div className="flex min-w-60 flex-1 flex-col gap-2">
-          <MixBar label={parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")} parts={parts} />
-          <MixLegend parts={parts} />
-        </div>
-      </Card>
-    </section>
-  )
+  return <TileStrip label="Endpoint summary" tiles={tiles} />
 }

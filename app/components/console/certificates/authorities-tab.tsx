@@ -15,7 +15,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
-import { ClassTag, cnOf } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
+import { cnOf } from "@/components/console/certificates/vocabulary"
 import { CopyButton } from "@/components/console/copy-button"
 import { EditButton, EditForm, InlineEdit, useEditing } from "@/components/console/inline-edit"
 import { Eyebrow, Note, softBadge } from "@/components/console/primitives"
@@ -141,7 +142,7 @@ function AuthorityCard({ a }: { a: ApiAuthority }) {
                   <div className="text-muted-foreground">Expires {fdate(t.notAfter)}</div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono">{t.algorithm}</span>
-                    <ClassTag cls={t.keyClass} />
+                    <ClassMark cls={t.keyClass} />
                     <span className="text-muted-foreground">
                       · path length {t.pathLen ?? 0} ·{" "}
                       {t.role === "root" && a.intermediate ? "signs the issuing CA and its own CRL" : "signs end-entity certificates"}

@@ -9,8 +9,9 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ClassMark } from "@/components/console/class-mark"
 import { CertificateListItem } from "@/components/console/certificates/certificates-tab"
-import { CertExpiry, CertStatusMark, ClassTag, PROFILE_LABEL } from "@/components/console/certificates/vocabulary"
+import { CertExpiry, CertStatusMark, PROFILE_LABEL } from "@/components/console/certificates/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
@@ -458,7 +459,7 @@ function Certificates({ a }: { a: ApiAccount }) {
                       <TableCell className={cell}>
                         <span className="inline-flex items-center gap-1.5 text-xs">
                           <span className="font-mono">{c.keyAlgorithm}</span>
-                          <ClassTag cls={c.keyClass} />
+                          <ClassMark cls={c.keyClass} />
                         </span>
                       </TableCell>
                       <TableCell className={cn(cell, "text-xs")}>

@@ -6,7 +6,7 @@ import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassTag } from "@/components/console/certificates/vocabulary"
+import { ClassMark } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { kexClass, keyExchangeLabel, protocolFamily, RiskBadge, RISKS } from "@/components/console/inventory/vocabulary"
@@ -85,7 +85,7 @@ export function InventoryAlgorithms({
                   </span>
                 </span>
                 <span className="flex shrink-0 flex-col items-end gap-1">
-                  <ClassTag cls={a.cls} />
+                  <ClassMark cls={a.cls} />
                 </span>
                 <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               </button>
@@ -116,7 +116,7 @@ export function InventoryAlgorithms({
                     <span className="text-xs text-muted-foreground">{a.protocols.join(", ")}</span>
                   </TableCell>
                   <TableCell className={tableCell}>
-                    <ClassTag cls={a.cls} />
+                    <ClassMark cls={a.cls} />
                   </TableCell>
                   <TableCell className={cn(tableCell, "text-right font-mono")}>{a.pairs}</TableCell>
                   <TableCell className={tableCell}>

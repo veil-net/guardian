@@ -22,6 +22,7 @@ import {
   NeedsAuditor,
   PolicyChoice,
   ScopeControls,
+  ScopeSheet,
   useRealmName,
   useScopeRealms,
   WindowChoice,
@@ -32,7 +33,7 @@ import { ServiceSheet, type OpenPair } from "@/components/console/inventory/serv
 import { ALL_REALMS, discoverHref, inventoryHref, scopeFrom } from "@/components/console/inventory/vocabulary"
 import { stagger, staggerItem } from "@/components/console/motion"
 import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
-import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import { useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
@@ -72,18 +73,21 @@ function Discover() {
     <PageHeader
       title="Discover"
       description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints."
-      scope={g.can.audit && <RealmScope place="page" />}
+      scope={g.can.audit && <ScopeSheet scope={scope} set={set} />}
     >
       {g.can.audit && (
-        <ScopeControls>
-          <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
-          <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
+        <>
+          {/* On a phone the scope sheet holds these. */}
+          <ScopeControls className="max-md:hidden">
+            <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
+            <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
+          </ScopeControls>
           {/* A link: the browser saves the CycloneDX file the API names. */}
           <a href={cbom} download className={cn(buttonVariants())}>
             <DownloadIcon data-icon="inline-start" />
             Export CBOM
           </a>
-        </ScopeControls>
+        </>
       )}
     </PageHeader>
   )
@@ -150,7 +154,13 @@ function Discover() {
       {header}
       <ProductPages product="discover" />
       {body}
-      <ServiceSheet open={open} window={scope.window} policy={scope.policy} onClose={() => setOpen(null)} />
+      <ServiceSheet
+        open={open}
+        window={scope.window}
+        policy={scope.policy}
+        plan={inv.data && { services: inv.data.services, realm: scope.realm }}
+        onClose={() => setOpen(null)}
+      />
     </Page>
   )
 }

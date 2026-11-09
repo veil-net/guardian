@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, productPages, test } from "./fixtures"
+import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, productPages, test } from "./fixtures"
 
 /**
  * Discover's overview over the fixture fleet. Every realm sums to 41 service
@@ -16,12 +16,13 @@ const readiness = (page: Page) => page.getByRole("region", { name: "Readiness" }
 test("every realm, summed: readiness, coverage, remediation, exposures, changes, certificates and endpoints", async ({ page }) => {
   await page.goto("/discover")
   await expect(page.getByRole("heading", { level: 1, name: "Discover", exact: true })).toBeVisible()
-  await expect(page.getByLabel("Realm")).toHaveValue("all")
+  await expectRealm(page, "all")
   // Out of the 39 that use cryptography: the 2 with none are neither at risk nor quantum-safe.
   await expect(readiness(page)).toContainText("49%")
-  await expect(readiness(page)).toContainText("of 39 cryptographic service pairs are quantum-safe")
+  await expect(readiness(page)).toContainText("19 of 39 cryptographic pairs")
+  // The mix in severity order, the worst first.
   await expect(
-    readiness(page).getByRole("img", { name: /^Risk mix: 19 quantum-safe, \d+ medium, \d+ high, \d+ critical, \d+ not assessed, 2 no cryptography$/ })
+    readiness(page).getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, 19 quantum-safe, \d+ not assessed, 2 no cryptography$/ })
   ).toBeVisible()
   await expect(readiness(page)).toContainText("of 17 nodes reporting")
 
@@ -48,7 +49,7 @@ test("every realm, summed: readiness, coverage, remediation, exposures, changes,
 test("one realm's figures, each leading to its pairs, and back returns here", async ({ page }) => {
   await page.goto("/discover?realm=office")
   await expect(readiness(page)).toContainText("40%")
-  await expect(readiness(page)).toContainText("of 30 cryptographic service pairs are quantum-safe")
+  await expect(readiness(page)).toContainText("12 of 30 cryptographic pairs")
   for (const name of ["Quantum-safe 12", "Medium 1", "High 11", "Critical 4", "Not assessed 2", "No cryptography 1"])
     await expect(readiness(page).getByRole("link", { name, exact: true })).toBeVisible()
   await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveAttribute(
@@ -99,13 +100,14 @@ test("a top exposure opens its finding", async ({ page }) => {
 
 test("the policy and the window are asked of the API, and kept in the address", async ({ page }) => {
   await page.goto("/discover?realm=office")
-  await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: "CNSA 2.0" }).click()
+  await discoverScope(page, { policy: "CNSA 2.0" })
   await expect(page).toHaveURL(/policy=cnsa/)
   // Under CNSA 2.0 only vault's ML-KEM-1024 still passes.
   await expect(readiness(page)).toContainText("3%")
-  await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: "24 h" }).click()
+  await expect(readiness(page)).toContainText("1 of 30 cryptographic pairs")
+  await discoverScope(page, { window: "24 h" })
   await expect(page).toHaveURL(/window=24h/)
-  await expect(readiness(page)).toContainText("of 29 cryptographic service pairs are quantum-safe")
+  await expect(readiness(page)).toContainText(/\d+ of 29 cryptographic pairs/)
   await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveAttribute(
     "href",
     "/api/guardian/realms/office/inventory/cbom?window=24h&source=all&policy=cnsa"

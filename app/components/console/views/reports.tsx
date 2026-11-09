@@ -1,51 +1,57 @@
 "use client"
 
 import * as React from "react"
-import { DownloadIcon, FileBadgeIcon, FileJsonIcon, FileSpreadsheetIcon, PrinterIcon } from "lucide-react"
+import Link from "next/link"
+import { DownloadIcon, FileJsonIcon, FileSpreadsheetIcon, PrinterIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import {
   NeedsAuditor,
   PolicyChoice,
-  SourceChoice,
+  ScopeControls,
+  ScopeSheet,
   useRealmName,
   useScopeRealms,
-  useScopeWords,
   WindowChoice,
 } from "@/components/console/discover/scope"
-import { isPqcKey } from "@/components/console/certificates/vocabulary"
+import { ExportMatrix, type ExportRow } from "@/components/console/export-matrix"
+import { TileCounts } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
-import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { useScopedParams } from "@/components/console/realm-scope"
 import {
   ALL_REALMS,
   cryptographicPairs,
   discoverHref,
+  inventoryHref,
   POLICY_LABEL,
   RiskBadge,
   scopeFrom,
   serviceName,
+  SOURCE_LABEL,
   WINDOW_WORDS,
   type DiscoverScope,
 } from "@/components/console/inventory/vocabulary"
 import {
-  Blocked,
   Eyebrow,
   FigureList,
   linkText,
   Loading,
+  Meter,
   Note,
   Page,
   PageHeader,
   PanelHeader,
+  StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { certificatesCsvHref, useCertificates } from "@/hooks/use-certificates"
+import { certificatesCsvHref, useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import {
   allRealmsCbomHref,
@@ -55,14 +61,14 @@ import {
   type InventoryFilters,
   type ScopedInventory,
 } from "@/hooks/use-inventory"
-import type { ApiCertificate } from "@/lib/guardian/api-types"
+import type { ApiCertificate, InventorySource } from "@/lib/guardian/api-types"
 import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
 
 /**
- * Evidence to hand over: the CBOM, the raw inventory, every certificate, and a
- * one-page readiness summary the browser prints. Every download is a link the
- * browser saves, over the choices at the top. Auditors and up.
+ * Evidence to hand over: the CBOM and the inventory as one matrix by realm,
+ * every certificate, and a one-page readiness summary the browser prints.
+ * Every download is a link the browser saves, over the choices at the top.
+ * Auditors and up.
  */
 export function ReportsView() {
   return (
@@ -74,6 +80,10 @@ export function ReportsView() {
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
+/** `pqc-office-2026-09-23`: the name the API gives a realm's export, for the tooltip on its link. */
+const exportName = (realm: string) =>
+  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${new Date(getNow()).toISOString().slice(0, 10)}`
+
 function Reports() {
   const g = useConsole()
   const ids = g.realms.map((r) => r.id)
@@ -81,16 +91,34 @@ function Reports() {
   const [scope, set] = useScopedParams((sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm }), (p) => discoverHref("/discover/reports", p))
   const filters: InventoryFilters = { window: scope.window, source: scope.source, policy: scope.policy }
   const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.audit })
-  const each = useRealmInventories(ids, filters, { enabled: g.can.audit })
   const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const network = React.useId()
 
   const header = (
     <PageHeader
       className="print:hidden"
       title="Reports"
-      scope={g.can.audit && <RealmScope place="page" />}
+      scope={g.can.audit && <ScopeSheet scope={scope} set={set} onSource={(source) => set({ source })} />}
       description="Export the CBOM, the inventory and a readiness summary as evidence."
-    />
+    >
+      {g.can.audit && (
+        // These apply to every download below; on a phone, the scope sheet holds them.
+        <ScopeControls className="max-md:hidden">
+          <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
+          <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
+          <span className="flex items-center gap-2">
+            <label htmlFor={network} className="text-xs font-medium text-muted-foreground">
+              Network
+            </label>
+            <NativeSelect id={network} value={scope.source} onChange={(e) => set({ source: e.target.value as InventorySource })} className="w-36">
+              <NativeSelectOption value="all">All</NativeSelectOption>
+              <NativeSelectOption value="interfaces">Host network</NativeSelectOption>
+              <NativeSelectOption value="overlay">Overlay</NativeSelectOption>
+            </NativeSelect>
+          </span>
+        </ScopeControls>
+      )}
+    </PageHeader>
   )
   if (!g.can.audit)
     return (
@@ -104,240 +132,225 @@ function Reports() {
   return (
     <Page>
       {header}
-      <section aria-label="Export filters" className="print:hidden">
-        <Card className="gap-3 px-4">
-          <div className="flex flex-wrap items-end gap-x-6 gap-y-3 max-sm:flex-col max-sm:items-stretch">
-            <Choice label="Policy">
-              <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
-            </Choice>
-            <Choice label="Window">
-              <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
-            </Choice>
-            <Choice label="Network">
-              <SourceChoice value={scope.source} onChange={(source) => set({ source })} />
-            </Choice>
-          </div>
-          <p className="text-xs text-muted-foreground sm:text-right">These filters apply to every download below.</p>
-        </Card>
-      </section>
-
-      <Downloads scope={scope} filters={filters} />
-
-      <EachRealm reports={each.reports} pending={each.pending} error={each.error} filters={filters} />
-
-      <section aria-labelledby="summary-preview" className="flex flex-col gap-2">
-        <h2 id="summary-preview" className="text-sm font-semibold print:hidden">
-          Readiness summary preview
-        </h2>
-        {inv.pending ? (
-          <Loading label="Loading inventory…" lines={6} />
-        ) : inv.error || !inv.data ? (
-          <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
-        ) : (
-          <Summary inv={inv.data} scope={scope} certs={Object.values(certificates.data ?? {})} />
-        )}
-      </section>
+      <InventoryExports scope={scope} filters={filters} />
+      <div className="flex flex-wrap items-start gap-4">
+        <section aria-labelledby="readiness-summary" className="min-w-0 grow-999 basis-150">
+          <Card className="gap-0 py-0 print:bg-transparent print:ring-0">
+            <PanelHeader
+              className="print:hidden"
+              title={<span id="readiness-summary">Readiness summary</span>}
+              meta="One page for briefings · print or save as PDF"
+              action={
+                <Button variant="outline" size="sm" onClick={() => window.print()}>
+                  <PrinterIcon data-icon="inline-start" />
+                  Print summary
+                </Button>
+              }
+            />
+            <div className="bg-muted p-6 max-sm:p-3 print:bg-transparent print:p-0">
+              {inv.pending ? (
+                <Loading label="Loading inventory…" lines={6} className="bg-card p-6" />
+              ) : inv.error || !inv.data ? (
+                <Note>{inv.error?.message ?? "The inventory could not be loaded."}</Note>
+              ) : (
+                <Summary inv={inv.data} scope={scope} certs={Object.values(certificates.data ?? {})} />
+              )}
+            </div>
+          </Card>
+        </section>
+        <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} className="min-w-0 grow basis-80" />
+      </div>
     </Page>
   )
 }
 
-/** A control with its name over it, as a form lays one out. */
-function Choice({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Eyebrow aria-hidden>{label}</Eyebrow>
-      {children}
-    </div>
-  )
-}
-
-/** The four things to hand over, each with what it holds. */
-function Downloads({ scope, filters }: { scope: DiscoverScope; filters: InventoryFilters }) {
-  const words = useScopeWords()
+/** The CBOM and the inventory CSV as one matrix: every realm's, then each realm's, over the choices at the top. */
+function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: InventoryFilters }) {
+  const g = useConsole()
+  const ids = g.realms.map((r) => r.id)
+  const each = useRealmInventories(ids, filters, { enabled: true })
   const all = scope.realm === ALL_REALMS
-  return (
-    <section aria-label="Downloads" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 print:hidden">
-      <Export
-        icon={<FileJsonIcon />}
-        title="CBOM"
-        format="CycloneDX 1.6 · JSON"
-        text={all ? "All realms' service pairs as cryptographic assets, in one file." : "Each service pair as a cryptographic asset, with its protocol, group and risk."}
-        scope={words(scope)}
-      >
-        <a href={all ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)} download className={cn(buttonVariants())}>
-          <DownloadIcon data-icon="inline-start" />
-          Download CBOM
-        </a>
-      </Export>
-      <Export
-        icon={<FileSpreadsheetIcon />}
-        title="Inventory"
-        format="CSV · M-23-02 columns"
-        text="One row per service pair, for spreadsheets and ticketing systems."
-        scope={words(scope)}
-      >
-        {all ? (
-          // A CSV covers one realm: the state forbids it here, so it says why.
-          <Blocked reason="Each CSV covers one realm. Select a realm above, or download each realm's CSV below." className="self-start">
-            <Button variant="outline" disabled>
-              <DownloadIcon data-icon="inline-start" />
-              Download CSV
-            </Button>
-          </Blocked>
-        ) : (
-          <a href={inventoryExportHref(scope.realm, "csv", filters)} download className={cn(buttonVariants({ variant: "outline" }))}>
-            <DownloadIcon data-icon="inline-start" />
-            Download CSV
-          </a>
-        )}
-      </Export>
-      <Export
-        icon={<FileBadgeIcon />}
-        title="Certificates"
-        format="CSV · all authorities"
-        text="Every certificate this guardian issued: subject names, key, issuer, validity and revocation status."
-        scope="All authorities; the filters do not apply"
-      >
-        <a href={certificatesCsvHref} download className={cn(buttonVariants({ variant: "outline" }))}>
-          <DownloadIcon data-icon="inline-start" />
-          Download CSV
-        </a>
-      </Export>
-      <Export
-        icon={<PrinterIcon />}
-        title="Readiness summary"
-        format="Print or save as PDF"
-        text="A one-page summary for briefings, generated in the browser from the same figures."
-        scope="Preview below"
-      >
-        <Button variant="outline" onClick={() => window.print()}>
-          <PrinterIcon data-icon="inline-start" />
-          Print summary
-        </Button>
-      </Export>
-    </section>
-  )
-}
-
-function Export({
-  icon,
-  title,
-  format,
-  text,
-  scope,
-  children,
-}: {
-  icon: React.ReactNode
-  title: string
-  format: string
-  text: string
-  scope: string
-  children: React.ReactNode
-}) {
-  return (
-    <Card className="gap-3 px-4">
-      <span aria-hidden className="flex size-8 items-center justify-center bg-muted text-muted-foreground [&_svg]:size-4">
-        {icon}
+  const share = (safe: number, cryptographic: number) =>
+    cryptographic ? (
+      <span className="flex items-center gap-2">
+        <span className="min-w-12 flex-1">
+          <Meter value={pct(safe, cryptographic)} tone="ok" label={`${pct(safe, cryptographic)}% quantum-safe`} />
+        </span>
+        <span className="w-10 shrink-0 text-right font-mono text-xs">{pct(safe, cryptographic)}%</span>
       </span>
-      <h2 className="text-base font-semibold">{title}</h2>
-      <Badge variant="outline" className="self-start">
-        {format}
-      </Badge>
-      <p className="text-sm text-muted-foreground">{text}</p>
-      <p className="mt-auto text-xs text-muted-foreground">{scope}</p>
-      <div className="flex [&>a]:self-start">{children}</div>
-    </Card>
+    ) : (
+      <span className="text-xs text-muted-foreground">—</span>
+    )
+
+  // Every realm summed, from the same reads as each realm's own row.
+  const sum = { pairs: 0, safe: 0, none: 0, machines: 0, reporting: 0, recorded: 0 }
+  each.reports.forEach((r) => {
+    if (!r) return
+    sum.pairs += r.summary.pairs
+    sum.safe += r.summary.safe
+    sum.none += r.summary.none
+    sum.machines += r.coverage.machines
+    sum.reporting += r.coverage.reporting
+    if (r.summary.pairs) sum.recorded += 1
+  })
+
+  const rows: ExportRow[] = [
+    {
+      key: ALL_REALMS,
+      name: "All realms",
+      meta: `${plural(sum.recorded, "realm")} with records · ${sum.reporting} of ${plural(sum.machines, "node")} reporting`,
+      current: all,
+      figures: { pairs: <span className="font-mono">{sum.pairs}</span>, safe: share(sum.safe, cryptographicPairs(sum)) },
+      files: sum.pairs
+        ? {
+            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${exportName("all realms")}-cbom.json` },
+            csv: "Per realm, below",
+          }
+        : {},
+    },
+    ...g.realms.map((r, i): ExportRow => {
+      const rep = each.reports[i]
+      const name = g.realmLabel(r)
+      const pairs = rep?.summary.pairs ?? 0
+      return {
+        key: r.id,
+        name,
+        meta: (
+          <>
+            <span className="font-mono">{r.cidr}</span> · {rep?.coverage.lastRecordAt ? `Last record ${ago(rep.coverage.lastRecordAt)}` : "No records yet"}
+          </>
+        ),
+        current: scope.realm === r.id,
+        figures: { pairs: <span className="font-mono">{pairs}</span>, safe: rep ? share(rep.summary.safe, cryptographicPairs(rep.summary)) : null },
+        files: pairs
+          ? {
+              cbom: { href: inventoryExportHref(r.id, "cbom", filters), label: "CBOM", name: `Download ${name} CBOM`, file: `${exportName(r.name)}-cbom.json` },
+              csv: { href: inventoryExportHref(r.id, "csv", filters), label: "CSV", name: `Download ${name} inventory CSV`, file: `${exportName(r.name)}-inventory.csv` },
+            }
+          : {},
+      }
+    }),
+  ]
+  const silent = sum.machines - sum.reporting
+  return (
+    <ExportMatrix
+      className="print:hidden"
+      title="Inventory exports"
+      meta={`${WINDOW_WORDS[scope.window]} to ${fdate(new Date(getNow()).toISOString())} · ${POLICY_LABEL[scope.policy]} · ${scope.source === "all" ? "all traffic" : SOURCE_LABEL[scope.source]}`}
+      formats={[
+        {
+          key: "cbom",
+          icon: <FileJsonIcon />,
+          title: "CBOM",
+          format: "CycloneDX 1.6 · JSON · every realm or one",
+          text: "Each service pair as a cryptographic asset: protocol, algorithm, risk, remediation and the nodes that observed it.",
+        },
+        {
+          key: "csv",
+          icon: <FileSpreadsheetIcon />,
+          title: "Inventory",
+          format: "CSV · M-23-02 columns · one realm per file",
+          text: "One row per service pair: nodes, service, protocol, key exchange, risk, reason, remediation, first and last seen.",
+        },
+      ]}
+      figures={[
+        { key: "pairs", label: "Service pairs", className: "w-24 text-right" },
+        { key: "safe", label: "Quantum-safe", className: "w-40" },
+      ]}
+      downloads={[
+        { key: "cbom", label: "CBOM" },
+        { key: "csv", label: "Inventory CSV" },
+      ]}
+      rows={rows}
+      pending={each.pending}
+      error={each.error}
+      note={
+        <>
+          <span className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+            <StatusDot tone={silent ? "default" : "ok"} className="mt-1 size-2" />
+            <span className="text-foreground/60">
+              Built from flow records of{" "}
+              <b className="font-semibold text-foreground tabular-nums">
+                {sum.reporting} of {sum.machines}
+              </b>{" "}
+              nodes.{silent ? ` Traffic of the ${plural(silent, "node")} without records is not included.` : ""}
+            </span>
+          </span>
+          <Link href={inventoryHref({ realm: scope.realm, window: scope.window, tab: "observers" })} className={cn(linkText, "ml-auto text-xs font-medium")}>
+            Observers
+          </Link>
+        </>
+      }
+    />
   )
 }
 
-/** Each realm's figures over the choices, and its own two files. */
-function EachRealm({
-  reports,
+/** Every certificate this guardian issued, as one CSV: what it holds and what of the scope applies to it. */
+function CertificatesExport({
+  certs,
   pending,
   error,
-  filters,
+  className,
 }: {
-  reports: ReturnType<typeof useRealmInventories>["reports"]
+  certs: Record<string, ApiCertificate> | undefined
   pending: boolean
   error: Error | null
-  filters: InventoryFilters
+  className?: string
 }) {
-  const g = useConsole()
-  // The links take the size of the text they sit in: a phone's row, or the table's small download cell.
-  const files = (realmId: string, name: string, size?: "text-xs") => (
-    <span className="flex justify-end gap-3">
-      <a href={inventoryExportHref(realmId, "cbom", filters)} download className={cn(linkText, "inline-flex items-center gap-1 font-medium", size)} aria-label={`${name} CBOM`}>
-        CBOM
-      </a>
-      <a href={inventoryExportHref(realmId, "csv", filters)} download className={cn(linkText, "inline-flex items-center gap-1 font-medium", size)} aria-label={`${name} CSV`}>
-        CSV
-      </a>
-    </span>
-  )
+  const authorities = useAuthorities({ enabled: true, poll: false })
+  const list = Object.values(certs ?? {})
+  const n = (s: ApiCertificate["status"]) => list.filter((c) => c.status === s).length
+  const authorityCount = Object.keys(authorities.data ?? {}).length
   return (
-    <Card className="gap-0 py-0 print:hidden">
-      <PanelHeader title="By realm" meta="CBOM and CSV per realm" />
-      {pending ? (
-        <Loading label="Loading realms…" lines={4} className="p-4" />
-      ) : error ? (
-        <Note className="m-4">{error.message}</Note>
-      ) : (
-        <>
-          <ul aria-label="By realm" className="divide-y md:hidden">
-            {g.realms.map((r, i) => {
-              const rep = reports[i]
-              const name = g.realmLabel(r)
-              return (
-                <li key={r.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="font-medium">{name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {rep?.summary.pairs ? `${plural(rep.summary.pairs, "pair")} · ${pct(rep.summary.safe, cryptographicPairs(rep.summary))}% quantum-safe` : "No records yet"}
-                    </span>
-                  </span>
-                  {rep?.summary.pairs ? files(r.id, name) : <span className="text-xs text-muted-foreground">Nothing to export</span>}
-                </li>
-              )
-            })}
-          </ul>
-          <Table className="max-md:hidden">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={tableHead}>Realm</TableHead>
-                <TableHead className={cn(tableHead, "w-32 text-right")}>Service pairs</TableHead>
-                <TableHead className={cn(tableHead, "w-32 text-right")}>Quantum-safe</TableHead>
-                <TableHead className={cn(tableHead, "w-40 text-right")}>Download</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {g.realms.map((r, i) => {
-                const rep = reports[i]
-                const name = g.realmLabel(r)
-                const pairs = rep?.summary.pairs ?? 0
-                const cryptographic = rep ? cryptographicPairs(rep.summary) : 0
-                return (
-                  <TableRow key={r.id} className="hover:bg-transparent">
-                    <TableCell className={tableCell}>
-                      <span className="block font-medium">{name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {rep?.coverage.lastRecordAt ? `Last record ${ago(rep.coverage.lastRecordAt)}` : "No records yet"}
-                      </span>
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "text-right font-mono")}>{pairs}</TableCell>
-                    <TableCell className={cn(tableCell, "text-right font-mono", cryptographic && rep!.summary.safe === cryptographic && toneText.ok)}>
-                      {cryptographic ? `${pct(rep!.summary.safe, cryptographic)}%` : <span className="text-muted-foreground">—</span>}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "text-right text-xs")}>
-                      {pairs ? files(r.id, name, "text-xs") : <span className="text-muted-foreground">Nothing to export</span>}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </>
-      )}
-    </Card>
+    <section aria-labelledby="certificates-export" className={cn("print:hidden", className)}>
+      <Card className="gap-0 py-0">
+        <PanelHeader
+          title={<span id="certificates-export">Certificates</span>}
+          meta="CSV · all authorities"
+          action={
+            <a href={certificatesCsvHref} download title="certificates.csv" aria-label="Download the certificates CSV" className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <DownloadIcon data-icon="inline-start" />
+              CSV
+            </a>
+          }
+        />
+        {pending ? (
+          <Loading label="Loading certificates…" lines={4} className="p-4" />
+        ) : error ? (
+          <Note className="m-4">{error.message}</Note>
+        ) : (
+          <div className="flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="text-3xl font-semibold tracking-tight tabular-nums">{list.length}</span>
+              <span className="text-sm text-muted-foreground">
+                {list.length === 1 ? "certificate" : "certificates"} from {plural(authorityCount, "authority", "authorities")}
+              </span>
+            </div>
+            <TileCounts
+              counts={[
+                { key: "valid", tone: "ok", n: n("valid"), word: "valid" },
+                { key: "expiring", tone: "default", n: n("expiring"), word: "within 30 days" },
+                { key: "expired", tone: "bad", n: n("expired"), word: "expired" },
+                { key: "revoked", tone: "muted", n: n("revoked"), word: "revoked" },
+              ]}
+            />
+            <p className="text-xs text-foreground/60">
+              Serial, names, where each is used, key and its class, authentication, issuer, validity and status.
+            </p>
+            <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 border-t pt-3 text-xs">
+              <dt className="text-muted-foreground">Covers</dt>
+              <dd>Every certificate, all authorities</dd>
+              <dt className="text-muted-foreground">Window</dt>
+              <dd>Not applied: every certificate issued</dd>
+              <dt className="text-muted-foreground">Realm scope</dt>
+              <dd>Not applied</dd>
+              <dt className="text-muted-foreground">File</dt>
+              <dd className="font-mono">certificates.csv</dd>
+            </dl>
+          </div>
+        )}
+      </Card>
+    </section>
   )
 }
 
@@ -360,7 +373,7 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
   return (
     <article
       aria-label="Readiness summary"
-      className="flex max-w-3xl flex-col gap-6 bg-card p-8 ring-1 ring-foreground/10 max-sm:p-4 print:max-w-none print:p-0 print:ring-0"
+      className="mx-auto flex max-w-3xl flex-col gap-5 bg-card p-8 ring-1 ring-foreground/10 max-sm:p-4 print:max-w-none print:p-0 print:ring-0"
     >
       <header className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
@@ -373,7 +386,7 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
         </div>
         <div className="text-right">
           {/* Out of the pairs that use cryptography, as every share on Discover is. */}
-          <div className={cn("font-mono text-3xl font-semibold", toneText.ok)}>{pct(s.safe, cryptographicPairs(s))}%</div>
+          <div className="font-mono text-3xl font-semibold">{pct(s.safe, cryptographicPairs(s))}%</div>
           <div className="text-xs text-muted-foreground">quantum-safe</div>
         </div>
       </header>
@@ -382,8 +395,8 @@ function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverS
         className="grid-cols-2 gap-4 border-t pt-4 sm:grid-cols-4"
         figures={[
           { label: "Service pairs", value: s.pairs },
-          { label: "Critical", value: s.critical, tone: s.critical ? "bad" : "default" },
-          { label: "High", value: s.high },
+          { label: "Critical", value: s.critical, tone: "bad" },
+          { label: "High", value: s.high, tone: "warn" },
           { label: "Nodes reporting", value: inv.coverage.reporting, note: `of ${inv.coverage.machines}` },
         ]}
       />

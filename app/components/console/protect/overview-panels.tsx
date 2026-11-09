@@ -35,7 +35,7 @@ import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import type { ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
 import { ago, ftime, plural, tierLabel } from "@/lib/guardian/format"
-import { meterTone, toneBadge, toneText, type Tone } from "@/lib/guardian/tone"
+import { timeLeftTone, timeLeftWord, toneBadge, toneText, type Tone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(id)}`
@@ -554,10 +554,15 @@ export function LatestControlCard({ className }: { className?: string }) {
   )
 }
 
-/** This guardian's own delegation from Traveller: days left, the meter and its facts. */
+/**
+ * This guardian's own delegation from Traveller, as Protect and the Overview
+ * show it: the days left in the page's colour with their level as a badge
+ * (`timeLeftTone`: within 30 days is Medium), the meter, and its facts.
+ */
 export function CredentialCard({ className }: { className?: string }) {
   const g = useConsole()
   const c = g.credential
+  const level = timeLeftTone(c.days)
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
       <PanelHeader
@@ -571,17 +576,24 @@ export function CredentialCard({ className }: { className?: string }) {
           </span>
         }
         meta={<span className="font-mono">{tierLabel(g.deployment.tier)}</span>}
-        stacked
+        action={
+          <Link href="/settings" className={cn(linkText, "text-xs font-medium")}>
+            Settings
+          </Link>
+        }
       />
       <div className="flex flex-col gap-3 p-4">
-        <div className="flex items-baseline gap-2">
-          <span className={cn("font-mono text-3xl font-semibold tracking-tight", toneText[c.tone])}>{Math.abs(c.days)}</span>
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">{Math.abs(c.days)}</span>
           <span className="text-sm text-muted-foreground">
             {/* A cut tree's delegation is in the past: "-7 days until" reads as nonsense. */}
             {c.days < 0 ? `days since it expired on ${c.notAfterLabel}` : `days until ${c.notAfterLabel}`}
           </span>
+          <Badge variant="outline" className={cn(toneBadge[level], "ml-auto self-center")}>
+            {timeLeftWord(c.days)}
+          </Badge>
         </div>
-        <Meter value={c.pct} tone={meterTone(c.tone)} label="Realm credential remaining" />
+        <Meter value={c.pct} tone={level} label="Realm credential remaining" />
         <FactList
           className="mt-1 border-t pt-3"
           keyClassName="w-24"
@@ -602,7 +614,7 @@ export function CredentialCard({ className }: { className?: string }) {
                   ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · OK`, tone: "ok" }
                   : { k: "Last renewal", v: "Not yet due · renews in its last 14 days" },
             { k: "Renews with", v: g.upstreamOffline ? "None · replaced manually with a new credential" : "Traveller · renewalUrl from the credential" },
-            { k: "Severed at", v: g.deployment.severedAt ? ftime(g.deployment.severedAt) : "—" },
+            ...(g.deployment.severedAt ? [{ k: "Severed at", v: ftime(g.deployment.severedAt) }] : []),
           ]}
         />
       </div>
@@ -691,8 +703,8 @@ function check(c: { status: string; latencyMs?: number } | undefined): { ver: st
   return { ver: c.latencyMs === undefined ? "Up" : `${c.latencyMs} ms`, tone: "ok" }
 }
 
-/** The stack behind this guardian, as `GET /health/ready` last answered. */
-export function HealthCard({ className }: { className?: string }) {
+/** The services behind this guardian, as `GET /health/ready` last answered, each with what it is for. */
+function useHealthServices() {
   const g = useConsole()
   const store = g.store
   const checks = g.health?.checks ?? {}
@@ -713,6 +725,28 @@ export function HealthCard({ className }: { className?: string }) {
   ]
   // What the probe itself answered: 200 only when every check is up.
   const answered = !g.health ? "No response" : g.health.status === "up" ? "200" : "503"
+  return { services, answered }
+}
+
+/** The services as rows: each its mark, its name, what it is for, and how it answered. */
+function ServiceRows({ services }: { services: ReturnType<typeof useHealthServices>["services"] }) {
+  return (
+    <ul>
+      {services.map((v) => (
+        <li key={v.name} className="flex items-center gap-2.5 border-b px-4 py-2.5 last:border-b-0">
+          <StatusDot tone={v.tone} label={v.ver} className="size-2" />
+          <span className="w-20 shrink-0 font-mono text-xs">{v.name}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{v.note}</span>
+          <span className="font-mono text-xs text-muted-foreground">{v.ver}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** The stack behind this guardian, as `GET /health/ready` last answered. */
+export function HealthCard({ className }: { className?: string }) {
+  const { services, answered } = useHealthServices()
 
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>
@@ -731,15 +765,53 @@ export function HealthCard({ className }: { className?: string }) {
           </Link>
         }
       />
-      <ul>
-        {services.map((v) => (
-          <li key={v.name} className="flex items-center gap-2.5 border-b px-4 py-2.5 last:border-b-0">
-            <StatusDot tone={v.tone} label={v.ver} className="size-2" />
-            <span className="w-20 shrink-0 font-mono text-xs">{v.name}</span>
-            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{v.note}</span>
-            <span className="font-mono text-xs text-muted-foreground">{v.ver}</span>
-          </li>
-        ))}
+      <ServiceRows services={services} />
+    </Card>
+  )
+}
+
+/**
+ * The Overview's platform panel: the services `GET /health/ready` reports, and
+ * under them the conflux this guardian serves and how many nodes export
+ * telemetry. Its link leads to the stack.
+ */
+export function PlatformCard({ className }: { className?: string }) {
+  const g = useConsole()
+  const { services, answered } = useHealthServices()
+  const conflux = useConflux().data
+  const exporting = g.active.filter((n) => n.exports).length
+  const served: Tone = !conflux ? "muted" : conflux.status.lastError ? "bad" : conflux.tag ? "ok" : "muted"
+  return (
+    <Card className={cn("min-w-0 gap-0 py-0", className)}>
+      <PanelHeader
+        title="Platform services"
+        meta={<span className="font-mono">GET /health/ready · {answered}</span>}
+        action={
+          <Link href="/deployment" className={cn(linkText, "text-xs font-medium")}>
+            Stack
+          </Link>
+        }
+      />
+      <ServiceRows services={services} />
+      <ul className="flex flex-wrap gap-x-4 gap-y-1.5 border-t px-4 py-3 text-xs">
+        <li className="flex items-center gap-1.5">
+          <StatusDot tone={served} className="size-2" />
+          {conflux ? (
+            conflux.status.lastError ? (
+              <>conflux update failed</>
+            ) : (
+              <>
+                conflux <span className="font-mono">{conflux.tag ?? "—"}</span> · {plural(conflux.binaries.length, "build")} served
+              </>
+            )
+          ) : (
+            "conflux unknown"
+          )}
+        </li>
+        <li className="flex items-center gap-1.5">
+          <StatusDot tone={g.store === "ok" ? "ok" : g.store === "down" ? "bad" : "muted"} className="size-2" />
+          {g.store === "none" ? "No telemetry store configured" : `${exporting} of ${plural(g.active.length, "node")} exporting telemetry`}
+        </li>
       </ul>
     </Card>
   )

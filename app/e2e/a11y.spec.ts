@@ -156,11 +156,18 @@ test.describe("overlays @a11y", () => {
 
   test("a service pair's sheet, the filters, and the exports", async ({ page, expectAccessible }) => {
     await page.goto("/discover/inventory?q=10.20.0.12")
-    // A phone's filters open over the table: checked as they are drawn there.
+    // A phone's filters and scope are sheets over the table: checked as they are drawn there.
     if (isMobile(page)) {
       await page.getByRole("button", { name: /^Filters/ }).click()
       await expect(page.getByRole("checkbox", { name: /^Critical \d+$/ })).toBeVisible()
-      await expectAccessible("main")
+      await expectAccessible("[data-slot=sheet-content]")
+      await dialog(page, "Filters").getByRole("button", { name: /^Show \d+ connections?$/ }).click()
+      await expectNoOverlay(page)
+      await page.getByRole("button", { name: /^Scope: / }).click()
+      await expect(dialog(page, "Scope").getByRole("radio", { name: /^All realms/ })).toBeVisible()
+      await expectAccessible("[data-slot=sheet-content]")
+      await dialog(page, "Scope").getByRole("button", { name: "Done" }).click()
+      await expectNoOverlay(page)
     }
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     await expect(dialog(page, "10.20.0.12:5432")).toContainText("Observed by")

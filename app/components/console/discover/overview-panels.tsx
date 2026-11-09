@@ -8,14 +8,17 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ClassTag, endpointName, isPqcKey, OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
+import { Algorithm, ClassMark } from "@/components/console/class-mark"
+import { endpointName, isPqcKey, OUTCOME_LABEL, OUTCOME_TONE } from "@/components/console/certificates/vocabulary"
 import { InfoTip } from "@/components/console/info-tip"
 import { algorithmsOf } from "@/components/console/inventory/algorithms"
 import { safePct, TrendChart } from "@/components/console/inventory/charts"
-import { KeyExchange, WhoMustChange } from "@/components/console/inventory/connections"
+import { WhoMustChange } from "@/components/console/inventory/connections"
 import {
-  inventoryHref,
   cryptographicPairs,
+  inventoryHref,
+  kexClass,
+  keyExchangeLabel,
   protocolGroup,
   protocolLabel,
   RISK_SHORT,
@@ -28,13 +31,11 @@ import {
 } from "@/components/console/inventory/vocabulary"
 import {
   BarList,
-  Eyebrow,
   FigureList,
   KeyFigure,
   linkText,
   Loading,
   MixBar,
-  MixLegend,
   PanelHeader,
   RowOpenButton,
   rowOpenProps,
@@ -47,17 +48,18 @@ import {
 import type { ScopedChange, ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { ApiCertificate, ApiEndpoint, InventoryRisk } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { riskTone, toneText, type Tone } from "@/lib/guardian/tone"
+import { riskTone, type Tone } from "@/lib/guardian/tone"
 
 /**
  * Discover's overview, panel by panel: readiness and its trend, coverage,
  * remediation, protocols and groups, the top exposures, what changed, and the
  * certificates and endpoints this guardian holds. Each panel leads to the page
- * that lists what it counts.
+ * that lists what it counts. Every figure is the page's colour; the marks, the
+ * bars and the badges carry the levels.
  */
 
-/** The tiers in the order a mix draws them: safe first, worst last, then what could not be assessed and what uses no cryptography. */
-const MIX: InventoryRisk[] = ["safe", "medium", "high", "critical", "unassessed", "none"]
+/** The tiers in severity order, as every bar and legend draws them: worst first, then safe, then what was not assessed and what uses no cryptography. */
+const MIX: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
@@ -67,78 +69,120 @@ const toInventory = (scope: DiscoverScope, p: Partial<InventoryParams> = {}) =>
 
 function PanelLink({ href, children }: { href: string; children: React.ReactNode }) {
   return (
-    <Link href={href} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
+    <Link href={href} className={cn(linkText, "inline-flex items-center gap-1 text-xs font-medium")}>
       {children}
     </Link>
   )
 }
 
+/** A summary card's name: small, over its figure, with a note at its end. */
+function CardLabel({ id, children, end }: { id: string; children: React.ReactNode; end?: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+      <h2 id={id} className="flex items-center gap-1.5 text-xs font-medium text-foreground/60">
+        {children}
+      </h2>
+      {end && <span className="ml-auto text-xs text-muted-foreground">{end}</span>}
+    </div>
+  )
+}
+
+/** A card's headline: the figure in the page's colour, its context after it. */
+function Headline({ value, context }: { value: React.ReactNode; context: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <span className="text-3xl font-semibold tracking-tight tabular-nums">{value}</span>
+      <span className="text-sm text-muted-foreground">{context}</span>
+    </div>
+  )
+}
+
+/** A legend read as a list: each part's mark, its word and its count at the end; a part may lead to its rows. */
+function Legend({
+  parts,
+  label,
+  columns = 1,
+}: {
+  parts: { key: string; word: string; n: number; tone: Tone; href?: string }[]
+  label: string
+  columns?: 1 | 2
+}) {
+  return (
+    <ul aria-label={label} className={cn("grid gap-x-6 gap-y-2 text-xs", columns === 2 && "grid-cols-2")}>
+      {parts.map((p) => {
+        const body = (
+          <>
+            <StatusDot tone={p.tone} className="size-2" />
+            <span className="text-foreground/60">{p.word}</span>{" "}
+            <b className="ml-auto font-semibold tabular-nums">{p.n}</b>
+          </>
+        )
+        return (
+          <li key={p.key} className="flex min-w-0">
+            {p.href ? (
+              <Link href={p.href} className="group flex flex-1 items-center gap-2 underline-offset-4 outline-none hover:underline focus-visible:underline">
+                {body}
+              </Link>
+            ) : (
+              <span className="flex flex-1 items-center gap-2">{body}</span>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 /** The share quantum-safe, the risk mix, and each tier leading to its pairs. */
 export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
+  const id = React.useId()
   const s = inv.summary
   const n: Record<InventoryRisk, number> = { critical: s.critical, high: s.high, medium: s.medium, safe: s.safe, unassessed: s.unassessed, none: s.none }
   const cryptographic = cryptographicPairs(s)
   return (
-    <Card className="flex-1 gap-4 px-4">
-      <KeyFigure
-        size="lg"
-        label={
-          <span className="flex items-center gap-1.5">
-            Quantum readiness
-            <InfoTip label="About the risk tiers">
-              Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key
-              exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
-              never counted as quantum-safe. Pairs with no cryptography, such as ICMP or DNS, are excluded from the share.
-            </InfoTip>
-          </span>
-        }
-        value={`${pct(s.safe, cryptographic)}%`}
-        tone="ok"
-        note={`of ${plural(cryptographic, "cryptographic service pair")} ${cryptographic === 1 ? "is" : "are"} quantum-safe`}
-      />
+    <Card className="flex-1 gap-3 px-5">
+      <CardLabel id={id}>
+        Quantum readiness
+        <InfoTip label="About the risk tiers">
+          Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key
+          exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
+          never counted as quantum-safe. Pairs with no cryptography, such as ICMP or DNS, are excluded from the share.
+        </InfoTip>
+      </CardLabel>
+      <Headline value={`${pct(s.safe, cryptographic)}%`} context={`${s.safe} of ${plural(cryptographic, "cryptographic pair")}`} />
       <MixBar
         label={`Risk mix: ${MIX.map((r) => `${n[r]} ${RISK_SHORT[r].toLowerCase()}`).join(", ")}`}
         parts={MIX.map((r) => ({ key: r, value: n[r], tone: riskTone[r] }))}
       />
-      <ul aria-label="Pairs by risk" className="flex flex-wrap gap-x-5 gap-y-2">
-        {MIX.map((r) => (
-          <li key={r} className="flex min-w-0">
-            <Link href={toInventory(scope, { risk: [r] })} className="group flex flex-1 flex-col justify-between gap-0.5 outline-none">
-              <span className="flex items-start gap-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
-                <StatusDot tone={riskTone[r]} className="mt-1 size-2" />
-                {RISK_SHORT[r]}
-              </span>{" "}
-              <span
-                className={cn(
-                  "font-mono text-lg font-semibold underline-offset-4 group-hover:underline group-focus-visible:underline",
-                  r === "critical" && n[r] > 0 && toneText.bad
-                )}
-              >
-                {n[r]}
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <Legend
+        label="Pairs by risk"
+        columns={2}
+        parts={MIX.map((r) => ({ key: r, word: RISK_SHORT[r], n: n[r], tone: riskTone[r], href: toInventory(scope, { risk: [r] }) }))}
+      />
     </Card>
   )
 }
 
 /** The share quantum-safe by day, and how far it moved in the window. */
 export function TrendCard({ inv }: { inv: ScopedInventory }) {
+  const id = React.useId()
   const points = inv.trend.map(safePct).filter((x): x is number => x !== null)
   const moved = points.length > 1 ? points.at(-1)! - points[0] : null
   return (
-    <Card className="flex-1 gap-3 px-4">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <Eyebrow>Quantum-safe share by day</Eyebrow>
-        {moved !== null && (
-          <span className={cn("ml-auto font-mono text-xs", toneText[moved >= 0 ? "ok" : "bad"])}>
-            {moved >= 0 ? "+" : "−"}
-            {Math.abs(moved)} pts over {WINDOW_WORDS[inv.window]}
-          </span>
-        )}
-      </div>
+    <Card className="flex-1 gap-3 px-5">
+      <CardLabel
+        id={id}
+        end={
+          moved !== null && (
+            <span className="font-mono">
+              {moved >= 0 ? "+" : "−"}
+              {Math.abs(moved)} pts over {WINDOW_WORDS[inv.window]}
+            </span>
+          )
+        }
+      >
+        Quantum-safe share by day
+      </CardLabel>
       <TrendChart trend={inv.trend} />
     </Card>
   )
@@ -146,38 +190,34 @@ export function TrendCard({ inv }: { inv: ScopedInventory }) {
 
 /** Which nodes report, which were asked and are not reporting, and which do not observe. */
 export function CoverageCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
+  const id = React.useId()
   const { machines, observing, reporting, lastRecordAt } = inv.coverage
   const off = machines - observing
   const silent = Math.max(0, observing - reporting)
   const gaps = [off && `${off} not observing`, silent && `${silent} not reporting`].filter(Boolean).join(", ")
   const coverage = off && !silent ? "not-observing" : silent && !off ? "silent" : "all"
-  const parts: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: "reporting", label: "Reporting", value: reporting, tone: "ok" },
-    { key: "silent", label: "Not reporting", value: silent, tone: "warn" },
-    { key: "off", label: "Not observing", value: off, tone: "muted" },
+  const parts: { key: string; word: string; n: number; tone: Tone }[] = [
+    { key: "reporting", word: "Reporting", n: reporting, tone: "ok" },
+    { key: "silent", word: "Not reporting", n: silent, tone: "default" },
+    { key: "off", word: "Not observing", n: off, tone: "muted" },
   ]
   return (
-    <Card className="flex-1 gap-4 px-4">
-      <KeyFigure
-        size="lg"
-        label={
-          <span className="flex items-center gap-1.5">
-            Coverage
-            <InfoTip label="About coverage">
-              Covers traffic observed in transit by nodes with the observer enabled. Data at rest is out of scope.
-            </InfoTip>
-            <span className="ml-auto font-normal">{lastRecordAt ? `Last record ${ago(lastRecordAt)}` : "No records yet"}</span>
-          </span>
-        }
-        value={reporting}
-        note={`of ${plural(machines, "node")} reporting`}
-      />
-      <MixBar label={parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")} parts={parts} />
-      <MixLegend parts={parts} />
-      <PanelLink href={toInventory(scope, { tab: "observers", coverage })}>
-        {gaps || "View observers"}
-        <ChevronRightIcon aria-hidden className="size-3.5" />
-      </PanelLink>
+    <Card className="flex-1 gap-3 px-5">
+      <CardLabel id={id} end={lastRecordAt ? `Last record ${ago(lastRecordAt)}` : "No records yet"}>
+        Coverage
+        <InfoTip label="About coverage">
+          Covers traffic observed in transit by nodes with the observer enabled. Data at rest is out of scope.
+        </InfoTip>
+      </CardLabel>
+      <Headline value={reporting} context={`of ${plural(machines, "node")} reporting`} />
+      <MixBar label={parts.map((p) => `${p.n} ${p.word.toLowerCase()}`).join(", ")} parts={parts.map((p) => ({ key: p.key, value: p.n, tone: p.tone }))} />
+      <Legend label="Nodes by coverage" parts={parts} />
+      <div className="mt-auto">
+        <PanelLink href={toInventory(scope, { tab: "observers", coverage })}>
+          {gaps || "View observers"}
+          <ChevronRightIcon aria-hidden className="size-3.5" />
+        </PanelLink>
+      </div>
     </Card>
   )
 }
@@ -189,7 +229,8 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
   // From the summary, which counts every pair, not the 1,000 a realm lists.
   const unclear = s.blockedUnclear
   const ready = s.serverReady
-  const bar = (key: "server" | "client" | "unclear", value: number, tone: Tone) => ({
+  // A side is not a level: its bar is neutral, whichever side it is.
+  const bar = (key: "server" | "client" | "unclear", value: number) => ({
     key,
     name: WHO_LABEL[key],
     label: (
@@ -199,7 +240,7 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
     ),
     value,
     of: atRisk,
-    tone,
+    tone: "muted" as const,
   })
   return (
     <Card className="flex-1 gap-0 py-0">
@@ -210,11 +251,12 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
         <>
           <BarList
             label="Remediation"
-            className="p-4"
-            bars={[bar("server", s.blockedByServer, "bad"), bar("client", s.blockedByClient, "warn"), bar("unclear", unclear, "muted")]}
+            className="p-4 text-sm"
+            labelClassName="w-28"
+            bars={[bar("server", s.blockedByServer), bar("client", s.blockedByClient), bar("unclear", unclear)]}
           />
           {ready > 0 && (
-            <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3 text-sm">
+            <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3 text-xs">
               <Badge variant="secondary" className={softBadge}>
                 Server ready
               </Badge>
@@ -230,23 +272,23 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
 
 /** Each protocol: how many of its pairs are quantum-safe. */
 export function ByProtocolCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
-  const groups = new Map<string, { label: string; total: number; safe: number; critical: number }>()
+  const groups = new Map<string, { label: string; total: number; safe: number }>()
   // Only what uses cryptography: there is nothing quantum-safe to count in the rest.
   for (const s of inv.services.filter((x) => x.risk !== "none")) {
     const p = protocolGroup(s)
-    const g = groups.get(p.key) ?? { label: p.label, total: 0, safe: 0, critical: 0 }
+    const g = groups.get(p.key) ?? { label: p.label, total: 0, safe: 0 }
     g.total += 1
     if (s.risk === "safe") g.safe += 1
-    if (s.risk === "critical") g.critical += 1
     groups.set(p.key, g)
   }
   const rows = [...groups.entries()].sort((a, b) => b[1].total - a[1].total || a[1].label.localeCompare(b[1].label))
   return (
     <Card className="flex-1 gap-0 py-0">
-      <PanelHeader title="By protocol" meta="Quantum-safe / total" />
+      <PanelHeader title="By protocol" meta="Quantum-safe of total" />
       <BarList
         label="Quantum-safe pairs by protocol"
-        className="p-4"
+        className="p-4 text-sm"
+        labelClassName="w-20"
         bars={rows.map(([key, g]) => ({
           key,
           name: g.label,
@@ -257,8 +299,7 @@ export function ByProtocolCard({ inv, scope }: { inv: ScopedInventory; scope: Di
           ),
           value: g.safe,
           of: g.total,
-          figure: `${g.safe} / ${g.total}`,
-          figureTone: g.critical === g.total ? "bad" : "default",
+          figure: <span className="text-xs">{`${g.safe} / ${g.total}`}</span>,
         }))}
       />
     </Card>
@@ -301,9 +342,9 @@ export function GroupsCard({ inv, scope }: { inv: ScopedInventory; scope: Discov
                   </Link>
                 </TableCell>
                 <TableCell className={tableCell}>
-                  <ClassTag cls={a.cls} />
+                  <ClassMark cls={a.cls} />
                 </TableCell>
-                <TableCell className={cn(tableCell, "text-right font-mono")}>{a.pairs}</TableCell>
+                <TableCell className={cn(tableCell, "text-right font-semibold tabular-nums")}>{a.pairs}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -356,7 +397,11 @@ export function TopExposures({
                       {serviceName(s)}
                     </span>
                     <span className="truncate text-xs text-muted-foreground">{sub(s)}</span>
-                    {s.blocker && <span className="text-xs">{WHO_LABEL[s.blocker]}</span>}
+                    {s.blocker && (
+                      <span className="text-xs">
+                        <span className="text-muted-foreground">Remediation</span> {WHO_LABEL[s.blocker]}
+                      </span>
+                    )}
                   </span>
                   <RiskBadge risk={s.risk} short />
                 </button>
@@ -367,9 +412,9 @@ export function TopExposures({
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={tableHead}>Service</TableHead>
-                <TableHead className={cn(tableHead, "w-52")}>Key exchange</TableHead>
-                <TableHead className={cn(tableHead, "w-72")}>Risk</TableHead>
-                <TableHead className={cn(tableHead, "w-36")}>Remediation</TableHead>
+                <TableHead className={cn(tableHead, "w-48")}>Key exchange</TableHead>
+                <TableHead className={cn(tableHead, "w-80")}>Risk</TableHead>
+                <TableHead className={cn(tableHead, "w-32")}>Remediation</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -381,19 +426,21 @@ export function TopExposures({
                       <RowOpenButton
                         name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
                         onOpen={() => onOpen(s)}
-                        className="block max-w-80 font-mono"
+                        className="block max-w-80 font-mono font-medium"
                       >
                         {serviceName(s)}
                       </RowOpenButton>
                       <span className="text-xs text-muted-foreground">{sub(s)}</span>
                     </TableCell>
-                    <TableCell className={tableCell}>
-                      <KeyExchange s={s} />
+                    <TableCell className={cn(tableCell, "whitespace-normal")}>
+                      <Algorithm stack name={keyExchangeLabel(s)} cls={kexClass(s)} muted={!kexClass(s)} />
                     </TableCell>
-                    <TableCell className={tableCell}>
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <RiskBadge risk={s.risk} short />
-                        <span className="text-xs text-muted-foreground">{s.riskReason}</span>
+                    <TableCell className={cn(tableCell, "whitespace-normal")}>
+                      <span className="flex items-center gap-2.5">
+                        <RiskBadge risk={s.risk} short className="shrink-0" />
+                        <span className="truncate text-xs text-muted-foreground" title={s.riskReason}>
+                          {s.riskReason}
+                        </span>
                       </span>
                     </TableCell>
                     <TableCell className={tableCell}>
@@ -412,9 +459,54 @@ export function TopExposures({
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 /** `19 Sep` */
-const day = (iso: string) => {
+export const shortDay = (iso: string) => {
   const d = new Date(iso)
   return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`
+}
+
+/** The changes a window holds, as Discover says them: what became safe, what regressed, what went quiet. */
+export const CHANGE_WORD = {
+  safe: { label: "Became quantum-safe", tone: "ok" as const },
+  regressed: { label: "Regressed: now at risk", tone: "bad" as const },
+  gone: { label: "No longer observed", tone: "muted" as const },
+}
+
+/** Every change in the window, newest first, each with its kind. */
+export function changesOf(inv: ScopedInventory) {
+  const { becameSafe, regressed, noLongerObserved } = inv.changes
+  return [
+    ...becameSafe.map((c) => ({ c, kind: "safe" as const })),
+    ...regressed.map((c) => ({ c, kind: "regressed" as const })),
+    ...noLongerObserved.map((c) => ({ c, kind: "gone" as const })),
+  ].sort((a, b) => b.c.at.localeCompare(a.c.at))
+}
+
+/** One change: its mark, the pair and its application, what happened, and when. `said` replaces the words. */
+export function ChangeRow({ c, kind, said }: { c: ScopedChange; kind: keyof typeof CHANGE_WORD; said?: string }) {
+  return (
+    <li className="flex items-start gap-2.5 px-4 py-2.5 text-sm">
+      <StatusDot tone={CHANGE_WORD[kind].tone} className="mt-1.5 size-2" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate font-mono text-xs" title={`${serviceName(c)} · ${c.application ?? "unidentified"}`}>
+          {serviceName(c)} · {c.application ?? "unidentified"}
+        </span>
+        <span className="flex items-center gap-1.5 text-xs text-foreground/60">
+          {said ?? CHANGE_WORD[kind].label}
+          {kind === "regressed" && (
+            <InfoTip label="About this change">
+              At risk since {shortDay(c.at)}. Possible downgrade: check the server and any intermediary.
+            </InfoTip>
+          )}
+          {kind === "gone" && (
+            <InfoTip label="About pairs no longer observed">
+              Last seen more than a day ago. A pair no longer observed is not counted as quantum-safe.
+            </InfoTip>
+          )}
+        </span>
+      </span>
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{kind === "gone" ? `Since ${shortDay(c.at)}` : shortDay(c.at)}</span>
+    </li>
+  )
 }
 
 const CHANGES = 4
@@ -422,18 +514,7 @@ const CHANGES = 4
 /** What changed in the window: newly safe, regressed, and what went quiet, which is never counted as safe. */
 export function ChangesCard({ inv }: { inv: ScopedInventory }) {
   const { becameSafe, regressed, noLongerObserved } = inv.changes
-  const word = {
-    safe: { label: "Became quantum-safe", tone: "ok" as const },
-    regressed: { label: "Regressed: now at risk", tone: "bad" as const },
-    gone: { label: "No longer observed", tone: "muted" as const },
-  }
-  const rows: { c: ScopedChange; kind: keyof typeof word }[] = [
-    ...becameSafe.map((c) => ({ c, kind: "safe" as const })),
-    ...regressed.map((c) => ({ c, kind: "regressed" as const })),
-    ...noLongerObserved.map((c) => ({ c, kind: "gone" as const })),
-  ]
-    .sort((a, b) => b.c.at.localeCompare(a.c.at))
-    .slice(0, CHANGES)
+  const rows = changesOf(inv).slice(0, CHANGES)
   return (
     <Card className="flex-1 gap-0 py-0">
       <PanelHeader title={`Changes in ${WINDOW_WORDS[inv.window]}`} />
@@ -441,9 +522,9 @@ export function ChangesCard({ inv }: { inv: ScopedInventory }) {
       <FigureList
         className="items-end border-b p-4"
         figures={[
-          { label: "Became safe", value: becameSafe.length, tone: becameSafe.length ? "ok" : "default" },
-          { label: "Regressed", value: regressed.length, tone: regressed.length ? "bad" : "default" },
-          { label: "No longer observed", value: noLongerObserved.length },
+          { label: "Became safe", value: becameSafe.length, tone: "ok" },
+          { label: "Regressed", value: regressed.length, tone: "bad" },
+          { label: "No longer observed", value: noLongerObserved.length, tone: "muted" },
         ]}
       />
       {rows.length === 0 ? (
@@ -451,28 +532,7 @@ export function ChangesCard({ inv }: { inv: ScopedInventory }) {
       ) : (
         <ul className="divide-y">
           {rows.map(({ c, kind }) => (
-            <li key={`${kind}${c.key}`} className="flex items-start gap-2.5 px-4 py-2.5 text-sm">
-              <StatusDot tone={word[kind].tone} className="mt-1.5 size-2" />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-mono text-xs">
-                  {serviceName(c)} · {c.application ?? "unidentified"}
-                </span>
-                <span className={cn("flex items-center gap-1.5 text-xs font-medium", toneText[word[kind].tone])}>
-                  {word[kind].label}
-                  {kind === "regressed" && (
-                    <InfoTip label="About this change">
-                      At risk since {day(c.at)}. Possible downgrade: check the server and any intermediary.
-                    </InfoTip>
-                  )}
-                  {kind === "gone" && (
-                    <InfoTip label="About pairs no longer observed">
-                      Last seen more than a day ago. A pair no longer observed is not counted as quantum-safe.
-                    </InfoTip>
-                  )}
-                </span>
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{kind === "gone" ? `Since ${day(c.at)}` : day(c.at)}</span>
-            </li>
+            <ChangeRow key={`${kind}${c.key}`} c={c} kind={kind} />
           ))}
         </ul>
       )}
@@ -498,18 +558,11 @@ export function CertificatesCard({ certs, pending, error }: { certs: ApiCertific
         <p className="px-4 py-6 text-center text-sm text-muted-foreground">No valid certificates yet.</p>
       ) : (
         <div className="flex flex-col gap-4 p-4">
-          <KeyFigure value={pqc} tone="ok" note={`of ${plural(live.length, "valid certificate")} ${pqc === 1 ? "uses" : "use"} ML-DSA keys`} />
+          <KeyFigure value={pqc} note={`of ${plural(live.length, "valid certificate")} ${pqc === 1 ? "uses" : "use"} ML-DSA keys`} />
           <BarList
             label="Valid certificates by key algorithm"
             labelClassName="w-28 font-mono"
-            bars={rows.map(([alg, n]) => ({
-              key: alg,
-              name: alg,
-              value: n,
-              of: live.length,
-              tone: isPqcKey(alg) ? "ok" : "bad",
-              figureTone: isPqcKey(alg) ? "default" : "bad",
-            }))}
+            bars={rows.map(([alg, n]) => ({ key: alg, name: alg, value: n, of: live.length, tone: isPqcKey(alg) ? "ok" : "warn" }))}
           />
         </div>
       )}
@@ -517,17 +570,25 @@ export function CertificatesCard({ certs, pending, error }: { certs: ApiCertific
   )
 }
 
+/** The probes' outcomes in severity order, with what has not been probed yet. */
+export function endpointParts(endpoints: ApiEndpoint[]) {
+  const count = (o: ApiEndpoint["outcome"]) => endpoints.filter((e) => e.outcome === o).length
+  return [
+    { key: "holds", word: OUTCOME_LABEL.holds, n: count("holds"), tone: OUTCOME_TONE.holds },
+    { key: "fails", word: OUTCOME_LABEL.fails, n: count("fails"), tone: OUTCOME_TONE.fails },
+    { key: "unreachable", word: OUTCOME_LABEL.unreachable, n: count("unreachable"), tone: OUTCOME_TONE.unreachable },
+    ...(count(null) ? [{ key: "new", word: "Pending", n: count(null), tone: "muted" as const }] : []),
+  ]
+}
+
+const FAILING = 3
+
 /** The TLS endpoints this guardian probes: how many negotiate post-quantum key exchange, and which fail. */
 export function EndpointsCard({ endpoints, pending, error }: { endpoints: ApiEndpoint[]; pending: boolean; error: Error | null }) {
-  const count = (o: ApiEndpoint["outcome"]) => endpoints.filter((e) => e.outcome === o).length
+  const parts = endpointParts(endpoints)
   const failing = endpoints.filter((e) => e.outcome === "fails")
-  const probed = endpoints.length - count(null)
-  const parts: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: "holds", label: OUTCOME_LABEL.holds, value: count("holds"), tone: "ok" },
-    { key: "fails", label: OUTCOME_LABEL.fails, value: failing.length, tone: "bad" },
-    { key: "unreachable", label: OUTCOME_LABEL.unreachable, value: count("unreachable"), tone: "warn" },
-    ...(count(null) ? [{ key: "new", label: "Pending", value: count(null), tone: "muted" as const }] : []),
-  ]
+  const passing = parts[0].n
+  const probed = endpoints.filter((e) => e.outcome !== null).length
   return (
     <Card className="flex-1 gap-0 py-0">
       <PanelHeader title="TLS endpoints" meta="Probed every 6 hours" action={<PanelLink href="/discover/endpoints">Endpoints</PanelLink>} />
@@ -538,15 +599,29 @@ export function EndpointsCard({ endpoints, pending, error }: { endpoints: ApiEnd
       ) : endpoints.length === 0 ? (
         <p className="px-4 py-6 text-center text-sm text-muted-foreground">No endpoint is watched yet.</p>
       ) : (
-        <div className="flex flex-col gap-4 p-4">
-          <KeyFigure value={count("holds")} note={`of ${probed} probed ${count("holds") === 1 ? "negotiates" : "negotiate"} post-quantum key exchange`} />
-          <MixBar label={parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")} parts={parts} />
-          <MixLegend parts={parts} />
+        <div className="flex flex-col gap-3 p-4">
+          <KeyFigure value={passing} note={`of ${probed} probed ${passing === 1 ? "negotiates" : "negotiate"} post-quantum key exchange`} />
+          <MixBar
+            label={parts.map((p) => `${p.n} ${p.word.toLowerCase()}`).join(", ")}
+            parts={parts.map((p) => ({ key: p.key, value: p.n, tone: p.tone }))}
+          />
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            {parts.map((p) => (
+              <li key={p.key} className="flex items-center gap-1.5">
+                <StatusDot tone={p.tone} className="size-2" />
+                {p.word} <b className="font-semibold tabular-nums">{p.n}</b>
+              </li>
+            ))}
+          </ul>
           {failing.length > 0 && (
-            <p className="text-xs text-muted-foreground">
-              Failing: <span className="font-mono wrap-anywhere">{failing.slice(0, 3).map(endpointName).join(", ")}</span>
-              {failing.length > 3 && ` and ${failing.length - 3} more`}
-            </p>
+            <ul aria-label="Failing endpoints" className="flex flex-col gap-1.5 font-mono text-xs">
+              {failing.slice(0, FAILING).map((e) => (
+                <li key={e.id} className="wrap-anywhere">
+                  {endpointName(e)}
+                </li>
+              ))}
+              {failing.length > FAILING && <li className="font-sans text-muted-foreground">and {failing.length - FAILING} more</li>}
+            </ul>
           )}
         </div>
       )}

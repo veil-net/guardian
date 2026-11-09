@@ -28,7 +28,8 @@ test("the console reports the credential's verified chain, and whether the tree 
   else await expect(banner).toHaveCount(0)
   await evidence(page, "09-dashboard")
 
-  await page.getByRole("link", { name: "Settings", exact: true }).click()
+  // The rail's Settings: the realm credential card links to Settings too.
+  await page.getByRole("navigation", { name: "Products" }).getByRole("link", { name: "Settings", exact: true }).click()
   await page.getByRole("tab", { name: "Realm credential" }).click()
   await expect(page.getByText(`pathLen ${REALM_PATH_LEN}`)).toBeVisible()
   await evidence(page, "10-settings-realm-credential")

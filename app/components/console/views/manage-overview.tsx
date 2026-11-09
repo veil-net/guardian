@@ -9,9 +9,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ClassMark } from "@/components/console/class-mark"
 import { IssueCertificateButton } from "@/components/console/certificates/actions"
 import { CertificateListItem, certificatesHref } from "@/components/console/certificates/certificates-tab"
-import { CertExpiry, ClassTag, PROFILE_LABEL } from "@/components/console/certificates/vocabulary"
+import { CertExpiry, PROFILE_LABEL } from "@/components/console/certificates/vocabulary"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { accountEntry, ActivityList, newestFirst, pkiEntry, useActivityContext } from "@/components/console/manage/activity"
 import {
@@ -452,7 +453,7 @@ function RenewCard({ certs, pending, error, className }: { certs: ApiCertificate
                         <TableCell className={cell}>
                           <span className="inline-flex items-center gap-1.5 text-xs">
                             <span className="font-mono">{c.keyAlgorithm}</span>
-                            <ClassTag cls={c.keyClass} />
+                            <ClassMark cls={c.keyClass} />
                           </span>
                         </TableCell>
                         <TableCell className={cell}>

@@ -18,7 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { InfoTip } from "@/components/console/info-tip"
 import { collapse, enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { toneBadge, toneFill, toneText, type Tone } from "@/lib/guardian/tone"
+import { toneBadge, toneFill, type Tone } from "@/lib/guardian/tone"
 
 /** A page's outer column, with the rise-in every page enters with. */
 export function Page({ className, ...props }: HTMLMotionProps<"div">) {
@@ -214,6 +214,7 @@ export interface StripFigure {
  * another: what Protect's pages open with. A figure that leads somewhere is a
  * link, its name stretched over its cell. `className` sets the columns past a
  * phone's two (`xl:grid-cols-6`); cells left over in the last row stay empty.
+ * A figure's `tone` is its mark (`ToneMark`); the figure is the page's colour.
  */
 export function FigureStrip({ figures, label, className }: { figures: StripFigure[]; label: string; className?: string }) {
   return (
@@ -248,7 +249,8 @@ export function FigureStrip({ figures, label, className }: { figures: StripFigur
             </dt>
             <dd className="flex min-w-0 flex-col gap-1">
               <span className="flex flex-wrap items-baseline gap-x-1.5">
-                <span className={cn("min-w-0 font-mono text-2xl font-semibold tracking-tight wrap-anywhere", toneText[f.tone ?? "default"])}>
+                <span className="min-w-0 text-2xl font-semibold tracking-tight tabular-nums wrap-anywhere">
+                  <ToneMark tone={f.tone} className="mr-2" />
                   {f.value}
                 </span>
                 {f.of && <span className="text-sm text-muted-foreground">{f.of}</span>}
@@ -266,6 +268,7 @@ export function FigureStrip({ figures, label, className }: { figures: StripFigur
 export interface Fact {
   k: React.ReactNode
   v: React.ReactNode
+  /** The value's level: its mark ahead of it, the words in the page's colour. */
   tone?: Tone
 }
 
@@ -292,13 +295,8 @@ export function FactList({
       {facts.map((x, i) => (
         <div key={i} className={cn("flex items-baseline gap-2.5", ruled && "px-3 py-2 max-sm:flex-col max-sm:gap-0.5")}>
           <dt className={cn("shrink-0 text-muted-foreground", keyClassName)}>{x.k}</dt>
-          <dd
-            className={cn(
-              "min-w-0 flex-1 font-mono",
-              wrap ? "wrap-anywhere" : "truncate",
-              toneText[x.tone ?? "default"]
-            )}
-          >
+          <dd className={cn("min-w-0 flex-1 font-mono", wrap ? "wrap-anywhere" : "truncate")}>
+            <ToneMark tone={x.tone} className="mr-1.5" />
             {x.v}
           </dd>
         </div>
@@ -324,7 +322,10 @@ export function FactGrid({
       {facts.map((x, i) => (
         <div key={i} className={cn("min-w-0", x.wide && "col-span-full", x.two && "sm:col-span-2")}>
           <dt className="text-muted-foreground">{x.k}</dt>
-          <dd className={cn("mt-0.5 font-mono wrap-anywhere", toneText[x.tone ?? "default"])}>{x.v}</dd>
+          <dd className="mt-0.5 font-mono wrap-anywhere">
+            <ToneMark tone={x.tone} className="mr-1.5" />
+            {x.v}
+          </dd>
         </div>
       ))}
     </dl>
@@ -352,7 +353,10 @@ export function FactFlow({
       {facts.map((x, i) => (
         <div key={x.key ?? i} className={cn("min-w-0", !stack && "flex-1 basis-36")}>
           <dt className="text-muted-foreground">{x.k}</dt>
-          <dd className={cn("mt-0.5 text-sm wrap-anywhere", x.mono && "font-mono text-xs", toneText[x.tone ?? "default"])}>{x.v}</dd>
+          <dd className={cn("mt-0.5 text-sm wrap-anywhere", x.mono && "font-mono text-xs")}>
+            <ToneMark tone={x.tone} className="mr-1.5" />
+            {x.v}
+          </dd>
         </div>
       ))}
     </dl>
@@ -383,7 +387,8 @@ export function KeyFigure({
     <div className={cn("min-w-0", className)}>
       {label && <Eyebrow>{label}</Eyebrow>}
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className={cn("font-mono font-semibold tracking-tight", size === "lg" ? "text-3xl" : "text-2xl", toneText[tone])}>
+        <span className={cn("font-semibold tracking-tight tabular-nums", size === "lg" ? "text-3xl" : "text-2xl")}>
+          <ToneMark tone={tone} className="mr-2" />
           {value}
         </span>
         {note && <span className={cn("text-muted-foreground", size === "lg" ? "text-sm" : "text-xs")}>{note}</span>}
@@ -407,7 +412,8 @@ export function FigureList({ figures, className }: { figures: Figure[]; classNam
       {figures.map((f) => (
         <div key={f.label} className="min-w-0">
           <dt className="text-xs font-medium text-muted-foreground">{f.label}</dt>
-          <dd className={cn("font-mono text-lg font-semibold", toneText[f.tone ?? "default"])}>
+          <dd className="text-lg font-semibold tabular-nums">
+            <ToneMark tone={f.tone} className="mr-2" />
             {f.value}
             {f.note && <span className="font-sans text-xs font-normal text-muted-foreground"> {f.note}</span>}
           </dd>
@@ -432,7 +438,7 @@ export function MixBar({
   className?: string
 }) {
   return (
-    <div role="img" aria-label={label} className={cn("flex h-2 gap-0.5", className)}>
+    <div role="img" aria-label={label} className={cn("flex h-1.5 gap-0.5", className)}>
       {parts
         .filter((p) => p.value > 0)
         .map((p) => (
@@ -474,7 +480,7 @@ export interface Bar {
   tone?: Tone
   /** What the row says at its end; the value, unless given. */
   figure?: React.ReactNode
-  /** The figure's own tone, where it alone carries the warning. */
+  /** The figure's own level, where it alone carries the warning: a mark ahead of it, never red text. */
   figureTone?: Tone
 }
 
@@ -499,7 +505,10 @@ export function BarList({
         <li key={b.key} className="flex items-center gap-3">
           <span className={cn("min-w-0 shrink-0 truncate", labelClassName)}>{b.label ?? b.name}</span>
           <Meter value={b.of ? (b.value / b.of) * 100 : 0} tone={b.tone ?? "ok"} label={b.name} />
-          <span className={cn("w-14 shrink-0 text-right font-mono", toneText[b.figureTone ?? "default"])}>{b.figure ?? b.value}</span>
+          <span className="w-14 shrink-0 text-right font-mono">
+            <ToneMark tone={b.figureTone} className="mr-1.5" />
+            {b.figure ?? b.value}
+          </span>
         </li>
       ))}
     </ul>
@@ -552,6 +561,16 @@ export function StatusDot({ tone, className, label }: { tone: Tone; className?: 
       className={cn("inline-block size-1.5 shrink-0", toneFill[tone], className)}
     />
   )
+}
+
+/**
+ * A level's square mark ahead of a figure or a value: the mark says the level,
+ * and the figure stays the page's own colour (never red text). Nothing for the
+ * plain level, so a figure that says nothing alarming stands alone.
+ */
+export function ToneMark({ tone, className }: { tone?: Tone; className?: string }) {
+  if (!tone || tone === "default") return null
+  return <StatusDot tone={tone} className={cn("size-2 align-middle", className)} />
 }
 
 /**
@@ -727,6 +746,61 @@ export function Segmented<T extends string>({
         ))}
       </TabsList>
     </Tabs>
+  )
+}
+
+/**
+ * Views of one page as underline tabs (the inventory's Connections, Algorithms
+ * and Observers; a sheet's Finding and Evidence), each with its count, the
+ * line under the chosen one sliding to the next. `end` sits at the row's other
+ * end: the page's scope-like choices.
+ */
+export function UnderlineTabs<T extends string>({
+  value,
+  onValueChange,
+  items,
+  label,
+  end,
+  className,
+}: {
+  value: T
+  onValueChange: (value: T) => void
+  items: SegmentItem<T>[]
+  label: string
+  end?: React.ReactNode
+  className?: string
+}) {
+  const id = React.useId()
+  return (
+    <div className={cn("flex flex-wrap items-end gap-x-5 gap-y-2 border-b", className)}>
+      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="max-w-full min-w-0 gap-0">
+        <TabsList
+          variant="line"
+          aria-label={label}
+          className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-10"
+        >
+          {items.map((x) => (
+            <TabsTrigger
+              key={x.value}
+              value={x.value}
+              className="h-10 flex-none rounded-none border-0 px-0.5 after:hidden focus-visible:ring-inset"
+            >
+              {x.label}
+              {x.count !== undefined && (
+                <>
+                  {" "}
+                  <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
+                </>
+              )}
+              {x.value === value && (
+                <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
+              )}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+      {end && <div className="ml-auto flex flex-wrap items-center gap-2 pb-1.5">{end}</div>}
+    </div>
   )
 }
 
