@@ -17,6 +17,7 @@ import {
   type MachineView,
   type ServiceDetail,
 } from './inventory.dto';
+import type { PlanView } from './inventory.plan';
 import { InventoryService } from './inventory.service';
 
 /**
@@ -54,6 +55,19 @@ export class InventoryController {
     @Query() query: InventoryQueryDto,
   ): Promise<MachineView[]> {
     return this.inventory.machines(realmId, withDefaults(query));
+  }
+
+  /**
+   * The migration plan over every pair in scope, uncapped: its steps in
+   * order, each with its pairs' ids, and what the other policy would move.
+   */
+  @Get('plan')
+  @Roles(GuardianRole.Auditor)
+  plan(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+  ): Promise<PlanView> {
+    return this.inventory.plan(realmId, withDefaults(query));
   }
 
   /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */

@@ -5,6 +5,7 @@ import {
   asc,
   count,
   eq,
+  getTableColumns,
   gte,
   inArray,
   lt,
@@ -33,6 +34,7 @@ import { InventoryService } from '../../inventory/inventory.service';
 import { certificatesCsv } from '../../pki/pki.controller';
 import { EndpointsService } from '../../pki/pki.endpoints';
 import { PkiService } from '../../pki/pki.service';
+import { REALM_CONTROL_CSV } from '../../realm-control/control-events.service';
 import { RealmControlService } from '../../realm-control/realm-control.service';
 import { AuditService, usernames } from '../audit.service';
 import { ReviewsService } from '../reviews/reviews.service';
@@ -469,32 +471,10 @@ export class EvidenceService {
 
   private controlChanges(q: EvidenceQuery): Promise<EvidenceOutput> {
     const body = streamCsv(this.db, {
-      header: [
-        'at',
-        'realm',
-        'actor',
-        'node_id',
-        'action',
-        'outcome',
-        'details',
-        'message',
-        'source_addr',
-      ],
+      ...REALM_CONTROL_CSV,
       read: (tx, cursor, limit) =>
         tx
-          .select({
-            id: controlEvents.id,
-            at: controlEvents.at,
-            actor: controlEvents.actorUsername,
-            subject: controlEvents.actorSubject,
-            nodeId: controlEvents.nodeId,
-            action: controlEvents.action,
-            outcome: controlEvents.outcome,
-            details: controlEvents.details,
-            message: controlEvents.message,
-            sourceAddr: controlEvents.sourceAddr,
-            realm: realms.name,
-          })
+          .select({ ...getTableColumns(controlEvents), realm: realms.name })
           .from(controlEvents)
           .innerJoin(realms, eq(realms.id, controlEvents.realmId))
           .where(
@@ -508,17 +488,6 @@ export class EvidenceService {
           )
           .orderBy(...newestFirst(controlEvents.at, controlEvents.id))
           .limit(limit),
-      cells: (r) => [
-        r.at.toISOString(),
-        r.realm,
-        r.actor ?? r.subject,
-        r.nodeId,
-        r.action,
-        r.outcome,
-        JSON.stringify(r.details),
-        r.message,
-        r.sourceAddr,
-      ],
     });
     return Promise.resolve(
       this.log('network-control-changes', 'guardian', body),

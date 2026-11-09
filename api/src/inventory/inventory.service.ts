@@ -30,6 +30,7 @@ import {
   type MachineView,
   type ServiceDetail,
 } from './inventory.dto';
+import { planView, type PlanView } from './inventory.plan';
 import {
   fold,
   RETENTION_MS,
@@ -280,6 +281,15 @@ export class InventoryService
       : null;
     if (!detail) throw new NotFoundException('Service not found');
     return detail;
+  }
+
+  /** The migration plan over every pair in scope; see `planView`. */
+  async plan(realmId: string, q: InventoryQuery): Promise<PlanView> {
+    const [, scope] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.scope(realmId, q),
+    ]);
+    return planView(scope, q);
   }
 
   async machines(realmId: string, q: InventoryQuery): Promise<MachineView[]> {

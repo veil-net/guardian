@@ -208,3 +208,14 @@ export function toControlEventView(row: ControlEventRow): ControlEventView {
     sourceAddr: row.sourceAddr,
   };
 }
+
+/** An action in the record across realms: which realm it was taken in, as well. */
+export interface RealmControlEventView extends ControlEventView {
+  realmId: string;
+}
+
+export function toRealmControlEventView(
+  row: ControlEventRow,
+): RealmControlEventView {
+  return { realmId: row.realmId, ...toControlEventView(row) };
+}

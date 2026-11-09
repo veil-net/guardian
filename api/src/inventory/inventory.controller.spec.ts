@@ -27,6 +27,7 @@ describe('InventoryController', () => {
   const inventory = {
     inventory: jest.fn().mockResolvedValue({ services: [] }),
     machines: jest.fn().mockResolvedValue([]),
+    plan: jest.fn().mockResolvedValue({ steps: [] }),
     service: jest.fn(),
     cbom: jest.fn().mockResolvedValue({
       realm: { id: REALM, name: 'Field Office / East' },
@@ -79,6 +80,7 @@ describe('InventoryController', () => {
     for (const path of [
       '',
       '/machines',
+      '/plan',
       `/services/${'a'.repeat(32)}`,
       '/cbom',
       '/csv',
@@ -101,6 +103,7 @@ describe('InventoryController', () => {
     for (const method of [
       'view',
       'machines',
+      'plan',
       'service',
       'cbom',
       'csv',
@@ -136,6 +139,18 @@ describe('InventoryController', () => {
     }
     await auditor('/realms/not-a-uuid/inventory').expect(400);
     expect(inventory.inventory).not.toHaveBeenCalled();
+  });
+
+  it('plans over the same scope as the inventory, its query checked the same way', async () => {
+    await auditor(`${base}/plan?window=30d&source=all&policy=cnsa`).expect(200);
+    expect(inventory.plan).toHaveBeenCalledWith(REALM, {
+      window: '30d',
+      source: 'all',
+      policy: 'cnsa',
+    });
+
+    await auditor(`${base}/plan?policy=fips`).expect(400);
+    expect(inventory.plan).toHaveBeenCalledTimes(1);
   });
 
   it('answers a service, or 404 for one not in scope', async () => {
