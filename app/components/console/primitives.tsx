@@ -751,9 +751,12 @@ export function Segmented<T extends string>({
 
 /**
  * Views of one page as underline tabs (the inventory's Connections, Algorithms
- * and Observers; a sheet's Finding and Evidence), each with its count, the
- * line under the chosen one sliding to the next. `end` sits at the row's other
- * end: the page's scope-like choices.
+ * and Observers; a sheet's Finding and Evidence, a node's Overview and
+ * Telemetry), each with its count, the line under the chosen one sliding to
+ * the next. `end` sits at the row's other end: the page's scope-like choices.
+ * With `panels` (each a `TabsContent`) the tabs and their panels are one
+ * `Tabs`, the panels under the row; `activeRef` is the chosen tab's, where a
+ * sheet sends focus as it opens.
  */
 export function UnderlineTabs<T extends string>({
   value,
@@ -762,6 +765,8 @@ export function UnderlineTabs<T extends string>({
   label,
   end,
   className,
+  panels,
+  activeRef,
 }: {
   value: T
   onValueChange: (value: T) => void
@@ -769,38 +774,54 @@ export function UnderlineTabs<T extends string>({
   label: string
   end?: React.ReactNode
   className?: string
+  panels?: React.ReactNode
+  activeRef?: React.Ref<HTMLButtonElement>
 }) {
   const id = React.useId()
-  return (
-    <div className={cn("flex flex-wrap items-end gap-x-5 gap-y-2 border-b", className)}>
-      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="max-w-full min-w-0 gap-0">
-        <TabsList
-          variant="line"
-          aria-label={label}
-          className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-10"
+  const list = (
+    <TabsList
+      variant="line"
+      aria-label={label}
+      className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-10"
+    >
+      {items.map((x) => (
+        <TabsTrigger
+          key={x.value}
+          value={x.value}
+          ref={x.value === value ? activeRef : undefined}
+          className="h-10 flex-none rounded-none border-0 px-0.5 after:hidden focus-visible:ring-inset"
         >
-          {items.map((x) => (
-            <TabsTrigger
-              key={x.value}
-              value={x.value}
-              className="h-10 flex-none rounded-none border-0 px-0.5 after:hidden focus-visible:ring-inset"
-            >
-              {x.label}
-              {x.count !== undefined && (
-                <>
-                  {" "}
-                  <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
-                </>
-              )}
-              {x.value === value && (
-                <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
-              )}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
+          {x.label}
+          {x.count !== undefined && (
+            <>
+              {" "}
+              <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
+            </>
+          )}
+          {x.value === value && (
+            <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
+          )}
+        </TabsTrigger>
+      ))}
+    </TabsList>
+  )
+  const row = (inner: React.ReactNode) => (
+    <div className={cn("flex flex-wrap items-end gap-x-5 gap-y-2 border-b", className)}>
+      {inner}
       {end && <div className="ml-auto flex flex-wrap items-center gap-2 pb-1.5">{end}</div>}
     </div>
+  )
+  if (panels)
+    return (
+      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="flex min-h-0 flex-1 flex-col gap-0">
+        {row(list)}
+        {panels}
+      </Tabs>
+    )
+  return row(
+    <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="max-w-full min-w-0 gap-0">
+      {list}
+    </Tabs>
   )
 }
 

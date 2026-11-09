@@ -2,11 +2,10 @@
 
 import Link from "next/link"
 import { ChevronRightIcon } from "lucide-react"
-import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
+import { StatusDot } from "@/components/console/primitives"
 import { pagesBeyondOverview, useNavPages, type ProductId } from "@/components/nav-pages"
-import { toneText } from "@/lib/guardian/tone"
 
 /**
  * A phone's way to a product's own pages, at the top of its overview: the
@@ -30,7 +29,8 @@ export function ProductPages({ product: id }: { product: ProductId }) {
               >
                 {p.title}
                 {p.badge && (
-                  <span className={cn("font-mono text-xs", toneText[p.badge.tone])}>
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-foreground/60 tabular-nums">
+                    <StatusDot tone={p.badge.tone} />
                     {p.badge.text}
                     <span className="sr-only"> {p.badge.label}</span>
                   </span>

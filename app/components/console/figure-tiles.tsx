@@ -21,7 +21,8 @@ import type { Tone } from "@/lib/guardian/tone"
 
 export interface TileCount {
   key: string
-  tone: Tone
+  /** Its level's mark; none for a plain figure ("69 relay circuits"). */
+  tone?: Tone
   n: React.ReactNode
   /** What it counts, after the number: "expired", "expire within 7 days". */
   word: string
@@ -42,6 +43,8 @@ export interface Tile {
   context?: React.ReactNode
   /** The bar, worst level first; `label` is its words for a screen reader. */
   bar?: { label: string; parts: { key: string; value: number; tone: Tone }[] }
+  /** In the bar's place, where a line says more than a bar: a sparkline. */
+  picture?: React.ReactNode
   counts?: TileCount[]
   action?: TileAction
   /** A tile whose read is in flight, or failed, keeps its place and its name. */
@@ -50,14 +53,28 @@ export interface Tile {
 
 /**
  * Tiles side by side in one ruled card, as wide as the page allows (each at
- * least 15rem), arriving one after another. On a phone they stack, and a tile
+ * least 15rem, or 12.5rem when `narrow`), arriving one after another. On a phone they stack, and a tile
  * that leads somewhere is a whole-row link with a chevron.
  */
-export function TileStrip({ tiles, label, className }: { tiles: Tile[]; label: string; className?: string }) {
+export function TileStrip({
+  tiles,
+  label,
+  narrow = false,
+  className,
+}: {
+  tiles: Tile[]
+  label: string
+  /** Five tiles to a row on a wide screen: each at least 12.5rem rather than 15rem. */
+  narrow?: boolean
+  className?: string
+}) {
   return (
     <section aria-label={label} className={cn("overflow-hidden bg-card ring-1 ring-foreground/10", className)}>
       {/* Each tile rules its right and bottom; the card clips the last of each. */}
-      <motion.div {...stagger} className="-mr-px -mb-px grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))]">
+      <motion.div
+        {...stagger}
+        className={cn("-mr-px -mb-px grid", narrow ? "grid-cols-[repeat(auto-fit,minmax(12.5rem,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(15rem,1fr))]")}
+      >
         {tiles.map((t) => (
           <motion.div
             key={t.key}
@@ -80,7 +97,7 @@ export function TileStrip({ tiles, label, className }: { tiles: Tile[]; label: s
                   <span className="text-3xl font-semibold tracking-tight tabular-nums max-md:text-2xl">{t.figure}</span>
                   {t.context && <span className="text-sm text-muted-foreground">{t.context}</span>}
                 </div>
-                {t.bar ? <MixBar label={t.bar.label} parts={t.bar.parts} /> : <span aria-hidden />}
+                {t.bar ? <MixBar label={t.bar.label} parts={t.bar.parts} /> : t.picture ? <div className="min-w-0">{t.picture}</div> : <span aria-hidden />}
                 {t.counts?.length ? <TileCounts counts={t.counts} /> : <span aria-hidden />}
               </>
             )}
@@ -138,7 +155,7 @@ export function TileCounts({ counts, className }: { counts: TileCount[]; classNa
     <ul className={cn("flex flex-wrap gap-x-3.5 gap-y-1 self-start text-xs", className)}>
       {counts.map((c) => (
         <li key={c.key} className="inline-flex items-center gap-1.5">
-          <StatusDot tone={c.tone} className="size-2" />
+          {c.tone && <StatusDot tone={c.tone} className="size-2" />}
           <b className="font-semibold tabular-nums">{c.n}</b>
           <span className="text-muted-foreground">{c.word}</span>
         </li>
