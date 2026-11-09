@@ -14,7 +14,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { TabsContent } from "@/components/ui/tabs"
 import { Algorithm } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
-import { InfoTip } from "@/components/console/info-tip"
 import { NodeAccess, PlacementRows } from "@/components/console/node-controls"
 import {
   Eyebrow,
@@ -23,6 +22,7 @@ import {
   linkText,
   Loading,
   Meter,
+  SheetSection,
   StatusDot,
   tableCell,
   tableHead,
@@ -201,39 +201,6 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   )
 }
 
-/** A part of a sheet's tab: its small heading, a muted line beside it, the why behind a mark, an action at its end. */
-function Section({
-  id,
-  title,
-  meta,
-  info,
-  action,
-  className,
-  children,
-}: {
-  id: string
-  title: string
-  meta?: React.ReactNode
-  info?: { label: string; text: React.ReactNode }
-  action?: React.ReactNode
-  className?: string
-  children: React.ReactNode
-}) {
-  return (
-    <section aria-labelledby={id} className={cn("flex flex-col gap-2.5", className)}>
-      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 border-b pb-2">
-        <h3 id={id} className="text-sm font-semibold">
-          {title}
-        </h3>
-        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
-        {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
-        {action && <span className="ml-auto">{action}</span>}
-      </div>
-      {children}
-    </section>
-  )
-}
-
 /** Its credential's level, in the words of its badge; none once it is revoked, which its state already says. */
 function credentialBadge(n: NodeView) {
   if (n.revoked) return null
@@ -255,7 +222,7 @@ function OverviewTab({ n }: { n: NodeView }) {
 
   return (
     <div aria-label={`${n.name} details`} role="region" className="flex flex-col gap-7">
-      <Section
+      <SheetSection
         id={`${n.id}-credential`}
         title="Credential"
         meta={`Node credential · ${plural(g.credDays, "day")} from each renewal`}
@@ -293,13 +260,13 @@ function OverviewTab({ n }: { n: NodeView }) {
             },
           ].map((f) => ({ ...f, v: <span className="font-sans">{f.v}</span> }))}
         />
-      </Section>
+      </SheetSection>
 
-      <Section id={`${n.id}-placement`} title="Owner and placement">
+      <SheetSection id={`${n.id}-placement`} title="Owner and placement">
         <PlacementRows n={n} />
-      </Section>
+      </SheetSection>
 
-      <Section id={`${n.id}-details`} title="Details" meta="Set at commissioning">
+      <SheetSection id={`${n.id}-details`} title="Details" meta="Set at commissioning">
         <FactGrid
           className="grid-cols-1 sm:grid-cols-2 lg:grid-cols-2"
           facts={[
@@ -335,7 +302,7 @@ function OverviewTab({ n }: { n: NodeView }) {
             },
           ]}
         />
-      </Section>
+      </SheetSection>
 
       {g.can.audit && <ClientCertificate n={n} />}
     </div>
@@ -356,7 +323,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
     g.openCertificate(cert.serial)
   }
   return (
-    <Section id={`${n.id}-certificate`} title="Client certificate" meta="Common name matches this node">
+    <SheetSection id={`${n.id}-certificate`} title="Client certificate" meta="Common name matches this node">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 bg-card px-3 py-2.5 ring-1 ring-foreground/10 sm:grid-cols-[minmax(0,1fr)_auto_3rem_auto]">
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="font-mono font-medium">{cert.commonName}</span>
@@ -370,7 +337,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
           Open certificate
         </Button>
       </div>
-    </Section>
+    </SheetSection>
   )
 }
 
@@ -382,10 +349,10 @@ function AccessTab({ n }: { n: NodeView }) {
 
   return (
     <div className="flex flex-col gap-7">
-      <Section id={`${n.id}-access`} title="Realm access" meta={`Whether members of ${n.realmName} accept it`}>
+      <SheetSection id={`${n.id}-access`} title="Realm access" meta={`Whether members of ${n.realmName} accept it`}>
         <NodeAccess n={n} />
-      </Section>
-      <Section id={`${n.id}-record`} title="Control activity" meta="Newest first, including refusals">
+      </SheetSection>
+      <SheetSection id={`${n.id}-record`} title="Control activity" meta="Newest first, including refusals">
         {events.isPending ? (
           <Loading label="Loading activity…" lines={3} />
         ) : events.error ? (
@@ -408,7 +375,7 @@ function AccessTab({ n }: { n: NodeView }) {
             ))}
           </ul>
         )}
-      </Section>
+      </SheetSection>
     </div>
   )
 }
@@ -417,7 +384,7 @@ function AccessTab({ n }: { n: NodeView }) {
 function RenewalsTab({ n }: { n: NodeView }) {
   const g = useConsole()
   return (
-    <Section
+    <SheetSection
       id={`${n.id}-renewals`}
       title="Renewals"
       meta="Newest first"
@@ -437,7 +404,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
           Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Auditor role.
         </p>
       )}
-    </Section>
+    </SheetSection>
   )
 }
 

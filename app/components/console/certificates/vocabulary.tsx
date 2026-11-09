@@ -37,9 +37,10 @@ export const STATUS_LABEL: Record<CertStatus, string> = {
   revoked: "Revoked",
 }
 
+/** Expiring is within 30 days: Medium on the time-left scale, where the days themselves say when it is closer. */
 export const STATUS_TONE: Record<CertStatus, Tone> = {
   valid: "ok",
-  expiring: "warn",
+  expiring: "default",
   expired: "bad",
   revoked: "muted",
 }
@@ -89,18 +90,18 @@ export const REASON_LABEL: Record<string, string> = {
 
 /** The keys a key made here can be, as the Issue dialog offers them. */
 export const KEY_CHOICES: { value: KeyAlgorithm; label: string }[] = [
-  { value: "ml-dsa-65", label: "ML-DSA-65 · quantum-safe" },
-  { value: "ml-dsa-87", label: "ML-DSA-87 · quantum-safe, CNSA 2.0" },
-  { value: "ml-dsa-44", label: "ML-DSA-44 · quantum-safe" },
+  { value: "ml-dsa-65", label: "ML-DSA-65 · post-quantum" },
+  { value: "ml-dsa-87", label: "ML-DSA-87 · post-quantum, CNSA 2.0" },
+  { value: "ml-dsa-44", label: "ML-DSA-44 · post-quantum" },
   { value: "ecdsa-p384", label: "ECDSA P-384 · classical" },
   { value: "ecdsa-p256", label: "ECDSA P-256 · classical" },
 ]
 
 /** And an authority's keys. */
 export const CA_KEY_CHOICES: { value: KeyAlgorithm; label: string }[] = [
-  { value: "ml-dsa-87", label: "ML-DSA-87 · quantum-safe, CNSA 2.0" },
-  { value: "ml-dsa-65", label: "ML-DSA-65 · quantum-safe" },
-  { value: "ml-dsa-44", label: "ML-DSA-44 · quantum-safe" },
+  { value: "ml-dsa-87", label: "ML-DSA-87 · post-quantum, CNSA 2.0" },
+  { value: "ml-dsa-65", label: "ML-DSA-65 · post-quantum" },
+  { value: "ml-dsa-44", label: "ML-DSA-44 · post-quantum" },
   { value: "ecdsa-p384", label: "ECDSA P-384 · classical" },
 ]
 
@@ -123,22 +124,42 @@ export function certShort(c: Pick<ApiCertificate, "status" | "notAfter">) {
   return d < 0 ? "expired" : `${d} d`
 }
 
+/** Its days as the time-left column says them: "9 d", "3 d ago", or a dash once revoked. */
+export function certDays(c: Pick<ApiCertificate, "status" | "notAfter">) {
+  if (c.status === "revoked") return "—"
+  const d = daysLeft(c.notAfter)
+  return d < 0 ? `${-d} d ago` : `${d} d`
+}
+
 /**
  * Its time left as a credential's always reads: a meter of its life still to
  * run, in its level's colour (`timeLeftTone`: the accent while healthy, the
- * page's colour within 30 days, High within 7), and the days beside it in the
- * page's colour.
+ * page's colour within 30 days, High within 7, Critical once expired, never
+ * thinner than a sliver so the colour reads), and the days beside it in the
+ * page's colour; with `date`, the day it ends under them.
  */
-export function CertExpiry({ c, className }: { c: Pick<ApiCertificate, "status" | "notAfter" | "notBefore" | "commonName">; className?: string }) {
+export function CertExpiry({
+  c,
+  date = false,
+  className,
+}: {
+  c: Pick<ApiCertificate, "status" | "notAfter" | "notBefore" | "commonName">
+  date?: boolean
+  className?: string
+}) {
   const life = Math.max(1, ms(c.notAfter) - ms(c.notBefore))
   const left = Math.max(0, ms(c.notAfter) - getNow())
-  const tone: Tone = c.status === "revoked" ? "muted" : timeLeftTone(daysLeft(c.notAfter))
+  const revoked = c.status === "revoked"
+  const tone: Tone = revoked ? "muted" : timeLeftTone(daysLeft(c.notAfter))
   return (
-    <span className={cn("flex min-w-0 items-center gap-2", className)}>
-      <span className="min-w-10 flex-1">
-        <Meter value={c.status === "revoked" ? 0 : (left / life) * 100} tone={tone} label={`${c.commonName} time left`} />
+    <span className={cn("flex min-w-0 flex-col gap-1", className)}>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="min-w-10 flex-1">
+          <Meter value={revoked ? 0 : Math.max(3, (left / life) * 100)} tone={tone} label={`${c.commonName} time left`} />
+        </span>
+        <span className="w-15 shrink-0 text-right font-mono text-xs tabular-nums">{certDays(c)}</span>
       </span>
-      <span className="w-13 shrink-0 text-right font-mono text-xs">{certShort(c)}</span>
+      {date && !revoked && <span className="text-xs text-muted-foreground tabular-nums">{fdate(c.notAfter)}</span>}
     </span>
   )
 }

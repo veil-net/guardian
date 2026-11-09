@@ -34,6 +34,12 @@ export function fdate(iso: string) {
   return `${x.getUTCDate()} ${MON[x.getUTCMonth()]} ${x.getUTCFullYear()}`
 }
 
+/** `19 Oct`, where the year goes without saying */
+export function fday(iso: string) {
+  const x = new Date(iso)
+  return `${x.getUTCDate()} ${MON[x.getUTCMonth()]}`
+}
+
 /** `22 Sep 23:10` */
 export function ftime(iso: string) {
   const x = new Date(iso)
