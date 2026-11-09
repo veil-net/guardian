@@ -123,6 +123,21 @@ export interface Verified {
   at: string;
 }
 
+/**
+ * The certificate a server sent first, as a probe names and dates it: whether
+ * or not its chain verified, so one from another CA, or one that has expired,
+ * still says who issued it and when it runs out. Names as conflux writes a
+ * distinguished name (`CN=…,O=…`), dates in UTC.
+ */
+export interface ProbedLeaf {
+  subject: string;
+  issuer: string;
+  /** Colon-hex, as `ca list` writes one and a chain's links carry it. */
+  serial: string;
+  notBefore: string;
+  notAfter: string;
+}
+
 /** What `probe --json` answers for a handshake that completed. */
 export interface Probed {
   address: string;
@@ -138,6 +153,11 @@ export interface Probed {
   signatureClass: string;
   chain: Verified;
   presentedClass: string;
+  /**
+   * From conflux 1.1.0's release on (conflux `dev` since veil-net/conflux#34);
+   * a conflux before it reports none, and its probe dates nothing.
+   */
+  leaf?: ProbedLeaf;
   unmet?: string[];
 }
 

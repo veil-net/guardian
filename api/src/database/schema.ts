@@ -1380,8 +1380,22 @@ export interface ProbeReport {
   chainValid?: boolean;
   /** The chain's class where it verified. */
   authentication?: string;
-  /** The leaf's serial, where the chain verified to an authority here. */
+  /**
+   * The leaf's serial, where the chain verified to an authority here: what
+   * names the certificate from here it serves. Never taken from a chain that
+   * did not verify, whose serial anyone could have written.
+   */
   leafSerial?: string;
+  /**
+   * When the certificate the server sent took effect, as conflux dated it
+   * (RFC 3339, UTC): whether or not its chain verified, so a certificate from
+   * elsewhere is dated too. Absent from a probe by a conflux before 1.1.0.
+   */
+  leafNotBefore?: string;
+  /** When it runs out, as `leafNotBefore` is dated. */
+  leafNotAfter?: string;
+  /** Who issued it, as a distinguished name (`CN=…,O=…`), as `leafNotBefore` is kept. */
+  leafIssuer?: string;
   /** Why it did not hold, or did not connect. */
   problem?: string;
 }
