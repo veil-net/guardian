@@ -5,7 +5,6 @@ import Link from "next/link"
 import { DownloadIcon, PackageIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import {
@@ -15,24 +14,29 @@ import {
   evidencePageHref,
   frameworkWord,
   GAP_SAID,
+  KIND_WORD,
   Mark,
   REACH_WORD,
   reachOf,
+  testOrder,
   testSaid,
   testsHref,
   type Framework,
 } from "@/components/console/audit/vocabulary"
-import { linkText, Note } from "@/components/console/primitives"
+import { Eyebrow, linkText, Note, SheetSection } from "@/components/console/primitives"
 import { evidenceHref, useAuditTests } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiCatalogue, ApiCatalogueControl } from "@/lib/guardian/api-types"
+import { plural } from "@/lib/guardian/format"
 
 /**
- * One requirement in guardian's mapping: what it asks in guardian's words, its
- * status from its tests, the evidence that bears on it (each a download), the
- * tests, and the known gaps against it. 672 wide, from the right; from the
+ * One requirement in guardian's mapping: what it asks in guardian's words
+ * (the framework's own text is authoritative), its status as the worst of its
+ * tests, its coverage and the mapping's version; the evidence that bears on it
+ * (each a download), its tests worst first, and the known gaps against it; a
+ * pack for its framework in the footer. 672 wide, from the right; from the
  * bottom on a phone.
  */
 export function ControlSheet({
@@ -70,61 +74,86 @@ export function ControlSheet({
 function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogue; framework: Framework; control: ApiCatalogueControl }) {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
-  const items = control.evidence.map((id) => catalogue.evidence.find((e) => e.id === id) ?? { id, name: id, kind: "snapshot" as const, description: "" })
+  const id = React.useId()
+  const items = control.evidence.map((e) => catalogue.evidence.find((x) => x.id === e) ?? { id: e, name: e, kind: "snapshot" as const, description: "" })
   const gaps = control.gaps.map((n) => catalogue.gaps.find((x) => x.number === n) ?? { number: n, title: `Gap ${n}`, status: "open" as const, against: [] })
-  const testList = control.tests.map((id) => {
-    const ran = tests.data?.[id]
-    return { id, title: ran?.title ?? catalogue.tests.find((t) => t.id === id)?.title ?? id, ran }
-  })
+  const testList = control.tests
+    .map((t) => {
+      const ran = tests.data?.[t]
+      return { id: t, title: ran?.title ?? catalogue.tests.find((x) => x.id === t)?.title ?? t, ran }
+    })
+    .sort((a, b) => testOrder({ status: a.ran?.status ?? null }) - testOrder({ status: b.ran?.status ?? null }))
+  const openGaps = gaps.filter((x) => x.status === "open").length
+  const name = frameworkWord(framework.id)
+  const status = CONTROL_SAID[control.status]
 
   return (
     <>
-      <SheetHeader className="gap-1.5 border-b pr-12">
-        <span className="text-xs font-medium text-muted-foreground">
-          {frameworkWord(framework.id)} · {framework.edition}
-        </span>
-        <SheetTitle className="text-lg font-semibold">
+      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:px-5">
+        <Eyebrow className="text-foreground/60">
+          {name} · {framework.edition}
+        </Eyebrow>
+        <SheetTitle className="text-xl font-semibold">
           <span className="font-mono">{control.id}</span> {control.title}
         </SheetTitle>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <span className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">Test status</span>
-            <Mark said={CONTROL_SAID[control.status]} />
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+          <Mark said={status} className="font-medium" />
+          <span className="text-xs text-muted-foreground tabular-nums">
+            <span>{COVERAGE_WORD[control.coverage]} coverage</span> · {plural(items.length, "evidence item")} · {plural(testList.length, "audit test")} ·{" "}
+            {plural(gaps.length, "known gap")}
           </span>
-          <Badge variant={control.coverage === "partial" ? "outline" : "secondary"}>{COVERAGE_WORD[control.coverage]} coverage</Badge>
-          <SheetDescription className="text-xs">Summarised by guardian; the framework&apos;s own text is authoritative.</SheetDescription>
         </div>
+        <SheetDescription className="text-xs">Summarised by guardian; the framework&apos;s own text is authoritative.</SheetDescription>
       </SheetHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
-        {control.note && <Note className="text-sm">{control.note}</Note>}
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t px-4 pt-4 pb-6 sm:px-5">
+        <SheetSection id={`${id}-requirement`} title="Requirement">
+          <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm max-sm:grid-cols-[6.5rem_minmax(0,1fr)]">
+            <dt className="text-xs/5 text-muted-foreground">Test status</dt>
+            <dd>
+              {control.status === "untested"
+                ? "Untested: no audit test is mapped to it"
+                : `${status.word}, the worst of its ${plural(testList.length, "audit test")}`}
+            </dd>
+            <dt className="text-xs/5 text-muted-foreground">Coverage</dt>
+            <dd>
+              {control.coverage === "partial"
+                ? "Partial: guardian's records provide part of the evidence; the rest comes from your organisation"
+                : "Full: guardian's records provide the evidence"}
+            </dd>
+            <dt className="text-xs/5 text-muted-foreground">Mapping</dt>
+            <dd>
+              <span className="font-mono text-xs">{catalogue.version}</span> · guidance for your compliance owner and auditor to review
+            </dd>
+          </dl>
+          {control.note && <Note className="text-sm">{control.note}</Note>}
+        </SheetSection>
 
-        <section aria-labelledby="control-evidence" className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-            <h3 id="control-evidence" className="text-sm font-semibold">
-              Evidence
-            </h3>
-            <Link href={evidencePageHref({ framework: framework.id })} className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
+        <SheetSection
+          id={`${id}-evidence`}
+          title="Evidence"
+          meta={String(items.length)}
+          action={
+            <Link href={evidencePageHref({ framework: framework.id })} className={cn(linkText, "text-xs font-medium")}>
               Choose a period in Evidence
             </Link>
-          </div>
+          }
+        >
           {items.length === 0 ? (
             <p className="text-sm text-muted-foreground">No evidence items are mapped to this requirement.</p>
           ) : (
             <ul aria-label="Evidence" className="divide-y border">
               {items.map((e) => (
-                <li key={e.id} className="flex items-start gap-3 px-3 py-2.5">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{e.name}</span>
-                    {e.description && <span className="block text-xs text-muted-foreground">{e.description}</span>}
-                    <span className="mt-0.5 block text-xs">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
+                <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3 py-2.5">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-sm font-medium">{e.name}</span>
+                      <span className="text-xs text-muted-foreground">{KIND_WORD[e.kind]}</span>
+                    </span>
+                    {e.description && <span className="text-xs text-foreground/60">{e.description}</span>}
+                    <span className="text-xs text-muted-foreground">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
                   </span>
-                  <a
-                    href={evidenceHref(e.id)}
-                    download
-                    aria-label={`Download ${e.name}`}
-                    className={cn(buttonVariants({ variant: "outline", size: "sm" }), "shrink-0")}
-                  >
+                  <a href={evidenceHref(e.id)} download aria-label={`Download ${e.name}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
                     <DownloadIcon data-icon="inline-start" />
                     Download
                   </a>
@@ -132,58 +161,72 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
               ))}
             </ul>
           )}
-        </section>
+        </SheetSection>
 
-        <section aria-labelledby="control-tests" className="flex flex-col gap-2">
-          <h3 id="control-tests" className="text-sm font-semibold">
-            Audit tests
-          </h3>
+        <SheetSection
+          id={`${id}-tests`}
+          title="Audit tests"
+          meta={String(testList.length)}
+          action={
+            <Link href={testsHref({ framework: framework.id })} className={cn(linkText, "text-xs font-medium")}>
+              All tests
+            </Link>
+          }
+        >
           {testList.length === 0 ? (
             <p className="text-sm text-muted-foreground">No audit test is mapped to this requirement.</p>
           ) : (
             <ul aria-label="Audit tests" className="divide-y border">
               {testList.map((t) => (
-                <li key={t.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-                  <Mark said={testSaid(t.ran?.status ?? null)} className="w-36 shrink-0" />
-                  <Link href={testsHref({ test: t.id })} className={cn(linkText, "min-w-0 flex-1")}>
+                <li key={t.id} className="grid min-h-10 grid-cols-[8.5rem_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-sm max-sm:grid-cols-[minmax(0,1fr)_auto]">
+                  <Mark said={testSaid(t.ran?.status ?? null)} className="max-sm:col-span-2" />
+                  <Link href={testsHref({ test: t.id })} className="min-w-0 underline-offset-4 outline-none hover:underline focus-visible:underline">
                     {t.title}
                   </Link>
-                  {t.ran && (
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {t.ran.found} of {t.ran.total}
+                  {t.ran ? (
+                    <span className="font-mono text-xs tabular-nums">
+                      <span className={cn(!t.ran.found && "text-muted-foreground")}>{t.ran.found}</span>
+                      <span className="text-muted-foreground"> of {t.ran.total}</span>
                     </span>
+                  ) : (
+                    <span />
                   )}
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </SheetSection>
 
-        <section aria-labelledby="control-gaps" className="flex flex-col gap-2">
-          <h3 id="control-gaps" className="text-sm font-semibold">
-            Known gaps
-          </h3>
+        <SheetSection
+          id={`${id}-gaps`}
+          title="Known gaps"
+          meta={gaps.length ? `${openGaps} open` : undefined}
+          info={{
+            label: "About known gaps",
+            text: "Limitations documented in guardian's compliance document, each mapped to the requirements it affects. Every evidence pack includes them.",
+          }}
+        >
           {gaps.length === 0 ? (
             <p className="text-sm text-muted-foreground">No known gaps are recorded against this requirement.</p>
           ) : (
             <ul aria-label="Known gaps" className="divide-y border">
               {gaps.map((x) => (
-                <li key={x.number} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-                  <span className="w-14 shrink-0 font-mono text-xs text-muted-foreground">Gap {x.number}</span>
-                  <span className="min-w-0 flex-1">{x.title}</span>
+                <li key={x.number} className="grid min-h-10 grid-cols-[3.5rem_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-sm">
+                  <span className="font-mono text-xs text-foreground/60">Gap {x.number}</span>
+                  <span className="min-w-0">{x.title}</span>
                   <Mark said={GAP_SAID[x.status]} className="text-xs" />
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </SheetSection>
       </div>
 
-      <SheetFooter className="flex-row flex-wrap items-center gap-2 border-t">
-        <span className="mr-auto text-xs text-muted-foreground">Each pack includes every file with its SHA-256 digest, signed.</span>
+      <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">
+        <span className="mr-auto text-xs text-foreground/60">Each pack includes every file with its SHA-256 digest, signed.</span>
         <Button onClick={() => g.openModal({ kind: "evidence-pack", frameworks: [framework.id] })}>
           <PackageIcon data-icon="inline-start" />
-          Build evidence pack for {frameworkWord(framework.id)}
+          Build evidence pack for {name}
         </Button>
       </SheetFooter>
     </>

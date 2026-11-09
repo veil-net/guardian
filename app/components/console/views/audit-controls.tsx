@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronRightIcon, PackageIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -18,13 +18,17 @@ import {
   FRAMEWORK_IDS,
   frameworkOf,
   frameworkWord,
+  GAP_SAID,
   Mark,
+  testsHref,
   type ControlFilter,
   type ControlsParams,
+  type Framework,
 } from "@/components/console/audit/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { InfoTip } from "@/components/console/info-tip"
 import { collapse } from "@/components/console/motion"
 import {
@@ -34,7 +38,6 @@ import {
   Note,
   Page,
   PageHeader,
-  PanelHeader,
   RowOpenButton,
   rowOpenProps,
   Segmented,
@@ -42,11 +45,13 @@ import {
   tableCell,
   tableHead,
   tableHeadRow,
+  UnderlineTabs,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
-import { useAuditCatalogue, useRefreshCatalogue } from "@/hooks/use-audit"
+import { evidenceHref, useAuditCatalogue, useRefreshCatalogue } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiCatalogue, ApiCatalogueControl } from "@/lib/guardian/api-types"
+import { plural } from "@/lib/guardian/format"
 
 const FILTERS: { value: ControlFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -66,19 +71,28 @@ const head = tableHead
 const cell = tableCell
 
 /**
- * Guardian's mapping of its records onto each framework: every requirement it
- * holds evidence for, with the server's status from its tests, the evidence,
- * whether guardian covers it or part of it, and the known gaps against it;
- * then how many of the framework's requirements are the deployer's own. Each
- * row opens the requirement. Auditor and up.
+ * Guardian's mapping of its records onto each framework, a framework a tab:
+ * what it maps and what falls outside guardian's records, how the mapped
+ * requirements' tests stand, how fully guardian evidences them and the known
+ * gaps against them, as tiles; then each requirement with its status from
+ * its tests, its evidence, its tests and its gaps, opened from its row. The
+ * mapping is guardian's, for the deployer's auditor to review; it asserts
+ * nothing is met. Auditor and up.
  */
 export function AuditControlsView() {
   const g = useConsole()
+  const catalogue = useAuditCatalogue(g.can.audit)
+  const [params] = useAddressParams(parse, controlsHref)
+  const framework = frameworkOf(catalogue.data, params.framework)
   const header = (
-    <PageHeader
-      title="Controls"
-      description="Framework requirements mapped to guardian evidence, with test status and known gaps."
-    />
+    <PageHeader title="Controls" description="Framework requirements mapped to guardian's evidence and audit tests.">
+      {g.can.audit && framework && (
+        <Button onClick={() => g.openModal({ kind: "evidence-pack", frameworks: [framework.id] })}>
+          <PackageIcon data-icon="inline-start" />
+          Build evidence pack for {frameworkWord(framework.id)}
+        </Button>
+      )}
+    </PageHeader>
   )
   if (!g.can.audit)
     return (
@@ -101,6 +115,9 @@ export function AuditControlsView() {
 const searchText = (c: ApiCatalogueControl, catalogue: ApiCatalogue) =>
   `${c.id} ${c.title} ${c.evidence.map((id) => catalogue.evidence.find((e) => e.id === id)?.name ?? id).join(" ")}`.toLowerCase()
 
+/** Known gaps by number, as a cell says them: "Gap 9", "Gaps 1, 17, 18". */
+export const gapsWords = (ns: number[]) => (ns.length ? `${ns.length === 1 ? "Gap" : "Gaps"} ${ns.join(", ")}` : "—")
+
 function Controls() {
   const g = useConsole()
   const catalogue = useAuditCatalogue(g.can.audit)
@@ -108,6 +125,7 @@ function Controls() {
   const [params, set] = useAddressParams(parse, controlsHref)
   const [query, setQuery] = React.useState("")
   const [coverage, setCoverage] = React.useState<"" | ApiCatalogueControl["coverage"]>("")
+  const [outside, setOutside] = React.useState(false)
   const framework = frameworkOf(catalogue.data, params.framework)
   const { status } = params
 
@@ -126,36 +144,69 @@ function Controls() {
   }
   const open = (id: string) => set({ control: id })
   const evidenceName = (id: string) => catalogue.data?.evidence.find((e) => e.id === id)?.name ?? id
+  const name = framework ? frameworkWord(framework.id) : ""
 
   return (
     <>
-      <Segmented
-        className="max-w-full overflow-x-auto"
+      <UnderlineTabs
         label="Framework"
         value={params.framework}
         onValueChange={(f) => {
           set({ framework: f, status: "all", control: "" })
           setQuery("")
+          setCoverage("")
+          setOutside(false)
         }}
-        items={(catalogue.data?.frameworks.map((f) => f.id) ?? [...FRAMEWORK_IDS]).map((f) => ({ value: f, label: frameworkWord(f) }))}
+        items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
+        end={
+          catalogue.data && (
+            <>
+              <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
+              <Badge variant="outline" className="font-mono">
+                Mapping {catalogue.data.version}
+              </Badge>
+              <InfoTip label="About the mapping">
+                Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
+                requirement is met.
+              </InfoTip>
+            </>
+          )
+        }
       />
 
-      <Note className="flex flex-wrap items-center gap-x-2 gap-y-1 ring-1 ring-foreground/10">
-        <span>Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any requirement is met.</span>
-        <InfoTip label="About the mapping">
-          Review the mapping against your own scope before relying on it, and maintain your own where it differs. Whether a
-          requirement is met is the auditor&apos;s determination; how a framework applies to your organisation is your
-          compliance owner&apos;s decision.
-        </InfoTip>
-        {catalogue.data && (
-          <Badge variant="outline" className="bg-background font-mono sm:ml-auto">
-            Mapping {catalogue.data.version}
-          </Badge>
+      {catalogue.isPending ? (
+        <Loading label="Loading catalogue…" lines={3} className="bg-card p-4 ring-1 ring-foreground/10" />
+      ) : catalogue.error ? (
+        <Note>{catalogue.error.message}</Note>
+      ) : (
+        framework &&
+        catalogue.data && (
+          <Summary catalogue={catalogue.data} framework={framework} outside={outside} onOutside={() => setOutside((s) => !s)} />
+        )
+      )}
+
+      <AnimatePresence initial={false}>
+        {framework && outside && (
+          <motion.div key={framework.id} {...collapse} id="outside-list" className="overflow-hidden bg-card ring-1 ring-foreground/10">
+            <div className="flex flex-col gap-2 px-4 py-3">
+              <p className="text-xs text-foreground/60">
+                Governance, personnel, physical security and suppliers. Evidence for these comes from your organisation.
+              </p>
+              <ul aria-label={`${name} requirements outside guardian's records`} className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                {framework.outside.map((id) => (
+                  <li key={id}>
+                    <Badge variant="outline" className="font-mono">
+                      {id}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </motion.div>
         )}
-      </Note>
+      </AnimatePresence>
 
       <Card className={cn("gap-0 py-0", dataPanel)}>
-        <PanelHeader title={framework ? `${frameworkWord(framework.id)} requirements` : "Requirements"} meta={framework?.edition} />
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Requirement or evidence" label="Search requirements" />
           <Segmented
@@ -194,8 +245,8 @@ function Controls() {
                     <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                       <Mark said={CONTROL_SAID[c.status]} className="text-foreground" />
                       <span>
-                        {COVERAGE_WORD[c.coverage]} coverage · {c.evidence.length} evidence item{c.evidence.length === 1 ? "" : "s"}
-                        {c.gaps.length ? ` · ${c.gaps.length} known gap${c.gaps.length === 1 ? "" : "s"}` : ""}
+                        {COVERAGE_WORD[c.coverage]} coverage · {plural(c.evidence.length, "evidence item")}
+                        {c.gaps.length ? ` · ${plural(c.gaps.length, "known gap")}` : ""}
                       </span>
                     </span>
                   </span>
@@ -209,48 +260,43 @@ function Controls() {
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={head}>Requirement</TableHead>
-                <TableHead className={cn(head, "w-96")}>Evidence</TableHead>
-                <TableHead className={cn(head, "w-40")}>Test status</TableHead>
-                <TableHead className={cn(head, "w-28")}>
-                  <span className="inline-flex items-center gap-1.5">
-                    Coverage
-                    <InfoTip label="About coverage">
-                      Full: guardian&apos;s records provide the evidence. Partial: they provide part of it; the rest comes from your
-                      organisation.
-                    </InfoTip>
-                  </span>
+                <TableHead className={cn(head, "w-38")}>Test status</TableHead>
+                <TableHead className={cn(head, "w-22")}>Coverage</TableHead>
+                <TableHead className={cn(head, "w-20 text-right")}>Evidence</TableHead>
+                <TableHead className={cn(head, "w-16 text-right")}>Tests</TableHead>
+                <TableHead className={cn(head, "w-32")}>Known gaps</TableHead>
+                <TableHead className={cn(head, "w-8")}>
+                  <span className="sr-only">Open</span>
                 </TableHead>
-                <TableHead className={cn(head, "w-28")}>Known gaps</TableHead>
               </TableRow>
             </TableHeader>
             <TableRows animateKey={`${params.framework}|${status}|${coverage}|${pager.page}|${pager.size}`}>
               {pageRows.map((c) => {
                 const row = rowOpenProps(() => open(c.id))
+                const evidence = c.evidence.map(evidenceName).join(" · ")
                 return (
                   <TableRow key={c.id} {...row} className={cn(row.className, "hover:bg-muted")} aria-label={c.id}>
-                    <TableCell className={cn(cell, "whitespace-normal")}>
-                      <RowOpenButton name={`${c.id} ${c.title}`} onOpen={() => open(c.id)} className="block whitespace-normal">
-                        <span className="font-mono font-medium">{c.id}</span> {c.title}
+                    <TableCell className={cn(cell, "max-w-0")}>
+                      <RowOpenButton name={`${c.id} ${c.title}`} onOpen={() => open(c.id)} className="block max-w-full">
+                        <span className="font-mono font-semibold">{c.id}</span> {c.title}
                       </RowOpenButton>
-                    </TableCell>
-                    <TableCell className={cn(cell, "whitespace-normal")}>
-                      <span className="flex flex-wrap gap-1">
-                        {c.evidence.slice(0, 4).map((id) => (
-                          <Badge key={id} variant="secondary">
-                            {evidenceName(id)}
-                          </Badge>
-                        ))}
-                        {c.evidence.length > 4 && <span className="text-xs text-muted-foreground">+{c.evidence.length - 4}</span>}
+                      <span className="block truncate text-xs text-muted-foreground" title={evidence}>
+                        {evidence}
                       </span>
                     </TableCell>
                     <TableCell className={cell}>
                       <Mark said={CONTROL_SAID[c.status]} />
                     </TableCell>
-                    <TableCell className={cell}>
-                      {c.coverage === "partial" ? <Badge variant="outline">{COVERAGE_WORD.partial}</Badge> : <span className="text-xs">{COVERAGE_WORD.evidence}</span>}
+                    <TableCell className={cn(cell, c.coverage === "partial" && "text-foreground/60")}>{COVERAGE_WORD[c.coverage]}</TableCell>
+                    <TableCell className={cn(cell, "text-right font-mono text-xs tabular-nums")}>{c.evidence.length}</TableCell>
+                    <TableCell className={cn(cell, "text-right font-mono text-xs tabular-nums", !c.tests.length && "text-muted-foreground")}>
+                      {c.tests.length}
                     </TableCell>
-                    <TableCell className={cn(cell, "font-mono text-xs", !c.gaps.length && "text-muted-foreground")}>
-                      {c.gaps.length ? c.gaps.map((n) => `Gap ${n}`).join(", ") : "None"}
+                    <TableCell className={cn(cell, "font-mono text-xs whitespace-normal", !c.gaps.length && "text-muted-foreground")}>
+                      {gapsWords(c.gaps)}
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5" />
                     </TableCell>
                   </TableRow>
                 )
@@ -269,45 +315,119 @@ function Controls() {
           )}
         </div>
         <DataPager pager={pager} />
-        {framework && <Outside key={framework.id} name={frameworkWord(framework.id)} ids={framework.outside} />}
       </Card>
       <ControlSheet catalogue={catalogue.data} framework={framework} open={params.control || null} onClose={() => set({ control: "" })} />
     </>
   )
 }
 
-/** The framework's other requirements, by identifier: the deployer's own evidence, never said to be met. */
-function Outside({ name, ids }: { name: string; ids: string[] }) {
-  const [shown, setShown] = React.useState(false)
-  const list = React.useId()
-  if (!ids.length) return null
-  return (
-    <div className="border-t">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
-        <span className="min-w-0 flex-1 text-muted-foreground">
-          {ids.length} other {name} requirement{ids.length === 1 ? " falls" : "s fall"} outside guardian&apos;s records
-          (governance, personnel, physical security, suppliers). Evidence for {ids.length === 1 ? "it" : "them"} comes from
-          your organisation.
+/**
+ * The framework's mapping in four aligned tiles: what guardian maps and what
+ * falls outside its records (listed on request), how the mapped requirements'
+ * tests stand, how fully guardian evidences them, and the known gaps against
+ * them, which every pack carries.
+ */
+function Summary({
+  catalogue,
+  framework,
+  outside,
+  onOutside,
+}: {
+  catalogue: ApiCatalogue
+  framework: Framework
+  outside: boolean
+  onOutside: () => void
+}) {
+  const name = frameworkWord(framework.id)
+  const all = framework.controls
+  const n = (s: ApiCatalogueControl["status"]) => all.filter((c) => c.status === s).length
+  const [failing, attention, passing, untested] = [n("failing"), n("attention"), n("passing"), n("untested")]
+  const partial = all.filter((c) => c.coverage === "partial").length
+  const numbers = [...new Set(all.flatMap((c) => c.gaps))].sort((a, b) => a - b)
+  const gaps = numbers.flatMap((x) => catalogue.gaps.filter((gap) => gap.number === x))
+  const gapCount = (s: (typeof gaps)[number]["status"]) => gaps.filter((x) => x.status === s).length
+  const tiles: Tile[] = [
+    {
+      key: "mapped",
+      area: name,
+      label: framework.edition,
+      figure: all.length,
+      context: `of ${all.length + framework.outside.length} requirements mapped`,
+      picture: (
+        <span className="flex flex-wrap items-center gap-x-2 text-xs text-foreground/60 tabular-nums">
+          {framework.outside.length} outside guardian&apos;s records
+          {framework.outside.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={outside}
+              aria-controls="outside-list"
+              onClick={onOutside}
+              className="cursor-pointer font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
+            >
+              {outside ? "Hide" : "Show"}
+              <span className="sr-only"> {name} requirements outside guardian&apos;s records</span>
+            </button>
+          )}
         </span>
-        <Button variant="ghost" size="sm" aria-expanded={shown} aria-controls={list} onClick={() => setShown((s) => !s)}>
-          {shown ? "Hide requirements" : "Show requirements"}
-        </Button>
-      </div>
-      <AnimatePresence initial={false}>
-        {shown && (
-          <motion.div key="outside" id={list} {...collapse} className="overflow-hidden">
-            <ul aria-label={`${name} requirements outside guardian's records`} className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto px-4 pb-3">
-              {ids.map((id) => (
-                <li key={id}>
-                  <Badge variant="outline" className="font-mono">
-                    {id}
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  )
+      ),
+    },
+    {
+      key: "status",
+      label: "Test status",
+      action: { href: testsHref({ framework: framework.id }), label: "Tests", name: `for ${name}` },
+      figure: passing,
+      context: `of ${all.length} passing`,
+      bar: {
+        label: `${name} requirements by test status: ${failing} failing, ${attention} need attention, ${passing} passing, ${untested} untested`,
+        parts: [
+          { key: "failing", value: failing, tone: CONTROL_SAID.failing.tone },
+          { key: "attention", value: attention, tone: CONTROL_SAID.attention.tone },
+          { key: "passing", value: passing, tone: CONTROL_SAID.passing.tone },
+          { key: "untested", value: untested, tone: CONTROL_SAID.untested.tone },
+        ],
+      },
+      counts: [
+        ...(failing ? [{ key: "failing", tone: CONTROL_SAID.failing.tone, n: failing, word: "failing" }] : []),
+        ...(attention ? [{ key: "attention", tone: CONTROL_SAID.attention.tone, n: attention, word: attention === 1 ? "needs attention" : "need attention" }] : []),
+        ...(untested ? [{ key: "untested", tone: CONTROL_SAID.untested.tone, n: untested, word: "untested" }] : []),
+      ],
+    },
+    {
+      key: "coverage",
+      label: "Coverage",
+      info: {
+        label: "About coverage",
+        text: "Full: guardian's records provide the evidence. Partial: they provide part of it; the rest comes from your organisation.",
+      },
+      figure: all.length - partial,
+      context: `of ${all.length} fully evidenced`,
+      bar: {
+        label: `${name} coverage: ${all.length - partial} full, ${partial} partial`,
+        parts: [
+          { key: "full", value: all.length - partial, tone: "ok" },
+          { key: "partial", value: partial, tone: "muted" },
+        ],
+      },
+      counts: partial ? [{ key: "partial", tone: "muted", n: partial, word: "partial, the rest from your organisation" }] : [],
+    },
+    {
+      key: "gaps",
+      label: "Known gaps",
+      action: { href: evidenceHref("known-gaps"), label: "Known gaps document", download: true },
+      figure: gapCount("open"),
+      context: `open, of ${gaps.length} recorded`,
+      picture: (
+        <span className="block truncate font-mono text-xs text-foreground/60" title={gapsWords(numbers)}>
+          {gapsWords(numbers)}
+        </span>
+      ),
+      counts: [
+        ...(gapCount("accepted") ? [{ key: "accepted", tone: GAP_SAID.accepted.tone, n: gapCount("accepted"), word: "accepted" }] : []),
+        ...(gapCount("by design") ? [{ key: "design", tone: GAP_SAID["by design"].tone, n: gapCount("by design"), word: "by design" }] : []),
+        ...(gapCount("closed") ? [{ key: "closed", tone: GAP_SAID.closed.tone, n: gapCount("closed"), word: "closed" }] : []),
+        { key: "packs", n: "", word: "In every evidence pack" },
+      ],
+    },
+  ]
+  return <TileStrip label={`${name} coverage`} tiles={tiles} />
 }
