@@ -24,6 +24,12 @@ the code is the reference, and this page says when to reach for which.
 | Issue certificate and New authority, by role, disabled with the reason | `IssueCertificateButton`, `NewAuthorityButton`, `useCertBlock` | `certificates/actions.tsx` |
 | A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days), `certShort`; the Certificates page with its filters, `certificatesHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
+| A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, a link or a toggle, the figure and its context, the bar, the counts); a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
+| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action) | `attention-list.tsx` |
+| Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
+| A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
+| Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices) | `primitives.tsx` |
+| A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
 | Realms and their nodes as a tree | `NetworkMap`, `RealmBox` (the name leads to the realm, each chip opens its node), `MapLegend` | `protect/overview-panels.tsx` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
@@ -38,15 +44,19 @@ the code is the reference, and this page says when to reach for which.
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
 | A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
-| Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (group in mono, `ClassTag` beside it: the class's words with its mark, never a badge), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx`, `certificates/vocabulary.tsx` |
-| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`), `useRealmScopeSync`; the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
-| What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice`, `ExportMenu`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
+| Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (`stack` in a table's cell), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |
+| An algorithm and its class (classical, hybrid, post-quantum) | `ClassMark` (the class's mark and words, never a badge), `Algorithm` (the name in mono with its `ClassMark`; `stack` under it, `lead` before the mark: "TLS 1.2 ·"), `CLASS_WORD`, `safeClass` | `class-mark.tsx` |
+| The migration plan, worked out in the browser | `planOf` (two phases, `PHASES`: exposed now, then harvest now, decrypt later, each by at-risk flows), `stepOf`, `changeWords` | `discover/plan.ts` |
+| A TLS endpoint's status, and the table of them | `endpointStatus` (the dot, the word and why), `authClass`, `byStatus`, `EndpointTable` | `discover/endpoints.tsx` |
+| This guardian's realm credential; the services behind it | `CredentialCard` (Protect and the Overview); `HealthCard` (Protect), `PlatformCard` (the Overview) | `protect/overview-panels.tsx` |
+| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
+| What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice` (`wide` in a sheet), `ExportMenu`; on a phone all of them with the realm, `ScopeSheet`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
 | A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
-| A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent) | `primitives.tsx`, `lib/guardian/tone.ts` |
+| A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent); what a person renews (a certificate, the realm credential), `timeLeftTone` and its badge's words, `timeLeftWord` | `primitives.tsx`, `lib/guardian/tone.ts` |
 | A part whose read is in flight | `Loading`; the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) | `command-palette.tsx` |
 | The products and their pages, for the rail, the sidebar, the tab bar, the palette and the breadcrumb | `useNavPages`: `products` (by role), `deployment`, `locate(path)`, `name(path)` | `components/nav-pages.tsx` |
@@ -214,11 +224,14 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
 - A paged log (account activity, control activity) gets the search and the
   refresh, even with four columns.
 - A table narrowed by several things at once (the inventory's connections)
-  takes facets beside it: a titled group of checkboxes per filter, each with
-  what choosing it would leave. Each active facet is a chip in the toolbar with
-  a button that removes it, and Clear filters clears them all. Below `lg` the
-  facets open from a Filters button in the toolbar (`collapse`). Every facet
-  sits in the address, as a comma-separated list.
+  takes facets beside it: a titled group per filter, a row per choice of its
+  box, the level's mark where the choice is a level (a risk tier), its words and
+  what choosing it would leave; never a badge. Each active facet is a chip in
+  the toolbar with a button that removes it, and Clear filters clears them all.
+  Below `lg` the facets open in a sheet from a Filters button in the toolbar
+  (from the bottom on a phone, the side on a tablet), Clear filters at its top
+  and the rows they leave at its foot ("Show 15 connections"), which closes it.
+  Every facet sits in the address, as a comma-separated list.
 - **A table panel fits the window** from `md` up (`dataPanel` on the card,
   `dataPanelBody` on what holds the table between the toolbar and the pager),
   under the pinned page header, whose height `StickyHeader` keeps in
@@ -369,6 +382,34 @@ link: one realm's CBOM and CSV, or, across every realm, the API's one CBOM and
 a CSV per realm. A page with no control for a choice keeps the default (the
 overview reads every source).
 
+- From `md` up the realm is the top bar's and the policy and window sit in the
+  page header (the inventory's at the end of its views' row). On a phone they
+  are one button at the title's end saying them ("office · 7 days · NIST /
+  OMB"), opening `ScopeSheet` from the bottom: the realm as radios, the policy,
+  the window and, on Reports, the network; each lands as it is chosen, and
+  Done closes it. No other page's phone header holds more than the realm.
+- Discover's pages open with what they are about: the overview its readiness,
+  trend and coverage; the plan and TLS endpoints a `TileStrip`; Reports its
+  `ExportMatrix`. A figure is the page's colour; its level is a mark, a bar or
+  a badge, never red text (Calm severity).
+- The migration plan is two phases (`PHASES`): every change to what is
+  exposed now (critical) first, then what harvest now, decrypt later threatens
+  (high), each by the at-risk flows it fixes, its share, its running total and
+  a link to its pairs; the smallest of the second phase (under 1% of the flows)
+  wait behind Show all. A step is `#step-N` in the address, and a finding's
+  sheet links to it. Server or Client narrows the steps (`?who=`), from the
+  filter or a tile's toggle.
+- A service pair's sheet is two tabs. Finding: `FindingCallout` with the
+  risk's reason and what it means, then Remediation (which side, how sure, the
+  API's sentence, the change and its step in the plan), Observed by, Negotiated
+  and Traffic. Evidence: each attribute the observer recorded, by its name and
+  the observer's. Its foot leads to the server's pairs and to the plan's step.
+- A TLS endpoint reads as its status (Passing, Failing, Unreachable, Pending:
+  dot, word and why), the key exchange it agreed and its class, the
+  certificate it serves and how it authenticates, and, for one issued here,
+  its time left from the certificates already read. Failing is High; one that
+  did not answer is neutral. Failing first.
+
 ## Calm severity
 
 - One scale within the theme: Critical, High, Medium, quantum-safe or healthy,
@@ -380,13 +421,69 @@ overview reads every source).
   cryptography has a dashed outline and no fill, Not assessed the muted fill.
   `softBadge` is the healthy one.
 - A cryptographic class (Classical, Hybrid, Post-quantum) beside an algorithm is
-  `ClassTag`: its mark (classical at High, hybrid and post-quantum safe) and its
-  words in `text-foreground/60`, never a badge.
+  `ClassMark`: its mark (classical at High, hybrid and post-quantum safe) and its
+  words in `text-foreground/60`, never a badge; with its algorithm, `Algorithm`.
+- A figure is the page's colour. Its level, where it has one, is a mark ahead
+  of it (`ToneMark`), as `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s
+  `figureTone` and a `Fact`'s `tone` draw it; a delta (a trend's "+2 pts") is
+  muted mono. A bar or meter carries its level in its fill.
+- Time left on what a person renews (a certificate, the realm credential) is on
+  the same scale (`timeLeftTone`): expired Critical, within 7 days High, within
+  30 days Medium (the page's colour), later the accent; nodes renew themselves
+  and keep `toneForDays`.
 - A status mark's word (`Mark`, `TestStatusCell`, `Overdue`, `CertStatusMark`,
   `OutcomeMark`, `StateMark`, `Lockout`) is the page's colour; the dot says the
   level.
 - A meter of time left keeps `toneForDays` and fills with the accent while
   healthy (`meterTone`), never the page's black.
+
+## Figure tiles
+
+- `TileStrip` is one card, the tiles ruled apart, each at least 15rem wide.
+  It is one grid whose tiles each span its four rows (`grid-rows-subgrid`):
+  the area and label with the tile's control, the figure and its context, the
+  6 px bar, the counts. Lines sit level across the strip even when one wraps.
+- The figure is `text-3xl` tabular, the page's colour; the bar is worst level
+  first, with its words for a screen reader (`bar.label`); each count is its
+  mark, its number and its word ("2 expire within 7 days").
+- A tile's control is a link to what it sums ("Open", with the product's name
+  for a screen reader) or a toggle that narrows the page beneath ("Show
+  failing" / "Show all", `aria-pressed`). On a phone the tiles stack, and a
+  tile that links is a whole-row link with a chevron.
+- A tile whose read is in flight keeps its name and shows its placeholder.
+  The Overview's posture, the plan's summary and the TLS endpoints' summary
+  are strips.
+
+## Attention list
+
+`AttentionList` groups what needs someone by severity: Critical, High,
+Medium, Low, each a muted band with its mark, its word and its count, the
+counts again as soft badges in the panel's header. An item is its title (an
+identifier in mono), one muted line, its area, its time left ("Expired",
+"3 d", or a dash) and one outline action named for what it does ("Open node",
+"Review pairs"), with what it is for after it for a screen reader. On a phone
+an item is one whole-row target: its title, then its area and time left (or
+its action), and a chevron. Within a level, the fleet first. A clock's level
+is the time-left scale; a certificate within 30 days is Medium.
+
+## Export matrix
+
+`ExportMatrix` says what each file is and holds once (`ExportFormat`: format,
+contents), over a row per scope, every realm first, then each realm, with its
+figures (pairs, the quantum-safe share as a meter) and a column per file, so
+each download sits under its format. A file is a link the browser saves,
+named for a screen reader ("Download office CBOM") with the file's name in its
+tooltip. The row the page is scoped to stands out, its first file the primary
+button; a row with nothing says "Nothing to export" once, across its files.
+Its foot says what every file is read against (coverage). On a phone each row
+is an item with its files under it.
+
+## Finding callout
+
+`FindingCallout` opens a finding's sheet: the level's soft tint as a block, an
+icon, the verdict in bold ("RSA key transport, no forward secrecy.") and what
+it means after it, every word the page's colour. One per sheet, above the
+facts that back it; it is a region named Finding.
 
 ## Page header
 

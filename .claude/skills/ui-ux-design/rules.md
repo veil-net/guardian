@@ -39,6 +39,8 @@ spinner, table, tabs, textarea, toast, tooltip.
 - A status badge is soft: its level's tint behind words in the page's own
   colour, with a 6 px square mark (`toneBadge`, `riskBadge`). No red text,
   solid red fill or red outline on a badge.
+- A figure or a value is the page's colour too; its level is a mark beside it
+  (`ToneMark`), a bar or a badge, never red text.
 - `--primary` is too dark on dark surfaces: text and marks use
   `text-primary dark:text-sidebar-primary`, as `toneText.ok` does.
 - Text and icons on the accent (a teal fill: `bg-primary`, `bg-accent`,
@@ -53,7 +55,9 @@ spinner, table, tabs, textarea, toast, tooltip.
 - Secondary text on `bg-muted` is `text-foreground/60`, not
   `text-muted-foreground` (AA contrast).
 - Type: `text-xs` to `text-3xl` only, `font-mono` for identifiers, addresses,
-  numbers and anything a person copies. No arbitrary font size.
+  numbers in a table or a fact, and anything a person copies; a headline
+  figure (a figure tile's, a card's) is tabular sans (`tabular-nums`). No
+  arbitrary font size.
 - Radius is 0 everywhere. Spacing comes from Tailwind's scale.
 
 ## 4. Animation is `motion`
