@@ -578,14 +578,15 @@ function OwnershipCard({
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={tableHead}>Person</TableHead>
-                <TableHead className={cn(tableHead, "w-14 text-right")}>Nodes</TableHead>
-                <TableHead className={cn(tableHead, "w-24 text-right")}>Certificates</TableHead>
+                <TableHead className={cn(tableHead, "w-12 text-right")}>Nodes</TableHead>
+                <TableHead className={cn(tableHead, "w-22 text-right")}>Certificates</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {holding.map(({ a, nodes: n, care, certificates }) => (
                 <TableRow key={a.id} className="hover:bg-muted/50">
-                  <TableCell className={tableCell}>
+                  {/* A narrow card: the person's lines wrap rather than push the figures out of it. */}
+                  <TableCell className={cn(tableCell, "whitespace-normal")}>
                     <span className="flex min-w-0 items-center gap-2.5">
                       <Initials a={a} />
                       <span className="min-w-0">
