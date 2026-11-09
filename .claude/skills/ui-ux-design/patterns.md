@@ -6,7 +6,7 @@ the code is the reference, and this page says when to reach for which.
 
 | Need | Use | File |
 | --- | --- | --- |
-| A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
+| A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop; `status`, a record's dot and word beside its title, outside the heading: an audit's); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
 | Helper text on demand | `InfoTip`; a field's label with its tip, `LabelWithInfo` | `info-tip.tsx` |
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
 | A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack); the labelled step header is `StepsHeader` | `steps.tsx` |
@@ -37,8 +37,8 @@ the code is the reference, and this page says when to reach for which.
 | A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days, days ago once expired; `date` the day it ends under them), `certDays`; the Certificates page with its filters, `certificatesHref`, and its line, `certificatesSummary`; a served endpoint's status on TLS endpoints, `endpointsHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
 | A certificate authority as a card | `AuthorityCard` (its class, its files, what it is for and its default validity in place, its hierarchy as a `TrustChain` down to what it issued, its revocation list with Publish), `AuthorityCards` | `certificates/authority-card.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
-| A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, a link or a toggle, the figure and its context, the bar or a `picture` such as a sparkline, the counts, each with or without a mark); five to a row, `narrow`; a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
-| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key), `bands`; a title that opens the item, `open`; a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
+| A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, or the area alone as its name; the label's `info`; a link, a file's link (`download`) or a toggle; the figure and its context, the bar or a `picture` such as a sparkline or a line of its own, the counts, each with or without a mark, and a `foot` under them); five to a row, `narrow`; more, each its least width from `md` up, `min` (six frameworks: "11rem"); a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
+| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key; a test failing, needing attention), `bands`, each with its word for many in the header's badge (`many`); a title that opens the item, `open`; a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
@@ -77,12 +77,14 @@ the code is the reference, and this page says when to reach for which.
 | A phone's way to a product's own pages | `ProductPages`, at the top of the product's overview | `components/product-pages.tsx` |
 | The current product on the rail, the current page in the sidebar | `NavMark` (its `layoutId`: one per rail) + `navButton`; `ProductNav`, `HomeNav` | `components/nav-main.tsx`, `components/app-sidebar.tsx` |
 | The account: who, role, idle, theme, sign out | `AccountMenu place="rail"` (wide) or `place="header"` (phone, with Stack & compliance and Settings) | `components/nav-user.tsx` |
-| Audit's words: a status as its dot and word (`Mark`) for a test (`testSaid`), a requirement (`CONTROL_SAID`), a pack, a request, a gap; a decision; a framework's short name; how far an item reaches; a period; what a pack holds; what a test or item bears on; Audit's links with their address choices | `Mark`, `testSaid`, `testOrder`, `CONTROL_SAID`, `COVERAGE_WORD`, `PACK_SAID`, `REQUEST_SAID`, `GAP_SAID`, `DECISION_WORD`, `frameworkWord`, `reachOf` + `REACH_WORD`, `periodWords`, `dayStart`/`dayAfter`, `packItems`, `requirementsOf`/`requirementsFor`, `testsHref`, `controlsHref`, `evidencePageHref`, `reviewsHref`, `auditHref` | `audit/vocabulary.tsx` |
-| What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place), `Overdue`, `RunTestsButton` (manager), `TestStatusCell` | `audit/test-controls.tsx` |
+| Audit's words: a status as its dot and word (`Mark`) for a test (`testSaid`), a requirement (`CONTROL_SAID`), a pack, a request, a gap, a review (`reviewSaid`), an audit (`auditSaid`); a decision; a framework's short name; a signing key's family and class (`SIGNING_KEY`); how far an item reaches; a period, and its days again (`periodDays`); what a pack holds; what a test or item bears on; Audit's links with their address choices | `Mark`, `testSaid`, `testOrder`, `CONTROL_SAID`, `COVERAGE_WORD`, `PACK_SAID`, `REQUEST_SAID`, `GAP_SAID`, `reviewSaid`, `auditSaid`, `SIGNING_KEY`, `DECISION_WORD`, `frameworkWord`, `reachOf` + `REACH_WORD`, `periodWords`, `periodDays`, `dayStart`/`dayAfter`, `packItems`, `requirementsOf`/`requirementsFor`, `testsHref`, `controlsHref`, `evidencePageHref`, `reviewsHref`, `auditHref` | `audit/vocabulary.tsx` |
+| What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place; `stack` puts Overdue under it in a column), `Overdue`, `RunTestsButton` (manager), `TestStatusCell`; when the tests last ran, `lastRun` | `audit/test-controls.tsx` |
+| A record's status changes, newest first: from what, to what, when, and what it stood at | `StatusHistory` (`StatusChange`: its day, the status left muted and the one reached, or where the record starts, "First run"; its figure) | `status-history.tsx` |
+| A conversation on a record, in the order it happened, and what it waits on next | `Thread` (`ThreadEntry`: what it was, by whom and when, its words -- a comment on the muted surface, an answer in the page's own with what it points at --, a decision's mark; `pending`, a dashed square and a line) | `thread.tsx` |
 | A test, a requirement, opened from its row | `TestSheet`, `ControlSheet` (each in the address: `?test=`, `?control=`) | `audit/test-sheet.tsx`, `audit/control-sheet.tsx` |
-| A signed pack in steps, and rotating its keys | `EvidencePackDialog` (the `evidence-pack` overlay, opened on frameworks, a period and a realm), `RotateKeysDialog` | `audit/pack-dialog.tsx` |
+| A signed pack in steps, and rotating its keys | `EvidencePackDialog` (the `evidence-pack` overlay, opened on frameworks, a period and realms: a page's choices, or an aborted pack's, built again), `RotateKeysDialog` (its `ConsequenceList`) | `audit/pack-dialog.tsx` |
 | An access review's separation of duties, said before anyone acts | `refusalToDecide`, `decidable`, `closing`, `useAdminsNow` (the enabled admins now, as the API counts them); `DecisionEdit` (in place, a refused pencil disabled with the API's words), `StartReviewDialog`, `CloseReviewDialog` | `audit/review-controls.tsx` |
-| The auditor workspace | `NewAuditDialog`, `AuditMembers`, `RequestItem`, `RaiseRequestDialog`, `AuditEvidence`, `auditorOf`, `closedReason` | `audit/workspace.tsx` |
+| The auditor workspace | `NewAuditDialog`, `AuditMembers` (removing one confirmed with a `ConsequenceList`), `RequestItem` (its activity a `Thread`), `RaiseRequestDialog`, `AuditEvidence`, `CloseAudit` (an admin's `EndSection`, its confirm a `ConsequenceList`), `auditorOf`, `closedReason` | `audit/workspace.tsx` |
 | Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
 | Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
@@ -420,14 +422,18 @@ line names (a person, a certificate) is the link or button in it. A table inside
 
 - Guardian is the tool, not the auditor. No page says a deployment, a
   framework or a requirement is compliant or met: the overview says guardian
-  supplies evidence and certifies nothing; Controls says the catalogue is
-  guardian's mapping, for the customer and their auditor to check, with its
-  version. A requirement "passing" passes guardian's tests of its own records.
+  supplies evidence and certifies nothing, beside the mapping's version;
+  Controls says the catalogue is guardian's mapping, for the customer and their
+  auditor to check, with its version. A requirement "passing" passes
+  guardian's tests of its own records; a sheet says the framework's own text
+  is authoritative.
 - Every status is the API's and reads as its dot and word (`Mark`): a test
   failing, needing attention or passing, since exactly when; a requirement's,
   the worst of its tests' or untested, as `GET /audit/catalogue` gives it; a
-  pack building, complete or aborted; a request open, answered, accepted or
-  rejected. Nothing is worked out in the browser that the API decides.
+  pack building, complete or aborted (neutral: a download that ended, with
+  its reason, never a risk); a request open, answered (neutral), accepted or
+  rejected; a review open or closed; an audit open or closed. Nothing is
+  worked out in the browser that the API decides.
 - Choices a link opens are in the address: Tests' `?status=&framework=&test=`,
   Controls' `?framework=&status=&control=`, Evidence's
   `?from=&to=&kind=&framework=` with the scope's `realm` (the period as the
@@ -435,26 +441,110 @@ line names (a person, a certificate) is the link or button in it. A table inside
   `?review=`.
 - Every download is a link: an item (`evidenceHref`, for the period and realm
   on screen), a pack (`packHref`), a manifest and each signature, a review's
-  CSV, an audit's item and pack. A pack's link followed, the list is read again
-  a moment later and polled while one is building (`useFollowPack`, `usePacks`).
+  CSV, the known gaps document, an audit's item and pack. A pack's link
+  followed, the list is read again a moment later and polled while one is
+  building (`useFollowPack`, `usePacks`).
 - An item's reach: a log, every record in the period; a snapshot, as at the
   download; the CBOM, the last 90 days observed; the endpoint tests, each one's
   latest probe; the access review, the latest one closed in the period.
+- The overview opens with a `TileStrip` of the six frameworks (`min`, so they
+  sit in a row): each its mapped requirements of all, its requirements by their
+  tests' status as the bar and the counts (what is wrong; with nothing wrong,
+  what passes; with nothing run, what is untested, never "passing"), and its
+  coverage as the tile's foot, Open leading to Controls. Then the tests needing
+  attention (`AttentionList` with `bands`: failing, needing attention, not run;
+  its own columns, area and since; Open test), beside the access review in
+  progress (how far, its period, who started it, what is left and how much of
+  it this admin may decide, Continue review), what outside auditors wait on
+  (Answer for a manager) and the recent packs (a manifest, or Build again on
+  an aborted one's choices), with what can be made and the gaps every pack
+  carries. Build evidence pack is the header's one action.
+- Tests is a fitted table: status, the test with the requirements it maps (one
+  framework's by id, or how many in how many, every one in its title), area,
+  exceptions "N of M", since, owner and deadline in place (Overdue under the
+  deadline); the status filter with counts and the framework select; when the
+  tests last ran and Run tests in the header. On a phone the tests are in
+  their status's group, a heading button each (failing and needing attention
+  open, passing folded away), and the list's foot counts them.
+- The test sheet: its area, its status with since and last run, and Overdue,
+  in its header; exceptions, owner and deadline as three facts; what it checks;
+  each exception; its `StatusHistory`; the requirements it supports, each with
+  its own status; its area's page and Run tests in the footer.
+- Controls is the framework as underline tabs with their counts, the mapping's
+  version and its tip at the row's end; four tiles (mapped, and the rest
+  outside guardian's records shown on request; test status; coverage; the known
+  gaps, with their document); then the requirements, a fitted table (the
+  requirement with its evidence named under it, test status, coverage, evidence
+  and tests counted, known gaps). Build evidence pack for the framework is the
+  header's action. The requirement's sheet keeps its status, coverage and
+  counts in view, then the requirement as guardian maps it, its evidence (each
+  a download), its tests worst first and its known gaps.
+- Evidence is a long page: the period every download covers in the header,
+  beside Build evidence pack; the packs (each its frameworks and scope, when
+  and by whom, how it settled with what signed it or why it stopped, its
+  manifest and signatures, or Build again) beside the signing keys (each its
+  family and class, its fingerprint grouped in fours for the eye while its text
+  stays the hex, Copy; Rotate keys for an admin, confirmed with a
+  `ConsequenceList`); then the items with search, kind, framework (a chip that
+  removes it) and Clear all.
+- Build evidence pack is three steps: the frameworks as checkboxes with Select
+  all and Clear; the period (each problem under its field) and the realms as
+  checkboxes (every realm, unless the page or an aborted pack named some); the
+  review: every choice with Change, the contents by how far they reach, what
+  cannot be made on the medium tint, how the pack is signed and verified.
+- Access reviews opens with the review in the address, or the newest open
+  one: its title and state, who started it and its period, its close's reason
+  beside Export CSV and Close review; how far it has got, split by who may
+  still decide each row (decided, for this admin, for another admin, no
+  eligible reviewer); its separation of duties on the medium tint before
+  anyone acts; each account with its role, its access in the period, its last
+  sign-in and its decision in place. Every review follows, newest first, the
+  one above marked.
 - Access reviews say their separation of duties before anyone acts, exactly as
   the API enforces it: one's own row is shown as theirs, its pencil disabled
   with the API's words; the starter decides no admin's row, and closes only
   when no other admin is enabled now; every row some admin may decide is
   decided before the close, and one nobody may decide says so and stays
   undecided. A review closed by its starter, or with such a row, records that
-  it had no independent reviewer, and its close says so first: with two
-  admins, every review does. A decision changes nothing: People does that.
+  it had no independent reviewer, and says why; its close says so first, after
+  what closing does (`ConsequenceList`): with two admins, every review does. A
+  decision changes nothing: People does that.
+- Audits is a fitted table: each audit's frameworks, period, its external
+  auditors (by name, and how many admitted and removed) and its requests (how
+  many wait on someone, and how the rest settled), each read under the audit's
+  own key, and its state; search, status with counts and framework.
 - The auditor workspace (Auditors, `/audit/audits`) reads only `useOperator`,
   never the fleet: an outside auditor (`guardian-external-auditor` alone) gets
   it as its whole console (`OutsideShell`: its audits and each one's page, any
-  other address leading there). Its own auditors raise requests and accept or
-  reject answers; managers answer, pointing at evidence; both comment; an admin
-  opens audits and admits and removes members. A closed audit is read, not
-  written: its writes stay, disabled with the reason.
+  other address leading there). An audit's page says its frameworks, period
+  and state in its header with the pack for its period; its requests filtered
+  by status, each with its activity as a `Thread` and what it waits on next;
+  its members, and its evidence for its period; an admin's Close audit last
+  (`EndSection`). Its own auditors raise requests and accept or reject
+  answers; managers answer, pointing at evidence; both comment; an admin opens
+  audits, admits and removes members, and closes them. A closed audit is read,
+  not written: its writes stay, disabled with the reason, and it cannot be
+  opened again.
+
+## Status history
+
+`StatusHistory` is a record's changes of status, newest first: each its day in
+mono, the status it left (muted, its mark and word), an arrow and "to" for a
+screen reader, the status it came to (in the page's colour), and what it stood
+at then at the line's end ("1 of 17", muted when nothing was found). The oldest
+says where the record starts ("First run") in place of a status left. Only
+changes are recorded, so each day is exactly when the status began. A test's
+sheet uses it.
+
+## Thread
+
+`Thread` is what happened to a record, in the order it happened, on a rule down
+its left: each entry its kind in bold ("Comment", "Answer", "Accepted"), by
+whom (mono) and when, then its words -- a comment on the muted surface, an
+answer in the page's own with what it points at under it -- and a decision its
+level's mark. What the record waits on next closes it, a dashed square and a
+line ("Awaiting a decision by the audit's external auditors"); a record that
+is settled, or read only, waits on nothing. An audit's request uses it.
 
 ## The realm scope
 
@@ -641,6 +731,11 @@ office that can exchange data".
   for a screen reader) or a toggle that narrows the page beneath ("Show
   failing" / "Show all", `aria-pressed`). On a phone the tiles stack, and a
   tile that links is a whole-row link with a chevron.
+- A tile may carry a `foot`, a muted fifth line under its counts (a framework's
+  coverage); the strip then gives every tile the row, so the lines stay level.
+  A tile named by its area alone (a framework) has no label; a label may have
+  its `info` tip. A strip of more than five sets each tile's least width from
+  `md` up (`min`); a phone stacks them all the same.
 - A tile whose read is in flight keeps its name and shows its placeholder.
   The Overview's posture, the plan's summary, the TLS endpoints' summary and
   every Protect page's figures (overview, Realms, a realm, Telemetry, Access)

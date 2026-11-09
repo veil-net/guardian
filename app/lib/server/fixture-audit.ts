@@ -269,6 +269,11 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         return zip(new URLSearchParams({ from: audit.period.from, to: audit.period.to }))
       }
       if (audit.status !== "open") throw new AuditRefusal(409, "This audit is closed.")
+      if (method === "POST" && sub === "close" && !rid) {
+        may(3)
+        Object.assign(audit, { status: "closed", closedBy: me().username, closedAt: at() })
+        return audit
+      }
       if (sub === "members") {
         may(3)
         if (method === "POST" && !rid) {

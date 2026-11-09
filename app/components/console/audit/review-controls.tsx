@@ -24,14 +24,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { dayAfter, dayStart, DECISION_WHAT, DECISION_WORD, DECISIONS, reviewsHref, type Decision } from "@/components/console/audit/vocabulary"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
-import { Note } from "@/components/console/primitives"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { FormField, ProblemText } from "@/components/console/form-field"
+import { StatusDot } from "@/components/console/primitives"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useCloseReview, useDecideReviewItem, useStartReview } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
@@ -186,7 +188,12 @@ export function DecisionEdit({
               {row.note ? ` · ${row.note}` : ""}
             </span>
           )}
-          {editable && refused && <span className="text-xs text-muted-foreground">{whoDecides(review, row, admins, g.session.username)}</span>}
+          {editable && refused && (
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <StatusDot tone="default" className="size-1.5" />
+              {whoDecides(review, row, admins, g.session.username)}
+            </span>
+          )}
         </motion.span>
       )}
     </AnimatePresence>
@@ -218,10 +225,11 @@ function StartForm() {
   const [from, setFrom] = React.useState("")
   const [to, setTo] = React.useState("")
   const [error, setError] = React.useState("")
+  const [late, setLate] = React.useState<string | null>(null)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (from && to && from > to) return setError("The end date is before the start date.")
+    if (from && to && from > to) return setLate("The end date is before the start date.")
     const asked = g.state.modal
     setError("")
     try {
@@ -252,18 +260,36 @@ function StartForm() {
           <Input id="start-review-title" value={title} maxLength={120} placeholder="Access review" onChange={(e) => setTitle(e.target.value)} autoFocus />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field>
-            <FieldLabel htmlFor="start-review-from">From</FieldLabel>
-            <Input id="start-review-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="start-review-to">To</FieldLabel>
-            <Input id="start-review-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          </Field>
+          <FormField id="start-review-from" label="From">
+            {(aria) => (
+              <Input
+                {...aria}
+                type="date"
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value)
+                  setLate(null)
+                }}
+              />
+            )}
+          </FormField>
+          <FormField id="start-review-to" label="To" problem={late}>
+            {(aria) => (
+              <Input
+                {...aria}
+                type="date"
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value)
+                  setLate(null)
+                }}
+              />
+            )}
+          </FormField>
         </div>
         <FieldDescription>Activity period for each account&apos;s access changes and certificates. Leave empty for all records.</FieldDescription>
       </FieldGroup>
-      {error && <FieldError>{error}</FieldError>}
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" disabled={start.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
@@ -318,19 +344,26 @@ function CloseForm({ review, admins, done }: { review: ApiReviewDetail; admins: 
     <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>Close {review.title}?</DialogTitle>
-        <DialogDescription>
-          Once closed, no decision can be changed and the review becomes the access review evidence for its period. This
-          cannot be undone. Access in People is not changed; apply the decisions there.
-        </DialogDescription>
+        <DialogDescription>It becomes the access review evidence for its period.</DialogDescription>
       </DialogHeader>
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "Once closed, no decision can be changed, and nothing more is decided in it." },
+          { key: "kept", when: "Kept", what: "Access in People is not changed; apply the decisions there." },
+          { key: "undo", when: "Undo", what: "This cannot be undone." },
+        ]}
+      />
       {noIndependentReviewer && (
-        <Note className="text-foreground">
-          {`${
-            review.startedBy === me
-              ? "No other admin is enabled, so you are closing the review yourself."
-              : `${undecided === 1 ? "1 account no other admin can decide stays" : `${undecided} accounts no other admin can decide stay`} undecided.`
-          } The review records that it had no independent reviewer.`}
-        </Note>
+        <p role="note" className="flex gap-2.5 bg-foreground/24 px-3 py-2.5 text-xs dark:bg-foreground/16">
+          <StatusDot tone="default" className="mt-1 size-2" />
+          <span>
+            {`${
+              review.startedBy === me
+                ? "No other admin is enabled, so you are closing the review yourself."
+                : `${undecided === 1 ? "1 account no other admin can decide stays" : `${undecided} accounts no other admin can decide stay`} undecided.`
+            } The review records that it had no independent reviewer.`}
+          </span>
+        </p>
       )}
       <Field>
         <FieldLabel htmlFor="close-note">
@@ -338,7 +371,7 @@ function CloseForm({ review, admins, done }: { review: ApiReviewDetail; admins: 
         </FieldLabel>
         <Textarea id="close-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
-      {error && <FieldError>{error}</FieldError>}
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" disabled={closeReview.isPending} focusableWhenDisabled className="data-disabled:opacity-50">

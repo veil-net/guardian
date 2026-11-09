@@ -4,12 +4,13 @@ import * as React from "react"
 import Link from "next/link"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Overdue, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
+import { buttonVariants } from "@/components/ui/button"
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Overdue, RunTestsButton, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
 import {
   AREA_HREF,
   AREA_WORD,
+  CONTROL_SAID,
   controlsHref,
   frameworkWord,
   Mark,
@@ -17,18 +18,21 @@ import {
   testSaid,
 } from "@/components/console/audit/vocabulary"
 import { InfoTip } from "@/components/console/info-tip"
-import { FactFlow, linkText, Loading, Note } from "@/components/console/primitives"
+import { Eyebrow, linkText, Loading, Note, SheetSection } from "@/components/console/primitives"
+import { StatusHistory, type StatusChange } from "@/components/console/status-history"
 import { useAuditCatalogue, useAuditTest, useAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiAuditTest, ApiAuditTestDetail } from "@/lib/guardian/api-types"
-import { fdate, ftime } from "@/lib/guardian/format"
+import { fdate, ftime, plural } from "@/lib/guardian/format"
 
 /**
- * One test: how it stands and since when, who answers for it and its deadline
- * (an admin's, in place), what it found, every change of status, and the
- * requirements it bears on. 672 wide, from the right; from the bottom on a phone.
+ * One test: how it stands, since when and when it last ran, overdue or not,
+ * in its header; what it found, who answers for it and its deadline (an
+ * admin's, in place); what it checks; each exception; every change of status;
+ * and the requirements it supports, each with its own status. Its area's page
+ * and Run tests in its footer. 672 wide, from the right; from the bottom on a phone.
  */
 export function TestSheet({ open, onClose }: { open: string | null; onClose: () => void }) {
   const op = useOperator()
@@ -69,59 +73,90 @@ export function TestSheet({ open, onClose }: { open: string | null; onClose: () 
   )
 }
 
+/** The record's changes, newest first, each from the status before it; the oldest is where the record starts. */
+function changesOf(history: ApiAuditTestDetail["history"]): StatusChange[] {
+  return history.map((h, n) => {
+    const before = history[n + 1]
+    return {
+      key: `${h.at}-${n}`,
+      at: fdate(h.at),
+      from: before ? testSaid(before.status) : null,
+      start: before ? undefined : "First run",
+      to: testSaid(h.status),
+      figure: `${h.found} of ${h.total}`,
+      quiet: h.found === 0,
+    }
+  })
+}
+
 function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDetail }) {
   const op = useOperator()
   const catalogue = useAuditCatalogue(op.can.audit)
   const said = testSaid(test.status)
   const bears = requirementsOf(catalogue.data, test.id)
   const frameworks = [...new Set(bears.map((b) => b.framework.id))]
+  const id = React.useId()
+  const changes = changesOf(detail.history)
 
   return (
     <>
-      <SheetHeader className="gap-1.5 border-b pr-12">
-        <span className="text-xs font-medium text-muted-foreground">Audit test · remediation in {AREA_WORD[test.area]}</span>
-        <SheetTitle className="text-lg font-semibold">{test.title}</SheetTitle>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <Mark said={said} />
-          <SheetDescription className="text-xs">
-            {test.since && test.status !== "passing" ? `since ${fdate(test.since)} · ` : ""}
+      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:px-5">
+        <Eyebrow className="text-foreground/60">Audit test · {AREA_WORD[test.area]}</Eyebrow>
+        <SheetTitle className="text-xl font-semibold">{test.title}</SheetTitle>
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+          <Mark said={said} className="font-medium" />
+          <SheetDescription className="text-xs tabular-nums">
+            {test.since ? `since ${fdate(test.since)} · ` : ""}
             {test.checkedAt ? `last run ${ftime(test.checkedAt)} UTC` : "not run"}
           </SheetDescription>
-          {test.overdue && <Overdue />}
+          {test.overdue && <Overdue className="border-l pl-2.5" />}
         </div>
       </SheetHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
-        <FactFlow
-          facts={[
-            {
-              key: "found",
-              k: "Exceptions",
-              v: (
-                <span className="flex min-h-7 items-center">
-                  {test.found} of {test.total}
-                </span>
-              ),
-              mono: true,
-            },
-            { key: "owner", k: "Owner", v: <TestOwnerEdit test={test} /> },
-            { key: "deadline", k: "Deadline", v: <TestDeadlineEdit test={test} /> },
-            {
-              key: "where",
-              k: "Remediation in",
-              v: (
-                <Link href={AREA_HREF[test.area]} className={linkText}>
-                  {AREA_WORD[test.area]}
-                </Link>
-              ),
-            },
-          ]}
-        />
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t px-4 pt-4 pb-6 sm:px-5">
+        <dl className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-sm sm:grid-cols-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <dt className="text-xs text-muted-foreground">Exceptions</dt>
+            <dd className="flex min-h-7 items-center font-mono tabular-nums">
+              {test.found}
+              <span className="text-muted-foreground">&nbsp;of {test.total}</span>
+            </dd>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <dt className="text-xs text-muted-foreground">Owner</dt>
+            <dd className="min-w-0">
+              <TestOwnerEdit test={test} />
+            </dd>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <dt className="flex items-center gap-1 text-xs text-muted-foreground">
+              Deadline
+              <InfoTip label="About deadlines">Days a test may stay failing or needing attention before it is overdue.</InfoTip>
+            </dt>
+            <dd className="min-w-0">
+              <TestDeadlineEdit test={test} />
+            </dd>
+          </div>
+        </dl>
 
-        <section aria-labelledby="test-found" className="flex flex-col gap-2">
-          <h3 id="test-found" className="text-sm font-semibold">
-            Exceptions
-          </h3>
+        <SheetSection id={`${id}-checks`} title="What it checks">
+          <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm max-sm:grid-cols-[6.5rem_minmax(0,1fr)]">
+            <dt className="text-xs/5 text-muted-foreground">Tested</dt>
+            <dd className="tabular-nums">{test.checkedAt ? `${plural(test.total, "item")} in the last run` : "Not run yet"}</dd>
+            <dt className="text-xs/5 text-muted-foreground">Runs</dt>
+            <dd>Hourly, and on demand by a manager</dd>
+            <dt className="text-xs/5 text-muted-foreground">Unreadable source</dt>
+            <dd>Marked Needs attention, never Passing</dd>
+            <dt className="text-xs/5 text-muted-foreground">Remediation in</dt>
+            <dd>
+              <Link href={AREA_HREF[test.area]} className={linkText}>
+                {AREA_WORD[test.area]}
+              </Link>
+            </dd>
+          </dl>
+        </SheetSection>
+
+        <SheetSection id={`${id}-found`} title="Exceptions" meta={detail.items.length ? String(detail.items.length) : undefined}>
           {detail.items.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {test.status === "passing" ? `No exceptions in ${test.total} items tested.` : "No exceptions listed."}
@@ -129,62 +164,64 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
           ) : (
             <ul aria-label="Exceptions" className="divide-y border">
               {detail.items.map((i, n) => (
-                <li key={`${i.label}-${n}`} className="flex flex-col gap-0.5 px-3 py-2 sm:flex-row sm:items-baseline sm:gap-3">
-                  <span className="min-w-0 font-mono text-xs font-medium wrap-anywhere sm:w-56 sm:shrink-0">{i.label}</span>
-                  <span className="min-w-0 text-sm text-muted-foreground">{i.detail}</span>
+                <li key={`${i.label}-${n}`} className="grid gap-x-4 gap-y-0.5 px-3 py-2.5 sm:grid-cols-[12.5rem_minmax(0,1fr)] sm:items-baseline">
+                  <span className="min-w-0 font-mono text-xs font-medium wrap-anywhere">{i.label}</span>
+                  <span className="min-w-0 text-sm text-foreground/60">{i.detail}</span>
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </SheetSection>
 
-        <section aria-labelledby="test-history" className="flex flex-col gap-2">
-          <h3 id="test-history" className="flex items-center gap-1.5 text-sm font-semibold">
-            History
-            <InfoTip label="About the history">Each change of status, newest first. Only changes are recorded, so each start date is exact.</InfoTip>
-          </h3>
-          <ol aria-label="History" className="divide-y border">
-            {detail.history.map((h, n) => (
-              <li key={`${h.at}-${n}`} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-sm">
-                <span className="w-28 shrink-0 font-mono text-xs text-muted-foreground">{fdate(h.at)}</span>
-                <Mark said={testSaid(h.status)} />
-                <span className="ml-auto font-mono text-xs text-muted-foreground">
-                  {h.found} of {h.total}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </section>
+        <SheetSection
+          id={`${id}-history`}
+          title="Status history"
+          meta={plural(changes.length, "change")}
+          info={{ label: "About the history", text: "Each change of status, newest first. Only changes are recorded, so each start date is exact." }}
+        >
+          <StatusHistory label="Status history" changes={changes} />
+        </SheetSection>
 
-        <section aria-labelledby="test-bears" className="flex flex-col gap-2">
-          <h3 id="test-bears" className="text-sm font-semibold">
-            Mapped requirements
-          </h3>
+        <SheetSection
+          id={`${id}-bears`}
+          title="Requirements it supports"
+          meta={bears.length ? `${bears.length} in ${plural(frameworks.length, "framework")}` : undefined}
+          info={{
+            label: "About requirement status",
+            text: "A requirement's status is the worst of its audit tests. It passes guardian's tests of its own records; whether it is met is the auditor's determination.",
+          }}
+        >
           {catalogue.isPending ? (
             <Loading label="Loading catalogue…" lines={2} />
           ) : bears.length === 0 ? (
             <p className="text-sm text-muted-foreground">No requirement in the catalogue is mapped to this test.</p>
           ) : (
-            <dl className="flex flex-col gap-2">
-              {frameworks.map((f) => (
-                <div key={f} className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
-                  <dt className="text-xs text-muted-foreground sm:w-24 sm:shrink-0">{frameworkWord(f)}</dt>
-                  <dd className="flex flex-wrap gap-1.5">
-                    {bears
-                      .filter((b) => b.framework.id === f)
-                      .map((b) => (
-                        <Badge key={b.control.id} variant="outline" render={<Link href={controlsHref({ framework: f, control: b.control.id })} />} className={cn("font-mono hover:bg-muted")}>
-                          {b.control.id}
-                          <span className="sr-only">: {b.control.title}</span>
-                        </Badge>
-                      ))}
-                  </dd>
-                </div>
+            <ul aria-label="Requirements it supports" className="divide-y border">
+              {bears.map((b, n) => (
+                <li key={`${b.framework.id}-${b.control.id}`} className="grid min-h-8 grid-cols-[5.5rem_minmax(0,1fr)_auto] items-center gap-3 px-3 py-1.5">
+                  <span className="text-xs text-foreground/60">{n === 0 || bears[n - 1].framework.id !== b.framework.id ? frameworkWord(b.framework.id) : ""}</span>
+                  <Link
+                    href={controlsHref({ framework: b.framework.id, control: b.control.id })}
+                    className="min-w-0 truncate text-sm underline-offset-4 outline-none hover:underline focus-visible:underline"
+                    title={`${b.control.id} ${b.control.title}`}
+                  >
+                    <span className="font-mono text-xs font-semibold">{b.control.id}</span> {b.control.title}
+                  </Link>
+                  <Mark said={CONTROL_SAID[b.control.status]} className="text-xs" />
+                </li>
               ))}
-            </dl>
+            </ul>
           )}
-        </section>
+        </SheetSection>
       </div>
+
+      <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">
+        <span className="mr-auto text-xs text-foreground/60">Results are retained as evidence.</span>
+        <Link href={AREA_HREF[test.area]} className={cn(buttonVariants({ variant: "outline" }))}>
+          Open {AREA_WORD[test.area]}
+        </Link>
+        <RunTestsButton />
+      </SheetFooter>
     </>
   )
 }

@@ -1,14 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Overdue, RunTestsButton, TestDeadlineEdit, TestOwnerEdit, TestStatusCell } from "@/components/console/audit/test-controls"
+import { lastRun, Overdue, RunTestsButton, TestDeadlineEdit, TestOwnerEdit } from "@/components/console/audit/test-controls"
 import { TestSheet } from "@/components/console/audit/test-sheet"
 import {
   AREA_WORD,
@@ -26,6 +26,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { InfoTip } from "@/components/console/info-tip"
+import { collapse } from "@/components/console/motion"
 import {
   dataPanel,
   dataPanelBody,
@@ -35,6 +36,7 @@ import {
   RowOpenButton,
   rowOpenProps,
   Segmented,
+  StatusDot,
   TableRows,
   tableCell,
   tableHead,
@@ -44,6 +46,7 @@ import { ProductPages } from "@/components/product-pages"
 import { useAuditCatalogue, useAuditTests, useRefreshAuditTests } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuditTest, ApiCatalogue } from "@/lib/guardian/api-types"
+import { fdate, ftime, plural } from "@/lib/guardian/format"
 
 const FILTERS: { value: TestFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -62,13 +65,16 @@ const head = tableHead
 const cell = tableCell
 
 /**
- * Guardian's tests of its own records: each one's status and since when, what
- * it found, who answers for it and by when, and the requirements it bears on.
- * A manager runs them now; an admin names an owner and a deadline in place.
- * Each row opens the test. Auditor and up.
+ * Guardian's tests of its own records, a fitted table: each one's status as
+ * its dot and word, the requirements it maps, where it is remediated, what it
+ * found, since when, and who answers for it by when (an admin's, in place).
+ * A manager runs them now. Each row opens the test. On a phone, the tests in
+ * their status's group, passing folded away. Auditor and up.
  */
 export function AuditTestsView() {
   const g = useConsole()
+  const tests = useAuditTests(g.can.audit)
+  const ran = lastRun(Object.values(tests.data ?? {}))
   const header = (
     <PageHeader
       title="Tests"
@@ -78,6 +84,9 @@ export function AuditTestsView() {
         text: "Tests run hourly and on demand by a manager. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.",
       }}
     >
+      {g.can.audit && ran && (
+        <span className="text-xs text-muted-foreground tabular-nums max-md:hidden">Last run {ftime(ran)} UTC · hourly</span>
+      )}
       <RunTestsButton />
     </PageHeader>
   )
@@ -93,7 +102,7 @@ export function AuditTestsView() {
     <Page className="flex-1">
       {header}
       <ProductPages product="audit" />
-      <Tests />
+      <Tests ran={ran} />
     </Page>
   )
 }
@@ -102,7 +111,7 @@ export function AuditTestsView() {
 const inFramework = (catalogue: ApiCatalogue | undefined, t: ApiAuditTest, framework: string) =>
   !framework || requirementsOf(catalogue, t.id).some((r) => r.framework.id === framework)
 
-function Tests() {
+function Tests({ ran }: { ran: string | null }) {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
   const catalogue = useAuditCatalogue(g.can.audit)
@@ -138,8 +147,9 @@ function Tests() {
       <Card className={cn("gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Test, requirement or owner" label="Search tests" />
+          {/* A phone's groups say the statuses with their counts; the filter is a wide screen's. */}
           <Segmented
-            className="max-w-full overflow-x-auto"
+            className="max-w-full overflow-x-auto max-md:hidden"
             label="Filter tests"
             value={status}
             onValueChange={(s) => set({ status: s })}
@@ -149,7 +159,13 @@ function Tests() {
               count: ofFramework.filter((t) => f.value === "all" || t.status === f.value).length,
             }))}
           />
-          <NativeSelect size="sm" aria-label="Framework" value={framework} onChange={(e) => set({ framework: e.target.value })}>
+          <NativeSelect
+            size="sm"
+            aria-label="Framework"
+            className="max-sm:w-full"
+            value={framework}
+            onChange={(e) => set({ framework: e.target.value })}
+          >
             <NativeSelectOption value="">All frameworks</NativeSelectOption>
             {FRAMEWORK_IDS.map((f) => (
               <NativeSelectOption key={f} value={f}>
@@ -157,33 +173,31 @@ function Tests() {
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          <TableRefresh refresh={refresh} label="Refresh tests" />
+          <span className="ml-auto text-xs text-muted-foreground tabular-nums md:hidden">{ran ? `Last run ${ftime(ran)} UTC · hourly` : null}</span>
+          <TableRefresh refresh={refresh} label="Refresh tests" className="max-md:ml-0" />
         </DataToolbar>
 
         <div className={cn("flex-1", dataPanelBody)}>
-          {/* A phone lists the tests to tap, each opening the test, where its owner and deadline are edited. */}
-          <ul aria-label="Tests" className="divide-y md:hidden">
-            {pageRows.map((t) => (
-              <li key={t.id}>
-                <TestListItem t={t} onOpen={() => open(t.id)} />
-              </li>
-            ))}
-          </ul>
+          {!tests.isPending && <PhoneGroups rows={rows} onOpen={open} />}
 
           <Table className="min-w-250 text-sm max-md:hidden">
             <TableHeader>
               <TableRow className={tableHeadRow}>
+                <TableHead className={cn(head, "w-36")}>Status</TableHead>
                 <TableHead className={head}>Test</TableHead>
-                <TableHead className={cn(head, "w-44")}>Status</TableHead>
-                <TableHead className={cn(head, "w-24 text-right")}>Exceptions</TableHead>
+                <TableHead className={cn(head, "w-22")}>Area</TableHead>
+                <TableHead className={cn(head, "w-22 text-right")}>Exceptions</TableHead>
+                <TableHead className={cn(head, "w-26")}>Since</TableHead>
                 <TableHead className={cn(head, "w-44")}>Owner</TableHead>
-                <TableHead className={cn(head, "w-40")}>
+                <TableHead className={cn(head, "w-36")}>
                   <span className="inline-flex items-center gap-1.5">
                     Deadline
                     <InfoTip label="About deadlines">Days a test may stay failing or needing attention before it is overdue.</InfoTip>
                   </span>
                 </TableHead>
-                <TableHead className={cn(head, "w-56")}>Requirements</TableHead>
+                <TableHead className={cn(head, "w-8")}>
+                  <span className="sr-only">Open</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableRows animateKey={`${status}|${framework}|${pager.page}|${pager.size}`}>
@@ -191,26 +205,29 @@ function Tests() {
                 const row = rowOpenProps(() => open(t.id))
                 return (
                   <TableRow key={t.id} {...row} className={cn(row.className, "hover:bg-muted")} aria-label={t.title}>
+                    <TableCell className={cell}>
+                      <Mark said={testSaid(t.status)} />
+                    </TableCell>
                     <TableCell className={cn(cell, "whitespace-normal")}>
                       <RowOpenButton name={t.title} onOpen={() => open(t.id)} className="block font-medium whitespace-normal">
                         {t.title}
                       </RowOpenButton>
-                      <span className="text-xs text-muted-foreground">Remediation in {AREA_WORD[t.area]}</span>
+                      <Maps test={t} catalogue={catalogue.data} framework={framework} />
                     </TableCell>
-                    <TableCell className={cell}>
-                      <TestStatusCell test={t} />
+                    <TableCell className={cn(cell, "text-foreground/60")}>{AREA_WORD[t.area]}</TableCell>
+                    <TableCell className={cn(cell, "text-right font-mono text-xs tabular-nums")}>
+                      <span className={cn(!t.found && "text-muted-foreground")}>{t.found}</span>
+                      <span className="text-muted-foreground"> of {t.total}</span>
                     </TableCell>
-                    <TableCell className={cn(cell, "text-right font-mono text-xs", !t.found && "text-muted-foreground")}>
-                      {t.found} <span className="text-muted-foreground">of {t.total}</span>
-                    </TableCell>
-                    <TableCell className={cell}>
+                    <TableCell className={cn(cell, "text-xs text-foreground/60 tabular-nums")}>{t.since ? fdate(t.since) : "—"}</TableCell>
+                    <TableCell className={cn(cell, "text-xs")}>
                       <TestOwnerEdit test={t} />
                     </TableCell>
-                    <TableCell className={cell}>
-                      <TestDeadlineEdit test={t} />
+                    <TableCell className={cn(cell, "text-xs")}>
+                      <TestDeadlineEdit test={t} stack />
                     </TableCell>
-                    <TableCell className={cn(cell, "whitespace-normal")}>
-                      <BearsOn test={t} catalogue={catalogue.data} framework={framework} />
+                    <TableCell className={cell}>
+                      <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5" />
                     </TableCell>
                   </TableRow>
                 )
@@ -224,58 +241,114 @@ function Tests() {
             </NoMatch>
           )}
         </div>
-        <DataPager pager={pager} />
+        <DataPager pager={pager} className="max-md:hidden" />
+        <p className="border-t px-4 py-3 text-xs text-muted-foreground tabular-nums md:hidden">{plural(rows.length, "test")}</p>
       </Card>
       <TestSheet open={params.test || null} onClose={() => set({ test: "" })} />
     </>
   )
 }
 
-/** The requirements a test is mapped to: one framework's by id, or how many in which frameworks. */
-function BearsOn({ test, catalogue, framework }: { test: ApiAuditTest; catalogue: ApiCatalogue | undefined; framework: string }) {
+/** The requirements a test maps: one framework's by id, or how many in how many frameworks, each named in its title. */
+function Maps({ test, catalogue, framework }: { test: ApiAuditTest; catalogue: ApiCatalogue | undefined; framework: string }) {
   const bears = requirementsOf(catalogue, test.id)
-  if (!bears.length) return <span className="text-xs text-muted-foreground">None mapped</span>
-  if (framework) {
-    const ids = bears.filter((b) => b.framework.id === framework).map((b) => b.control.id)
-    return (
-      <span className="flex flex-wrap gap-1">
-        {ids.slice(0, 4).map((id) => (
-          <Badge key={id} variant="secondary" className="font-mono">
-            {id}
-          </Badge>
-        ))}
-        {ids.length > 4 && <span className="text-xs text-muted-foreground">+{ids.length - 4}</span>}
-      </span>
-    )
-  }
+  if (!catalogue) return null
+  if (!bears.length) return <span className="block text-xs text-muted-foreground">No requirement mapped</span>
   const frameworks = [...new Set(bears.map((b) => b.framework.id))]
+  const ids = (f: string) =>
+    bears
+      .filter((b) => b.framework.id === f)
+      .map((b) => b.control.id)
+      .join(", ")
+  const full = frameworks.map((f) => `${frameworkWord(f)}: ${ids(f)}`).join(" · ")
+  const words = framework
+    ? `${frameworkWord(framework)}: ${ids(framework)}`
+    : `${plural(bears.length, "requirement")} in ${plural(frameworks.length, "framework")}`
   return (
-    <span className="text-xs">
-      <span className="font-mono">{bears.length}</span>{" "}
-      <span className="text-muted-foreground">in {frameworks.map(frameworkWord).join(", ")}</span>
+    <span className="line-clamp-1 text-xs break-all text-muted-foreground" title={full}>
+      {words}
     </span>
   )
 }
 
-/** One test on a phone: the whole row opens it, with its status, what it found and whether it is overdue. */
+/** The phone's groups: worst first, what needs doing open and passing folded away until asked for. */
+const GROUPS: { status: ApiAuditTest["status"]; word: string }[] = [
+  { status: "failing", word: "Failing" },
+  { status: "attention", word: "Needs attention" },
+  { status: "passing", word: "Passing" },
+  { status: null, word: "Not run" },
+]
+
+function PhoneGroups({ rows, onOpen }: { rows: ApiAuditTest[]; onOpen: (id: string) => void }) {
+  const [shown, setShown] = React.useState<Record<string, boolean>>({ failing: true, attention: true, passing: false, none: true })
+  const id = React.useId()
+  return (
+    <div className="md:hidden">
+      {GROUPS.map((grp) => {
+        const key = grp.status ?? "none"
+        const items = rows.filter((t) => t.status === grp.status)
+        if (!items.length) return null
+        const open = shown[key]
+        const said = testSaid(grp.status)
+        return (
+          <section key={key} aria-labelledby={`${id}-${key}`}>
+            <h2 id={`${id}-${key}`} className="text-xs">
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={`${id}-${key}-list`}
+                onClick={() => setShown((s) => ({ ...s, [key]: !s[key] }))}
+                className="flex h-11 w-full items-center gap-2 border-b bg-muted px-4 text-left font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <StatusDot tone={said.tone} className="size-2" />
+                {grp.word}
+                <span className="font-normal text-foreground/60 tabular-nums">{items.length}</span>
+                <span className="ml-auto font-medium text-foreground/60">{open ? "Hide" : "Show"}</span>
+                <ChevronDownIcon aria-hidden className={cn("size-4 text-foreground/60 transition-transform", open && "rotate-180")} />
+              </button>
+            </h2>
+            <AnimatePresence initial={false}>
+              {open && (
+                <motion.div key="list" {...collapse} className="overflow-hidden">
+                  <ul id={`${id}-${key}-list`} aria-label={grp.word} className="divide-y border-b">
+                    {items.map((t) => (
+                      <li key={t.id}>
+                        <TestListItem t={t} onOpen={() => onOpen(t.id)} />
+                      </li>
+                    ))}
+                  </ul>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+/** One test on a phone: the whole row opens it, with where it is remediated, what it found, since when and who answers for it. */
 function TestListItem({ t, onOpen }: { t: ApiAuditTest; onOpen: () => void }) {
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+      className="flex min-h-16 w-full items-center gap-3 py-3 pr-3 pl-4 text-left outline-none active:bg-muted focus-visible:bg-muted"
     >
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium">
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="font-medium">
           <span className="sr-only">Open </span>
           {t.title}
         </span>
-        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-          <Mark said={testSaid(t.status)} className="text-foreground" />
+        <span className="text-xs text-muted-foreground">
+          {AREA_WORD[t.area]} · <span className={cn("font-mono tabular-nums", t.found && "text-foreground")}>{t.found}</span> of{" "}
+          <span className="font-mono tabular-nums">{t.total}</span> exceptions
+        </span>
+        <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span>
-            Exceptions: {t.found} of {t.total} · {AREA_WORD[t.area]}
+            Since <span className="text-foreground/60 tabular-nums">{t.since ? fdate(t.since) : "—"}</span> · Owner: {t.owner ?? "Unassigned"}
           </span>
-          {t.overdue && <Overdue />}
+          {t.overdue && <Overdue className="text-foreground" />}
         </span>
       </span>
       <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />

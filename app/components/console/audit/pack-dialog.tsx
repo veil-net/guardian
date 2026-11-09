@@ -2,15 +2,17 @@
 
 /**
  * A signed evidence pack, in steps (rule 8): which frameworks, over which
- * period and realms, then everything that goes in and what cannot be made,
+ * period and realms, each problem said under its field, then everything that
+ * goes in by how far it reaches, what cannot be made and how to verify it,
  * once more before the browser follows the pack's link. A pack is a link,
  * never a fetch: it is built as it downloads, and the record lists it.
  *
  * And rotating the keys packs are signed with, an admin's, confirmed with what
- * it does.
+ * it does, in order.
  */
 import * as React from "react"
-import { TriangleAlertIcon } from "lucide-react"
+import { ShieldCheckIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -23,9 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import {
   dayAfter,
@@ -37,10 +37,13 @@ import {
   packItems,
   REACH_WORD,
   reachOf,
+  type Reach,
 } from "@/components/console/audit/vocabulary"
-import { InfoTip, LabelWithInfo } from "@/components/console/info-tip"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
+import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
-import { Note } from "@/components/console/primitives"
+import { StatusDot } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import {
   packHref,
@@ -54,18 +57,19 @@ import {
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import type { ApiReview } from "@/lib/guardian/api-types"
+import { plural } from "@/lib/guardian/format"
 import type { Overlay } from "@/stores/ui"
 
 type PackOverlay = Extract<Overlay, { kind: "evidence-pack" }>
-
-/** The first step's problem, which sends the review back to that step. */
-const SELECT_FRAMEWORK = "Select at least one framework."
 
 const PACK_STEPS: Step[] = [
   { id: "frameworks", label: "Frameworks" },
   { id: "scope", label: "Period and realms" },
   { id: "review", label: "Review" },
 ]
+
+/** The fields a step's problem belongs to, by id. */
+const FIELD = { frameworks: "pack-frameworks", to: "pack-to", realms: "pack-realms" } as const
 
 export function EvidencePackDialog() {
   const g = useConsole()
@@ -83,6 +87,12 @@ export function EvidencePackDialog() {
 const closedIn = (r: ApiReview, from?: string, to?: string) =>
   r.status === "closed" && !!r.closedAt && (!from || r.closedAt >= from) && (!to || r.closedAt < to)
 
+/** The reaches a pack's contents are grouped by, in the order a reader takes them. */
+const REACH_ORDER: Reach[] = ["period", "build", "inventory-window", "latest-probe"]
+
+/** A link-styled button inside a step: Select all, Clear. */
+const quiet = "cursor-pointer text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
+
 function PackForm({ overlay }: { overlay: PackOverlay }) {
   const g = useConsole()
   const steps = useSteps(PACK_STEPS.length)
@@ -92,34 +102,43 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
   const keys = useSigningKeys(g.can.audit)
   const follow = useFollowPack()
   const known = catalogue.data?.frameworks.map((f) => f.id) ?? [...FRAMEWORK_IDS]
+  const realmIds = g.realms.map((r) => r.id)
   const [frameworks, setFrameworks] = React.useState<string[]>(overlay.frameworks?.length ? overlay.frameworks : known)
   const [from, setFrom] = React.useState(overlay.from ?? "")
   const [to, setTo] = React.useState(overlay.to ?? "")
-  const [realm, setRealm] = React.useState(overlay.realm && overlay.realm !== ALL_REALMS ? overlay.realm : ALL_REALMS)
+  // Every realm, unless the page that opened it named some.
+  const [realms, setRealms] = React.useState<string[]>(
+    overlay.realms?.filter((r) => r !== ALL_REALMS).length ? overlay.realms.filter((r) => r !== ALL_REALMS) : realmIds
+  )
   const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
 
-  const realmName = (id: string) => {
-    const r = g.realmById(id)
-    return r ? g.realmLabel(r) : id
-  }
+  const everyRealm = realmIds.every((r) => realms.includes(r))
+  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? id
   const period = { from: dayStart(from), to: dayAfter(to) }
   const href = packHref({
     ...(period.from ? { from: period.from } : {}),
     ...(period.to ? { to: period.to } : {}),
     // Every framework is the API's default too, but a pack names what it was asked for.
     frameworks,
-    ...(realm !== ALL_REALMS ? { realms: [realm] } : {}),
+    ...(everyRealm ? {} : { realms: realmIds.filter((r) => realms.includes(r)) }),
   })
   const goingIn = packItems(catalogue.data, frameworks)
   const unmade = goingIn.filter((e) => items.data?.[e.id]?.available === false)
   const noReview =
     goingIn.some((e) => e.id === "access-review") && reviews.data && !Object.values(reviews.data).some((r) => closedIn(r, period.from, period.to))
   const signers = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
+  const signed = signers.length ? signers.map((k) => k.algorithm).join(" and ") : "the active keys"
 
-  function problem(at: number): string | null {
-    if (at === 0 && !frameworks.length) return SELECT_FRAMEWORK
-    if (at === 1 && from && to && from > to) return "The end date is before the start date."
+  function check(at: number): FieldProblem | null {
+    if (at === 0 && !frameworks.length) return { field: FIELD.frameworks, message: "Select at least one framework." }
+    if (at === 1 && from && to && from > to) return { field: FIELD.to, message: "The end date is before the start date." }
+    if (at === 1 && !realms.length) return { field: FIELD.realms, message: "Select at least one realm." }
     return null
+  }
+  const change = () => {
+    setProblem(null)
+    setError("")
   }
 
   return (
@@ -128,12 +147,12 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
       description="A signed archive of evidence files, each with its SHA-256 digest and source."
       steps={PACK_STEPS}
       flow={steps}
-      check={problem}
+      check={check}
       onSubmit={() => {
-        const wrong = problem(0) ?? problem(1)
+        const wrong = check(0) ?? check(1)
         if (wrong) {
-          setError(wrong)
-          steps.go(wrong === SELECT_FRAMEWORK ? 0 : 1)
+          setProblem(wrong)
+          steps.go(wrong.field === FIELD.frameworks ? 0 : 1)
           return false
         }
         const asked = g.state.modal
@@ -148,123 +167,185 @@ function PackForm({ overlay }: { overlay: PackOverlay }) {
       pending={false}
       error={error}
       setError={setError}
+      setProblem={setProblem}
     >
       {steps.at === 0 && (
-        <FieldSet>
-          <FieldLegend variant="label" className="flex items-center gap-1.5">
-            Frameworks
+        <fieldset className="flex min-w-0 flex-col gap-2" aria-describedby={problemOf(problem, FIELD.frameworks) ? `${FIELD.frameworks}-problem` : undefined}>
+          <legend className="mb-2 flex w-full flex-wrap items-center gap-x-1.5 gap-y-1">
+            <span className="text-sm font-semibold">Frameworks</span>
             <InfoTip label="About frameworks">
-              The pack includes every evidence item mapped to the selected frameworks, the known gaps, and guardian&apos;s
-              mapping for those frameworks.
+              The pack includes every evidence item mapped to the selected frameworks, the known gaps, and guardian&apos;s mapping
+              for those frameworks.
             </InfoTip>
-          </FieldLegend>
-          <FieldGroup className="gap-3">
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {frameworks.length} of {known.length} selected
+            </span>
+            <span className="ml-auto flex gap-3">
+              <button type="button" className={quiet} onClick={() => (setFrameworks(known), change())}>
+                Select all
+              </button>
+              <button type="button" className={quiet} onClick={() => setFrameworks([])}>
+                Clear
+              </button>
+            </span>
+          </legend>
+          <div id={FIELD.frameworks} className="divide-y border">
             {(catalogue.data?.frameworks ?? []).map((f) => (
-              <Field key={f.id} orientation="horizontal">
+              <label key={f.id} htmlFor={`pack-${f.id}`} className="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-muted/50">
                 <Checkbox
                   id={`pack-${f.id}`}
+                  className="mt-0.5"
                   checked={frameworks.includes(f.id)}
                   onCheckedChange={(v) => {
                     setFrameworks((now) => (v === true ? known.filter((x) => x === f.id || now.includes(x)) : now.filter((x) => x !== f.id)))
-                    setError("")
+                    change()
                   }}
                 />
-                <FieldContent>
-                  <FieldLabel htmlFor={`pack-${f.id}`}>{frameworkWord(f.id)}</FieldLabel>
-                  <FieldDescription>
-                    {f.edition} · {f.controls.length} requirements
-                  </FieldDescription>
-                </FieldContent>
-              </Field>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-sm font-medium">{frameworkWord(f.id)}</span>
+                  <span className="text-xs text-muted-foreground">{f.edition}</span>
+                </span>
+                <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">{plural(f.controls.length, "requirement")}</span>
+              </label>
             ))}
-          </FieldGroup>
-        </FieldSet>
+          </div>
+          {problemOf(problem, FIELD.frameworks) && <ProblemText id={`${FIELD.frameworks}-problem`}>{problemOf(problem, FIELD.frameworks)}</ProblemText>}
+        </fieldset>
       )}
 
       {steps.at === 1 && (
-        <FieldGroup>
-          <Field>
-            <LabelWithInfo
-              htmlFor="pack-from"
-              infoLabel="About the period"
-              info="Logs include every record in the period. Snapshots reflect the state at build time; the cryptographic inventory covers the last 90 days observed."
-            >
-              From
-            </LabelWithInfo>
-            <Input id="pack-from" type="date" value={from} onChange={(e) => {
-                setFrom(e.target.value)
-                setError("")
-              }} />
-            <FieldDescription>Leave empty to start from the first record</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="pack-to">To</FieldLabel>
-            <Input id="pack-to" type="date" value={to} onChange={(e) => {
-                setTo(e.target.value)
-                setError("")
-              }} />
-            <FieldDescription>Last day included; leave empty for up to now</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="pack-realm">Realms</FieldLabel>
-            <NativeSelect id="pack-realm" className="w-full" value={realm} onChange={(e) => setRealm(e.target.value)}>
-              <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+        <>
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="mb-2 flex items-center gap-1.5">
+              <span className="text-sm font-semibold">Period</span>
+              <InfoTip label="About the period">
+                Logs include every record in the period. Snapshots reflect the state at build time; the cryptographic inventory
+                covers the last 90 days observed.
+              </InfoTip>
+            </legend>
+            <div className="grid grid-cols-1 gap-x-3 gap-y-4 sm:grid-cols-2">
+              <FormField id="pack-from" label="From" hint="Empty: from the first record">
+                {(aria) => <Input {...aria} type="date" value={from} onChange={(e) => (setFrom(e.target.value), change())} />}
+              </FormField>
+              <FormField id={FIELD.to} label="To" hint="Last day included; empty: up to now" problem={problemOf(problem, FIELD.to)}>
+                {(aria) => <Input {...aria} type="date" value={to} onChange={(e) => (setTo(e.target.value), change())} />}
+              </FormField>
+            </div>
+          </fieldset>
+          <fieldset
+            className="flex min-w-0 flex-col gap-2"
+            aria-describedby={problemOf(problem, FIELD.realms) ? `${FIELD.realms}-problem` : `${FIELD.realms}-hint`}
+          >
+            <legend className="mb-2 flex w-full flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-sm font-semibold">Realms</span>
+              <span id={`${FIELD.realms}-hint`} className="text-xs text-muted-foreground">
+                Applies to per-realm items: nodes, blocks and the CBOM
+              </span>
+              <button type="button" className={cn(quiet, "ml-auto")} onClick={() => (setRealms(realmIds), change())}>
+                Select all
+              </button>
+            </legend>
+            <div id={FIELD.realms} className="divide-y border">
               {g.realms.map((r) => (
-                <NativeSelectOption key={r.id} value={r.id}>
-                  {g.realmLabel(r)}
-                </NativeSelectOption>
+                <label key={r.id} htmlFor={`pack-realm-${r.id}`} className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-muted/50">
+                  <Checkbox
+                    id={`pack-realm-${r.id}`}
+                    checked={realms.includes(r.id)}
+                    onCheckedChange={(v) => {
+                      setRealms((now) => (v === true ? realmIds.filter((x) => x === r.id || now.includes(x)) : now.filter((x) => x !== r.id)))
+                      change()
+                    }}
+                  />
+                  <span className="min-w-0 flex-1 font-mono text-sm font-medium">{r.name}</span>
+                  <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
+                </label>
               ))}
-            </NativeSelect>
-            <FieldDescription>Applies to per-realm items: nodes, blocks and the CBOM</FieldDescription>
-          </Field>
-        </FieldGroup>
+            </div>
+            {problemOf(problem, FIELD.realms) && <ProblemText id={`${FIELD.realms}-problem`}>{problemOf(problem, FIELD.realms)}</ProblemText>}
+          </fieldset>
+        </>
       )}
 
       {steps.at === 2 && (
         <StepsReview
           label="Pack scope"
           onEdit={(i) => {
-            setError("")
+            change()
             steps.go(i)
           }}
           rows={[
             ["Frameworks", frameworksWords(frameworks), 0],
             ["Period", periodWords(period), 1],
-            ["Realms", realm === ALL_REALMS ? "All realms" : realmName(realm), 1],
+            ["Realms", everyRealm ? "All realms" : realmIds.filter((r) => realms.includes(r)).map(realmName).join(", "), 1],
           ]}
         >
-          <section aria-labelledby="pack-in" className="flex flex-col gap-1.5">
-            <h3 id="pack-in" className="text-xs font-medium text-muted-foreground">
-              Contents · {goingIn.length} items
+          <section aria-labelledby="pack-in" className="flex flex-col gap-2.5">
+            <h3 id="pack-in" className="text-sm font-semibold">
+              Contents <span className="font-normal text-muted-foreground tabular-nums">· {plural(goingIn.length, "evidence item")}</span>
             </h3>
-            <ul aria-label="Pack contents" className="flex flex-col divide-y border text-xs">
-              {goingIn.map((e) => (
-                <li key={e.id} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-1.5">
-                  <span className="font-medium">{e.name}</span>
-                  <span className="text-muted-foreground">{REACH_WORD[reachOf(e)]}</span>
-                </li>
-              ))}
-              <li className="px-3 py-1.5 text-muted-foreground">
-                Also included: guardian&apos;s mapping, a manifest of every file&apos;s SHA-256 digest, and its signatures:{" "}
-                {signers.length ? signers.map((k) => k.algorithm).join(" and ") : "the active keys"}.
-              </li>
+            <ul aria-label="Pack contents" className="flex flex-col gap-2">
+              {REACH_ORDER.map((reach) => {
+                const these = goingIn.filter((e) => reachOf(e) === reach)
+                if (!these.length) return null
+                return (
+                  <li key={reach} className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-[11.5rem_minmax(0,1fr)] sm:items-baseline">
+                    <span className="text-xs font-medium text-foreground/60 tabular-nums">
+                      {REACH_WORD[reach]} · {these.length}
+                    </span>
+                    <span className="text-xs/relaxed">{these.map((e) => e.name).join(", ")}</span>
+                  </li>
+                )
+              })}
             </ul>
+            <p className="text-xs text-muted-foreground">
+              Also in the archive: <span className="font-mono">catalogue.json</span> (guardian&apos;s mapping for these frameworks),{" "}
+              <span className="font-mono">manifest.json</span>, its signatures, the public keys, <span className="font-mono">SHA256SUMS</span> and{" "}
+              <span className="font-mono">VERIFY.txt</span>.
+            </p>
           </section>
           {(unmade.length > 0 || noReview) && (
-            <Note role="note" aria-label="Unavailable items" className="flex gap-2 text-foreground">
-              <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
+            <div role="note" aria-label="Unavailable items" className="flex gap-2.5 bg-foreground/24 px-3 py-2.5 text-xs dark:bg-foreground/16">
+              <StatusDot tone="default" className="mt-1 size-2" />
               <span className="flex flex-col gap-1">
-                <b className="font-semibold">Unavailable items</b>
                 {unmade.map((e) => (
-                  <span key={e.id}>{e.name}: not available in this version of guardian.</span>
+                  <span key={e.id}>
+                    <b className="font-semibold">{e.name}:</b> not available in this version of guardian.
+                  </span>
                 ))}
-                {noReview && <span>Access review: no review was closed in the period. The manifest records this.</span>}
+                {noReview && (
+                  <span>
+                    <b className="font-semibold">Access review:</b> no review was closed in the period. The manifest records this.
+                  </span>
+                )}
               </span>
-            </Note>
+            </div>
           )}
+          <section aria-labelledby="pack-sig" className="flex flex-col gap-2 bg-muted px-3.5 py-3">
+            <h3 id="pack-sig" className="flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheckIcon aria-hidden className="size-4" />
+              Signed with {signed}
+            </h3>
+            <p className="text-xs text-foreground/60">
+              <span className="font-mono">manifest.json</span> lists every file&apos;s SHA-256 digest; every active signing key signs it. To
+              verify the pack:
+            </p>
+            <ol className="flex list-decimal flex-col gap-0.5 pl-4.5 text-xs/relaxed">
+              <li>
+                Compare each key in <span className="font-mono">keys/</span> with the fingerprints under Signing keys on Evidence, read with
+                your own account.
+              </li>
+              <li>
+                Check each signature over <span className="font-mono">manifest.json</span>; <span className="font-mono">VERIFY.txt</span> lists
+                the OpenSSL commands.
+              </li>
+              <li>
+                Run <span className="font-mono">sha256sum -c SHA256SUMS</span> to check every file.
+              </li>
+            </ol>
+          </section>
           <p className="text-xs text-muted-foreground">
-            Evidence packs contain personal information, including accounts, roles and sign-in locations. Handle them as you
-            handle other audit evidence.
+            Evidence packs contain personal information, including accounts, roles and sign-in locations. The pack is recorded under
+            Evidence packs with your account, the time and its scope.
           </p>
         </StepsReview>
       )}
@@ -286,7 +367,12 @@ export function RotateKeysDialog() {
 function RotateForm() {
   const g = useConsole()
   const rotate = useRotateSigningKeys()
+  const keys = useSigningKeys(g.can.audit)
   const [error, setError] = React.useState("")
+  const active = Object.values(keys.data ?? {})
+    .filter((k) => !k.retiredAt)
+    .map((k) => k.algorithm)
+  const which = active.length ? `${active.join(" and ")} ` : ""
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -305,15 +391,19 @@ function RotateForm() {
     <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>Rotate signing keys?</DialogTitle>
-        <DialogDescription>
-          The active keys are retired and new keys are created. New packs are signed with the new keys. Retired keys remain
-          listed, so existing packs can still be verified. Auditors need the new fingerprints to verify new packs.
-        </DialogDescription>
+        <DialogDescription>New packs are signed with new keys. Auditors need the new fingerprints to verify them.</DialogDescription>
       </DialogHeader>
-      {error && <FieldError>{error}</FieldError>}
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: `The active ${which}keys are retired, and new keys of each algorithm are created.` },
+          { key: "kept", when: "Kept", what: "Retired keys remain listed, so existing packs can still be verified." },
+          { key: "undo", when: "Undo", what: "A retired key cannot be made active again." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={rotate.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+        <Button type="submit" variant="destructive" disabled={rotate.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           {rotate.isPending && <Spinner data-icon="inline-start" aria-hidden />}
           {rotate.isPending ? "Rotating…" : "Rotate keys"}
         </Button>

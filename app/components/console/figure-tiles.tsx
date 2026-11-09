@@ -7,6 +7,7 @@ import { motion } from "motion/react"
 import { cn } from "cn"
 
 import { stagger, staggerItem } from "@/components/console/motion"
+import { InfoTip } from "@/components/console/info-tip"
 import { Loading, MixBar, StatusDot } from "@/components/console/primitives"
 import type { Tone } from "@/lib/guardian/tone"
 
@@ -30,14 +31,24 @@ export interface TileCount {
 
 /** The tile's control at its top end: a link to what it sums, or a toggle that narrows the page beneath. */
 export type TileAction =
-  | { href: string; label: string; /** Said after the label for a screen reader: "Open" → "Open Protect". */ name?: string }
+  | {
+      href: string
+      label: string
+      /** Said after the label for a screen reader: "Open" → "Open Protect". */
+      name?: string
+      /** A file the browser saves (a document of the evidence), not a page: a plain link that downloads. */
+      download?: boolean
+    }
   | { onClick: () => void; label: string; pressed: boolean; name?: string }
 
 export interface Tile {
   key: string
-  /** The product or the part of the page it belongs to: "Discover", "Remediation". */
+  /** The product or the part of the page it belongs to: "Discover", "Remediation". Alone, with no `label`, it is the tile's name ("SOC 2"). */
   area?: string
-  label: string
+  /** What it counts, muted after the area: "People". */
+  label?: string
+  /** The why behind the label, its mark beside it. */
+  info?: { label: string; text: React.ReactNode }
   figure: React.ReactNode
   /** After the figure, muted: "of 17 nodes reporting". */
   context?: React.ReactNode
@@ -47,9 +58,17 @@ export interface Tile {
   picture?: React.ReactNode
   counts?: TileCount[]
   action?: TileAction
+  /** A fifth line under the counts, muted: "Coverage · 8 full · 5 partial". A strip with one gives every tile the row. */
+  foot?: React.ReactNode
   /** A tile whose read is in flight, or failed, keeps its place and its name. */
   state?: "ready" | "loading" | { error: string }
 }
+
+/** A tile's name for a screen reader: its area and its label, or the one it has. */
+const tileName = (t: Tile) => [t.area, t.label].filter(Boolean).join(" · ")
+
+/** Whether the tile leads to a page: on a phone the whole tile is then that link. */
+const leads = (t: Tile) => !!t.action && "href" in t.action && !t.action.download
 
 /**
  * Tiles side by side in one ruled card, as wide as the page allows (each at
@@ -60,37 +79,48 @@ export function TileStrip({
   tiles,
   label,
   narrow = false,
+  min,
   className,
 }: {
   tiles: Tile[]
   label: string
   /** Five tiles to a row on a wide screen: each at least 12.5rem rather than 15rem. */
   narrow?: boolean
+  /** Each tile's least width from `md` up, for a strip of more (six frameworks: "11rem"); a phone keeps 15rem. */
+  min?: string
   className?: string
 }) {
+  // Every tile spans the strip's rows, a fifth when any tile has a foot, so the lines sit level across it.
+  const rows = tiles.some((t) => t.foot) ? "row-span-5" : "row-span-4"
   return (
     <section aria-label={label} className={cn("overflow-hidden bg-card ring-1 ring-foreground/10", className)}>
       {/* Each tile rules its right and bottom; the card clips the last of each. */}
       <motion.div
         {...stagger}
-        className={cn("-mr-px -mb-px grid", narrow ? "grid-cols-[repeat(auto-fit,minmax(12.5rem,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(15rem,1fr))]")}
+        style={min ? ({ "--tile-min": min } as React.CSSProperties) : undefined}
+        className={cn(
+          "-mr-px -mb-px grid",
+          narrow ? "grid-cols-[repeat(auto-fit,minmax(12.5rem,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(15rem,1fr))]",
+          min && "md:grid-cols-[repeat(auto-fit,minmax(var(--tile-min),1fr))]"
+        )}
       >
         {tiles.map((t) => (
           <motion.div
             key={t.key}
             {...staggerItem}
             role="group"
-            aria-label={t.area ? `${t.area} · ${t.label}` : t.label}
+            aria-label={tileName(t)}
             className={cn(
-              "group/tile relative row-span-4 grid grid-rows-subgrid items-center gap-y-2.5 border-r border-b px-5 pt-4 pb-4.5 max-md:px-4",
-              "href" in (t.action ?? {}) && "max-md:pr-10 max-md:has-[a:focus-visible]:bg-muted max-md:active:bg-muted"
+              "group/tile relative grid grid-rows-subgrid items-center gap-y-2.5 border-r border-b px-5 pt-4 pb-4.5 max-md:px-4",
+              rows,
+              leads(t) && "max-md:pr-10 max-md:has-[a:focus-visible]:bg-muted max-md:active:bg-muted"
             )}
           >
             <TileHead t={t} />
             {t.state === "loading" ? (
-              <Loading label={`Loading ${t.area ?? t.label}`} lines={3} className="row-span-3 self-start" />
+              <Loading label={`Loading ${tileName(t)}`} lines={3} className={cn("self-start", rows === "row-span-5" ? "row-span-4" : "row-span-3")} />
             ) : t.state && t.state !== "ready" ? (
-              <p className="row-span-3 self-start text-sm text-muted-foreground">{t.state.error}</p>
+              <p className={cn("self-start text-sm text-muted-foreground", rows === "row-span-5" ? "row-span-4" : "row-span-3")}>{t.state.error}</p>
             ) : (
               <>
                 <div className="flex flex-wrap items-baseline gap-x-2">
@@ -99,9 +129,10 @@ export function TileStrip({
                 </div>
                 {t.bar ? <MixBar label={t.bar.label} parts={t.bar.parts} /> : t.picture ? <div className="min-w-0">{t.picture}</div> : <span aria-hidden />}
                 {t.counts?.length ? <TileCounts counts={t.counts} /> : <span aria-hidden />}
+                {rows === "row-span-5" && (t.foot ? <div className="self-end text-xs text-muted-foreground tabular-nums">{t.foot}</div> : <span aria-hidden />)}
               </>
             )}
-            {"href" in (t.action ?? {}) && (
+            {leads(t) && (
               <ChevronRightIcon aria-hidden className="absolute top-1/2 right-4 size-4 -translate-y-1/2 text-muted-foreground md:hidden" />
             )}
           </motion.div>
@@ -115,17 +146,33 @@ function TileHead({ t }: { t: Tile }) {
   const a = t.action
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs">
-      {t.area && (
-        <>
-          <span className="font-medium text-foreground/60">{t.area}</span>
-          <span aria-hidden className="text-muted-foreground">
-            ·
-          </span>
-        </>
+      {t.area && <span className="font-medium text-foreground/60">{t.area}</span>}
+      {t.area && t.label && (
+        <span aria-hidden className="text-muted-foreground">
+          ·
+        </span>
       )}
-      <span className="min-w-0 truncate text-muted-foreground">{t.label}</span>
+      {t.label && (
+        <span className="min-w-0 truncate text-muted-foreground" title={t.label}>
+          {t.label}
+        </span>
+      )}
+      {t.info && (
+        <InfoTip label={t.info.label} className="relative z-20">
+          {t.info.text}
+        </InfoTip>
+      )}
       {a &&
-        ("href" in a ? (
+        ("href" in a && a.download ? (
+          <a
+            href={a.href}
+            download
+            className="relative z-20 ml-auto shrink-0 font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
+          >
+            {a.label}
+            {a.name && <span className="sr-only"> {a.name}</span>}
+          </a>
+        ) : "href" in a ? (
           // On a phone the link is the whole tile, its word folded into the chevron.
           <Link
             href={a.href}

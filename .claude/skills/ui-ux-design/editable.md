@@ -43,13 +43,14 @@ serve are done from conflux, and those edits disappear from the console.
 | Tests page and a test's sheet, Owner | who answers for a test | `PATCH /audit/tests/:id { owner }` | `useConfigureAuditTest` | admin; an enabled account, or nobody | inline select of the enabled people, Save |
 | Tests page and a test's sheet, Deadline | the days it may stay wrong, past which it reads overdue | `PATCH /audit/tests/:id { deadlineDays }` | `useConfigureAuditTest` | admin; 1 to 365 days, or none | inline number, empty for none, Save |
 | Tests page header | run every test now | `POST /audit/tests/run` | `useRunAuditTests` | manager | primary button, no confirm: it takes nothing away |
-| Evidence page, Audit overview, a requirement's sheet, the palette | build a signed pack | `GET /audit/packs/new?from&to&frameworks&realms` | `packHref` (a link, never a fetch) | auditor | `StepsForm` dialog whose last action, Build and download pack, is the link |
-| Evidence page, Signing keys | rotate the keys | `POST /audit/signing-keys/rotate` | `useRotateSigningKeys` | admin | outline button; a confirm that says the old keys stay listed and earlier packs still check |
+| Evidence page, Audit overview, Controls and a requirement's sheet, the palette; an aborted pack's Build again (Evidence, the overview) | build a signed pack | `GET /audit/packs/new?from&to&frameworks&realms` | `packHref` (a link, never a fetch) | auditor | `StepsForm` dialog whose last action, Build and download pack, is the link; Build again opens it on the aborted pack's frameworks, period and realms |
+| Evidence page, Signing keys | rotate the keys | `POST /audit/signing-keys/rotate` | `useRotateSigningKeys` | admin | outline button; a confirm whose `ConsequenceList` says the active keys are retired, the old keys stay listed and earlier packs still check, and a retired key is not made active again |
 | Reviews page, the palette | start an access review | `POST /audit/reviews` | `useStartReview` | admin | dialog: an optional title and period |
 | A review, each account's Decision | keep, change or remove, with a note | `PATCH /audit/reviews/:id/items/:accountId` | `useDecideReviewItem` | admin; an open review; never one's own row; an admin's row not by the starter while another admin is enabled | inline radios and note, Save decision; a refused pencil stays, disabled, with the API's words |
-| A review's header | close it | `POST /audit/reviews/:id/close` | `useCloseReview` | admin; every other row decided; not the starter while another admin is enabled | button beside the CSV, disabled with the reason; a confirm that says what closing means, and when it closes with no independent reviewer |
+| A review's header | close it | `POST /audit/reviews/:id/close` | `useCloseReview` | admin; every other row decided; not the starter while another admin is enabled | button beside the CSV, disabled with the reason beside it; a confirm whose `ConsequenceList` says what closing means, then when it closes with no independent reviewer |
 | Auditors page, the palette | open an audit | `POST /audit/audits` | `useCreateAudit` | admin | `StepsForm` dialog: name and frameworks, period, review |
-| An audit, Members | admit an outside auditor; remove one | `POST /audit/audits/:id/members`, `DELETE …/members/:subject` | `useAuditMember` | admin; an enabled account holding guardian-external-auditor; an open audit | a select of those accounts and Admit (disabled with the reason when there is none); Remove, destructive, with a confirm |
+| An audit, Members | admit an outside auditor; remove one | `POST /audit/audits/:id/members`, `DELETE …/members/:subject` | `useAuditMember` | admin; an enabled account holding guardian-external-auditor; an open audit | a select of those accounts and Admit (disabled with the reason beside it when there is none); Remove, destructive, with a confirm whose `ConsequenceList` says what removing does |
+| An audit, its last section | close it | `POST /audit/audits/:id/close` | `useCloseAudit` | admin; an open audit | `EndSection` (Close audit, destructive); a confirm that says how many requests stay unsettled and, as a `ConsequenceList`, that nothing more is written, what stays readable, and that it is not opened again |
 | An audit, its requests | raise one; accept or reject an answer | `POST /audit/audits/:id/requests`, `…/requests/:r/decision` | `useAuditRequest` | the audit's own outside auditors; accept or reject only an answered request | dialog (title and what is asked); Accept and Reject on the request, disabled with the reason until it is answered |
 | An audit, its requests | answer, pointing at evidence; comment | `POST …/requests/:r/answer`, `…/comments` | `useAuditRequest` | answer: manager; comment: manager or the audit's own auditors; an open audit | inline answer with the evidence it points at, Send answer; inline comment |
 
@@ -81,6 +82,6 @@ remain, and "unlock" on any account, a lockout being Keycloak's.
 - A test's status, since and findings; a pack, its manifest and signatures; a
   signing key's fingerprint; an access review's rows as they stood when it
   began: records. Their exports are links.
-- An audit's name, frameworks and period: set when it is opened. The API can
-  close an audit (`POST /audit/audits/:id/close`), but no hook calls it yet, so
-  the console offers no close; a closed audit is read, its writes disabled.
+- An audit's name, frameworks and period: set when it is opened. A closed
+  audit is read, its writes disabled with the reason; the API has no route that
+  opens one again.

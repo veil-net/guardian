@@ -13,10 +13,9 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { AnimatePresence, motion } from "motion/react"
-import { CheckIcon, DownloadIcon, MessageSquareIcon, PackageIcon, XIcon } from "lucide-react"
+import { CheckIcon, DownloadIcon, MessageSquareIcon, XIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -28,7 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
@@ -40,20 +39,27 @@ import {
   FRAMEWORK_IDS,
   frameworksWords,
   frameworkWord,
+  KIND_WORD,
   Mark,
   packItems,
   periodWords,
+  REACH_WORD,
+  reachOf,
   REQUEST_SAID,
 } from "@/components/console/audit/vocabulary"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { EndSection } from "@/components/console/end-section"
+import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { EditForm } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
-import { Blocked, Note } from "@/components/console/primitives"
+import { Blocked, Loading, Note } from "@/components/console/primitives"
+import { Thread, type ThreadEntry } from "@/components/console/thread"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
-import { auditEvidenceHref, auditPackHref, useAuditCatalogue, useAuditMember, useAuditRequest, useCreateAudit } from "@/hooks/use-audit"
+import { auditEvidenceHref, useAuditCatalogue, useAuditMember, useAuditRequest, useCloseAudit, useCreateAudit } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
-import type { ApiAuditDetail, ApiAuditRequest, ApiCatalogue } from "@/lib/guardian/api-types"
-import { fdate, ftime } from "@/lib/guardian/format"
+import type { ApiAuditDetail, ApiAuditRequest, ApiCatalogue, ApiEvidenceItem } from "@/lib/guardian/api-types"
+import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { useUiStore } from "@/stores/ui"
 
 /** The initialisms in an item's id, as its name says them. */
@@ -93,6 +99,9 @@ export function NewAuditDialog() {
   )
 }
 
+/** The fields Create audit's problems belong to, by id. */
+const AUDIT_FIELD = { name: "audit-name", frameworks: "audit-frameworks", from: "audit-from", to: "audit-to" } as const
+
 function NewAuditForm() {
   const op = useOperator()
   const router = useRouter()
@@ -105,21 +114,27 @@ function NewAuditForm() {
   const [from, setFrom] = React.useState("")
   const [to, setTo] = React.useState("")
   const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const known = catalogue.data?.frameworks.map((f) => f.id) ?? [...FRAMEWORK_IDS]
+  const change = () => {
+    setError("")
+    setProblem(null)
+  }
 
-  function problem(at: number): string | null {
-    if (at === 0 && !name.trim()) return "Enter a name for the audit."
-    if (at === 0 && !frameworks.length) return "Select at least one framework."
-    if (at === 1 && (!from || !to)) return "Enter the start and end dates of the audit period."
-    if (at === 1 && from > to) return "The end date is before the start date."
+  function check(at: number): FieldProblem | null {
+    if (at === 0 && !name.trim()) return { field: AUDIT_FIELD.name, message: "Enter a name for the audit." }
+    if (at === 0 && !frameworks.length) return { field: AUDIT_FIELD.frameworks, message: "Select at least one framework." }
+    if (at === 1 && !from) return { field: AUDIT_FIELD.from, message: "Enter the start and end dates of the audit period." }
+    if (at === 1 && !to) return { field: AUDIT_FIELD.to, message: "Enter the start and end dates of the audit period." }
+    if (at === 1 && from > to) return { field: AUDIT_FIELD.to, message: "The end date is before the start date." }
     return null
   }
 
   async function submit() {
-    const wrong = problem(0) ?? problem(1)
+    const wrong = check(0) ?? check(1)
     if (wrong) {
-      steps.go(problem(0) ? 0 : 1)
-      return setError(wrong)
+      steps.go(check(0) ? 0 : 1)
+      return setProblem(wrong)
     }
     const asked = useUiStore.getState().modal
     try {
@@ -139,70 +154,95 @@ function NewAuditForm() {
       description="A workspace where external auditors review evidence and raise requests, limited to its frameworks and period."
       steps={AUDIT_STEPS}
       flow={steps}
-      check={problem}
+      check={check}
       onSubmit={() => void submit()}
       submitLabel="Create audit"
       pendingLabel="Creating…"
       pending={create.isPending}
       error={error}
       setError={setError}
+      setProblem={setProblem}
     >
       {steps.at === 0 && (
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="audit-name">Name</FieldLabel>
-            <Input id="audit-name" value={name} maxLength={120} placeholder="SOC 2 Type II · FY2026" onChange={(e) => {
-              setName(e.target.value)
-              setError("")
-            }} autoFocus />
-          </Field>
-          <FieldSet>
-            <FieldLegend variant="label">Frameworks</FieldLegend>
-            <FieldGroup className="gap-3">
+        <>
+          <FormField id={AUDIT_FIELD.name} label="Name" problem={problemOf(problem, AUDIT_FIELD.name)}>
+            {(aria) => (
+              <Input
+                {...aria}
+                value={name}
+                maxLength={120}
+                placeholder="SOC 2 Type II · FY2026"
+                onChange={(e) => {
+                  setName(e.target.value)
+                  change()
+                }}
+                autoFocus
+              />
+            )}
+          </FormField>
+          <fieldset className="flex min-w-0 flex-col gap-2" aria-describedby={problemOf(problem, AUDIT_FIELD.frameworks) ? `${AUDIT_FIELD.frameworks}-problem` : undefined}>
+            <legend className="mb-2 text-sm font-medium">Frameworks</legend>
+            <div id={AUDIT_FIELD.frameworks} className="divide-y border">
               {known.map((f) => (
-                <Field key={f} orientation="horizontal">
+                <label key={f} htmlFor={`audit-${f}`} className="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-muted/50">
                   <Checkbox
                     id={`audit-${f}`}
+                    className="mt-0.5"
                     checked={frameworks.includes(f)}
                     onCheckedChange={(v) => {
                       setFrameworks((now) => (v === true ? known.filter((x) => x === f || now.includes(x)) : now.filter((x) => x !== f)))
-                      setError("")
+                      change()
                     }}
                   />
-                  <FieldContent>
-                    <FieldLabel htmlFor={`audit-${f}`}>{frameworkWord(f)}</FieldLabel>
-                    <FieldDescription>{catalogue.data?.frameworks.find((x) => x.id === f)?.edition}</FieldDescription>
-                  </FieldContent>
-                </Field>
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-sm font-medium">{frameworkWord(f)}</span>
+                    <span className="text-xs text-muted-foreground">{catalogue.data?.frameworks.find((x) => x.id === f)?.edition}</span>
+                  </span>
+                </label>
               ))}
-            </FieldGroup>
-          </FieldSet>
-        </FieldGroup>
+            </div>
+            {problemOf(problem, AUDIT_FIELD.frameworks) && (
+              <ProblemText id={`${AUDIT_FIELD.frameworks}-problem`}>{problemOf(problem, AUDIT_FIELD.frameworks)}</ProblemText>
+            )}
+          </fieldset>
+        </>
       )}
       {steps.at === 1 && (
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="audit-from">From</FieldLabel>
-            <Input id="audit-from" type="date" value={from} onChange={(e) => {
-              setFrom(e.target.value)
-              setError("")
-            }} />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="audit-to">To</FieldLabel>
-            <Input id="audit-to" type="date" value={to} onChange={(e) => {
-              setTo(e.target.value)
-              setError("")
-            }} />
-            <FieldDescription>Last day included. Evidence downloaded in the audit is limited to this period.</FieldDescription>
-          </Field>
-        </FieldGroup>
+        <div className="grid grid-cols-1 gap-x-3 gap-y-4 sm:grid-cols-2">
+          <FormField id={AUDIT_FIELD.from} label="From" problem={problemOf(problem, AUDIT_FIELD.from)}>
+            {(aria) => (
+              <Input
+                {...aria}
+                type="date"
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value)
+                  change()
+                }}
+              />
+            )}
+          </FormField>
+          <FormField id={AUDIT_FIELD.to} label="To" hint="Last day included" problem={problemOf(problem, AUDIT_FIELD.to)}>
+            {(aria) => (
+              <Input
+                {...aria}
+                type="date"
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value)
+                  change()
+                }}
+              />
+            )}
+          </FormField>
+          <p className="text-xs text-muted-foreground sm:col-span-2">Evidence downloaded in the audit is limited to this period.</p>
+        </div>
       )}
       {steps.at === 2 && (
         <StepsReview
           label="Audit details"
           onEdit={(i) => {
-            setError("")
+            change()
             steps.go(i)
           }}
           rows={[
@@ -223,6 +263,9 @@ function NewAuditForm() {
 
 // --- members ---------------------------------------------------------------
 
+/** Why no outside auditor can be admitted just now. */
+const NONE_ELIGIBLE = "No enabled account holds the guardian-external-auditor role. Grant it in Keycloak first."
+
 /** Who works in an audit: its auditors now, and those removed, as the record keeps them; an admin admits and removes. */
 export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
   const op = useOperator()
@@ -232,6 +275,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
   const [adding, setAdding] = React.useState("")
   const [removing, setRemoving] = React.useState<string | null>(null)
   const [error, setError] = React.useState("")
+  const why = React.useId()
   const current = audit.members.filter((m) => !m.removedAt)
   const removed = audit.members.filter((m) => m.removedAt)
   const candidates = Object.values(accounts.data ?? {})
@@ -239,6 +283,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
     .sort((a, b) => a.username.localeCompare(b.username))
   const closed = closedReason(audit)
   const leaving = current.find((m) => m.subject === removing)
+  const blocked = closed ?? (accounts.data && !candidates.length ? NONE_ELIGIBLE : null)
 
   async function admit(e: React.FormEvent) {
     e.preventDefault()
@@ -257,15 +302,15 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
   return (
     <div className="flex flex-col">
       {current.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No external auditors admitted.</p>
+        <p className="border-b px-4 py-3 text-sm text-muted-foreground">No external auditors admitted.</p>
       ) : (
-        <ul aria-label="Members" className="divide-y">
+        <ul aria-label="Members" className="divide-y border-b">
           {current.map((m) => (
             <li key={m.subject} className="flex items-center gap-3 px-4 py-2.5">
-              <span className="min-w-0 flex-1">
-                <span className="block font-mono text-sm font-medium">{m.username}</span>
-                <span className="block text-xs text-muted-foreground">
-                  Admitted by {m.addedBy}, {fdate(m.addedAt)}
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-mono text-sm font-medium">{m.username}</span>
+                <span className="text-xs text-muted-foreground">
+                  Admitted by <span className="font-mono">{m.addedBy}</span>, {fdate(m.addedAt)}
                 </span>
               </span>
               {admin &&
@@ -285,7 +330,7 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
         </ul>
       )}
       {removed.length > 0 && (
-        <ul aria-label="Removed" className="divide-y border-t">
+        <ul aria-label="Removed" className="divide-y border-b">
           {removed.map((m) => (
             <li key={`${m.subject}-${m.removedAt}`} className="px-4 py-2 text-xs text-muted-foreground">
               <span className="font-mono">{m.username}</span> · removed by {m.removedBy}, {fdate(m.removedAt!)}
@@ -294,16 +339,17 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
         </ul>
       )}
       {admin && (
-        <form onSubmit={admit} className="flex flex-col gap-2 border-t px-4 py-3">
-          <label htmlFor={`admit-${audit.id}`} className="text-xs font-medium text-muted-foreground">
+        <form onSubmit={admit} className="flex flex-col gap-1.5 px-4 py-3">
+          <label htmlFor={`admit-${audit.id}`} className="text-xs font-medium">
             Admit external auditor
           </label>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex gap-2">
             <NativeSelect
               id={`admit-${audit.id}`}
               className="min-w-0 flex-1"
               value={adding}
-              disabled={!candidates.length || !!closed}
+              disabled={!!blocked}
+              aria-describedby={blocked ? why : undefined}
               onChange={(e) => {
                 setAdding(e.target.value)
                 setError("")
@@ -316,9 +362,9 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            {closed || !candidates.length ? (
-              <Blocked reason={closed ?? "No enabled account holds the guardian-external-auditor role. Grant it in Keycloak first."}>
-                <Button type="submit" variant="outline" disabled>
+            {blocked ? (
+              <Blocked reason={blocked}>
+                <Button type="submit" variant="outline" disabled aria-describedby={why}>
                   Admit
                 </Button>
               </Blocked>
@@ -328,11 +374,16 @@ export function AuditMembers({ audit }: { audit: ApiAuditDetail }) {
               </Button>
             )}
           </div>
-          {error && <FieldError>{error}</FieldError>}
+          {blocked && (
+            <span id={why} className="text-xs text-muted-foreground">
+              {blocked}
+            </span>
+          )}
+          {error && <ProblemText>{error}</ProblemText>}
         </form>
       )}
       <Dialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           {leaving && <RemoveMember audit={audit} subject={leaving.subject} username={leaving.username} done={() => setRemoving(null)} />}
         </DialogContent>
       </Dialog>
@@ -358,13 +409,19 @@ function RemoveMember({ audit, subject, username, done }: { audit: ApiAuditDetai
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle>Remove {username} from {audit.name}?</DialogTitle>
-        <DialogDescription>
-          They lose access to the audit&apos;s requests, evidence and pack immediately. The audit record retains their
-          membership, and who removed them and when.
-        </DialogDescription>
+        <DialogTitle>
+          Remove <span className="font-mono">{username}</span> from {audit.name}?
+        </DialogTitle>
+        <DialogDescription>An external auditor works in an audit only while admitted.</DialogDescription>
       </DialogHeader>
-      {error && <FieldError>{error}</FieldError>}
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: `${username} loses access to the audit's requests, evidence and pack.` },
+          { key: "kept", when: "Kept", what: "The audit record keeps their membership, and who removed them and when." },
+          { key: "undo", when: "Undo", what: "An admin can admit them again." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" variant="destructive" disabled={member.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
@@ -375,48 +432,112 @@ function RemoveMember({ audit, subject, username, done }: { audit: ApiAuditDetai
   )
 }
 
+// --- closing an audit -------------------------------------------------------
+
+/** Closing an audit for good, an admin's, as the last thing on its page: read from then on, never written. */
+export function CloseAudit({ audit }: { audit: ApiAuditDetail }) {
+  const op = useOperator()
+  const [open, setOpen] = React.useState(false)
+  if (!op.can.realm || audit.status !== "open") return null
+  return (
+    <>
+      <EndSection title={`Close ${audit.name}`} action="Close audit" onAction={() => setOpen(true)}>
+        Nothing more is raised, answered, admitted or removed. Its requests, members and evidence stay as they are, to read.
+      </EndSection>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">{open && <CloseAuditForm audit={audit} done={() => setOpen(false)} />}</DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+function CloseAuditForm({ audit, done }: { audit: ApiAuditDetail; done: () => void }) {
+  const op = useOperator()
+  const closeAudit = useCloseAudit()
+  const [error, setError] = React.useState("")
+  const asking = audit.requests.filter((r) => r.status === "open" || r.status === "answered").length
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    setError("")
+    try {
+      await closeAudit.mutateAsync(audit.id)
+      done()
+      op.flash(`${audit.name} closed. It is read-only from now on.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Close {audit.name}?</DialogTitle>
+        <DialogDescription>
+          {asking
+            ? `${plural(asking, "request")} ${asking === 1 ? "is" : "are"} still open or awaiting a decision, and will stay so.`
+            : "Every request in it is settled."}
+        </DialogDescription>
+      </DialogHeader>
+      <ConsequenceList
+        items={[
+          {
+            key: "now",
+            when: "Now",
+            what: "No request can be raised, answered, accepted, rejected or commented on, and no auditor admitted or removed.",
+          },
+          { key: "kept", when: "Kept", what: "Its requests, answers, comments and members stay on record, and its evidence and pack can still be downloaded." },
+          { key: "undo", when: "Undo", what: "A closed audit cannot be opened again." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" variant="destructive" disabled={closeAudit.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {closeAudit.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+          {closeAudit.isPending ? "Closing…" : "Close audit"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
 // --- the audit's evidence ---------------------------------------------------
 
 /**
- * What an audit's auditors download, for its period whatever is asked: the
- * pack for its frameworks, and each item its frameworks call on -- or, for an
- * outside auditor, who may not read the catalogue, each item an answer pointed at.
+ * What an audit's auditors download, for its period whatever is asked: each
+ * item its frameworks call on -- or, for an outside auditor, who may not read
+ * the catalogue, each item an answer pointed at. The pack is the page's.
  */
 export function AuditEvidence({ audit }: { audit: ApiAuditDetail }) {
   const op = useOperator()
   const catalogue = useAuditCatalogue(op.can.audit)
-  const ids = op.can.audit
-    ? packItems(catalogue.data, audit.frameworks).map((e) => e.id)
-    : [...new Set(audit.requests.flatMap((r) => r.evidence))]
+  const items: { id: string; name: string; kind: ApiEvidenceItem["kind"] | null }[] = op.can.audit
+    ? packItems(catalogue.data, audit.frameworks)
+    : [...new Set(audit.requests.flatMap((r) => r.evidence))].map((id) => ({ id, name: itemName(undefined, id), kind: null }))
+  if (op.can.audit && catalogue.isPending) return <Loading label="Loading evidence…" lines={4} className="p-4" />
+  if (!items.length) return <p className="px-4 py-3 text-sm text-muted-foreground">No evidence cited yet. Answers point at the evidence they rest on.</p>
   return (
-    <div className="flex flex-col">
-      <div className="flex flex-col gap-2 px-4 py-3">
-        <a href={auditPackHref(audit.id)} download className={cn(buttonVariants({ variant: "outline" }), "w-full")}>
-          <PackageIcon data-icon="inline-start" />
-          Download evidence pack
-        </a>
-        <span className="text-xs text-muted-foreground">
-          {frameworksWords(audit.frameworks)} · {periodWords(audit.period)} · signed
-        </span>
-      </div>
-      {ids.length > 0 && (
-        <ul aria-label="Audit evidence" className="divide-y border-t">
-          {ids.map((id) => (
-            <li key={id} className="flex items-center gap-3 px-4 py-2">
-              <span className="min-w-0 flex-1 text-sm">{itemName(catalogue.data, id)}</span>
-              <a
-                href={auditEvidenceHref(audit.id, id)}
-                download
-                aria-label={`Download ${itemName(catalogue.data, id)} for ${audit.name}`}
-                className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
-              >
-                <DownloadIcon />
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <ul aria-label="Audit evidence" className="divide-y">
+      {items.map((e) => (
+        <li key={e.id} className="flex items-center gap-3 py-1.5 pr-2 pl-4 transition-colors hover:bg-muted/50">
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-sm">{e.name}</span>
+            {e.kind && (
+              <span className="text-xs text-muted-foreground">
+                {KIND_WORD[e.kind]} · {REACH_WORD[reachOf({ id: e.id, kind: e.kind })]}
+              </span>
+            )}
+          </span>
+          <a
+            href={auditEvidenceHref(audit.id, e.id)}
+            download
+            aria-label={`Download ${e.name} for ${audit.name}`}
+            className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }))}
+          >
+            <DownloadIcon />
+          </a>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -465,7 +586,7 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
           <Textarea id="request-body" rows={4} maxLength={4000} value={body} onChange={(e) => setBody(e.target.value)} />
         </Field>
       </FieldGroup>
-      {error && <FieldError>{error}</FieldError>}
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" disabled={request.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
@@ -477,9 +598,17 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
   )
 }
 
+/** What a request waits on next, while its audit is open. */
+const WAITING: Partial<Record<ApiAuditRequest["status"], string>> = {
+  open: "Awaiting an answer from a manager",
+  answered: "Awaiting a decision by the audit's external auditors",
+  rejected: "Awaiting an answer from a manager",
+}
+
 /**
- * One request and its conversation: what was asked, the answer and the
- * evidence it points at, the auditor's decision, the comments; and what this
+ * One request and its conversation: what was asked, then what happened to it
+ * in order (comments, the answer with the evidence it points at, the
+ * auditor's decision) as a `Thread`, what it waits on next, and what this
  * operator may do to it, in place.
  */
 export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; request: ApiAuditRequest }) {
@@ -502,66 +631,68 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
       }
     )
 
+  const when = (at: string | null) => (at ? `${ftime(at)} UTC` : "")
+  const entries: (ThreadEntry & { sort: string })[] = [
+    ...r.comments.map((c, n) => ({ key: `comment-${n}`, sort: c.at, kind: "Comment", who: c.author, at: when(c.at), body: c.body, quote: true })),
+    ...(r.answer !== null
+      ? [
+          {
+            key: "answer",
+            sort: r.answeredAt ?? "",
+            kind: "Answer",
+            who: r.answeredBy ?? "",
+            at: when(r.answeredAt),
+            body: r.answer,
+            children: r.evidence.length > 0 && (
+              <ul aria-label={`Evidence for ${r.title}`} className="flex flex-wrap gap-1.5">
+                {r.evidence.map((e) => (
+                  <li key={e}>
+                    <a
+                      href={auditEvidenceHref(audit.id, e)}
+                      download
+                      className={cn(buttonVariants({ variant: "outline", size: "xs" }), "font-normal")}
+                      aria-label={`Download ${itemName(catalogue.data, e)} for ${audit.name}`}
+                    >
+                      <DownloadIcon data-icon="inline-start" />
+                      {itemName(catalogue.data, e)}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+        ]
+      : []),
+    ...((r.status === "accepted" || r.status === "rejected") && r.decidedBy
+      ? [
+          {
+            key: "decision",
+            sort: r.decidedAt ?? "",
+            kind: r.status === "accepted" ? "Accepted" : "Rejected",
+            tone: REQUEST_SAID[r.status].tone,
+            who: r.decidedBy,
+            at: when(r.decidedAt),
+          },
+        ]
+      : []),
+  ].sort((a, b) => a.sort.localeCompare(b.sort))
+
   return (
     <li aria-labelledby={`${id}-title`} className="flex flex-col gap-3 px-4 py-4">
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-        <span className="min-w-0 flex-1">
+      <div className="flex items-start gap-3">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 id={`${id}-title`} className="text-sm font-semibold">
             {r.title}
           </h3>
-          <span className="block text-xs text-muted-foreground">
-            Raised by {r.raisedBy}, {ftime(r.raisedAt)} UTC
+          <span className="text-xs text-muted-foreground">
+            Raised by <span className="font-mono">{r.raisedBy}</span>, {when(r.raisedAt)}
           </span>
         </span>
         <Mark said={REQUEST_SAID[r.status]} className="shrink-0 text-sm" />
       </div>
       <p className="text-sm whitespace-pre-line">{r.body}</p>
 
-      {r.answer !== null && (
-        <div className="flex flex-col gap-2 border-l-2 border-primary/40 pl-3 dark:border-sidebar-primary/40">
-          <span className="text-xs text-muted-foreground">
-            Answered by {r.answeredBy}
-            {r.answeredAt ? `, ${ftime(r.answeredAt)} UTC` : ""}
-          </span>
-          <p className="text-sm whitespace-pre-line">{r.answer}</p>
-          {r.evidence.length > 0 && (
-            <ul aria-label={`Evidence for ${r.title}`} className="flex flex-wrap gap-1.5">
-              {r.evidence.map((e) => (
-                <li key={e}>
-                  <a
-                    href={auditEvidenceHref(audit.id, e)}
-                    download
-                    className={cn(buttonVariants({ variant: "outline", size: "xs" }), "font-normal")}
-                    aria-label={`Download ${itemName(catalogue.data, e)} for ${audit.name}`}
-                  >
-                    <DownloadIcon data-icon="inline-start" />
-                    {itemName(catalogue.data, e)}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-          {(r.status === "accepted" || r.status === "rejected") && r.decidedBy && (
-            <span className="text-xs text-muted-foreground">
-              {r.status === "accepted" ? "Accepted" : "Rejected"} by {r.decidedBy}
-              {r.decidedAt ? `, ${ftime(r.decidedAt)} UTC` : ""}
-            </span>
-          )}
-        </div>
-      )}
-
-      {r.comments.length > 0 && (
-        <ol aria-label={`Comments on ${r.title}`} className="flex flex-col gap-2">
-          {r.comments.map((c, n) => (
-            <li key={`${c.at}-${n}`} className="bg-muted px-3 py-2 text-sm">
-              <span className="block text-xs text-foreground/60">
-                {c.author}, {ftime(c.at)} UTC
-              </span>
-              <span className="whitespace-pre-line">{c.body}</span>
-            </li>
-          ))}
-        </ol>
-      )}
+      <Thread label={`Activity on ${r.title}`} entries={entries} pending={!closed && WAITING[r.status]} />
 
       <AnimatePresence mode="wait" initial={false}>
         {form === "answer" ? (
@@ -604,13 +735,12 @@ export function RequestItem({ audit, request: r }: { audit: ApiAuditDetail; requ
                     {r.status === "open" ? "Answer" : "Answer again"}
                   </Button>
                 ))}
-              {comments &&
-                (closed ? null : (
-                  <Button size="sm" variant="ghost" onClick={() => setForm("comment")} aria-label={`Comment on ${r.title}`}>
-                    <MessageSquareIcon data-icon="inline-start" />
-                    Comment
-                  </Button>
-                ))}
+              {comments && !closed && (
+                <Button size="sm" variant="ghost" onClick={() => setForm("comment")} aria-label={`Comment on ${r.title}`}>
+                  <MessageSquareIcon data-icon="inline-start" />
+                  Comment
+                </Button>
+              )}
             </motion.div>
           )
         )}
@@ -651,7 +781,17 @@ function AnswerForm({
   }
 
   return (
-    <EditForm label={`answer to ${r.title}`} onSubmit={save} onCancel={done} pending={act.isPending} error={error} saveLabel="Send answer" pendingLabel="Sending…">
+    <EditForm
+      label={`answer to ${r.title}`}
+      onSubmit={save}
+      onCancel={done}
+      pending={act.isPending}
+      error={error}
+      saveLabel="Send answer"
+      pendingLabel="Sending…"
+      aside="The audit's external auditors accept or reject the answer."
+      className="border p-3"
+    >
       <Textarea
         aria-label={`Answer to ${r.title}`}
         rows={3}
@@ -664,7 +804,9 @@ function AnswerForm({
         }}
       />
       <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1 text-xs font-medium text-muted-foreground">Supporting evidence</legend>
+        <legend className="mb-1 text-xs font-medium">
+          Supporting evidence <span className="font-normal text-muted-foreground tabular-nums">· {evidence.length} selected</span>
+        </legend>
         <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
           {items.map((e) => (
             <label key={e.id} className="flex cursor-pointer items-center gap-2 text-xs">
@@ -697,7 +839,16 @@ function CommentForm({ audit, request: r, done }: { audit: ApiAuditDetail; reque
     }
   }
   return (
-    <EditForm label={`comment on ${r.title}`} onSubmit={save} onCancel={done} pending={act.isPending} error={error} saveLabel="Comment" pendingLabel="Adding…">
+    <EditForm
+      label={`comment on ${r.title}`}
+      onSubmit={save}
+      onCancel={done}
+      pending={act.isPending}
+      error={error}
+      saveLabel="Comment"
+      pendingLabel="Adding…"
+      className="border p-3"
+    >
       <Textarea
         aria-label={`Comment on ${r.title}`}
         rows={2}
@@ -710,18 +861,5 @@ function CommentForm({ audit, request: r, done }: { audit: ApiAuditDetail; reque
         }}
       />
     </EditForm>
-  )
-}
-
-/** The audit's frameworks, as chips. */
-export function FrameworkChips({ ids }: { ids: string[] }) {
-  return (
-    <span className="flex flex-wrap gap-1">
-      {ids.map((f) => (
-        <Badge key={f} variant="secondary">
-          {frameworkWord(f)}
-        </Badge>
-      ))}
-    </span>
   )
 }

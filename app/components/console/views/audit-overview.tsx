@@ -2,14 +2,17 @@
 
 import type * as React from "react"
 import Link from "next/link"
-import { ChevronRightIcon, InfoIcon, PackageIcon } from "lucide-react"
+import { DownloadIcon, PackageIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Overdue } from "@/components/console/audit/test-controls"
+import { AttentionList, type AttentionBand, type AttentionItem } from "@/components/console/attention-list"
+import { refusalToDecide } from "@/components/console/audit/review-controls"
+import { lastRun, Overdue } from "@/components/console/audit/test-controls"
 import {
+  AREA_WORD,
   auditHref,
   CONTROL_SAID,
   controlsHref,
@@ -17,30 +20,18 @@ import {
   frameworkWord,
   Mark,
   PACK_SAID,
+  periodDays,
   periodWords,
   REQUEST_SAID,
+  reviewSaid,
   reviewsHref,
-  testOrder,
-  testSaid,
   testsHref,
   type Framework,
 } from "@/components/console/audit/vocabulary"
 import { NeedsAuditor } from "@/components/console/discover/scope"
-import {
-  FactFlow,
-  FigureStrip,
-  KeyFigure,
-  linkText,
-  Loading,
-  Meter,
-  MixBar,
-  MixLegend,
-  Note,
-  Page,
-  PageHeader,
-  PanelHeader,
-  type StripFigure,
-} from "@/components/console/primitives"
+import { TileStrip, type Tile, type TileCount } from "@/components/console/figure-tiles"
+import { InfoTip } from "@/components/console/info-tip"
+import { KeyFigure, linkText, Loading, Meter, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
 import {
   packManifestHref,
@@ -50,38 +41,36 @@ import {
   useAuditTests,
   useEvidenceItems,
   usePacks,
+  useReview,
   useReviews,
   useSigningKeys,
 } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
-import type { ApiAuditTest } from "@/lib/guardian/api-types"
-import { fdate } from "@/lib/guardian/format"
-import type { Tone } from "@/lib/guardian/tone"
+import type { ApiPack, ApiReview } from "@/lib/guardian/api-types"
+import { fdate, ftime, plural } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
 
-/** How many rows an overview's card lists before it leads to its page. */
-const LISTED = 6
+/** How many rows a side panel lists before it leads to its page. */
+const LISTED = 5
 
 /**
- * Audit's overview: each framework's requirements by their tests' status, how
- * guardian's own tests stand, the latest access review, what outside auditors
- * are waiting on, the packs built and what evidence can be made. Every figure
- * is a read the console already makes. Guardian supplies the evidence; it
- * certifies nothing. Auditor and up.
+ * Audit's overview: each framework's mapped requirements by their tests'
+ * status and coverage, as aligned tiles; the tests needing attention, worst
+ * first, each opened from its row; beside them the access review in
+ * progress, what outside auditors wait on, and the packs built. Every figure
+ * is a read the console already makes. Guardian supplies the evidence and a
+ * mapping for the deployer's auditor to review; it certifies nothing.
+ * Auditor and up.
  */
 export function AuditOverviewView() {
   const g = useConsole()
   const header = (
-    <PageHeader title="Audit" description="Evidence from this guardian, mapped to compliance frameworks.">
+    <PageHeader title="Audit" description="Evidence and audit tests from this guardian, mapped to six frameworks.">
       {g.can.audit && (
-        <>
-          <Link href="/audit/evidence" className={buttonVariants({ variant: "outline" })}>
-            Evidence library
-          </Link>
-          <Button onClick={() => g.openModal({ kind: "evidence-pack" })}>
-            <PackageIcon data-icon="inline-start" />
-            Build evidence pack
-          </Button>
-        </>
+        <Button onClick={() => g.openModal({ kind: "evidence-pack" })}>
+          <PackageIcon data-icon="inline-start" />
+          Build evidence pack
+        </Button>
       )}
     </PageHeader>
   )
@@ -97,164 +86,173 @@ export function AuditOverviewView() {
     <Page>
       {header}
       <ProductPages product="audit" />
-      <Note className="flex items-start gap-2 text-foreground ring-1 ring-foreground/10">
-        <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-        <span>
-          Guardian supplies evidence; it does not certify compliance.{" "}
-          <span className="text-foreground/60">Control ownership, policies and attestation remain with your organisation and its auditor.</span>
-        </span>
-      </Note>
       <Frameworks />
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <TestsCard className="lg:col-span-2" />
-        <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap items-start gap-4">
+        <TestsNeedingAttention className="min-w-0 grow-999 basis-140" />
+        <div className="flex min-w-0 grow basis-88 flex-col gap-4">
           <ReviewCard />
           <RequestsCard />
+          <PacksCard />
         </div>
-      </div>
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <PacksCard className="lg:col-span-2" />
-        <EvidenceCard />
       </div>
     </Page>
   )
 }
 
-/** A framework's requirements by their status, worst first, each part with its words. */
-function statusParts(f: Framework): { key: string; label: string; value: number; tone: Tone }[] {
-  return (["failing", "attention", "passing", "untested"] as const).map((s) => ({
-    key: s,
-    label: CONTROL_SAID[s].word,
-    value: f.controls.filter((c) => c.status === s).length,
-    tone: CONTROL_SAID[s].tone,
-  }))
+/** A framework's requirements by status, worst first: how many failing, needing attention, passing and untested. */
+function statusCounts(f: Framework) {
+  const n = (s: Framework["controls"][number]["status"]) => f.controls.filter((c) => c.status === s).length
+  return { failing: n("failing"), attention: n("attention"), passing: n("passing"), untested: n("untested") }
 }
 
-/** Each framework: how many requirements guardian holds evidence for, of how many, and how their tests stand. */
+/** What a framework's tile counts: what is wrong first; with nothing wrong, what passes; with nothing run, what is untested. */
+function frameworkCounts({ failing, attention, passing, untested }: ReturnType<typeof statusCounts>): TileCount[] {
+  if (failing || attention)
+    return [
+      ...(failing ? [{ key: "failing", tone: CONTROL_SAID.failing.tone, n: failing, word: "failing" }] : []),
+      ...(attention ? [{ key: "attention", tone: CONTROL_SAID.attention.tone, n: attention, word: attention === 1 ? "needs attention" : "need attention" }] : []),
+    ]
+  // Nothing failing is not everything passing: on a fresh stack no test has run yet.
+  if (passing) return [{ key: "passing", tone: CONTROL_SAID.passing.tone, n: passing, word: "passing" }]
+  return [{ key: "untested", tone: CONTROL_SAID.untested.tone, n: untested, word: "untested" }]
+}
+
+/** Each framework: how many of its requirements guardian maps, of how many, how their tests stand, and how fully they are evidenced. */
 function Frameworks() {
   const g = useConsole()
   const catalogue = useAuditCatalogue(g.can.audit)
-  if (catalogue.isPending) return <Loading label="Loading catalogue…" lines={3} className="rounded-xl bg-card p-4 ring-1 ring-foreground/10" />
-  if (catalogue.error) return <Note>{catalogue.error.message}</Note>
-  const figures: StripFigure[] = (catalogue.data?.frameworks ?? []).map((f) => {
-    const parts = statusParts(f)
-    const [failing, attention, passing] = parts.map((p) => p.value)
+  const tiles: Tile[] = (catalogue.data?.frameworks ?? []).map((f) => {
+    const s = statusCounts(f)
     const partial = f.controls.filter((c) => c.coverage === "partial").length
+    const name = frameworkWord(f.id)
     return {
       key: f.id,
-      label: frameworkWord(f.id),
-      value: f.controls.length,
-      of: `of ${f.controls.length + f.outside.length} mapped`,
-      href: controlsHref({ framework: f.id }),
-      // Nothing failing is not everything passing: on a fresh stack no test has run yet.
-      note:
-        [failing && `${failing} failing`, attention && `${attention} need attention`].filter(Boolean).join(" · ") ||
-        (passing ? "All tests passing" : "Untested"),
-      children: (
-        <>
-          <MixBar
-            className="mt-1"
-            parts={parts}
-            label={`${frameworkWord(f.id)} requirements by test status: ${parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")}`}
-          />
-          <span className="text-xs text-muted-foreground">
-            Coverage: {f.controls.length - partial} full · {partial} partial
-          </span>
-        </>
-      ),
+      area: name,
+      action: { href: controlsHref({ framework: f.id }), label: "Open", name: `${name} controls` },
+      figure: f.controls.length,
+      context: `of ${f.controls.length + f.outside.length} mapped`,
+      bar: {
+        label: `${name} requirements by test status: ${s.failing} failing, ${s.attention} need attention, ${s.passing} passing, ${s.untested} untested`,
+        parts: [
+          { key: "failing", value: s.failing, tone: CONTROL_SAID.failing.tone },
+          { key: "attention", value: s.attention, tone: CONTROL_SAID.attention.tone },
+          { key: "passing", value: s.passing, tone: CONTROL_SAID.passing.tone },
+          { key: "untested", value: s.untested, tone: CONTROL_SAID.untested.tone },
+        ],
+      },
+      counts: frameworkCounts(s),
+      foot: `Coverage · ${f.controls.length - partial} full · ${partial} partial`,
     }
   })
-  return <FigureStrip label="Frameworks" figures={figures} className="lg:grid-cols-3 xl:grid-cols-6" />
-}
-
-/** What a test found, said in a line: how many, since when, who answers, and whether it is overdue. */
-function testLine(t: ApiAuditTest) {
-  return [
-    `Exceptions: ${t.found} of ${t.total}`,
-    t.since && t.status !== "passing" ? `since ${fdate(t.since)}` : null,
-    t.owner ? `owner: ${t.owner}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ")
-}
-
-/** How guardian's tests stand, and those to look at, worst first. */
-function TestsCard({ className }: { className?: string }) {
-  const g = useConsole()
-  const tests = useAuditTests(g.can.audit)
-  const all = Object.values(tests.data ?? {}).sort((a, b) => Number(b.overdue) - Number(a.overdue) || testOrder(a) - testOrder(b) || a.title.localeCompare(b.title))
-  const parts = (["failing", "attention", "passing"] as const).map((s) => ({
-    key: s,
-    label: testSaid(s).word,
-    value: all.filter((t) => t.status === s).length,
-    tone: testSaid(s).tone,
-  }))
-  const look = all.filter((t) => t.status !== "passing")
-  const shown = look.slice(0, LISTED)
-
   return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
-      <PanelHeader
-        title="Tests"
-        meta="Run against guardian's records"
-        action={
-          <Link href="/audit/tests" className={linkText}>
-            All {all.length || ""} tests
-          </Link>
-        }
-      />
-      {tests.isPending ? (
-        <Loading label="Loading tests…" lines={4} className="p-4" />
-      ) : tests.error ? (
-        <Note>{tests.error.message}</Note>
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-7 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <h2 className="text-sm font-semibold">Frameworks</h2>
+        {catalogue.data && (
+          <span className="text-xs text-muted-foreground">
+            Guardian&apos;s mapping <span className="font-mono">{catalogue.data.version}</span>
+          </span>
+        )}
+        <span className="inline-flex items-center gap-1 text-xs text-foreground/60 sm:ml-auto">
+          Guardian supplies evidence; it does not certify compliance.
+          <InfoTip label="About this notice">Control ownership, policies and attestation remain with your organisation and its auditor.</InfoTip>
+        </span>
+      </div>
+      {catalogue.isPending ? (
+        <Loading label="Loading catalogue…" lines={3} className="bg-card p-4 ring-1 ring-foreground/10" />
+      ) : catalogue.error ? (
+        <Note>{catalogue.error.message}</Note>
       ) : (
-        <>
-          <div className="flex flex-col gap-2 border-b px-4 py-3">
-            <MixBar parts={parts} label={`Tests: ${parts.map((p) => `${p.value} ${p.label.toLowerCase()}`).join(", ")}`} />
-            <MixLegend parts={parts} />
-          </div>
-          {shown.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-muted-foreground">All tests passing. Results are retained as evidence.</p>
-          ) : (
-            <ul aria-label="Tests requiring review" className="divide-y">
-              {shown.map((t) => (
-                <li key={t.id}>
-                  <Link
-                    href={testsHref({ test: t.id })}
-                    className="flex items-start gap-3 px-4 py-2.5 outline-none hover:bg-muted/50 focus-visible:bg-muted active:bg-muted"
-                  >
-                    <Mark said={testSaid(t.status)} className="w-36 shrink-0 text-sm max-sm:hidden" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm">
-                        {t.title}
-                      </span>
-                      <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                        <Mark said={testSaid(t.status)} className="text-foreground sm:hidden" />
-                        {testLine(t)}
-                        {t.overdue && <Overdue />}
-                      </span>
-                    </span>
-                    <ChevronRightIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  </Link>
-                </li>
-              ))}
-              {look.length > shown.length && (
-                <li className="px-4 py-2.5">
-                  {/* Failing, needing attention and not yet run: every test, worst first, holds them all. */}
-                  <Link href={testsHref()} className={linkText}>
-                    {look.length - shown.length} more requiring review
-                  </Link>
-                </li>
-              )}
-            </ul>
-          )}
-        </>
+        <TileStrip label="Frameworks" tiles={tiles} min="11rem" />
       )}
-    </Card>
+    </div>
   )
 }
 
-/** The latest access review: open with how far it has got, or closed, by whom, and whether anyone else could have. */
+/** The tests' groups, worst first, each its own word for many in the header's badge. */
+const TEST_BANDS: AttentionBand[] = [
+  { key: "failing", word: "Failing", tone: "bad" },
+  { key: "attention", word: "Needs attention", many: "Need attention", tone: "warn" },
+  { key: "none", word: "Not run", tone: "muted" },
+]
+
+/** Guardian's tests that are not passing, by status, overdue first within each, each leading to its sheet. */
+function TestsNeedingAttention({ className }: { className?: string }) {
+  const g = useConsole()
+  const tests = useAuditTests(g.can.audit)
+  const title = "Tests needing attention"
+  if (tests.isPending)
+    return (
+      <Card className={cn("gap-0 py-0", className)}>
+        <PanelHeader title={title} />
+        <Loading label="Loading tests…" lines={4} className="p-4" />
+      </Card>
+    )
+  if (tests.error)
+    return (
+      <Card className={cn("gap-0 py-0", className)}>
+        <PanelHeader title={title} />
+        <Note>{tests.error.message}</Note>
+      </Card>
+    )
+  const all = Object.values(tests.data ?? {})
+  const look = all
+    .filter((t) => t.status !== "passing")
+    .sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.title.localeCompare(b.title))
+  const ran = lastRun(all)
+  const items: AttentionItem[] = look.map((t) => ({
+    key: t.id,
+    level: t.status === "failing" ? "critical" : t.status === "attention" ? "high" : "low",
+    band: t.status ?? "none",
+    area: AREA_WORD[t.area],
+    title: t.title,
+    sub: (
+      <>
+        Exceptions <span className="tabular-nums">{t.found}</span> of <span className="tabular-nums">{t.total}</span> · {t.owner ?? "Unassigned"}
+        {t.overdue && (
+          <>
+            {" "}
+            · <Overdue className="align-bottom" />
+          </>
+        )}
+      </>
+    ),
+    cells: [
+      <span key="area" className="text-foreground/60">
+        {AREA_WORD[t.area]}
+      </span>,
+      <span key="since" className="tabular-nums">
+        {t.since ? fdate(t.since) : "—"}
+      </span>,
+    ],
+    action: "Open test",
+    name: t.title,
+    href: testsHref({ test: t.id }),
+  }))
+  return (
+    <AttentionList
+      className={className}
+      title={title}
+      noun="test"
+      items={items}
+      bands={TEST_BANDS}
+      columns={[
+        { key: "area", label: "Area", width: "5rem" },
+        { key: "since", label: "Since", width: "6.5rem", align: "end" },
+      ]}
+      actionWidth="6.5rem"
+      meta={`${look.length} of ${all.length}${ran ? ` · last run ${ftime(ran)} UTC` : ""}`}
+      empty="All tests passing. Results are retained as evidence."
+      action={
+        <Link href="/audit/tests" className={cn(linkText, "text-xs font-medium")}>
+          All tests
+        </Link>
+      }
+    />
+  )
+}
+
+/** The access review in progress, or the latest: how far it has got, its period, who started it and what is left. */
 function ReviewCard() {
   const g = useConsole()
   const reviews = useReviews(g.can.audit)
@@ -264,8 +262,9 @@ function ReviewCard() {
     <Card className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Access review"
+        meta={r ? (r.status === "open" ? "In progress" : "Latest") : undefined}
         action={
-          <Link href="/audit/reviews" className={linkText}>
+          <Link href="/audit/reviews" className={cn(linkText, "text-xs font-medium")}>
             All reviews
           </Link>
         }
@@ -284,32 +283,74 @@ function ReviewCard() {
           )}
         </div>
       ) : (
-        <Link href={reviewsHref(r.id)} className="flex flex-col gap-2 px-4 py-3 outline-none hover:bg-muted/50 focus-visible:bg-muted">
-          <span className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate text-sm font-medium">{r.title}</span>
-            <Mark said={r.status === "open" ? { tone: "warn", word: "Open" } : { tone: "ok", word: "Closed" }} className="shrink-0 text-xs" />
-          </span>
-          <span className="flex items-center gap-2">
-            <Meter value={r.items ? (r.decided / r.items) * 100 : 0} tone="ok" label={`${r.title}: ${r.decided} of ${r.items} decided`} />
-            <span className="w-16 shrink-0 text-right font-mono text-xs">
-              {r.decided} of {r.items}
-            </span>
-          </span>
-          <span className="text-xs text-muted-foreground">
-            {r.status === "open" ? `Started by ${r.startedBy}, ${fdate(r.startedAt)}` : `Closed by ${r.closedBy}${r.closedAt ? `, ${fdate(r.closedAt)}` : ""}`}
-          </span>
-          {r.noIndependentReviewer && (
-            <Badge variant="outline" className="w-fit">
-              No independent reviewer
-            </Badge>
-          )}
-        </Link>
+        <ReviewSummary r={r} />
       )}
     </Card>
   )
 }
 
-/** What outside auditors wait on: every unanswered request in an open audit. */
+function ReviewSummary({ r }: { r: ApiReview }) {
+  const g = useConsole()
+  const open = r.status === "open"
+  const undecided = r.items - r.decided
+  return (
+    <div className="flex flex-col gap-3 p-4">
+      <span className="flex items-center gap-2">
+        <Link href={reviewsHref(r.id)} className="min-w-0 truncate text-sm font-medium underline-offset-4 outline-none hover:underline focus-visible:underline">
+          {r.title}
+        </Link>
+        <Mark said={reviewSaid(r)} className="ml-auto shrink-0 text-xs" />
+      </span>
+      <KeyFigure size="lg" value={r.decided} note={`of ${plural(r.items, "account")} decided`} />
+      <Meter value={r.items ? (r.decided / r.items) * 100 : 0} tone="ok" label={`${r.title}: ${r.decided} of ${r.items} decided`} />
+      <dl className="mt-1 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
+        <dt className="text-muted-foreground">Period</dt>
+        <dd>{periodWords(r.period)}</dd>
+        <dt className="text-muted-foreground">Started</dt>
+        <dd>
+          <span className="font-mono">{r.startedBy}</span>, {fdate(r.startedAt)}
+        </dd>
+        {open ? (
+          <>
+            <dt className="text-muted-foreground">Undecided</dt>
+            <dd className="tabular-nums">
+              {plural(undecided, "account")}
+              {g.can.realm && undecided > 0 && <Decidable id={r.id} />}
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt className="text-muted-foreground">Closed</dt>
+            <dd>
+              <span className="font-mono">{r.closedBy}</span>
+              {r.closedAt ? `, ${fdate(r.closedAt)}` : ""}
+            </dd>
+          </>
+        )}
+      </dl>
+      {r.noIndependentReviewer && (
+        <Badge variant="outline" className={cn("w-fit", toneBadge.muted)}>
+          No independent reviewer
+        </Badge>
+      )}
+      <Link href={reviewsHref(r.id)} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "self-start")}>
+        {open && g.can.realm ? "Continue review" : "Open review"}
+      </Link>
+    </div>
+  )
+}
+
+/** How many of a review's undecided rows this admin may decide, as the API allows it. */
+function Decidable({ id }: { id: string }) {
+  const g = useConsole()
+  const review = useReview(id, g.can.realm)
+  if (!review.data) return null
+  const r = review.data
+  const mine = r.rows.filter((x) => !x.decision && !refusalToDecide(r, x, g.session.username)).length
+  return <> · {mine} you can decide</>
+}
+
+/** What outside auditors wait on: every unanswered request in an open audit, the oldest first. */
 function RequestsCard() {
   const g = useConsole()
   const audits = useAudits(g.can.audit)
@@ -322,14 +363,16 @@ function RequestsCard() {
     .flatMap((a) => a.requests.filter((r) => r.status === "open").map((r) => ({ a, r })))
     .sort((x, y) => x.r.raisedAt.localeCompare(y.r.raisedAt))
   const shown = waiting.slice(0, LISTED)
+  // Managers answer; anyone else reads the request where it is.
+  const verb = g.can.commission ? "Answer" : "Open"
 
   return (
     <Card className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Auditor requests"
-        meta={audits.data ? `${open.length} open audit${open.length === 1 ? "" : "s"}` : undefined}
+        meta={audits.data && !details.pending ? `${waiting.length} open · ${plural(open.length, "open audit")}` : undefined}
         action={
-          <Link href="/audit/audits" className={linkText}>
+          <Link href="/audit/audits" className={cn(linkText, "text-xs font-medium")}>
             All audits
           </Link>
         }
@@ -339,19 +382,26 @@ function RequestsCard() {
       ) : (audits.error ?? details.error) ? (
         <Note>{(audits.error ?? details.error)!.message}</Note>
       ) : shown.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">{open.length ? "No open requests." : "No open audits."}</p>
+        <p className="flex items-center gap-2.5 px-4 py-3 text-sm text-muted-foreground">
+          <StatusDot tone="ok" className="size-2" />
+          {open.length ? "No open requests." : "No open audits."}
+        </p>
       ) : (
         <ul aria-label="Open requests" className="divide-y">
           {shown.map(({ a, r }) => (
-            <li key={r.id}>
-              <Link href={auditHref(a.id)} className="flex items-start gap-3 px-4 py-2.5 outline-none hover:bg-muted/50 focus-visible:bg-muted active:bg-muted">
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm">{r.title}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {a.name} · {r.raisedBy}, {fdate(r.raisedAt)}
-                  </span>
+            <li key={r.id} className="grid min-h-14 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="flex flex-wrap items-center gap-x-2.5">
+                  <span className="text-sm font-medium">{r.title}</span>
+                  <Mark said={REQUEST_SAID[r.status]} className="text-xs" />
                 </span>
-                <Mark said={REQUEST_SAID[r.status]} className="shrink-0 text-xs" />
+                <span className="text-xs text-muted-foreground">
+                  {a.name} · raised by <span className="font-mono">{r.raisedBy}</span>, {fdate(r.raisedAt)}
+                </span>
+              </span>
+              <Link href={auditHref(a.id)} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+                {verb}
+                <span className="sr-only"> the request: {r.title}</span>
               </Link>
             </li>
           ))}
@@ -362,20 +412,43 @@ function RequestsCard() {
   )
 }
 
-/** The latest packs built, with how each settled and its manifest as signed. */
-function PacksCard({ className }: { className?: string }) {
+/** The packs built lately, how each settled, its manifest or a way to build it again; what can be made, and the gaps every pack carries. */
+function PacksCard() {
   const g = useConsole()
   const packs = usePacks(g.can.audit)
+  const items = useEvidenceItems(g.can.audit)
+  const catalogue = useAuditCatalogue(g.can.audit)
+  const keys = useSigningKeys(g.can.audit)
   const shown = Object.values(packs.data ?? {})
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, 3)
+  const signers = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
+  const all = Object.values(items.data ?? {})
+  const ready = all.filter((e) => e.available).length
+  const gaps = catalogue.data?.gaps ?? []
+  const openGaps = gaps.filter((x) => x.status === "open").length
+  const realmName = (id: string) => {
+    const r = g.realmById(id)
+    return r ? g.realmLabel(r) : id
+  }
+  const again = (p: ApiPack) => {
+    const days = periodDays(p.period)
+    g.openModal({
+      kind: "evidence-pack",
+      frameworks: p.frameworks.length ? p.frameworks : undefined,
+      from: days.from || undefined,
+      to: days.to || undefined,
+      realms: p.realms.length ? p.realms : undefined,
+    })
+  }
+
   return (
-    <Card className={cn("min-w-0 gap-0 py-0", className)}>
+    <Card className="min-w-0 gap-0 py-0">
       <PanelHeader
         title="Recent evidence packs"
-        meta="With signed manifests"
+        meta={signers.length ? `Signed with ${signers.map((k) => k.algorithm).join(" and ")}` : undefined}
         action={
-          <Link href="/audit/evidence#packs" className={linkText}>
+          <Link href="/audit/evidence#packs" className={cn(linkText, "text-xs font-medium")}>
             All packs
           </Link>
         }
@@ -387,85 +460,67 @@ function PacksCard({ className }: { className?: string }) {
       ) : shown.length === 0 ? (
         <p className="px-4 py-3 text-sm text-muted-foreground">No evidence packs built.</p>
       ) : (
-        <ul aria-label="Recent evidence packs" className="divide-y">
-          {shown.map((p) => (
-            <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm">
-                  {frameworksWords(p.frameworks)} · {periodWords(p.period)}
+        <ul aria-label="Recent evidence packs" className="divide-y border-b">
+          {shown.map((p) => {
+            const what = `${frameworksWords(p.frameworks)} · ${periodWords(p.period)}`
+            const meta = [
+              p.realms.length ? p.realms.map(realmName).join(", ") : "All realms",
+              `${p.builtBy}, ${fdate(p.startedAt)}`,
+              p.status === "aborted" ? p.error : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+            return (
+              <li key={p.id} className="grid min-h-14 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5">
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="flex flex-wrap items-center gap-x-2.5">
+                    <span className="text-sm">{what}</span>
+                    <Mark said={PACK_SAID[p.status]} className="text-xs" />
+                  </span>
+                  <span className="text-xs text-muted-foreground">{meta}</span>
                 </span>
-                <span className="block text-xs text-muted-foreground">
-                  Built by {p.builtBy}, {fdate(p.startedAt)}
+                <span className="text-right">
+                  {p.status === "complete" ? (
+                    <a
+                      href={packManifestHref(p.id)}
+                      download
+                      className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+                      aria-label={`Manifest for the pack built ${fdate(p.startedAt)}`}
+                    >
+                      <DownloadIcon data-icon="inline-start" />
+                      Manifest
+                    </a>
+                  ) : p.status === "aborted" ? (
+                    <Button variant="outline" size="sm" onClick={() => again(p)}>
+                      Build again
+                      <span className="sr-only"> for {what}</span>
+                    </Button>
+                  ) : null}
                 </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {items.data && (
+        <ul aria-label="Evidence" className="flex flex-wrap gap-x-4 gap-y-1.5 px-4 py-3 text-xs">
+          <li className="inline-flex items-center gap-1.5">
+            <StatusDot tone={ready === all.length ? "ok" : "warn"} className="size-2" />
+            <span className="tabular-nums">
+              {ready} of {all.length} evidence items available
+            </span>
+          </li>
+          {catalogue.data && (
+            <li className="inline-flex items-center gap-1.5">
+              <StatusDot tone="muted" className="size-2" />
+              <span className="tabular-nums">
+                {openGaps} of {gaps.length} known gaps open, in every pack
               </span>
-              <Mark said={PACK_SAID[p.status]} className="text-xs" />
-              {p.status === "complete" && (
-                <a href={packManifestHref(p.id)} download className="text-xs text-primary underline-offset-4 hover:underline dark:text-sidebar-primary" aria-label={`Manifest for the pack built ${fdate(p.startedAt)}`}>
-                  Manifest
-                </a>
-              )}
             </li>
-          ))}
+          )}
         </ul>
       )}
     </Card>
   )
 }
 
-/** Whether each item can be made now, guardian's own known gaps, and the keys a pack is signed with. */
-function EvidenceCard() {
-  const g = useConsole()
-  const items = useEvidenceItems(g.can.audit)
-  const catalogue = useAuditCatalogue(g.can.audit)
-  const keys = useSigningKeys(g.can.audit)
-  const all = Object.values(items.data ?? {})
-  const ready = all.filter((e) => e.available)
-  const unmade = all.filter((e) => !e.available)
-  const gaps = catalogue.data?.gaps ?? []
-  const openGaps = gaps.filter((x) => x.status === "open").length
-  const inUse = Object.values(keys.data ?? {}).filter((k) => !k.retiredAt)
-
-  let body: React.ReactNode
-  if (items.isPending) body = <Loading label="Loading evidence…" lines={3} className="p-4" />
-  else if (items.error) body = <Note>{items.error.message}</Note>
-  else
-    body = (
-      <div className="flex flex-col gap-4 p-4">
-        <KeyFigure value={ready.length} note={`of ${all.length} evidence items available`} />
-        <FactFlow
-          stack
-          facts={[
-            { key: "unmade", k: "Unavailable items", v: unmade.length ? unmade.map((e) => e.name).join(", ") : "None" },
-            {
-              key: "gaps",
-              k: "Known gaps",
-              v: (
-                <span>
-                  <span className="font-mono">{openGaps}</span> open of {gaps.length}, included in every pack
-                </span>
-              ),
-            },
-            {
-              key: "keys",
-              k: "Pack signing algorithms",
-              v: inUse.length ? inUse.map((k) => k.algorithm).join(" and ") : keys.isPending ? "…" : "No active key",
-            },
-          ]}
-        />
-      </div>
-    )
-
-  return (
-    <Card className="min-w-0 gap-0 py-0">
-      <PanelHeader
-        title="Evidence"
-        action={
-          <Link href="/audit/evidence" className={linkText}>
-            All evidence
-          </Link>
-        }
-      />
-      {body}
-    </Card>
-  )
-}

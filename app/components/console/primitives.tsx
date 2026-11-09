@@ -131,6 +131,7 @@ export function PageHeader({
   title,
   description,
   info,
+  status,
   scope,
   children,
   className,
@@ -139,6 +140,8 @@ export function PageHeader({
   description?: React.ReactNode
   /** The why of the page, for the mark beside its title. */
   info?: { label: string; text: React.ReactNode }
+  /** The record's state beside its title, outside the heading: an audit's dot and word. */
+  status?: React.ReactNode
   /** The realm scope's select, for a page that reads it. */
   scope?: React.ReactNode
   children?: React.ReactNode
@@ -151,6 +154,7 @@ export function PageHeader({
           {/* Smaller once scrolled on a phone, on the same line height: the header folds only where HeaderFold says. */}
           <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl/8">{title}</h1>
           {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+          {status && <span className="ml-1.5 shrink-0 text-sm">{status}</span>}
           {scope}
         </div>
         {description && (
