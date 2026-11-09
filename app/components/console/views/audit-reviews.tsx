@@ -310,6 +310,32 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const titleId = React.useId()
   const whyId = React.useId()
   const duties = open && admin ? dutiesOf(r, me, admins) : null
+  /** Why the close waits, the CSV and the close: in the header on a wide screen, at the card's end on a phone. */
+  const actions = (place: "wide" | "phone") => (
+    <>
+      {admin && open && close.refused && (
+        <span id={`${whyId}-${place}`} className="text-xs text-muted-foreground max-md:basis-full">
+          {close.refused}
+        </span>
+      )}
+      <a href={reviewCsvHref(r.id)} download className={cn(buttonVariants({ variant: "outline" }), "max-md:flex-1")}>
+        <DownloadIcon data-icon="inline-start" />
+        Export CSV
+      </a>
+      {admin && open && (
+        <Blocked reason={close.refused} className="max-md:flex-1">
+          <Button
+            disabled={!!close.refused}
+            aria-describedby={close.refused ? `${whyId}-${place}` : undefined}
+            className="max-md:flex-1"
+            onClick={() => setCloseOpen(true)}
+          >
+            Close review
+          </Button>
+        </Blocked>
+      )}
+    </>
+  )
   const independence = !open && r.noIndependentReviewer ? independenceOf(r) : null
 
   return (
@@ -332,27 +358,8 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {admin && open && close.refused && (
-            <span id={whyId} className="text-xs text-muted-foreground">
-              {close.refused}
-            </span>
-          )}
-          <a href={reviewCsvHref(r.id)} download className={cn(buttonVariants({ variant: "outline" }))}>
-            <DownloadIcon data-icon="inline-start" />
-            Export CSV
-          </a>
-          {admin && open && (
-            <>
-              <Blocked reason={close.refused}>
-                <Button disabled={!!close.refused} aria-describedby={close.refused ? whyId : undefined} onClick={() => setCloseOpen(true)}>
-                  Close review
-                </Button>
-              </Blocked>
-              <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />
-            </>
-          )}
-        </div>
+        {/* A phone has them at the card's end, where its reading ends, and its pinned header keeps Start access review. */}
+        <div className="flex flex-wrap items-center gap-2 max-md:hidden">{actions("wide")}</div>
       </div>
 
       <Progress r={r} me={me} admins={admins} admin={admin} />
@@ -458,6 +465,8 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         </NoMatch>
       )}
       <DataPager pager={pager} />
+      <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3 md:hidden">{actions("phone")}</div>
+      {admin && open && <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />}
     </Card>
   )
 }
