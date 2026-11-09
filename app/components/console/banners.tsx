@@ -2,112 +2,124 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CircleAlertIcon, TriangleAlertIcon } from "lucide-react"
+import { ChevronRightIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react"
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { InfoTip } from "@/components/console/info-tip"
 import { collapse } from "@/components/console/motion"
+import { Banner, BannerSlot, bannerLink } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
+import { plural } from "@/lib/guardian/format"
+
+/**
+ * Hands every page's pinned header the deployment's banners, to draw under
+ * it: the signed-in console's alone (an outside auditor's has none).
+ */
+export function ConsoleBannerSlot({ children }: { children: React.ReactNode }) {
+  return <BannerSlot.Provider value={<ConsoleBanners />}>{children}</BannerSlot.Provider>
+}
 
 /**
  * The deployment-wide conditions an operator must see before the page they
- * came for: a failing signer everywhere; a failing upstream renewal, or a tree
- * cut from the one above, where the overlay realm tree is shown; and the
- * bootstrap-admin question on the Overview.
+ * came for, under its header: a failing signer everywhere, which blocks and
+ * cannot be dismissed; a failing renewal with Traveller, or a tree cut from
+ * the one above, where the overlay realm tree is shown; and the
+ * bootstrap-admin question on the Overview, which can be.
  */
 export function ConsoleBanners() {
   const g = useConsole()
   const pathname = usePathname()
   const onHome = pathname === "/overview"
   const onTree = onHome || pathname === "/protect" || pathname === "/protect/realms"
+  const days = g.credential.days
 
   return (
     <>
       {g.signerDown && (
-        <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
-          <CircleAlertIcon />
-          <AlertTitle className="font-semibold">
-            Signer unavailable. Node commissioning and renewal are suspended.
-          </AlertTitle>
-          <AlertDescription>
-            anchord has failed repeatedly and the API restarts it every 30 seconds. Fleet status remains available.
-            Check the api container log for the cause.
-          </AlertDescription>
-        </Alert>
+        <Banner tone="bad" title="Signer unavailable. Node commissioning and renewal are suspended.">
+          The API restarts anchord every 30 seconds. Fleet status remains available; check the api container log for
+          the cause.
+        </Banner>
       )}
 
       {g.adopted && g.upstreamFailing && onTree && g.deployment.tier === "tier0" && (
-        <Alert>
-          <TriangleAlertIcon className="text-destructive" />
-          <AlertTitle className="font-semibold">
-            Upstream renewal unavailable on tier0. Traveller renews subscribed guardians only.
-          </AlertTitle>
-          <AlertDescription>
-            <p>
-              Traveller issues tier0 delegations already expired. Subscribe this guardian on its page in the VeilNet
-              console; the next renewal, within 6 hours, applies the paid delegation without re-commissioning. Until
-              then, sub-realms and nodes continue to be issued and renewed with this host&apos;s root key.
-            </p>
-            <p className="font-mono text-xs wrap-anywhere">{g.credential.error}</p>
-          </AlertDescription>
-        </Alert>
+        <Banner
+          title="Upstream renewal unavailable on tier0. Traveller renews subscribed guardians only."
+          detail={g.credential.error}
+        >
+          Subscribe this guardian on its page in the VeilNet console; the next renewal, within 6 hours, applies the paid
+          delegation without re-commissioning. Sub-realms and nodes continue to be issued and renewed meanwhile.
+        </Banner>
       )}
 
       {g.adopted && g.upstreamFailing && onTree && g.deployment.tier !== "tier0" && (
-        <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
-          <CircleAlertIcon />
-          <AlertTitle className="font-semibold">
-            Upstream renewal with Traveller is failing. Realms and nodes in this tree are unaffected.
-          </AlertTitle>
-          <AlertDescription>
-            <p>
-              If the realm credential expires on {g.credential.notAfterLabel}, only the link to the parent tree is
-              lost. Sub-realms and nodes continue to be issued and renewed with this host&apos;s root key.
-            </p>
-            <p className="font-mono text-xs wrap-anywhere">{g.credential.error}</p>
-          </AlertDescription>
-        </Alert>
+        <Banner
+          title={
+            days >= 0
+              ? `Realm credential expires in ${plural(days, "day")}. Renewal with Traveller is failing.`
+              : "Renewal with Traveller is failing."
+          }
+          detail={g.credential.error}
+          action={
+            <Link href="/settings" className={bannerLink}>
+              View realm credential
+            </Link>
+          }
+        >
+          Realms and nodes are unaffected; at expiry only the link to the parent tree is lost.
+        </Banner>
       )}
 
       {g.adopted && g.cut && onTree && (
-        <Alert>
-          <TriangleAlertIcon className="text-destructive" />
-          <AlertTitle className="font-semibold">
-            This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.
-          </AlertTitle>
-          <AlertDescription>
-            <p>
-              The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. Sub-realms and
-              nodes continue to be issued and renewed; connectivity to the parent tree and its peers is lost. A new
-              realm credential restores it without re-commissioning.
-            </p>
-          </AlertDescription>
-        </Alert>
+        <Banner title="This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.">
+          The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. A new realm credential
+          restores the link without re-commissioning.
+        </Banner>
       )}
 
-      {/* A question, not a fault: one line, the why behind its mark, and it folds away when dismissed. */}
+      {/* A question, not a fault: it folds away when dismissed. A phone keeps it to one line, which leads to the steps. */}
       <AnimatePresence initial={false}>
         {onHome && g.can.realm && !g.state.bannerDismissed && (
-          <motion.div key="bootstrap-admin" {...collapse}>
-            <Alert className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2.5 *:[svg]:translate-y-0">
-              <TriangleAlertIcon className="text-destructive" />
-              <AlertTitle className="font-medium">Confirm bootstrap-admin is disabled</AlertTitle>
-              <AlertDescription>Create a permanent break-glass admin in Keycloak, then disable bootstrap-admin.</AlertDescription>
-              <InfoTip label="About bootstrap-admin">
-                A setup account with a generated password, in Keycloak&apos;s master realm, which this stack cannot read.
-                Console accounts are created on the People page.
-              </InfoTip>
-              <div className="ml-auto flex gap-1.5">
-                <Link href="/deployment" className={buttonVariants({ variant: "outline", size: "sm" })}>
-                  Post-install steps
-                </Link>
-                <Button variant="ghost" size="sm" onClick={g.dismissBanner}>
-                  Dismiss
-                </Button>
-              </div>
-            </Alert>
+          <motion.div key="bootstrap-admin" {...collapse} className="print:hidden">
+            <Banner
+              className="max-md:hidden"
+              title={
+                <span className="inline-flex items-center gap-1.5">
+                  Confirm bootstrap-admin is disabled.
+                  <InfoTip label="About bootstrap-admin">
+                    A setup account with a generated password, in Keycloak&apos;s master realm, which this stack cannot read.
+                    Console accounts are created on the People page.
+                  </InfoTip>
+                </span>
+              }
+              action={
+                <>
+                  <Link href="/deployment" className={bannerLink}>
+                    Post-install steps
+                  </Link>
+                  <Button variant="ghost" size="sm" className="ml-auto" onClick={g.dismissBanner}>
+                    Dismiss
+                  </Button>
+                </>
+              }
+            >
+              Create a permanent break-glass admin in Keycloak, then disable bootstrap-admin.
+            </Banner>
+            <div role="status" className="flex items-center bg-foreground/24 md:hidden dark:bg-foreground/16">
+              <Link
+                href="/deployment"
+                className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+              >
+                <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-foreground/60" />
+                <span className="min-w-0 flex-1">Confirm bootstrap-admin is disabled</span>
+                <span className="sr-only">: post-install steps</span>
+                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-foreground/60" />
+              </Link>
+              <Button variant="ghost" size="icon-lg" aria-label="Dismiss" onClick={g.dismissBanner}>
+                <XIcon />
+              </Button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

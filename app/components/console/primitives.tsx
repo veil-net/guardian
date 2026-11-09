@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
+import { BannerSlot } from "@/components/console/states"
 import { collapse, enter, fill, lift, rowsIn, slide, stagger, staggerItem } from "@/components/console/motion"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { toneBadge, toneFill, type Tone } from "@/lib/guardian/tone"
@@ -37,12 +38,14 @@ const Stuck = React.createContext(false)
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
  * and what sits in `HeaderFold` folds away, the room it took kept below the
- * header so nothing beneath moves; the actions stay, full width.
+ * header so nothing beneath moves; the actions stay, full width. The
+ * deployment's banners follow it, under it (`BannerSlot`).
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
   const sentinel = React.useRef<HTMLSpanElement>(null)
   const head = React.useRef<HTMLDivElement>(null)
   const [stuck, setStuck] = React.useState(false)
+  const banners = React.useContext(BannerSlot)
   React.useEffect(() => {
     const el = sentinel.current
     if (!el) return
@@ -89,6 +92,8 @@ export function StickyHeader({ className, children }: { className?: string; chil
       >
         {children}
       </div>
+      {/* The deployment's banners, under the header that pins: what the operator must see before the page. */}
+      {banners}
     </Stuck.Provider>
   )
 }
@@ -580,17 +585,73 @@ export function ToneMark({ tone, className }: { tone?: Tone; className?: string 
   return <StatusDot tone={tone} className={cn("size-2 align-middle", className)} />
 }
 
+/** The widths a column of placeholders cycles through, so they read as text rather than as a grid. */
+const SKETCH = ["w-1/2", "w-2/5", "w-3/5", "w-1/3"]
+
 /**
  * A part whose read is still in flight: placeholders in the shape of what is
- * coming, and the words for a screen reader. The theme's Skeleton, `lines` bars.
+ * coming, and the words for a screen reader. The theme's Skeleton, as `lines`
+ * bars (a panel's text), `rows` (a table's: a name over its meta line, a mark
+ * and its word, a meter; the toolbar and the column header stay where they
+ * are), `figures` (a strip of figure tiles: label, figure, bar) or `facts`
+ * (a sheet's names and values).
  */
-export function Loading({ label, lines = 3, className }: { label: string; lines?: number; className?: string }) {
+export function Loading({
+  label,
+  lines = 3,
+  shape = "lines",
+  className,
+}: {
+  label: string
+  /** How many: bars, rows, tiles or facts. */
+  lines?: number
+  shape?: "lines" | "rows" | "figures" | "facts"
+  className?: string
+}) {
+  const n = Array.from({ length: lines }, (_, i) => i)
   return (
-    <div role="status" className={cn("flex flex-col gap-2", className)}>
+    <div
+      role="status"
+      className={cn(
+        shape === "lines" && "flex flex-col gap-2",
+        shape === "rows" && "flex flex-col",
+        shape === "figures" && "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4",
+        shape === "facts" && "grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5",
+        className
+      )}
+    >
       <span className="sr-only">{label}</span>
-      {Array.from({ length: lines }, (_, i) => (
-        <Skeleton key={i} aria-hidden className={cn("h-4", i === 0 ? "w-1/3" : i % 2 ? "w-full" : "w-5/6")} />
-      ))}
+      {shape === "lines" &&
+        n.map((i) => <Skeleton key={i} aria-hidden className={cn("h-4", i === 0 ? "w-1/3" : i % 2 ? "w-full" : "w-5/6")} />)}
+      {shape === "rows" &&
+        n.map((i) => (
+          <div key={i} aria-hidden className="grid h-13 grid-cols-[minmax(0,1fr)_5.5rem_6rem] items-center gap-3 border-b px-4 last:border-b-0">
+            <span className="flex flex-col gap-1.5">
+              <Skeleton className={cn("h-3", SKETCH[i % 4])} />
+              <Skeleton className={cn("h-2", SKETCH[(i + 2) % 4])} />
+            </span>
+            <span className="flex items-center gap-1.5">
+              <Skeleton className="size-2 shrink-0" />
+              <Skeleton className="h-3 w-3/5" />
+            </span>
+            <Skeleton className="h-1.5 w-full" />
+          </div>
+        ))}
+      {shape === "figures" &&
+        n.map((i) => (
+          <div key={i} aria-hidden className="flex flex-col justify-center gap-2.5 border-b px-5 py-4 last:border-b-0 sm:border-r xl:border-b-0">
+            <Skeleton className="h-2.5 w-1/2" />
+            <Skeleton className="h-7 w-2/5" />
+            <Skeleton className="h-1.5 w-full" />
+          </div>
+        ))}
+      {shape === "facts" &&
+        n.map((i) => (
+          <React.Fragment key={i}>
+            <Skeleton aria-hidden className={cn("h-2.5", ["w-3/4", "w-3/5", "w-4/5"][i % 3])} />
+            <Skeleton aria-hidden className={cn("h-3", SKETCH[(i + 1) % 4])} />
+          </React.Fragment>
+        ))}
     </div>
   )
 }

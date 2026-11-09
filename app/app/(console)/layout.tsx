@@ -1,6 +1,6 @@
 import { AppSidebar } from "@/components/app-sidebar"
 import { ConsoleHeader } from "@/components/console-header"
-import { ConsoleBanners } from "@/components/console/banners"
+import { ConsoleBannerSlot } from "@/components/console/banners"
 import { ConsoleGate } from "@/components/console/console-gate"
 import { FleetPoller } from "@/components/console/fleet-poller"
 import { IdleSignOut } from "@/components/console/idle-sign-out"
@@ -38,10 +38,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             <AppSidebar />
             <SidebarInset className="min-w-0 print:m-0! print:rounded-none! print:shadow-none!">
               <ConsoleHeader />
-              {/* On a phone the tab bar covers the bottom: the page ends clear of it. */}
-              <div className="flex flex-1 flex-col gap-4 px-4 pb-24 md:pb-4 print:p-0 print:[&>[data-slot=alert]]:hidden">
-                <ConsoleBanners />
-                {children}
+              {/* On a phone the tab bar covers the bottom: the page ends clear of it. Each page's pinned header draws the banners under it. */}
+              <div className="flex flex-1 flex-col gap-4 px-4 pb-24 md:pb-4 print:p-0">
+                <ConsoleBannerSlot>{children}</ConsoleBannerSlot>
               </div>
             </SidebarInset>
             <TabBar />
