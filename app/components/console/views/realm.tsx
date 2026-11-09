@@ -9,25 +9,27 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ControlCredentialCard } from "@/components/console/control-credential"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { EndSection } from "@/components/console/end-section"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
+import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { InlineEdit } from "@/components/console/inline-edit"
+import { currentTaints } from "@/components/console/node-controls"
 import { NodeListItem } from "@/components/console/node-list"
-import { RequireCredential } from "@/components/console/first-run"
-import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
-import { ControlCredentialCard } from "@/components/console/control-credential"
 import {
-  dataPanel,
-  dataPanelBody,
   FactList,
-  FigureStrip,
   HeaderFold,
+  linkText,
+  Loading,
   Meter,
   Page,
   PanelHeader,
   RowOpenButton,
+  StatusDot,
   StickyHeader,
   TableRows,
   rowOpenProps,
@@ -37,10 +39,14 @@ import {
 } from "@/components/console/primitives"
 import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
 import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
-import { fdate } from "@/lib/guardian/format"
-import { useConsole, useRefreshFleet, type RealmView as OverlayRealmView } from "@/hooks/use-console"
+import { exchange } from "@/components/console/reach-grid"
+import { ACTION, BlocksCard, ControlOutcome, detailOf } from "@/components/console/realm-control"
+import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
+import { useConsole, useRefreshFleet, type NodeView, type RealmView as OverlayRealmView } from "@/hooks/use-console"
 import { useRenameRealm } from "@/hooks/use-realms"
-import { meterTone, toneText } from "@/lib/guardian/tone"
+import { useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
+import { ago, fdate, ftime, plural, short } from "@/lib/guardian/format"
+import { meterTone, timeLeftTone, toneBadge } from "@/lib/guardian/tone"
 
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
 export function RealmView({ realmId }: { realmId: string }) {
@@ -87,34 +93,113 @@ function RealmMissing() {
 /** A realm's name, as the API holds it. */
 const DISPLAY_NAME = /^[A-Za-z0-9 _-]{1,64}$/
 
+/** How many recent renewals the realm's page lists before it leads to the record. */
+const RECENT = 6
+
 function RealmDetail({ r }: { r: OverlayRealmView }) {
   const g = useConsole()
-  const refresh = useRefreshFleet([r.id])
   const rename = useRenameRealm()
-  const [query, setQuery] = React.useState("")
-  const q = query.trim().toLowerCase()
-  const people = usePeople()
   const all = g.nodes.filter((n) => n.realm === r.id).map(g.nodeView)
-  const rows = all.filter(
-    (n) => !q || `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor} ${ownerName(n.owner, people)}`.toLowerCase().includes(q)
-  )
   const active = all.filter((n) => !n.revoked)
   const heard = active.filter((n) => !g.telemetryOf(n).silent).length
-  const care = active.filter((n) => n.days <= 7).length
-  const blocks = g.blocksOf(r.id).blocks.length
-  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
-  const cell = tableCell
+  const expired = active.filter((n) => n.days < 0).length
+  const soon = active.filter((n) => n.days >= 0 && n.days <= 7).length
+  const renewals = useRenewals([r.id], g.can.audit)
+  const renewed = renewals.byHour.reduce((sum, h) => sum + h.renewed, 0)
+  const refused = renewals.byHour.reduce((sum, h) => sum + h.refused, 0)
   // Name and description only: the range is fixed, as nodes already hold addresses from it.
   const editable = g.can.realm && !r.isRoot
+  const delegation = r.isRoot ? g.credential.days : r.days
+  const level = timeLeftTone(delegation)
+
+  const tiles: Tile[] = [
+    {
+      key: "connected",
+      area: "Nodes",
+      label: "Connected",
+      action: { href: `/protect/telemetry?realm=${encodeURIComponent(r.id)}`, label: "Telemetry" },
+      figure: heard,
+      context: `of ${plural(active.length, "node")} reporting`,
+      bar: {
+        label: `${heard} connected, ${active.length - heard} not reporting`,
+        parts: [
+          { key: "connected", value: heard, tone: "ok" },
+          { key: "silent", value: active.length - heard, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "connected", tone: "ok", n: heard, word: "connected" },
+        { key: "silent", tone: "muted", n: active.length - heard, word: "not reporting" },
+      ],
+    },
+    {
+      key: "credentials",
+      area: "Nodes",
+      label: "Credentials",
+      action: { href: machinesHref({ realm: r.id, filter: "expiring" }), label: "Expiring", name: `node credentials in ${r.label}` },
+      figure: expired + soon,
+      context: `of ${active.length} ${expired + soon === 1 ? "needs" : "need"} attention`,
+      bar: {
+        label: `${expired} expired, ${soon} expire within 7 days, ${active.length - expired - soon} healthy`,
+        parts: [
+          { key: "expired", value: expired, tone: "bad" },
+          { key: "soon", value: soon, tone: "warn" },
+          { key: "healthy", value: active.length - expired - soon, tone: "ok" },
+        ],
+      },
+      counts: [
+        ...(expired ? [{ key: "expired", tone: "bad" as const, n: expired, word: "expired" }] : []),
+        { key: "soon", tone: "warn", n: soon, word: soon === 1 ? "expires within 7 days" : "expire within 7 days" },
+        { key: "healthy", tone: "ok", n: active.length - expired - soon, word: "healthy" },
+      ],
+    },
+    {
+      key: "delegation",
+      area: "Delegation",
+      label: "Left",
+      action: { href: "/protect/realms", label: "Realms" },
+      figure: delegation < 0 ? "Expired" : `${delegation} d`,
+      context: `until ${r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}`,
+      bar: {
+        label: `${r.label} ${r.isRoot ? "realm credential" : "delegation"} remaining`,
+        parts: [
+          { key: "left", value: r.isRoot ? g.credential.pct : r.pct, tone: meterTone(level) },
+          { key: "gone", value: 100 - (r.isRoot ? g.credential.pct : r.pct), tone: "muted" },
+        ],
+      },
+      counts: [{ key: "renews", n: r.isRoot ? "Renews with Traveller" : "Renews here", word: r.isRoot ? "as the realm credential" : "with the root key on this guardian" }],
+    },
+    // The renewal record is an auditor's: a user sees no figure from it.
+    ...(g.can.audit
+      ? [
+          {
+            key: "renewals",
+            area: "Renewals",
+            label: "Last 24 h",
+            action: { href: `/protect/renewals?realm=${encodeURIComponent(r.id)}`, label: "Renewals" },
+            figure: renewed,
+            context: `renewed · ${refused} refused`,
+            bar: {
+              label: `${renewed} renewed, ${refused} refused`,
+              parts: [
+                { key: "renewed", value: renewed, tone: "ok" as const },
+                { key: "refused", value: refused, tone: "warn" as const },
+              ],
+            },
+            counts: [
+              { key: "renewed", tone: "ok" as const, n: renewed, word: "renewed" },
+              { key: "refused", tone: "warn" as const, n: refused, word: "refused" },
+            ],
+          },
+        ]
+      : []),
+  ]
 
   return (
     <Page>
-      {/* Pinned as the page scrolls; on a phone the realm ID and the description fold away once it has. */}
-      <StickyHeader className="flex flex-wrap items-start gap-3.5">
-        <Link href="/protect/realms" aria-label="Back to Realms" className={cn(buttonVariants({ variant: "outline", size: "icon" }), "mt-0.5")}>
-          <ChevronLeftIcon />
-        </Link>
-        <div className="flex min-w-0 max-w-160 grow basis-80 flex-col gap-1">
+      {/* Pinned as the page scrolls; on a phone the description folds away once it has. */}
+      <StickyHeader className="flex flex-wrap items-end gap-x-4 gap-y-3">
+        <div className="flex min-w-0 max-w-200 grow basis-105 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <InlineEdit
               label="name"
@@ -134,13 +219,12 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                 g.flash("Realm renamed. Its realm ID and range are unchanged.")
               }}
             >
-              <h1 className="text-xl font-semibold tracking-tight">{r.title}</h1>
+              <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl/8">{r.title}</h1>
             </InlineEdit>
-            <Badge variant="secondary">{r.isRoot ? "Genesis tier · depth 0" : `Sub-realm · depth ${r.depth}`}</Badge>
+            <Badge variant="outline" className={toneBadge.muted}>
+              {r.isRoot ? "Guardian realm · depth 0" : `Sub-realm · depth ${r.depth}`}
+            </Badge>
           </div>
-          <HeaderFold>
-            <div className="font-mono text-xs wrap-anywhere text-muted-foreground">{r.realmIdFull}</div>
-          </HeaderFold>
           {(r.desc || editable) && (
             <HeaderFold>
               <InlineEdit
@@ -149,206 +233,388 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
                 canEdit={editable}
                 multiline
                 maxLength={256}
-                className="mt-1"
                 onSave={async (description) => {
                   await rename.mutateAsync({ realmId: r.id, name: r.name, description })
                   g.flash("Description saved.")
                 }}
               >
-                <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>
-                  {r.desc || "No description"}
-                </p>
+                <p className={cn("text-sm text-muted-foreground", !r.desc && "italic")}>{r.desc || "No description"}</p>
               </InlineEdit>
             </HeaderFold>
           )}
         </div>
-        {/* On a phone the actions take the width, pinned at the top. */}
-        <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">
-          {editable && (
-            <Button variant="destructive" onClick={() => g.openModal({ kind: "archive-realm", realmId: r.id })}>
-              Archive
-            </Button>
-          )}
-          {g.can.commission && (
+        {/* On a phone the action takes the width, pinned at the top. */}
+        {g.can.commission && (
+          <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">
             <Button onClick={() => g.openModal({ kind: "commission", realmId: r.id })}>
               <PlusIcon data-icon="inline-start" />
-              {r.isRoot ? "Commission genesis node" : `Commission into ${r.name}`}
+              Commission node
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </StickyHeader>
 
-      <FigureStrip
-        label={`${r.label} at a glance`}
-        className="lg:grid-cols-4"
-        figures={[
-          {
-            key: "connected",
-            label: "Connected",
-            value: heard,
-            of: `of ${active.length}`,
-            note: active.length - heard ? `${active.length - heard} not reporting` : active.length ? "All reporting" : "No nodes",
-            href: machinesHref({ realm: r.id, filter: active.length - heard ? "silent" : "all" }),
-          },
-          {
-            key: "care",
-            label: "Credentials needing attention",
-            value: care,
-            tone: care ? "warn" : "default",
-            note: "Expired or expiring within 7 days",
-            href: machinesHref({ realm: r.id, filter: "expiring" }),
-          },
-          {
-            key: "delegation",
-            label: "Delegation",
-            value: r.days,
-            of: r.days === 1 ? "day" : "days",
-            tone: r.tone,
-            children: <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.label} delegation remaining`} />,
-          },
-          { key: "blocks", label: "Blocks in force", value: blocks, href: `/protect/access?realm=${encodeURIComponent(r.id)}` },
-        ]}
-      />
+      <TileStrip label={`${r.label} at a glance`} tiles={tiles} />
 
-      <div className="flex flex-wrap items-stretch gap-4">
-        <Card className={cn("min-h-80 min-w-0 grow-2 basis-140 gap-0 py-0", dataPanel)}>
-          <PanelHeader
-            title={
-              <span className="flex items-center gap-1.5">
-                Nodes
-                <InfoTip label="About nodes in this realm">
-                  {r.isRoot
-                    ? "Genesis nodes relay for and collect from every sub-realm, and every manifest lists them as bootstrap nodes. They carry no user data."
-                    : "A sub-realm is flat: a gateway and every device that reaches its network must be in the same sub-realm. An expired delegation above this guardian does not stop this realm."}
-                </InfoTip>
-              </span>
-            }
-            meta={`${r.nodeCount} commissioned · all ${r.isRoot ? "genesis" : "members"}`}
-            action={
-              <Link href={machinesHref({ realm: r.id })} className="text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">
-                View in Nodes
-              </Link>
-            }
-          />
-          {all.length === 0 ? (
-            <Empty className="py-10">
-              <EmptyHeader className="max-w-100">
-                <EmptyTitle className="font-semibold">No nodes commissioned</EmptyTitle>
-                <EmptyDescription>
-                  A gateway and every device that reaches its network must be in the same sub-realm. Plan membership
-                  before commissioning.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <>
-              <DataToolbar>
-                <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search nodes in ${r.label}`} />
-                <TableRefresh refresh={refresh} label="Refresh nodes" />
-              </DataToolbar>
-              <div className={cn("flex-1", dataPanelBody)}>
-                <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
-                  {pageRows.map((n) => (
-                    <li key={n.id}>
-                      <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
-                    </li>
-                  ))}
-                </ul>
-                <Table className="min-w-175 max-md:hidden">
-                  <TableHeader>
-                    <TableRow className={tableHeadRow}>
-                      <TableHead className={tableHead}>Node</TableHead>
-                      <TableHead className={tableHead}>{r.isRoot ? "Public address" : "Overlay address"}</TableHead>
-                      <TableHead className={cn(tableHead, "w-30")}>Status</TableHead>
-                      <TableHead className={cn(tableHead, "w-32")}>Credential</TableHead>
-                      <TableHead className={cn(tableHead, "w-36")}>Owner</TableHead>
-                      <TableHead className={cn(tableHead, "w-6")}>
-                        <span className="sr-only">Open</span>
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableRows animateKey={`${r.id}|${pager.page}|${pager.size}`}>
-                    {pageRows.map((n) => {
-                      const openIt = () => g.openNode(n.id)
-                      const open = rowOpenProps(openIt)
-                      return (
-                        <TableRow
-                          key={n.id}
-                          {...open}
-                          className={cn(open.className, "hover:bg-muted", n.revoked && "text-muted-foreground")}
-                        >
-                          <TableCell className={cell}>
-                            <div className="min-w-0">
-                              <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
-                                {n.name}
-                              </RowOpenButton>
-                              <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `Last renewed ${n.renewedAgo}`}</div>
-                            </div>
-                          </TableCell>
-                          <TableCell className={cn(cell, "font-mono text-xs")}>{n.addrShown ?? "—"}</TableCell>
-                          <TableCell className={cn(cell, "text-xs")}>
-                            <StateMark state={machineState(n, g.telemetryOf(n))} />
-                          </TableCell>
-                          <TableCell className={cell}>
-                            <CredentialMeter n={n} />
-                          </TableCell>
-                          <TableCell className={cn(cell, "text-xs")}>
-                            <OwnerEdit n={n} />
-                          </TableCell>
-                          <TableCell className={cell}>
-                            <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableRows>
-                </Table>
-                {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
-              </div>
-              <DataPager pager={pager} />
-            </>
-          )}
-        </Card>
-
-        <div className="flex min-w-0 grow basis-75 flex-col gap-4">
-          <Card className="gap-0 py-0">
-            <PanelHeader
-              title={
-                <span className="flex items-center gap-1.5">
-                  Delegation
-                  <InfoTip label="About the delegation">
-                    {r.isRoot
-                      ? "Renewed automatically with Traveller."
-                      : "Renewed here with the root key held on this guardian. No node credential in this realm can outlast it."}
-                  </InfoTip>
-                </span>
-              }
-            />
-            <div className="flex flex-col gap-2.5 p-4">
-              <div className="flex items-baseline gap-2">
-                <span className={cn("font-mono text-2xl font-semibold", toneText[r.tone])}>{r.days}</span>
-                <span className="text-sm text-muted-foreground">days left</span>
-              </div>
-              <Meter value={r.pct} tone={meterTone(r.tone)} label="Delegation remaining" />
-              <FactList
-                className="border-t pt-2.5"
-                keyClassName="w-21"
-                facts={[
-                  { k: "Range", v: r.cidr },
-                  { k: "Not after", v: r.notAfterLabel },
-                  { k: "Created", v: `${fdate(r.createdAt)} · ${r.createdBy}` },
-                  { k: "Root key", v: "Sealed · AES-256-GCM" },
-                  { k: "Compartment", v: r.isRoot ? "—" : r.name },
-                ]}
-              />
-            </div>
-          </Card>
-          <BlocksCard r={r} />
+      <div className="flex flex-wrap items-start gap-4">
+        <RealmNodes r={r} all={all} className="min-w-0 grow-999 basis-160" />
+        <div className="flex min-w-0 grow basis-80 flex-col gap-4">
+          <RealmFacts r={r} />
+          {g.can.realm && <CompartmentsPanel r={r} />}
           {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
         </div>
       </div>
 
-      {g.can.audit && <ControlActivity r={r} />}
+      <div className="flex flex-wrap items-start gap-4">
+        {g.can.audit && <RecentRenewals r={r} renewed={renewed} refused={refused} className="min-w-0 grow-999 basis-160" />}
+        <div className={cn("flex min-w-0 grow basis-80 flex-col gap-4", !g.can.audit && "basis-full")}>
+          <BlocksCard r={r} />
+          {g.can.audit && <LatestRealmControl r={r} />}
+        </div>
+      </div>
+
+      {editable && (
+        <EndSection
+          title={`Archive ${r.name}`}
+          action="Archive realm"
+          onAction={() => g.openModal({ kind: "archive-realm", realmId: r.id })}
+          reason={active.length ? `Revoke its ${plural(active.length, "active node")} first.` : null}
+        >
+          Removes it from the active list; no further nodes can be commissioned into it. The delegation level it used is not
+          restored. Its record and renewal history are retained.
+        </EndSection>
+      )}
     </Page>
+  )
+}
+
+/** The realm's nodes: searched, refreshed and paged, each opening its sheet; a list on a phone. */
+function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[]; className?: string }) {
+  const g = useConsole()
+  const refresh = useRefreshFleet([r.id])
+  const people = usePeople()
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
+  const rows = all.filter(
+    (n) => !q || `${n.name} ${n.address ?? ""} ${n.publicAddr ?? ""} ${n.anchor} ${ownerName(n.owner, people)}`.toLowerCase().includes(q)
+  )
+  const { pageRows, pager } = usePager(rows, 10, `${r.id}|${q}`)
+  const cell = tableCell
+
+  return (
+    <Card className={cn("min-h-70 gap-0 py-0", className)}>
+      <PanelHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            Nodes
+            <InfoTip label="About nodes in this realm">
+              {r.isRoot
+                ? "Genesis nodes relay for and collect from every sub-realm, and every manifest lists them as bootstrap nodes. They carry no user data."
+                : "A sub-realm is flat: a gateway and every device that reaches its network must be in the same sub-realm. An expired delegation above this guardian does not stop this realm."}
+            </InfoTip>
+          </span>
+        }
+        meta={`${r.nodeCount} commissioned · all ${r.isRoot ? "genesis" : "members"}`}
+        action={
+          <Link href={machinesHref({ realm: r.id })} className={cn(linkText, "text-xs font-medium")}>
+            View in Nodes
+          </Link>
+        }
+      />
+      {all.length === 0 ? (
+        <Empty className="py-10">
+          <EmptyHeader className="max-w-100">
+            <EmptyTitle className="font-semibold">No nodes commissioned</EmptyTitle>
+            <EmptyDescription>
+              A gateway and every device that reaches its network must be in the same sub-realm. Plan membership before
+              commissioning.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <>
+          <DataToolbar>
+            <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search nodes in ${r.label}`} />
+            <TableRefresh refresh={refresh} label="Refresh nodes" />
+          </DataToolbar>
+          <div className="flex-1">
+            <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
+              {pageRows.map((n) => (
+                <li key={n.id}>
+                  <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+                </li>
+              ))}
+            </ul>
+            <Table className="min-w-170 max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={tableHead}>Node</TableHead>
+                  <TableHead className={cn(tableHead, "w-28")}>{r.isRoot ? "Public address" : "Overlay address"}</TableHead>
+                  <TableHead className={cn(tableHead, "w-30")}>Status</TableHead>
+                  <TableHead className={cn(tableHead, "w-30")}>Credential</TableHead>
+                  <TableHead className={cn(tableHead, "w-36")}>Owner</TableHead>
+                  <TableHead className={cn(tableHead, "w-6")}>
+                    <span className="sr-only">Open</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${r.id}|${pager.page}|${pager.size}`}>
+                {pageRows.map((n) => {
+                  const openIt = () => g.openNode(n.id)
+                  const open = rowOpenProps(openIt)
+                  return (
+                    <TableRow key={n.id} {...open} className={cn(open.className, "hover:bg-muted", n.revoked && "text-muted-foreground")}>
+                      <TableCell className={cell}>
+                        <div className="min-w-0">
+                          <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                            {n.name}
+                          </RowOpenButton>
+                          <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `Last renewed ${n.renewedAgo}`}</div>
+                        </div>
+                      </TableCell>
+                      <TableCell className={cn(cell, "font-mono text-xs")}>{n.addrShown ?? "—"}</TableCell>
+                      <TableCell className={cn(cell, "text-xs")}>
+                        <StateMark state={machineState(n, g.telemetryOf(n))} />
+                      </TableCell>
+                      <TableCell className={cell}>
+                        <CredentialMeter n={n} />
+                      </TableCell>
+                      <TableCell className={cn(cell, "text-xs")}>
+                        <OwnerEdit n={n} />
+                      </TableCell>
+                      <TableCell className={cell}>
+                        <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableRows>
+            </Table>
+            {rows.length === 0 && <NoMatch onClear={() => setQuery("")}>No node matches.</NoMatch>}
+          </div>
+          <DataPager pager={pager} />
+        </>
+      )}
+    </Card>
+  )
+}
+
+/** What the realm was minted as, where it renews, and who acts on its nodes. Read-only: set at minting. */
+function RealmFacts({ r }: { r: OverlayRealmView }) {
+  const g = useConsole()
+  const parent = r.parent ? g.realmById(r.parent) : undefined
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            Realm
+            <InfoTip label="About the delegation">
+              {r.isRoot
+                ? "Renewed automatically with Traveller."
+                : "Renewed here with the root key held on this guardian. No node credential in this realm can outlast it."}
+            </InfoTip>
+          </span>
+        }
+        meta="Set at minting"
+      />
+      <FactList
+        className="p-4"
+        keyClassName="w-24"
+        wrap
+        facts={[
+          { k: "Realm ID", v: r.realmIdFull },
+          {
+            k: "Range",
+            v: (
+              <>
+                {r.cidr}
+                {r.sharesRangeWith.length > 0 && <span className="font-sans"> · shared with {r.sharesRangeWith.join(", ")}</span>}
+              </>
+            ),
+          },
+          { k: "Parent", v: <span className="font-sans">{parent ? g.realmView(parent).title : r.isRoot ? g.deployment.parent : "—"}</span> },
+          {
+            k: "Not after",
+            v: (
+              <>
+                {r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}
+                <span className="font-sans"> · {r.isRoot ? "renews with Traveller" : "renews here"}</span>
+              </>
+            ),
+          },
+          {
+            k: "Created",
+            v: (
+              <>
+                {fdate(r.createdAt)} <span className="font-sans">· {r.createdBy}</span>
+              </>
+            ),
+          },
+          { k: "Root key", v: <span className="font-sans">Sealed · AES-256-GCM</span> },
+          {
+            k: "Control",
+            v: <span className="font-sans">{g.cliControl ? "From the conflux CLI" : "From this console"}</span>,
+            tone: g.cliControl ? "muted" : "ok",
+          },
+        ]}
+      />
+    </Card>
+  )
+}
+
+/** The realm's compartments: each with how many of its nodes carry it, and whether every node can reach every other. An admin's. */
+function CompartmentsPanel({ r }: { r: OverlayRealmView }) {
+  const g = useConsole()
+  const q = useRealmCompartments(r.id, g.can.realm)
+  const rows = Object.values(q.data ?? {})
+  const sets = rows.map(currentTaints)
+  const names = [...new Set(sets.flat())].sort()
+  const apart = sets.some((a) => sets.some((b) => !exchange(a, b)))
+  const moved = rows.filter((c) => c.moved).length
+  const defaults = sets.filter((s) => !s.length).length
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="Compartments"
+        meta={q.data ? `${plural(names.length + (defaults ? 1 : 0), "compartment")} · ${plural(rows.length, "node")}` : undefined}
+        action={
+          <Link href={`/protect/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+            {g.cliControl ? "View on Access" : "Edit on Access"}
+          </Link>
+        }
+      />
+      {q.isPending ? (
+        <Loading label="Loading compartments…" lines={3} className="p-4" />
+      ) : q.error ? (
+        <p className="p-4 text-xs text-muted-foreground">{q.error.message}</p>
+      ) : rows.length === 0 ? (
+        <p className="p-4 text-xs text-muted-foreground">No active nodes in {r.label}.</p>
+      ) : (
+        <div className="flex flex-col gap-2.5 px-4 py-3">
+          <ul className="flex flex-col gap-2.5">
+            {[...names.map((name) => ({ name, mono: true })), ...(defaults ? [{ name: "Default compartment", mono: false }] : [])].map((c) => {
+              const count = c.mono ? sets.filter((s) => s.includes(c.name)).length : defaults
+              return (
+                <li key={c.name} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 text-xs">
+                  <span className={cn("bg-muted px-2 py-0.5", c.mono && "font-mono")}>{c.name}</span>
+                  <Meter value={(100 * count) / rows.length} tone="ok" label={`${count} of ${rows.length} nodes in ${c.name}`} />
+                  <span className="tabular-nums">
+                    <b className="font-semibold">{count}</b> <span className="text-muted-foreground">{moved ? `of ${rows.length}` : "as commissioned"}</span>
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+          <p className="flex items-center gap-1.5 text-xs">
+            <StatusDot tone={apart ? "muted" : "ok"} className="size-2" />
+            {apart ? "Some nodes cannot reach each other." : `All ${plural(rows.length, "node")} can reach each other.`}
+          </p>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+/** The realm's latest renewals, newest first, and its last day in a line. An auditor's and up. */
+function RecentRenewals({ r, renewed, refused, className }: { r: OverlayRealmView; renewed: number; refused: number; className?: string }) {
+  const g = useConsole()
+  const record = useRenewalHistory(r.id, {}, g.can.audit)
+  const recent = (record.data ?? []).slice(0, RECENT)
+  return (
+    <Card className={cn("gap-0 py-0", className)}>
+      <PanelHeader
+        title="Renewals"
+        meta="Newest first"
+        action={
+          <Link href={`/protect/renewals?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+            All renewals
+          </Link>
+        }
+      />
+      {record.isPending ? (
+        <Loading label="Loading renewals…" lines={4} className="p-4" />
+      ) : record.error ? (
+        <p className="p-4 text-xs text-muted-foreground">{record.error.message}</p>
+      ) : recent.length === 0 ? (
+        <p className="p-4 text-xs text-muted-foreground">No renewals recorded in {r.label}.</p>
+      ) : (
+        <Table className="text-xs">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={cn(tableHead, "w-28")}>When (UTC)</TableHead>
+              <TableHead className={tableHead}>Node</TableHead>
+              <TableHead className={cn(tableHead, "w-28")}>Outcome</TableHead>
+              <TableHead className={cn(tableHead, "w-32 max-sm:hidden")}>Source</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {recent.map((x, i) => (
+              <TableRow key={`${x.at}:${i}`} className={cn("hover:bg-transparent", x.outcome === "refused" && "bg-destructive/4")}>
+                <TableCell className={cn(tableCell, "font-mono text-foreground/60 tabular-nums")}>{ftime(x.at)}</TableCell>
+                <TableCell className={cn(tableCell, "font-mono text-sm font-medium")}>{g.nodeById(x.nodeId)?.name ?? short(x.nodeId)}</TableCell>
+                <TableCell className={tableCell}>
+                  <StateMark state={{ tone: x.outcome === "refused" ? "warn" : "ok", word: x.outcome === "refused" ? "Refused" : "Renewed" }} />
+                </TableCell>
+                <TableCell className={cn(tableCell, "font-mono max-sm:hidden")}>{x.source}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
+        Last 24 h: {renewed} renewed, {refused ? `${refused} refused` : "none refused"}.
+      </p>
+    </Card>
+  )
+}
+
+/** The latest orders given to the realm's nodes, and the way to the whole record on Access. An auditor's and up. */
+function LatestRealmControl({ r }: { r: OverlayRealmView }) {
+  const g = useConsole()
+  const events = useControlEvents(r.id, g.can.audit)
+  const latest = (events.data ?? []).slice(0, 5)
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="Control activity"
+        meta="Newest first, including refusals"
+        action={
+          <Link href={`/protect/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+            Access
+          </Link>
+        }
+      />
+      {events.isPending ? (
+        <Loading label="Loading activity…" lines={3} className="p-4" />
+      ) : events.error ? (
+        <p className="p-4 text-xs text-muted-foreground">{events.error.message}</p>
+      ) : latest.length === 0 ? (
+        <p className="p-4 text-xs text-foreground/60">No control actions recorded in {r.label}.</p>
+      ) : (
+        <ol aria-label={`Latest control activity in ${r.label}`}>
+          {latest.map((e) => {
+            const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
+            return (
+              <li key={e.id} className="flex items-start gap-2.5 border-b px-4 py-2.5 last:border-b-0">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-sm">
+                    <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
+                    {node && (
+                      <>
+                        {" "}
+                        <b className="font-mono font-medium">{node.name}</b>
+                      </>
+                    )}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">{[detailOf(e), ago(e.at)].filter(Boolean).join(" · ")}</span>
+                </span>
+                <ControlOutcome outcome={e.outcome} />
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </Card>
   )
 }
