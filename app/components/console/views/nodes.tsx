@@ -30,7 +30,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import {
   CredentialMeter,
   credShort,
@@ -144,6 +144,7 @@ function Machines() {
     <Page className="flex-1">
       <PageHeader
         title="Nodes"
+        scope={<RealmScope place="page" />}
         description="Every node commissioned by this guardian, with its current status."
         info={{
           label: "About nodes",

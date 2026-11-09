@@ -19,7 +19,7 @@ import {
 } from "@/components/console/discover/scope"
 import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import { RequireCredential } from "@/components/console/first-run"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import {
   ALL_REALMS,
   cryptographicPairs,
@@ -88,6 +88,7 @@ function Reports() {
     <PageHeader
       className="print:hidden"
       title="Reports"
+      scope={g.can.audit && <RealmScope place="page" />}
       description="Export the CBOM, the inventory and a readiness summary as evidence."
     />
   )

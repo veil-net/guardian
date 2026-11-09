@@ -1,9 +1,10 @@
 "use client"
 
 /**
- * One realm scope for the whole console, chosen in the top bar: one realm, or
- * every realm the role reads. Every page that reads by realm reads it here,
- * and none has a realm control of its own.
+ * One realm scope for the whole console, chosen in the top bar (on a phone,
+ * beside the title of a page that reads a realm): one realm, or every realm
+ * the role reads. Every page that reads by realm reads it here, and none has
+ * a realm control of its own.
  *
  * The scope lives in `stores/scope.ts` and in the address, kept in step:
  *
@@ -22,6 +23,7 @@ import { useSearchParams } from "next/navigation"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useAddressParams } from "@/components/console/discover/scope"
 import { useConsole } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { ALL_REALMS, useScopeStore } from "@/stores/scope"
 
 /** The scope as it stands: the address's realm when it names one here (or every realm), else the store's. */
@@ -72,16 +74,21 @@ export function useScopedParams<P>(parse: (sp: URLSearchParams, realm: string) =
 }
 
 /**
- * The top bar's realm scope: every realm, then each active realm with its
- * range. On a phone the same select, its name for a screen reader only. None
- * with a single realm, where there is nothing to choose.
+ * The realm scope's select: every realm, then each active realm with its
+ * range. From `md` up it sits in the top bar beside the breadcrumb, on every
+ * page (`place="header"`); on a phone, beside the title of a page that reads a
+ * realm, as the phone artboards put it, pinned with the page's header
+ * (`place="page"`, through `PageHeader`'s `scope`), its name for a screen
+ * reader only. One is drawn at a time, so the page has one select named
+ * Realm. None with a single realm, where there is nothing to choose.
  */
-export function RealmScope() {
+export function RealmScope({ place }: { place: "header" | "page" }) {
   const g = useConsole()
   const { realm } = useScopeNow()
   const setRealm = useScopeStore((s) => s.setRealm)
+  const phone = useIsMobile()
   const id = React.useId()
-  if (g.realms.length < 2) return null
+  if (g.realms.length < 2 || (place === "page") !== phone) return null
 
   const choose = (next: string) => {
     const q = new URLSearchParams(window.location.search)
@@ -92,19 +99,30 @@ export function RealmScope() {
     } else setRealm(next)
   }
 
-  return (
-    <div className="flex shrink-0 items-center gap-2 md:ml-1 md:border-l md:pl-3">
-      <label htmlFor={id} className="text-xs font-medium text-muted-foreground max-md:sr-only">
+  const select = (
+    <NativeSelect id={id} value={realm} onChange={(e) => choose(e.target.value)} className={place === "header" ? "w-44" : "w-40 min-w-0"}>
+      <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+      {g.realms.map((r) => (
+        <NativeSelectOption key={r.id} value={r.id}>
+          {`${g.realmLabel(r)} · ${r.cidr}`}
+        </NativeSelectOption>
+      ))}
+    </NativeSelect>
+  )
+  // Each is hidden by the breakpoint as well, so the first paint, before the viewport is known, shows the right one.
+  return place === "header" ? (
+    <div className="ml-1 flex shrink-0 items-center gap-2 border-l pl-3 max-md:hidden">
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
         Realm
       </label>
-      <NativeSelect id={id} value={realm} onChange={(e) => choose(e.target.value)} className="w-44 max-md:w-28">
-        <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
-        {g.realms.map((r) => (
-          <NativeSelectOption key={r.id} value={r.id}>
-            {`${g.realmLabel(r)} · ${r.cidr}`}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+      {select}
+    </div>
+  ) : (
+    <div className="ml-auto flex min-w-0 md:hidden">
+      <label htmlFor={id} className="sr-only">
+        Realm
+      </label>
+      {select}
     </div>
   )
 }

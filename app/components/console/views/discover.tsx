@@ -32,7 +32,7 @@ import { ServiceSheet, type OpenPair } from "@/components/console/inventory/serv
 import { ALL_REALMS, discoverHref, inventoryHref, scopeFrom } from "@/components/console/inventory/vocabulary"
 import { stagger, staggerItem } from "@/components/console/motion"
 import { Loading, Note, Page, PageHeader } from "@/components/console/primitives"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import { useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
@@ -69,7 +69,11 @@ function Discover() {
   const cbom = scope.realm === ALL_REALMS ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)
 
   const header = (
-    <PageHeader title="Discover" description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints.">
+    <PageHeader
+      title="Discover"
+      description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints."
+      scope={g.can.audit && <RealmScope place="page" />}
+    >
       {g.can.audit && (
         <ScopeControls>
           <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />

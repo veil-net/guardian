@@ -18,7 +18,7 @@ import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import { Loading, Note, Page, PageHeader, Segmented } from "@/components/console/primitives"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
   useRealmInventoryMachines,
@@ -66,6 +66,7 @@ function Inventory() {
   const header = (
     <PageHeader
       title="Inventory"
+      scope={g.can.audit && <RealmScope place="page" />}
       description="Every key exchange observed in the fleet's traffic, with its quantum risk."
       info={{
         label: "About the PQC inventory",

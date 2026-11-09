@@ -37,7 +37,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ago, ftime, short } from "@/lib/guardian/format"
 import { toneText } from "@/lib/guardian/tone"
 import { useConsole } from "@/hooks/use-console"
@@ -107,6 +107,7 @@ function Renewals() {
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
+        scope={g.can.audit && <RealmScope place="page" />}
         description="Every node credential renewal attempt."
         info={{
           label: "About renewals",

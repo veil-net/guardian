@@ -25,7 +25,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
@@ -63,6 +63,7 @@ function Access() {
     <Page>
       <PageHeader
         title="Access"
+        scope={<RealmScope place="page" />}
         description={`Compartments, reachability, blocks and control activity in ${r.label}.`}
         info={{
           label: "About access",

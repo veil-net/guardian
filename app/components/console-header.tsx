@@ -26,9 +26,9 @@ import { useAudit } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 
 /**
- * The page's place, the realm scope every page reads, the jump palette, and on
- * a phone the logo and the account menu, which hold what the rail holds on a
- * wide screen.
+ * The page's place, the realm scope (from `md` up; a phone has it beside the
+ * title of a page that reads a realm), the jump palette, and on a phone the
+ * logo and the account menu, which hold what the rail holds on a wide screen.
  */
 export function ConsoleHeader() {
   const g = useConsole()
@@ -77,25 +77,20 @@ export function ConsoleHeader() {
         <ShieldIcon className="size-4" />
         <span className="sr-only">{g.deployment.name}: overview</span>
       </Link>
-      {/* On a phone the crumbs give way to the realm scope, shortened rather than pushed out of the header: the ones before the page first. */}
       <Breadcrumb className="min-w-0 max-md:flex-1">
         <BreadcrumbList className="flex-nowrap">
           {grouped && (
             <>
-              <BreadcrumbItem className="min-w-0 shrink-4">
-                <BreadcrumbLink render={<Link href={product.href} />} className="truncate">
-                  {product.title}
-                </BreadcrumbLink>
+              <BreadcrumbItem>
+                <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>
           )}
           {beneath && page && (
             <>
-              <BreadcrumbItem className="min-w-0 shrink-4">
-                <BreadcrumbLink render={<Link href={page.href} />} className="truncate">
-                  {page.title}
-                </BreadcrumbLink>
+              <BreadcrumbItem>
+                <BreadcrumbLink render={<Link href={page.href} />}>{page.title}</BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>
@@ -105,7 +100,7 @@ export function ConsoleHeader() {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <RealmScope />
+      <RealmScope place="header" />
       <div className="md:ml-auto">
         <CommandPalette />
       </div>

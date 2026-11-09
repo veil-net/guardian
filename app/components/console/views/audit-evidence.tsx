@@ -48,7 +48,7 @@ import {
   tableHeadRow,
   TableRows,
 } from "@/components/console/primitives"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ProductPages } from "@/components/product-pages"
 import {
   evidenceHref,
@@ -97,6 +97,7 @@ export function AuditEvidenceView() {
   const header = (
     <PageHeader
       title="Evidence"
+      scope={g.can.audit && <RealmScope place="page" />}
       description="Evidence items to download individually or as a signed evidence pack."
       info={{
         label: "About evidence",

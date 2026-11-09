@@ -14,7 +14,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { ScopeControls } from "@/components/console/discover/scope"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import {
@@ -113,6 +113,7 @@ function Telemetry() {
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
+        scope={<RealmScope place="page" />}
         description={`Current readings and the last hour for nodes in ${realmName}.`}
         info={{
           label: "About telemetry",

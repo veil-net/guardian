@@ -18,7 +18,7 @@ import {
   useScopeRealms,
 } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { InfoTip } from "@/components/console/info-tip"
 import { Deadlines, TrendChart } from "@/components/console/inventory/charts"
 import { NothingAssessed } from "@/components/console/inventory/empty"
@@ -78,7 +78,11 @@ function Plan() {
   const alt = useScopedInventory(realms, { ...filters, policy: other }, { enabled: g.can.audit })
 
   const header = (
-    <PageHeader title="Migration plan" description="Remediation steps ranked by the at-risk traffic each makes quantum-safe.">
+    <PageHeader
+      title="Migration plan"
+      description="Remediation steps ranked by the at-risk traffic each makes quantum-safe."
+      scope={g.can.audit && <RealmScope place="page" />}
+    >
       {g.can.audit && (
         <ScopeControls>
           <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />

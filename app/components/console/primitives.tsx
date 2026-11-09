@@ -110,12 +110,15 @@ export function HeaderFold({ className, children }: { className?: string; childr
 /**
  * A page's title, one short line under it, and its actions, pinned at the
  * top as the page scrolls (`StickyHeader`). Anything longer than that line
- * goes in `info`, behind the mark beside the title.
+ * goes in `info`, behind the mark beside the title. A page that reads the
+ * realm scope passes its select as `scope`, drawn at the title's end on a
+ * phone (`RealmScope place="page"`); from `md` up the top bar has it.
  */
 export function PageHeader({
   title,
   description,
   info,
+  scope,
   children,
   className,
 }: {
@@ -123,15 +126,18 @@ export function PageHeader({
   description?: React.ReactNode
   /** The why of the page, for the mark beside its title. */
   info?: { label: string; text: React.ReactNode }
+  /** The realm scope's select, for a page that reads it. */
+  scope?: React.ReactNode
   children?: React.ReactNode
   className?: string
 }) {
   return (
     <StickyHeader className={cn("flex flex-wrap items-end gap-x-4 gap-y-3", className)}>
-      <div className="min-w-0 max-w-3xl">
+      <div className={cn("min-w-0 max-w-3xl", scope && "max-md:w-full")}>
         <div className="flex items-center gap-1.5">
           <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl">{title}</h1>
           {info && <InfoTip label={info.label}>{info.text}</InfoTip>}
+          {scope}
         </div>
         {description && (
           <HeaderFold>

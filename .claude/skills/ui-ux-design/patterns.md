@@ -39,7 +39,7 @@ the code is the reference, and this page says when to reach for which.
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
 | A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
 | Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (group in mono, `ClassTag` beside it: the class's words with its mark, never a badge), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx`, `certificates/vocabulary.tsx` |
-| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select), `useRealmScopeSync`; the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
+| The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`), `useRealmScopeSync`; the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
 | What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice`, `ExportMenu`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
@@ -344,9 +344,11 @@ line names (a person, a certificate) is the link or button in it. A table inside
 ## The realm scope
 
 - One realm scope for every page, in the top bar beside the breadcrumb: "All
-  realms", then each active realm with its range (`RealmScope`). On a phone it
-  is the same select in the header, named for a screen reader only. None with
-  a single realm.
+  realms", then each active realm with its range (`RealmScope place="header"`).
+  On a phone it sits at the title's end of a page that reads a realm, pinned
+  with the page's header (`PageHeader scope={<RealmScope place="page" />}`),
+  named for a screen reader only; one select is drawn at a time. None with a
+  single realm.
 - It is shared state, an id in `useScopeStore` (`ALL_REALMS` for every realm),
   kept in step with the address: a `?realm=` arriving (a link, the palette, a
   reload, back) sets it; a page that reads a realm writes it into its address
@@ -396,8 +398,8 @@ overview reads every source).
 - Its height is measured once by a ResizeObserver into `--page-header`, which
   `dataPanel` and `filterRail` subtract, so a fitted table still fits.
 - On a phone, once scrolled, the title shrinks to `text-xl` and the
-  description folds (`HeaderFold`, inert while folded); the actions stay at
-  the full width.
+  description folds (`HeaderFold`, inert while folded); the realm scope at the
+  title's end and the actions, at the full width, stay.
 
 ## Printing
 
@@ -464,8 +466,8 @@ The print button calls the browser's own print, which needs no route.
 - The header is sticky and translucent (`bg-background/80 backdrop-blur-md`),
   with a rule under it once the page scrolls (`useScroll`). It holds the
   breadcrumb (`Product / Page`, a realm beneath Realms, a person beneath
-  People), the realm scope (`RealmScope`) and the jump palette's button; the
-  theme and the role are in the account menu. The page's own header pins
+  People), the realm scope (`RealmScope`, from `md` up) and the jump
+  palette's button; the theme and the role are in the account menu. The page's own header pins
   under it (Page header).
 - `CommandPalette` lists the products, their pages, the realms, the nodes,
   the people and the audits (once something is typed; people and audits for an
@@ -481,6 +483,6 @@ The print button calls the browser's own print, which needs no route.
   for a user), each leading to its overview, where `ProductPages` lists the
   product's own pages with the sidebar's counts. Tapping the current product's
   tab goes back to that list. The header holds the logo, the breadcrumb, the
-  realm scope, the palette and the account menu, which also holds Stack &
-  compliance and Settings. The page ends `pb-24` clear of the tab bar. The node
+  palette and the account menu, which also holds Stack & compliance and
+  Settings; the realm scope is in the page's header. The page ends `pb-24` clear of the tab bar. The node
   sheet comes from the bottom (`side="bottom"`, `top-10`, a grab mark).
