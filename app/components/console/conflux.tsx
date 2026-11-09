@@ -75,15 +75,7 @@ export function ConfluxPanel() {
   return (
     <Card id="conflux" className="scroll-mt-20 gap-0 py-0">
       <PanelHeader
-        title={
-          <span className="flex items-center gap-1.5">
-            conflux
-            <InfoTip label="About conflux builds">
-              Guardian checks the channel hourly, and serves a build only if it matches SHA256SUMS and the GitHub
-              digest and is pinned to this tree&apos;s genesis.
-            </InfoTip>
-          </span>
-        }
+        title="conflux"
         meta={<span className="max-sm:hidden">The release this stack runs and serves to its nodes</span>}
         action={
           g.can.realm &&
@@ -116,8 +108,8 @@ export function ConfluxPanel() {
         <Note className="m-4">{q.error?.message ?? "The conflux release could not be loaded."}</Note>
       ) : (
         <div className="flex flex-col xl:flex-row xl:items-start">
-          <div className="flex flex-col gap-3 border-b px-4 py-3.5 xl:w-100 xl:shrink-0 xl:border-b-0">
-            <dl className="flex flex-col gap-2 text-xs">
+          <div className="flex flex-col gap-3.5 border-b p-4 xl:w-90 xl:shrink-0 xl:border-b-0">
+            <dl className="flex flex-col gap-2.5 text-xs">
               <Fact k="Channel">
                 {c.channel ?? "local"}{" "}
                 <span className="text-muted-foreground">
@@ -150,23 +142,28 @@ export function ConfluxPanel() {
               </Fact>
             </dl>
             {c.status.refused && (
-              <p className="flex items-start gap-2 bg-muted px-3 py-2.5 text-xs">
-                <StatusDot tone="warn" className="mt-1.5" />
+              <p className="flex items-start gap-2 bg-foreground/24 px-3 py-2.5 text-xs dark:bg-foreground/16">
+                <StatusDot tone="default" className="mt-1.5" />
                 <span className="flex-1">
-                  <b className="font-semibold">Refused</b>{" "}
-                  <span className="font-mono">{commit(c.status.refused.commit)}</span> · {c.status.refused.reason}. Still
-                  serving <span className="font-mono">{commit(c.commit)}</span>.
+                  <b className="font-semibold">
+                    Release <span className="font-mono">{commit(c.status.refused.commit)}</span> refused
+                  </b>{" "}
+                  · {c.status.refused.reason}. Still serving <span className="font-mono">{commit(c.commit)}</span>.
                 </span>
               </p>
             )}
             {c.status.lastError && (
-              <p className="flex items-start gap-2 bg-muted px-3 py-2.5 text-xs">
+              <p className="flex items-start gap-2 bg-destructive/12 px-3 py-2.5 text-xs dark:bg-destructive/26">
                 <StatusDot tone="bad" className="mt-1.5" />
-                <span className="flex-1">
+                <span className="flex-1 wrap-anywhere">
                   <b className="font-semibold">Last check failed</b> · {c.status.lastError}
                 </span>
               </p>
             )}
+            <p className="text-xs text-muted-foreground">
+              A build is served only if it matches SHA256SUMS and the GitHub digest, and is pinned to this tree&apos;s
+              genesis.
+            </p>
           </div>
           <div className="min-w-0 flex-1 xl:border-l">
             {c.binaries.length === 0 ? (
@@ -258,7 +255,7 @@ export function ConfluxPanel() {
 function Fact({ k, children }: { k: string; children: React.ReactNode }) {
   return (
     <div className="flex items-baseline gap-3">
-      <dt className="w-26 shrink-0 text-muted-foreground">{k}</dt>
+      <dt className="w-24 shrink-0 text-muted-foreground">{k}</dt>
       <dd className="min-w-0 flex-1 font-mono">{children}</dd>
     </div>
   )
