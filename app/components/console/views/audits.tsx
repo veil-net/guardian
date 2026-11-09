@@ -2,35 +2,53 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ChevronRightIcon, PlusIcon } from "lucide-react"
+import { useRouter } from "next/navigation"
+import { ChevronRightIcon, PackageIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { auditHref, frameworksWords, Mark, periodWords } from "@/components/console/audit/vocabulary"
-import { auditorOf, AuditMembers, AuditEvidence, closedReason, FrameworkChips, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
-import { NoMatch, TableRefresh } from "@/components/console/data-toolbar"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import {
+  auditSaid,
+  auditHref,
+  FRAMEWORK_IDS,
+  frameworksWords,
+  frameworkWord,
+  Mark,
+  periodWords,
+  REQUEST_SAID,
+} from "@/components/console/audit/vocabulary"
+import { auditorOf, AuditEvidence, AuditMembers, closedReason, CloseAudit, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import {
   Blocked,
-  FactFlow,
+  dataPanel,
+  dataPanelBody,
   linkText,
   Loading,
   Note,
   Page,
   PageHeader,
   PanelHeader,
+  rowOpenProps,
+  Segmented,
+  StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
+  TableRows,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
-import { useAudit, useAudits, useRefreshAudits } from "@/hooks/use-audit"
+import { auditPackHref, useAudit, useAuditDetails, useAudits, useRefreshAudits } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
-import type { ApiAudit } from "@/lib/guardian/api-types"
+import type { ApiAudit, ApiAuditDetail, ApiAuditRequest } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
+import type { Tone } from "@/lib/guardian/tone"
 import { useUiStore } from "@/stores/ui"
 
 const head = tableHead
@@ -39,13 +57,14 @@ const cell = tableCell
 /** Why a role below auditor reads no audit. */
 const NEEDS_ROLE = "Audits are available to the Auditor, Manager and Admin roles, and to admitted external auditors."
 
-const auditSaid = (a: Pick<ApiAudit, "status">) => (a.status === "open" ? { tone: "ok" as const, word: "Open" } : { tone: "muted" as const, word: "Closed" })
+type StatusFilter = "all" | ApiAudit["status"]
 
 /**
- * The audits outside auditors work in: each one's frameworks, period and
- * state, leading to the audit. An admin opens one; auditors and up read every
- * one; an outside auditor, only those it is a member of. Read without the
- * fleet, so the outside auditor's console shows it too.
+ * The audits outside auditors work in, a fitted table: each one's frameworks,
+ * period, its external auditors and its requests, and its state, leading to
+ * the audit. An admin opens one; auditors and up read every one; an outside
+ * auditor, only those it is a member of. Read without the fleet, so the
+ * outside auditor's console shows it too.
  */
 export function AuditsView() {
   const op = useOperator()
@@ -70,8 +89,7 @@ export function AuditsView() {
       )}
     </PageHeader>
   )
-  if (!reads)
-    return <NeedsAuditor header={header} title="Auditor role required" text={NEEDS_ROLE} />
+  if (!reads) return <NeedsAuditor header={header} title="Auditor role required" text={NEEDS_ROLE} />
   return (
     <Page className="flex-1">
       {header}
@@ -81,102 +99,231 @@ export function AuditsView() {
   )
 }
 
+/** Who works in an audit, as a cell says it: its auditors now by name, or none, and what the record holds of them. */
+function membersOf(a: ApiAuditDetail | undefined) {
+  if (!a) return null
+  const now = a.members.filter((m) => !m.removedAt)
+  const gone = a.members.length - now.length
+  return {
+    tone: (now.length ? "ok" : "muted") as Tone,
+    words: now.length ? now.map((m) => m.username).join(", ") : "None admitted",
+    mono: now.length > 0,
+    meta: now.length || gone ? [`${now.length} admitted`, gone ? `${gone} removed` : null].filter(Boolean).join(" · ") : a.status === "open" ? "Admit from the audit page" : "",
+  }
+}
+
+/** An audit's requests, as a cell says them: how many wait on someone, and how the rest settled. */
+function requestsOf(a: ApiAuditDetail | undefined) {
+  if (!a) return null
+  const n = (s: ApiAuditRequest["status"]) => a.requests.filter((r) => r.status === s).length
+  if (!a.requests.length) return { tone: "muted" as Tone, words: "None raised", meta: "" }
+  const open = n("open")
+  const settled = [`${a.requests.length} raised`, n("answered") ? `${n("answered")} answered` : null, n("accepted") ? `${n("accepted")} accepted` : null, n("rejected") ? `${n("rejected")} rejected` : null]
+  return {
+    tone: open ? REQUEST_SAID.open.tone : n("answered") ? REQUEST_SAID.answered.tone : REQUEST_SAID.accepted.tone,
+    words: open ? `${open} open` : n("answered") ? `${n("answered")} awaiting a decision` : "All settled",
+    meta: settled.filter(Boolean).join(" · "),
+  }
+}
+
 function AuditList() {
   const op = useOperator()
-  const audits = useAudits(op.can.audit || op.externalAuditor)
+  const router = useRouter()
+  const reads = op.can.audit || op.externalAuditor
+  const audits = useAudits(reads)
   const refresh = useRefreshAudits()
   const all = Object.values(audits.data ?? {}).sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.localeCompare(a.createdAt))
+  // Each audit's members and requests, one read each under the audit's own key.
+  const details = useAuditDetails(
+    all.map((a) => a.id),
+    reads
+  )
+  const detailOf = (id: string) => details.data.find((d) => d.id === id)
+  const [query, setQuery] = React.useState("")
+  const [status, setStatus] = React.useState<StatusFilter>("all")
+  const [framework, setFramework] = React.useState("")
+  const q = query.trim().toLowerCase()
+  const ofFramework = all.filter((a) => !framework || a.frameworks.includes(framework))
+  const rows = ofFramework
+    .filter((a) => status === "all" || a.status === status)
+    .filter(
+      (a) =>
+        !q ||
+        `${a.name} ${a.frameworks.map(frameworkWord).join(" ")} ${(detailOf(a.id)?.members ?? []).map((m) => m.username).join(" ")}`.toLowerCase().includes(q)
+    )
+  const { pageRows, pager } = usePager(rows, 10, `${status}|${framework}|${q}`)
+  const narrowed = status !== "all" || framework !== "" || q !== ""
+  const clear = () => {
+    setStatus("all")
+    setFramework("")
+    setQuery("")
+  }
 
   return (
-    <Card className="gap-0 py-0">
-      <PanelHeader title="Audits" meta="Open first, newest first" action={<TableRefresh refresh={refresh} label="Refresh audits" className="ml-0" />} />
-      <ul aria-label="Audits" className="divide-y md:hidden">
-        {all.map((a) => (
-          <li key={a.id}>
-            <Link href={auditHref(a.id)} className="flex min-h-14 items-center gap-3 px-4 py-2.5 outline-none active:bg-muted focus-visible:bg-muted">
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-medium">
-                    <span className="sr-only">Open </span>
-                    {a.name}
-                  </span>
-                  <Mark said={auditSaid(a)} className="shrink-0 text-xs" />
-                </span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {frameworksWords(a.frameworks)} · {periodWords(a.period)}
-                </span>
-              </span>
-              <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <Table className="text-sm max-md:hidden">
-        <TableHeader>
-          <TableRow className={tableHeadRow}>
-            <TableHead className={head}>Audit</TableHead>
-            <TableHead className={cn(head, "w-56")}>Frameworks</TableHead>
-            <TableHead className={cn(head, "w-60")}>Period</TableHead>
-            <TableHead className={cn(head, "w-28")}>Status</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {all.map((a) => (
-            <TableRow key={a.id} className="hover:bg-muted/50">
-              <TableCell className={cell}>
-                <Link href={auditHref(a.id)} className={cn(linkText, "font-medium")}>
-                  {a.name}
-                </Link>
-                <span className="block text-xs text-muted-foreground">
-                  Created by {a.createdBy}, {fdate(a.createdAt)}
-                </span>
-              </TableCell>
-              <TableCell className={cn(cell, "whitespace-normal")}>
-                <FrameworkChips ids={a.frameworks} />
-              </TableCell>
-              <TableCell className={cn(cell, "text-xs")}>{periodWords(a.period)}</TableCell>
-              <TableCell className={cell}>
-                <Mark said={auditSaid(a)} />
-              </TableCell>
-            </TableRow>
+    <Card className={cn("gap-0 py-0", dataPanel)}>
+      <DataToolbar>
+        <TableSearch value={query} onChange={setQuery} placeholder="Audit name, framework or member" label="Search audits" className="sm:w-72" />
+        <Segmented
+          className="max-w-full overflow-x-auto"
+          label="Filter audits"
+          value={status}
+          onValueChange={setStatus}
+          items={[
+            { value: "all", label: "All", count: ofFramework.length },
+            { value: "open", label: "Open", count: ofFramework.filter((a) => a.status === "open").length },
+            { value: "closed", label: "Closed", count: ofFramework.filter((a) => a.status === "closed").length },
+          ]}
+        />
+        <NativeSelect size="sm" aria-label="Framework" value={framework} onChange={(e) => setFramework(e.target.value)}>
+          <NativeSelectOption value="">All frameworks</NativeSelectOption>
+          {FRAMEWORK_IDS.map((f) => (
+            <NativeSelectOption key={f} value={f}>
+              {frameworkWord(f)}
+            </NativeSelectOption>
           ))}
-        </TableBody>
-      </Table>
-      {audits.isPending && <Loading label="Loading audits…" lines={3} className="p-4" />}
-      {!audits.isPending && all.length === 0 && (
-        <NoMatch>
-          {audits.error
-            ? audits.error.message
-            : op.can.audit
-              ? "No audits. An admin can create one and admit external auditors."
-              : "You are not a member of any audit. An admin can admit your account."}
-        </NoMatch>
-      )}
+        </NativeSelect>
+        <TableRefresh refresh={refresh} label="Refresh audits" />
+      </DataToolbar>
+      <div className={cn("flex-1", dataPanelBody)}>
+        <ul aria-label="Audits" className="divide-y md:hidden">
+          {pageRows.map((a) => {
+            const m = membersOf(detailOf(a.id))
+            const r = requestsOf(detailOf(a.id))
+            return (
+              <li key={a.id}>
+                <Link href={auditHref(a.id)} className="flex min-h-14 items-center gap-3 px-4 py-2.5 outline-none active:bg-muted focus-visible:bg-muted">
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate font-medium">
+                        <span className="sr-only">Open </span>
+                        {a.name}
+                      </span>
+                      <Mark said={auditSaid(a)} className="shrink-0 text-xs" />
+                    </span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {frameworksWords(a.frameworks)} · {periodWords(a.period)}
+                    </span>
+                    {m && r && (
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {m.words} · {r.words}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
+        <Table className="min-w-250 text-sm max-md:hidden">
+          <TableHeader>
+            <TableRow className={tableHeadRow}>
+              <TableHead className={head}>Audit</TableHead>
+              <TableHead className={cn(head, "w-32")}>Frameworks</TableHead>
+              <TableHead className={cn(head, "w-50")}>Period</TableHead>
+              <TableHead className={cn(head, "w-48")}>External auditors</TableHead>
+              <TableHead className={cn(head, "w-56")}>Requests</TableHead>
+              <TableHead className={cn(head, "w-24")}>Status</TableHead>
+              <TableHead className={cn(head, "w-8")}>
+                <span className="sr-only">Open</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableRows animateKey={`${status}|${framework}|${pager.page}|${pager.size}`}>
+            {pageRows.map((a) => {
+              const m = membersOf(detailOf(a.id))
+              const r = requestsOf(detailOf(a.id))
+              const row = rowOpenProps(() => router.push(auditHref(a.id)))
+              return (
+                <TableRow key={a.id} {...row} className={cn(row.className, "hover:bg-muted")}>
+                  <TableCell className={cn(cell, "whitespace-normal")}>
+                    <Link
+                      href={auditHref(a.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="block font-medium underline-offset-4 outline-none hover:underline focus-visible:underline"
+                    >
+                      {a.name}
+                    </Link>
+                    <span className="block text-xs text-muted-foreground">
+                      Created by <span className="font-mono">{a.createdBy}</span>, {fdate(a.createdAt)}
+                    </span>
+                  </TableCell>
+                  <TableCell className={cn(cell, "whitespace-normal")}>{frameworksWords(a.frameworks)}</TableCell>
+                  <TableCell className={cn(cell, "text-xs tabular-nums")}>{periodWords(a.period)}</TableCell>
+                  <TableCell className={cn(cell, "whitespace-normal")}>
+                    {m ? (
+                      <>
+                        <span className="flex items-center gap-1.5">
+                          <StatusDot tone={m.tone} className="size-2" />
+                          <span className={cn("truncate", m.mono && "font-mono")}>{m.words}</span>
+                        </span>
+                        {m.meta && <span className="block text-xs text-muted-foreground">{m.meta}</span>}
+                      </>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">…</span>
+                    )}
+                  </TableCell>
+                  <TableCell className={cn(cell, "whitespace-normal")}>
+                    {r ? (
+                      <>
+                        <span className="flex items-center gap-1.5">
+                          <StatusDot tone={r.tone} className="size-2" />
+                          {r.words}
+                        </span>
+                        {r.meta && <span className="block text-xs text-muted-foreground tabular-nums">{r.meta}</span>}
+                      </>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">…</span>
+                    )}
+                  </TableCell>
+                  <TableCell className={cell}>
+                    <Mark said={auditSaid(a)} />
+                  </TableCell>
+                  <TableCell className={cell}>
+                    <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5" />
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableRows>
+        </Table>
+        {audits.isPending && <Loading label="Loading audits…" lines={3} className="p-4" />}
+        {!audits.isPending && rows.length === 0 && (
+          <NoMatch onClear={narrowed ? clear : undefined}>
+            {audits.error
+              ? audits.error.message
+              : narrowed
+                ? "No audit matches. Closed audits stay listed here, read-only, with their requests and members."
+                : op.can.audit
+                  ? "No audits. An admin can create one and admit external auditors."
+                  : "You are not a member of any audit. An admin can admit your account."}
+          </NoMatch>
+        )}
+      </div>
+      {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
 }
 
+type RequestFilter = "all" | ApiAuditRequest["status"]
+
 /**
- * One audit: its requests and their conversations, who works in it, and its
- * evidence for its period. An outside auditor raises and decides; managers
- * answer; an admin admits and removes. An audit this reader may not read is
- * not found, whether it exists or not.
+ * One audit: its frameworks, period and state in its header with the pack for
+ * its period; its requests, each with its conversation, filtered by status;
+ * who works in it, and its evidence for its period; an admin's close last.
+ * An outside auditor raises and decides; managers answer; an admin admits,
+ * removes and closes. An audit this reader may not read is not found,
+ * whether it exists or not.
  */
 export function AuditView({ id }: { id: string }) {
   const op = useOperator()
   const reads = op.can.audit || op.externalAuditor
   const audit = useAudit(id, reads)
   const [raising, setRaising] = React.useState(false)
+  const [filter, setFilter] = React.useState<RequestFilter>("all")
   const a = audit.data
 
-  if (!reads)
-    return (
-      <NeedsAuditor
-        header={<PageHeader title="Audit" />}
-        title="Auditor role required"
-        text={NEEDS_ROLE}
-      />
-    )
+  if (!reads) return <NeedsAuditor header={<PageHeader title="Audit" />} title="Auditor role required" text={NEEDS_ROLE} />
   // The API names no audit it will not show; a malformed id is no audit either.
   if (audit.error instanceof ApiError && (audit.error.status === 404 || audit.error.status === 400))
     return (
@@ -198,12 +345,34 @@ export function AuditView({ id }: { id: string }) {
     )
 
   const closed = closedReason(a)
-  const open = a.requests.filter((r) => r.status === "open").length
   const member = auditorOf(a, op)
+  const count = (s: ApiAuditRequest["status"]) => a.requests.filter((r) => r.status === s).length
+  const shown = [...a.requests]
+    .filter((r) => filter === "all" || r.status === filter)
+    .sort((x, y) => Number(x.status !== "open") - Number(y.status !== "open") || y.raisedAt.localeCompare(x.raisedAt))
+  const what = `${frameworksWords(a.frameworks)}, ${periodWords(a.period)}`
 
   return (
     <Page className="flex-1">
-      <PageHeader title={a.name} description={`${frameworksWords(a.frameworks)} · ${periodWords(a.period)}`}>
+      <PageHeader
+        title={a.name}
+        status={<Mark said={auditSaid(a)} />}
+        description={
+          <>
+            {frameworksWords(a.frameworks)} · {periodWords(a.period)} · created by <span className="font-mono">{a.createdBy}</span>, {fdate(a.createdAt)}
+            {a.closedAt && (
+              <>
+                {" "}
+                · closed by <span className="font-mono">{a.closedBy}</span>, {fdate(a.closedAt)}
+              </>
+            )}
+          </>
+        }
+      >
+        <a href={auditPackHref(a.id)} download className={cn(buttonVariants({ variant: "outline" }))} aria-label={`Download evidence pack for ${what}`}>
+          <PackageIcon data-icon="inline-start" />
+          Download evidence pack
+        </a>
         {member &&
           (closed ? (
             <Blocked reason={closed}>
@@ -219,54 +388,59 @@ export function AuditView({ id }: { id: string }) {
             </Button>
           ))}
       </PageHeader>
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <section aria-labelledby="audit-requests" className="min-w-0 lg:col-span-2">
+      <div className="flex flex-wrap items-start gap-4">
+        <section aria-labelledby="audit-requests" className="min-w-0 grow-999 basis-150">
           <Card className="gap-0 py-0">
             <PanelHeader
               title={<span id="audit-requests">Requests</span>}
-              meta={a.requests.length ? `${a.requests.length} raised · ${open} open` : undefined}
+              meta={a.requests.length ? `${a.requests.length} raised · ${count("open")} open` : undefined}
+              action={
+                a.requests.length > 0 && (
+                  <Segmented
+                    label="Filter requests"
+                    value={filter}
+                    onValueChange={setFilter}
+                    className="max-w-full overflow-x-auto"
+                    items={[
+                      { value: "all", label: "All", count: a.requests.length },
+                      { value: "open", label: "Open", count: count("open") },
+                      { value: "answered", label: "Answered", count: count("answered") },
+                      { value: "accepted", label: "Accepted", count: count("accepted") },
+                      { value: "rejected", label: "Rejected", count: count("rejected") },
+                    ]}
+                  />
+                )
+              }
             />
             {a.requests.length === 0 ? (
               <p className="px-4 py-3 text-sm text-muted-foreground">
                 {op.externalAuditor ? "No requests. Raise a request for the evidence you need." : "No requests. The audit's external auditors raise requests here."}
               </p>
+            ) : shown.length === 0 ? (
+              <NoMatch onClear={() => setFilter("all")}>No request matches.</NoMatch>
             ) : (
               <ul aria-label="Requests" className="divide-y">
-                {[...a.requests]
-                  .sort((x, y) => Number(x.status !== "open") - Number(y.status !== "open") || y.raisedAt.localeCompare(x.raisedAt))
-                  .map((r) => (
-                    <RequestItem key={r.id} audit={a} request={r} />
-                  ))}
+                {shown.map((r) => (
+                  <RequestItem key={r.id} audit={a} request={r} />
+                ))}
               </ul>
             )}
           </Card>
         </section>
-        <div className="flex min-w-0 flex-col gap-4">
-          <Card className="gap-0 py-0">
-            <PanelHeader title="Audit details" />
-            <FactFlow
-              stack
-              className="p-4"
-              facts={[
-                { key: "status", k: "Status", v: <Mark said={auditSaid(a)} /> },
-                { key: "frameworks", k: "Frameworks", v: <FrameworkChips ids={a.frameworks} /> },
-                { key: "period", k: "Period", v: periodWords(a.period) },
-                { key: "opened", k: "Created", v: `by ${a.createdBy}, ${fdate(a.createdAt)}` },
-                ...(a.closedAt ? [{ key: "closed", k: "Closed", v: `by ${a.closedBy}, ${fdate(a.closedAt)}` }] : []),
-              ]}
-            />
-          </Card>
+        <div className="flex min-w-0 grow basis-90 flex-col gap-4">
           <Card className="gap-0 py-0">
             <PanelHeader title="Members" meta="Admitted external auditors" />
             <AuditMembers audit={a} />
           </Card>
           <Card className="gap-0 py-0">
-            <PanelHeader title="Evidence" meta="Limited to the audit period" />
+            <PanelHeader title="Evidence" meta={`For the audit period${op.can.audit ? "" : " · cited in answers"}`} />
             <AuditEvidence audit={a} />
           </Card>
+          <CloseAudit audit={a} />
         </div>
       </div>
       <RaiseRequestDialog audit={a} open={raising} onOpenChange={setRaising} />
     </Page>
   )
 }
+

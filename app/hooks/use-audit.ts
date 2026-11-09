@@ -411,6 +411,22 @@ function useAuditMember() {
   })
 }
 
+/**
+ * `POST /audit/audits/:id/close`. Admin. It answers the audit as closed, read
+ * and never written again: its own key holds it, and the list its state.
+ */
+function useCloseAudit() {
+  return useMutation({
+    mutationFn: async (id: string) => read<ApiAuditDetail>(await fetch(`${auditPath(id)}/close`, { method: "POST" })),
+    onSuccess: (audit, _vars, _result, { client }) => {
+      client.setQueryData(auditKeys.auditOf(audit.id), audit)
+      const { id, name, frameworks, period, status, createdBy, createdAt, closedBy, closedAt } = audit
+      const listed: ApiAudit = { id, name, frameworks, period, status, createdBy, createdAt, closedBy, closedAt }
+      client.setQueryData<ById<ApiAudit>>(auditKeys.audits, (map) => (map ? { ...map, [id]: listed } : map))
+    },
+  })
+}
+
 /** Raise, comment on, answer or decide a request. Who may do which is the API's. */
 function useAuditRequest() {
   return useMutation({
@@ -445,6 +461,7 @@ export {
   useAuditMember,
   useAuditRequest,
   useAudits,
+  useCloseAudit,
   useCreateAudit,
   useRefreshAudits,
   useAuditTest,
