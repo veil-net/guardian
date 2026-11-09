@@ -62,6 +62,14 @@ export interface ApiAccount {
   lockedOut: boolean | null
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean
+  /**
+   * When it was disabled and by whom (a username, or a Keycloak id when the
+   * admin's token carried none), from guardian's record of the disable: set
+   * only while it is disabled and that disable is the latest enable or
+   * disable made here; null otherwise, and for one disabled in Keycloak's own console.
+   */
+  disabledAt: string | null
+  disabledBy: string | null
 }
 
 export interface ApiAccounts {

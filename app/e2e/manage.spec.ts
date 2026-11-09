@@ -65,6 +65,27 @@ test("accounts needing attention: locked out High, pending setup Medium, disable
   await expect(page.getByRole("heading", { level: 1, name: "Thi Nguyen" })).toBeVisible()
 })
 
+test("an account disabled here says by whom and when, and once enabled says neither", async ({ page }) => {
+  await page.goto("/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002")
+  await page.getByRole("button", { name: "Disable", exact: true }).click()
+  await dialog(page, "Disable m.hale?").getByRole("button", { name: "Disable account" }).click()
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeVisible()
+
+  // The answer to the change carries who and when, and the overview says them.
+  await openPage(page, "Manage")
+  const hale = items(page, "Accounts needing attention").filter({ hasText: "Morgan Hale" })
+  await expect(hale).toContainText("Morgan Hale: disabled, still holds a role")
+  await expect(hale).toContainText("Disabled 23 Sep by Rhea Okafor")
+
+  await page.goBack()
+  await page.getByRole("button", { name: "Enable", exact: true }).click()
+  await dialog(page, "Enable m.hale?").getByRole("button", { name: "Enable account" }).click()
+  await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible()
+  await openPage(page, "Manage")
+  await expect(items(page, "Accounts needing attention")).toHaveCount(3)
+  await expect(hale).toHaveCount(0)
+})
+
 test("an admin unlocks from the overview, and an auditor opens the account @desktop", async ({ page }) => {
   const attention = page.getByRole("region", { name: "Accounts needing attention", exact: true })
   // An auditor reads who is locked out, and opens the account.

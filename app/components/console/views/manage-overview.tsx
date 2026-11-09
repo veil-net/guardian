@@ -33,7 +33,7 @@ import {
 import { BarList, FactFlow, linkText, Loading, Note, Page, PageHeader, PanelHeader, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { careOf, machinesHref } from "@/components/console/protect/vocabulary"
 import { ProductPages } from "@/components/product-pages"
-import { useAccountEvents, useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
+import { useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
 import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
@@ -256,17 +256,15 @@ function AccountsNeedingAttention({
 }) {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
-  const events = useAccountEvents(g.can.audit)
   const unlock = useUnlockAccount()
   if (pending) return <PanelLoading title="Accounts needing attention" className={className} />
   if (error) return <PanelNote title="Accounts needing attention" note={error} className={className} />
 
-  /** When and by whom an account was disabled, from the newest page of the record. */
+  /** When and by whom an account was disabled, as the API reads it from the record of the disable; one disabled in Keycloak's own console says neither. */
   const disabledBy = (a: ApiAccount) => {
-    const e = (events.data ?? []).find((x) => x.action === "disabled" && x.target === a.username && x.outcome === "done")
-    if (!e) return "Disabled"
-    const by = people.find((p) => p.username === e.actor)
-    return `Disabled ${fday(e.at)} by ${by ? personName(by) : e.actor}`
+    if (!a.disabledAt || !a.disabledBy) return "Disabled"
+    const by = people.find((p) => p.username === a.disabledBy || p.id === a.disabledBy)
+    return `Disabled ${fday(a.disabledAt)} by ${by ? personName(by) : a.disabledBy}`
   }
   const cells = (a: ApiAccount) => [
     <span key="role" className="text-foreground/60">
