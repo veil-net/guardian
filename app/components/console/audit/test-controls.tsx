@@ -78,7 +78,7 @@ export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; classNa
         </EditForm>
       ) : (
         <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 items-center gap-1.5", className)}>
-          <span className={cn("truncate", test.owner ? "font-mono text-xs" : "text-xs text-muted-foreground")}>{test.owner ?? "Unassigned"}</span>
+          <span className={cn("truncate", test.owner ? "font-mono" : "text-muted-foreground")}>{test.owner ?? "Unassigned"}</span>
           {op.can.realm && (
             <EditButton
               ref={pencil}
@@ -95,8 +95,12 @@ export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; classNa
   )
 }
 
-/** How many days a test may stay wrong, past which it reads overdue; an admin's pencil beside it. */
-export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
+/**
+ * How many days a test may stay wrong, past which it reads overdue; an
+ * admin's pencil beside it. `stack` puts Overdue under the value, as a
+ * table's narrow column has it.
+ */
+export function TestDeadlineEdit({ test, stack = false, className }: { test: ApiAuditTest; stack?: boolean; className?: string }) {
   const op = useOperator()
   const configure = useConfigureAuditTest()
   const { editing, pencil, open, close } = useEditing()
@@ -133,7 +137,7 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
           onCancel={cancel}
           pending={configure.isPending}
           error={error}
-          aside="Leave empty for none"
+          aside="Empty for none"
           className={className}
         >
           <div className="flex items-center gap-2">
@@ -154,11 +158,10 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
           </div>
         </EditForm>
       ) : (
-        <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5", className)}>
-          <span className={cn("text-xs", test.deadlineDays === null ? "text-muted-foreground" : "font-mono")}>
+        <motion.span key="view" {...swap} className={cn("flex min-h-7 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5", className)}>
+          <span className={cn(test.deadlineDays === null ? "text-muted-foreground" : "font-mono tabular-nums")}>
             {test.deadlineDays === null ? "None" : `${test.deadlineDays} day${test.deadlineDays === 1 ? "" : "s"}`}
           </span>
-          {test.overdue && <Overdue />}
           {op.can.realm && (
             <EditButton
               ref={pencil}
@@ -169,6 +172,7 @@ export function TestDeadlineEdit({ test, className }: { test: ApiAuditTest; clas
               }}
             />
           )}
+          {test.overdue && <Overdue className={cn(stack ? "basis-full" : "ml-1")} />}
         </motion.span>
       )}
     </AnimatePresence>
@@ -212,6 +216,14 @@ export function RunTestsButton({ size = "default" }: { size?: "default" | "sm" }
     </Button>
   )
 }
+
+/** When the tests last ran, as the Tests page's header and the overview say it. */
+export const lastRun = (tests: Pick<ApiAuditTest, "checkedAt">[]) =>
+  tests
+    .map((t) => t.checkedAt)
+    .filter((x): x is string => !!x)
+    .sort()
+    .at(-1) ?? null
 
 /** A test's status as it reads in a row: the dot and the word, and since when. */
 export function TestStatusCell({ test }: { test: ApiAuditTest }) {
