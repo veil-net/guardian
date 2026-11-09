@@ -151,9 +151,11 @@ place. The header row is sentence case, muted, on the card.
   a table that must stay a table scrolls inside its own `overflow-x-auto` box.
 - The page header's primary action stays reachable at the top, the full width.
   Toolbars wrap. Grids fall to one column.
-- The tab bar moves between pages: Dashboard, Realms, Nodes, Renewals, and
-  More for the sidebar with the rest. Nothing sits under it: the page ends
-  clear of it.
+- The tab bar moves between the products the role may use: Overview,
+  Discover, Protect, Manage and Audit (Overview and Protect for a user). Each
+  leads to its product's overview, which lists the product's own pages at its
+  top (`ProductPages`); Stack & compliance and Settings are in the account
+  menu. Nothing sits under it: the page ends clear of it.
 - A sheet comes from the bottom, under the thumb, up to just below the top.
 - Dialogs keep a `max-h` with the body scrolling and the footer pinned.
 - Touch targets: a whole list row is the target; standalone touch actions use
