@@ -14,7 +14,9 @@ const grid = (page: Page, realm: string) => page.getByRole("table", { name: `Nod
 
 test("opens on the first sub-realm, with every active machine's compartments and the grid", async ({ page }) => {
   await page.goto("/protect/access")
-  await expect(page.getByRole("combobox", { name: /^Realm/ })).toHaveValue("office")
+  // The top bar's scope is every realm: Access reads one, the first sub-realm, and its line says which.
+  await expect(page.getByRole("combobox", { name: /^Realm/ })).toHaveValue("all")
+  await expect(page.getByText("Compartments, reachability, blocks and control activity in office.")).toBeVisible()
   await expect(page.getByText("Control from this console")).toBeVisible()
   const compartments = card(page, "Compartments")
   await expect(compartments).toContainText("6 nodes in 1 compartment")

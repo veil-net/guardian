@@ -65,8 +65,10 @@ test("needs attention lists the worst first, and each row leads to where it is d
   await expect(page.getByText(/^Showing \d+–\d+ of 2$/)).toBeVisible()
   await page.goBack()
 
+  // The realm the links above named is the top bar's scope now: the record opens on it, and its address keeps it.
   await rows.filter({ hasText: "refused in the last 24 h" }).getByRole("link").click()
-  await expect(page).toHaveURL(/\/protect\/renewals$/)
+  await expect(page).toHaveURL(/\/protect\/renewals\?realm=office$/)
+  await expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue("office")
 })
 
 test("the main action is commissioning, for a manager and up", async ({ page }) => {

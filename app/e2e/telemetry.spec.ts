@@ -13,7 +13,9 @@ const flows = (page: import("@playwright/test").Page) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Largest flows/ }) })
 
 test("opens on the guardian realm, its figures and its last hour", async ({ page }) => {
-  await expect(page.getByRole("combobox", { name: /^Realm/ })).toHaveValue("g")
+  // The top bar's scope is every realm: Telemetry reads one, the guardian realm, and its line says which.
+  await expect(page.getByRole("combobox", { name: /^Realm/ })).toHaveValue("all")
+  await expect(page.getByText("Current readings and the last hour for nodes in guardian realm.")).toBeVisible()
   await expect(page.getByRole("region", { name: "guardian realm now" })).toContainText("3of 3")
   await expect(page.getByText("In-band running")).toBeVisible()
   // The realm's last hour from Prometheus: connections, and relay circuits dashed.

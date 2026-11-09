@@ -29,7 +29,9 @@ test("every item, what it covers, and its download for the period and realm the 
   const covers = page.getByRole("group", { name: "Download scope" })
   await covers.getByLabel("From").fill("2026-01-01")
   await covers.getByLabel("To").fill("2026-06-30")
-  await covers.getByRole("combobox", { name: "Realm" }).selectOption({ label: "office" })
+  // The realm is the top bar's scope, which the address keeps beside the period.
+  await expect(covers.getByRole("combobox")).toHaveCount(0)
+  await page.getByRole("combobox", { name: "Realm" }).selectOption("office")
   await expect(page).toHaveURL(/\/audit\/evidence\?from=2026-01-01&to=2026-06-30&realm=office$/)
   await expect(library).toContainText("Scope: 1 Jan 2026 to 30 Jun 2026 · office")
   // The period's last day is the picker's; the API's `to` is the instant after it.
