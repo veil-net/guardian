@@ -816,6 +816,8 @@ export interface SegmentItem<T extends string> {
   value: T
   label: string
   count?: number
+  /** A level's mark after the label, with its words for a screen reader: "expires within 30 days". */
+  mark?: { tone: Tone; label: string }
 }
 
 /** A one-of-n filter, drawn as the theme's tab list, its thumb sliding to the choice. */
@@ -860,7 +862,8 @@ export function Segmented<T extends string>({
  * the next. `end` sits at the row's other end: the page's scope-like choices.
  * With `panels` (each a `TabsContent`) the tabs and their panels are one
  * `Tabs`, the panels under the row; `activeRef` is the chosen tab's, where a
- * sheet sends focus as it opens.
+ * sheet sends focus as it opens. `frame` wraps the row in what holds it above
+ * the panels (a page's pinned header), and `rootClassName` lays the whole out.
  */
 export function UnderlineTabs<T extends string>({
   value,
@@ -871,6 +874,8 @@ export function UnderlineTabs<T extends string>({
   className,
   panels,
   activeRef,
+  frame,
+  rootClassName,
 }: {
   value: T
   onValueChange: (value: T) => void
@@ -880,6 +885,8 @@ export function UnderlineTabs<T extends string>({
   className?: string
   panels?: React.ReactNode
   activeRef?: React.Ref<HTMLButtonElement>
+  frame?: (row: React.ReactNode) => React.ReactNode
+  rootClassName?: string
 }) {
   const id = React.useId()
   const list = (
@@ -902,6 +909,12 @@ export function UnderlineTabs<T extends string>({
               <span className="font-normal text-muted-foreground tabular-nums">{x.count}</span>
             </>
           )}
+          {x.mark && (
+            <>
+              <StatusDot tone={x.mark.tone} />
+              <span className="sr-only">, {x.mark.label}</span>
+            </>
+          )}
           {x.value === value && (
             <motion.span aria-hidden layoutId={`${id}-line`} transition={slide} className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
           )}
@@ -917,8 +930,8 @@ export function UnderlineTabs<T extends string>({
   )
   if (panels)
     return (
-      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className="flex min-h-0 flex-1 flex-col gap-0">
-        {row(list)}
+      <Tabs value={value} onValueChange={(v) => onValueChange(v as T)} className={rootClassName ?? "flex min-h-0 flex-1 flex-col gap-0"}>
+        {frame ? frame(row(list)) : row(list)}
         {panels}
       </Tabs>
     )
