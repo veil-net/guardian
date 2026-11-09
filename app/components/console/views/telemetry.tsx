@@ -1,18 +1,17 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, CircleAlertIcon } from "lucide-react"
+import { ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { ScopeControls } from "@/components/console/discover/scope"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCredential } from "@/components/console/first-run"
@@ -20,8 +19,8 @@ import { InfoTip } from "@/components/console/info-tip"
 import {
   dataPanel,
   dataPanelBody,
-  FigureStrip,
   Loading,
+  Meter,
   Note,
   Page,
   PageHeader,
@@ -35,20 +34,22 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { HourCard, ReachCard } from "@/components/console/protect/overview-panels"
-import { machineState, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
+import { Sparkline } from "@/components/console/protect/overview-panels"
+import { machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
+import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
 import { useRealmFlows, useRealmHour, useRefreshRealmFlows } from "@/hooks/use-telemetry"
 import type { ApiRealmFlow } from "@/lib/guardian/api-types"
 import { plural, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
-import { toneText } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type HeardFilter = "all" | "reporting" | "silent"
 
 const WINDOWS = ["15m", "1h", "24h"] as const
 type FlowWindow = (typeof WINDOWS)[number]
+const WINDOW_WORD: Record<FlowWindow, string> = { "15m": "15 min", "1h": "1 h", "24h": "24 h" }
+const WINDOW_SAID: Record<FlowWindow, string> = { "15m": "last 15 minutes", "1h": "last hour", "24h": "last 24 h" }
 const TOPS = [10, 25, 50, 100] as const
 
 /** What the address holds: the realm, and the window and how many of the largest flows. */
@@ -108,53 +109,115 @@ function Telemetry() {
   const peers = live.map(({ t }) => t.peers).sort((a, b) => a - b)
   const median = peers.length ? peers[Math.floor((peers.length - 1) / 2)] : null
   const serving = live.filter(({ t }) => t.routes > 0)
+  const connections = live.reduce((sum, { t }) => sum + t.conn, 0)
+  const relay = live.reduce((sum, { t }) => sum + t.relay, 0)
+  const reach = (r: string) => live.filter(({ t }) => t.reach === r).length
+  const direct = reach("public") + reach("cone NAT")
+  const points = hour.data?.connections ?? []
+
+  const tiles: Tile[] = [
+    {
+      key: "reporting",
+      label: "Reporting",
+      figure: live.length,
+      context: `of ${plural(nodes.length, "node")}`,
+      bar: {
+        label: `${live.length} reporting, ${nodes.length - live.length} not reporting`,
+        parts: [
+          { key: "reporting", value: live.length, tone: "ok" },
+          { key: "silent", value: nodes.length - live.length, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "reporting", tone: "ok", n: live.length, word: "reporting" },
+        { key: "silent", tone: "muted", n: nodes.length - live.length, word: "not reporting" },
+      ],
+    },
+    {
+      key: "connections",
+      label: "Connections",
+      figure: connections,
+      context: `now, across ${plural(live.length, "node")}`,
+      picture: points.length > 1 && (
+        <Sparkline points={points} label={`Connections in ${realmName} over the last hour, from ${points[0][1]} to ${points.at(-1)![1]}`} />
+      ),
+      counts: [{ key: "relay", n: relay, word: relay === 1 ? "relay circuit" : "relay circuits" }],
+    },
+    {
+      key: "reach",
+      label: "Reachability",
+      figure: direct,
+      context: `of ${live.length} reached directly`,
+      bar: {
+        label: `${direct} reached directly, ${live.length - direct} relayed or unknown`,
+        parts: [
+          { key: "direct", value: direct, tone: "ok" },
+          { key: "relayed", value: live.length - direct, tone: "muted" },
+        ],
+      },
+      counts: REACH_ORDER.filter((r) => reach(r) > 0).map((r) => ({
+        key: r,
+        tone: r === "public" || r === "cone NAT" ? ("ok" as const) : ("muted" as const),
+        n: reach(r),
+        word: r === "symmetric NAT" ? "symmetric NAT, relayed" : REACH_SAID[r],
+      })),
+    },
+    {
+      key: "peers",
+      label: "Median peers known",
+      figure: median ?? "—",
+      context: `of ${live.length} reporting`,
+      counts: peers.length ? [{ key: "range", n: peers[0] === peers.at(-1) ? peers[0] : `${peers[0]}–${peers.at(-1)}`, word: "range across nodes" }] : [],
+    },
+    {
+      key: "networks",
+      label: "Networks served",
+      figure: serving.reduce((sum, { t }) => sum + t.routes, 0),
+      context: serving.length ? `by ${serving.map(({ n }) => n.name).join(", ")}` : "by no node",
+    },
+  ]
 
   return (
     <Page className="flex-1">
       <PageHeader
         title="Telemetry"
         scope={<RealmScope place="page" />}
-        description={`Current readings and the last hour for nodes in ${realmName}.`}
+        description={`Readings now, and traffic over the window, for nodes in ${realmName}.`}
         info={{
           label: "About telemetry",
           text: "Current readings come in-band from this guardian's admin node in each realm; history comes over OTLP into Prometheus, under anchor's metric names. Nodes are listed from the database, so a node that has never reported is still shown.",
         }}
       >
-        <ScopeControls>
-          <span className="flex items-center gap-1.5 text-sm">
-            <StatusDot tone={inBandUp ? "ok" : "warn"} label={inBandUp ? "running" : inBand.state} className="size-2" />
-            In-band {inBandUp ? "running" : inBand.state}
-            <span className="text-muted-foreground">· metrics store {ok ? "up" : down ? "down" : "none"}</span>
-          </span>
-        </ScopeControls>
+        <div className="flex items-center gap-2 max-sm:w-full">
+          <span className="text-xs font-medium text-muted-foreground">Window</span>
+          <Segmented
+            label="Window"
+            value={params.window}
+            onValueChange={(window) => set({ window })}
+            items={WINDOWS.map((w) => ({ value: w, label: WINDOW_WORD[w] }))}
+            className="max-sm:flex-1"
+            listClassName="max-sm:w-full"
+          />
+        </div>
       </PageHeader>
 
       {down && (
-        <Alert variant="destructive" className="border-destructive/30 dark:bg-destructive/10">
-          <CircleAlertIcon />
-          <AlertTitle className="font-semibold">Prometheus is unreachable (503)</AlertTitle>
-          <AlertDescription>
-            Only the metrics store is affected: nodes continue to renew
-            {inBandUp ? ", and current readings still come in-band from the admin node" : ""}. Check the prometheus
-            container on the guardian-internal network.
-          </AlertDescription>
-        </Alert>
+        <Callout tone="bad" title="Prometheus is unreachable (503)">
+          Only the metrics store is affected: nodes continue to renew
+          {inBandUp ? ", and current readings still come in-band from the admin node" : ""}. Check the prometheus container on
+          the guardian-internal network.
+        </Callout>
       )}
 
       {(inBand.state === "withheld" || inBand.state === "failed") && (
-        <Alert>
-          <CircleAlertIcon className="text-destructive" />
-          <AlertTitle className="font-semibold">
-            {inBand.state === "withheld"
-              ? "In-band telemetry is not permitted for this guardian"
-              : "This realm's admin node did not start"}
-          </AlertTitle>
-          <AlertDescription>
-            {inBand.state === "withheld"
-              ? "This guardian's delegation does not grant CAPABILITY_TELEMETRY, so admin nodes cannot request telemetry. Nodes are read over OTLP only; a credential that grants telemetry enables it."
-              : `${inBand.reason ?? "No reason was given"}. It is retried on the next cycle.`}
-          </AlertDescription>
-        </Alert>
+        <Callout
+          tone="warn"
+          title={inBand.state === "withheld" ? "In-band telemetry is not permitted for this guardian" : "This realm's admin node did not start"}
+        >
+          {inBand.state === "withheld"
+            ? "This guardian's delegation does not grant CAPABILITY_TELEMETRY, so admin nodes cannot request telemetry. Nodes are read over OTLP only; a credential that grants telemetry enables it."
+            : `${inBand.reason ?? "No reason was given"}. It is retried on the next cycle.`}
+        </Callout>
       )}
 
       {g.store === "none" && !inBandUp && live.length === 0 && (
@@ -170,60 +233,61 @@ function Telemetry() {
         </Empty>
       )}
 
-      {anySource && (
-        <>
-          <FigureStrip
-            label={`${realmName} now`}
-            className="max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 lg:grid-cols-5"
-            figures={[
-              { key: "reporting", label: "Reporting", value: live.length, of: `of ${nodes.length}` },
-              { key: "connections", label: "Connections", value: live.reduce((sum, { t }) => sum + t.conn, 0) },
-              { key: "peers", label: "Median peers known", value: median ?? "—" },
-              { key: "relay", label: "Relay circuits", value: live.reduce((sum, { t }) => sum + t.relay, 0) },
-              {
-                key: "networks",
-                label: "Networks served",
-                value: serving.reduce((sum, { t }) => sum + t.routes, 0),
-                note: serving.length ? `by ${serving.map(({ n }) => n.name).join(", ")}` : undefined,
-              },
-            ]}
-          />
+      {anySource && <TileStrip label={`${realmName} now`} tiles={tiles} narrow />}
 
-          <div className="grid items-stretch gap-4 lg:grid-cols-2">
-            <HourCard hour={hour.data} pending={hour.isPending} meta={`Sum across nodes in ${realmName}`} />
-            <ReachCard readings={readings} title="Reachability" figures={false} />
-          </div>
-        </>
-      )}
-
-      {(anySource || g.store !== "none") && <EachMachine realmId={realmId} realmName={realmName} readings={readings} dark={dark} />}
-
-      {g.can.audit && (
-        <LargestFlows
+      {(anySource || g.store !== "none") && (
+        <EachMachine
           realmId={realmId}
           realmName={realmName}
+          readings={readings}
+          dark={dark}
           window={params.window}
-          top={params.top}
-          onWindow={(window) => set({ window })}
-          onTop={(top) => set({ top })}
+          source={{ inBand: inBandUp ? "running" : inBand.state, store: ok ? "up" : down ? "down" : "none" }}
         />
+      )}
+
+      {g.can.audit && (
+        <LargestFlows realmId={realmId} realmName={realmName} window={params.window} top={params.top} onTop={(top) => set({ top })} />
       )}
     </Page>
   )
 }
 
-/** Each node's last reading in the realm: in-band first, OTLP otherwise, no reading as none. */
+/** A state that stops part of the page, said above it: its level's tint and mark, its words in the page's colour. */
+function Callout({ tone, title, children }: { tone: "bad" | "warn"; title: string; children: React.ReactNode }) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex gap-2.5 px-4 py-3 text-sm",
+        tone === "bad" ? "bg-destructive/12 dark:bg-destructive/26" : "bg-destructive/10 dark:bg-destructive/13"
+      )}
+    >
+      <StatusDot tone={tone} className="mt-1.5 size-2" />
+      <span className="flex flex-col gap-0.5">
+        <b className="font-semibold">{title}</b>
+        <span className="text-foreground/80">{children}</span>
+      </span>
+    </div>
+  )
+}
+
+/** Each node's last reading in the realm: in-band first, OTLP otherwise, no reading as none; and its line over the window. */
 function EachMachine({
   realmId,
   realmName,
   readings,
   dark,
+  window,
+  source,
 }: {
   realmId: string
   realmName: string
   readings: { n: NodeView; t: NodeTelemetry }[]
   /** The store is down and nothing asks in-band: a missing reading here is not the node's. */
   dark: boolean
+  window: FlowWindow
+  source: { inBand: string; store: "up" | "down" | "none" }
 }) {
   const refresh = useRefreshTelemetry(realmId)
   const [heard, setHeard] = React.useState<HeardFilter>("all")
@@ -232,6 +296,7 @@ function EachMachine({
   const searched = readings.filter(({ n }) => !q || n.name.toLowerCase().includes(q))
   const shown = searched.filter(({ t }) => heard === "all" || (heard === "silent" ? t.silent : !t.silent))
   const { pageRows, pager } = usePager(shown, 20, `${realmId}|${heard}|${q}`)
+  const range: HistoryRange = window === "24h" ? "24h" : "1h"
 
   return (
     <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
@@ -241,12 +306,17 @@ function EachMachine({
             Current readings
             <InfoTip label="About these readings">
               In-band readings are each node&apos;s status and counters, requested by this guardian&apos;s admin node;
-              OTLP is used otherwise. A node that is not reporting shows —, never 0. History is in Prometheus, labelled
-              guardian_node_name and guardian_realm_name.
+              OTLP is used otherwise. A node that is not reporting shows —, never 0. Each line is its connections over the
+              window, from Prometheus; history is labelled guardian_node_name and guardian_realm_name.
             </InfoTip>
           </span>
         }
-        meta="From the realm's admin node or the node's OTLP export"
+        meta={
+          <span className="flex items-center gap-1.5">
+            <StatusDot tone={source.inBand === "running" ? "ok" : "warn"} className="size-2" />
+            In-band {source.inBand === "running" ? `from the ${realmName} admin node` : source.inBand} · metrics store {source.store}
+          </span>
+        }
       />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Node name" label={`Search nodes in ${realmName}`} />
@@ -270,25 +340,28 @@ function EachMachine({
             </li>
           ))}
         </ul>
-        <Table className="min-w-250 text-xs max-md:hidden">
+        <Table className="min-w-270 text-xs max-md:hidden">
           <TableHeader>
             <TableRow className={tableHeadRow}>
               <TableHead className={head}>Node</TableHead>
-              <TableHead className={cn(head, "w-20")}>Source</TableHead>
-              <TableHead className={cn(head, "w-28")}>Last seen</TableHead>
-              <TableHead className={cn(head, "w-18 text-right")}>Uptime</TableHead>
+              <TableHead className={cn(head, "w-32")}>{range === "24h" ? "Last 24 h" : "Last hour"}</TableHead>
               <TableHead className={cn(head, "w-22 text-right")}>Connections</TableHead>
-              <TableHead className={cn(head, "w-14 text-right")}>Peers</TableHead>
+              <TableHead className={cn(head, "w-13 text-right")}>Peers</TableHead>
               <TableHead className={cn(head, "w-20 text-right")}>Neighbours</TableHead>
               <TableHead className={cn(head, "w-32 pl-4")}>Reached</TableHead>
-              <TableHead className={cn(head, "w-14 text-right")}>MTU</TableHead>
+              <TableHead className={cn(head, "w-13 text-right")}>MTU</TableHead>
               <TableHead className={cn(head, "w-18 text-right")}>Networks</TableHead>
-              <TableHead className={cn(head, "w-14 text-right")}>Relay</TableHead>
+              <TableHead className={cn(head, "w-13 text-right")}>Relay</TableHead>
+              <TableHead className={cn(head, "w-20 text-right")}>Uptime</TableHead>
+              <TableHead className={cn(head, "w-26 pl-4")}>Last seen</TableHead>
+              <TableHead className={cn(head, "w-6")}>
+                <span className="sr-only">Open</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableRows animateKey={`${realmId}|${heard}|${pager.page}|${pager.size}`}>
             {pageRows.map(({ n, t }) => (
-              <ReadingRow key={n.id} n={n} t={t} dark={dark} />
+              <ReadingRow key={n.id} n={n} t={t} dark={dark} range={range} />
             ))}
           </TableRows>
         </Table>
@@ -307,7 +380,10 @@ function EachMachine({
           </NoMatch>
         )}
       </div>
-      <DataPager pager={pager} />
+      <div className="flex flex-wrap items-center gap-x-3 border-t">
+        <span className="pl-4 text-xs text-muted-foreground max-md:hidden">A node that is not reporting shows —, never 0.</span>
+        <DataPager pager={pager} className="min-w-0 flex-1 border-t-0" />
+      </div>
     </Card>
   )
 }
@@ -319,12 +395,12 @@ function heardText(t: NodeTelemetry, dark: boolean) {
   return t.why === "never reported" ? "Never" : "—"
 }
 
-function ReadingRow({ n, t, dark }: { n: NodeView; t: NodeTelemetry; dark: boolean }) {
+function ReadingRow({ n, t, dark, range }: { n: NodeView; t: NodeTelemetry; dark: boolean; range: HistoryRange }) {
   const g = useConsole()
   const openIt = () => g.openNode(n.id)
   const open = rowOpenProps(openIt)
   const r = t.silent ? null : t
-  const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono")}>{v ?? "—"}</TableCell>
+  const gauge = (v: number | null | undefined) => <TableCell className={cn(cell, "text-right font-mono tabular-nums")}>{v ?? "—"}</TableCell>
 
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
@@ -333,22 +409,51 @@ function ReadingRow({ n, t, dark }: { n: NodeView; t: NodeTelemetry; dark: boole
           <RowOpenButton name={n.name} onOpen={openIt} className="block w-full font-mono text-sm font-medium">
             {n.name}
           </RowOpenButton>
-          <StateMark state={machineState(n, t)} className="text-muted-foreground" />
+          <StateMark state={machineState(n, t)} className="text-foreground/60" />
         </div>
       </TableCell>
       <TableCell className={cell}>
-        {r ? <Badge variant="outline">{r.source === "in-band" ? "in-band" : "OTLP"}</Badge> : <span className="text-muted-foreground">None</span>}
+        <NodeLine n={n} t={t} range={range} />
       </TableCell>
-      <TableCell className={cn(cell, "text-muted-foreground")}>{heardText(t, dark)}</TableCell>
-      <TableCell className={cn(cell, "text-right font-mono")}>{r?.uptime ?? "—"}</TableCell>
       {gauge(r?.conn)}
       {gauge(r?.peers)}
       {gauge(r?.neigh)}
-      <TableCell className={cn(cell, "pl-4", r?.reach === "symmetric NAT" && toneText.warn)}>{r ? REACH_WORD[r.reach] : "—"}</TableCell>
+      <TableCell className={cn(cell, "pl-4")}>{r ? REACH_WORD[r.reach] : "—"}</TableCell>
       {gauge(r?.mtu)}
       {gauge(r?.routes)}
       {gauge(r?.relay)}
+      <TableCell className={cn(cell, "text-right font-mono")}>{r?.uptime ?? "—"}</TableCell>
+      <TableCell className={cn(cell, "pl-4")}>
+        <span className="flex flex-col gap-0.5">
+          <span className="tabular-nums">{heardText(t, dark)}</span>
+          <span className="text-muted-foreground">{r ? (r.source === "in-band" ? "in-band" : "OTLP") : "No reading"}</span>
+        </span>
+      </TableCell>
+      <TableCell className={cell}>
+        <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+      </TableCell>
     </TableRow>
+  )
+}
+
+/**
+ * A node's connections over the window as a line, from its own history: read
+ * for the rows on screen only, and never polled. A node that is not reporting,
+ * or exports nothing, has no line.
+ */
+function NodeLine({ n, t, range }: { n: NodeView; t: NodeTelemetry; range: HistoryRange }) {
+  const g = useConsole()
+  const readable = !t.silent && n.exports && g.store === "ok"
+  const history = useNodeHistory(n.realm, n.id, range, { enabled: readable, poll: false })
+  const points = history.data?.charts?.find((c) => c.id === "connections")?.series[0]?.points ?? []
+  if (!readable || (!history.isPending && points.length < 2)) return <span className="text-muted-foreground">No data</span>
+  if (history.isPending) return <Skeleton aria-hidden className="h-4 w-full" />
+  const values = points.map(([, v]) => v)
+  return (
+    <Sparkline
+      points={points}
+      label={`${n.name} connections over the ${range === "24h" ? "last 24 hours" : "last hour"}, ${Math.min(...values)} to ${Math.max(...values)}`}
+    />
   )
 }
 
@@ -387,23 +492,22 @@ function ReadingListItem({ n, t, dark }: { n: NodeView; t: NodeTelemetry; dark: 
 const toOf = (f: ApiRealmFlow) => (f.port ? `${f.destination}:${f.port}` : f.destination)
 
 /**
- * The realm's largest flows across its members, a flow between two members
- * counted once: who talks to whom, on what, and how much. An auditor's and
- * up; read when the window or the count changes, never polled.
+ * The realm's largest flows across its members over the page's window, a flow
+ * between two members counted once: who talks to whom, on what, how much, and
+ * its share of the largest. An auditor's and up; read when the window or the
+ * count changes, never polled.
  */
 function LargestFlows({
   realmId,
   realmName,
   window,
   top,
-  onWindow,
   onTop,
 }: {
   realmId: string
   realmName: string
   window: FlowWindow
   top: number
-  onWindow: (w: FlowWindow) => void
   onTop: (t: number) => void
 }) {
   const g = useConsole()
@@ -418,6 +522,7 @@ function LargestFlows({
   )
   const { pageRows, pager } = usePager(rows, 10, `${realmId}|${window}|${top}|${q}`)
   const total = all.reduce((sum, x) => sum + x.bytes, 0)
+  const largest = Math.max(1, ...all.map((x) => x.bytes))
   const nameOf = (x: ApiRealmFlow) => x.nodeName ?? g.nodeById(x.node)?.name ?? short(x.node)
   const peerOf = (x: ApiRealmFlow) => x.peerName ?? short(x.peer)
 
@@ -433,11 +538,10 @@ function LargestFlows({
             </InfoTip>
           </span>
         }
-        meta={f?.prometheus === "ok" ? `${bytes(total)} in the largest ${plural(all.length, "flow")}` : undefined}
+        meta={f?.prometheus === "ok" ? `${bytes(total)} in the largest ${plural(all.length, "flow")} · ${WINDOW_SAID[window]}` : undefined}
       />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Node, peer, port or address" label="Search flows" />
-        <Segmented label="Flow window" value={window} onValueChange={onWindow} items={WINDOWS.map((w) => ({ value: w, label: w }))} />
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           Largest
           <NativeSelect size="sm" aria-label="How many flows" value={String(top)} onChange={(e) => onTop(Number(e.target.value))}>
@@ -479,23 +583,29 @@ function LargestFlows({
                 </li>
               ))}
             </ul>
-            <Table className="min-w-180 text-xs max-md:hidden">
+            <Table className="min-w-200 text-xs max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
-                  <TableHead className={head}>Reported by</TableHead>
-                  <TableHead className={head}>Peer</TableHead>
-                  <TableHead className={cn(head, "w-24")}>Transport</TableHead>
+                  <TableHead className={head}>Reported by → peer</TableHead>
+                  <TableHead className={cn(head, "w-22")}>Transport</TableHead>
                   <TableHead className={head}>Destination</TableHead>
-                  <TableHead className={cn(head, "w-28 text-right")}>Total</TableHead>
+                  <TableHead className={cn(head, "w-42")}>Share of largest</TableHead>
+                  <TableHead className={cn(head, "w-24 text-right")}>Total</TableHead>
                 </TableRow>
               </TableHeader>
               <TableRows animateKey={`${realmId}|${window}|${top}|${pager.page}|${pager.size}`}>
                 {pageRows.map((x, i) => (
                   <TableRow key={`${x.node}:${x.peer}:${x.transport}:${x.port}:${i}`} className="hover:bg-transparent">
-                    <TableCell className={cn(cell, "font-mono font-medium")}>{nameOf(x)}</TableCell>
-                    <TableCell className={cn(cell, "font-mono")}>{peerOf(x)}</TableCell>
+                    <TableCell className={cn(cell, "font-mono")}>
+                      <b className="font-medium">{nameOf(x)}</b>
+                      <span className="text-muted-foreground"> → </span>
+                      {peerOf(x)}
+                    </TableCell>
                     <TableCell className={cn(cell, "font-mono")}>{x.transport}</TableCell>
                     <TableCell className={cn(cell, "font-mono wrap-anywhere")}>{toOf(x)}</TableCell>
+                    <TableCell className={cell}>
+                      <Meter value={(100 * x.bytes) / largest} tone="muted" label={`${Math.round((100 * x.bytes) / largest)}% of the largest flow`} />
+                    </TableCell>
                     <TableCell className={cn(cell, "text-right font-mono")}>{bytes(x.bytes)}</TableCell>
                   </TableRow>
                 ))}

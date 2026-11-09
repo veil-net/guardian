@@ -17,6 +17,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { CompactStrip, HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
@@ -24,12 +25,12 @@ import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   dataPanel,
   dataPanelBody,
-  FigureStrip,
+  linkText,
   Loading,
   Note,
   Page,
   PageHeader,
-  PanelHeader,
+  rowOpenProps,
   Segmented,
   StatusDot,
   TableRows,
@@ -37,9 +38,9 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
+import { StateMark } from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ago, ftime, short } from "@/lib/guardian/format"
-import { toneText } from "@/lib/guardian/tone"
 import { useConsole } from "@/hooks/use-console"
 import { renewalsCsvHref, useRefreshRenewalRecord, useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
 import type { RenewalRecord } from "@/lib/guardian/types"
@@ -103,21 +104,24 @@ export function RenewalsView() {
 
 function Renewals() {
   const g = useConsole()
+  const [params, set] = useScopedParams(parse, renewalsHref)
   return (
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
         scope={g.can.audit && <RealmScope place="page" />}
-        description="Every node credential renewal attempt."
+        description="Every node credential renewal attempt, renewed or refused."
         info={{
           label: "About renewals",
           text: "Nodes renew automatically with their bearer token (<nodeId>.<secret>), without a user session. A refused node is not told why; the reason is recorded here.",
         }}
-      />
+      >
+        {g.can.audit && <ExportRecord realm={params.realm} />}
+      </PageHeader>
       {g.can.audit ? (
         <>
-          <RenewalFigures />
-          <RenewalRecordCard />
+          <RenewalFigures onRefused={() => set({ outcome: "refused" })} />
+          <RenewalRecordCard params={params} set={set} />
         </>
       ) : (
         <Empty className="flex-none bg-card px-5 py-14 ring-1 ring-foreground/10">
@@ -137,42 +141,112 @@ function Renewals() {
   )
 }
 
-/** The last day at a glance: how many renewed, how many were refused, and the latest refusal. */
-function RenewalFigures() {
+/** The whole record as a file, every outcome: the realm's one, or one file a realm. */
+function ExportRecord({ realm }: { realm: string }) {
+  const g = useConsole()
+  const one = realm || (g.realms.length === 1 ? g.realms[0].id : "")
+  if (one)
+    return (
+      <a href={renewalsCsvHref(one)} download className={buttonVariants({ variant: "outline" })}>
+        <DownloadIcon data-icon="inline-start" />
+        Export CSV
+      </a>
+    )
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" />}>
+        <DownloadIcon data-icon="inline-start" />
+        Export CSV
+        <ChevronDownIcon data-icon="inline-end" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Full record, one file per realm</DropdownMenuLabel>
+          {g.realms.map((r) => (
+            <DropdownMenuItem key={r.id} render={<a href={renewalsCsvHref(r.id)} download />}>
+              {g.realmLabel(r)} <span className="text-muted-foreground">(CSV)</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * The last day in one short strip over the record: how many renewed, how many
+ * were refused (with the way to them), the latest refusal, and the day by hour.
+ */
+function RenewalFigures({ onRefused }: { onRefused: () => void }) {
   const g = useConsole()
   const { lastRefusal: refused } = useRenewals(
     g.realms.map((r) => r.id),
     g.can.audit
   )
   const node = refused ? g.nodeById(refused.nodeId) : undefined
+  const hours = g.renewalsByHour
+  const peak = hours.reduce((best, h) => (h.renewed > best.renewed ? h : best), hours[0])
+  const refusedAt = hours.filter((h) => h.refused > 0).map((h) => h.hour)
   return (
-    <FigureStrip
+    <CompactStrip
       label="Last 24 hours"
-      className="max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 lg:grid-cols-3"
       figures={[
-        { key: "renewed", label: "Renewed, 24 h", value: g.renewed24, note: `Valid for ${g.credDays} days each` },
-        { key: "refused", label: "Refused, 24 h", value: g.refused24, tone: g.refused24 ? "bad" : "default", note: g.refused24 ? "Reasons are in the record below" : "None refused" },
+        { key: "renewed", label: "Renewed · 24 h", figure: g.renewed24, note: `${g.credDays} days each` },
+        {
+          key: "refused",
+          label: "Refused · 24 h",
+          figure: g.refused24,
+          tone: g.refused24 ? "warn" : undefined,
+          note: g.refused24 ? undefined : "None refused",
+          action: g.refused24 > 0 && (
+            <button type="button" onClick={onRefused} className={cn(linkText, "cursor-pointer text-xs font-medium")}>
+              Show refused
+            </button>
+          ),
+        },
         {
           key: "latest",
           label: "Latest refusal",
-          value: node?.name ?? "—",
+          figure: node?.name ?? "—",
+          mono: true,
           note: refused ? `${refused.reason} · ${ago(refused.at)}` : "None in the last 24 hours",
         },
       ]}
-    />
+    >
+      <HourBars
+        title="By hour"
+        label={`Renewals by hour over the last 24 hours: ${g.renewed24} renewed${peak ? `, peaking at ${peak.renewed} at ${peak.hour}` : ""}; ${
+          g.refused24 ? `${g.refused24} refused, at ${refusedAt.join(", ")}` : "none refused"
+        }`}
+        legend={[
+          { key: "renewed", label: "Renewed", tone: "ok" },
+          { key: "refused", label: "Refused", tone: "warn" },
+        ]}
+        slots={hours.map((h) => ({
+          key: h.hour,
+          parts: [
+            { key: "renewed", value: h.renewed, tone: "ok" },
+            { key: "refused", value: h.refused, tone: "warn" },
+          ],
+        }))}
+        ticks={[...[0, 6, 12, 18].map((i) => hours[i]?.hour ?? ""), "Now"]}
+      />
+    </CompactStrip>
   )
 }
+
+type SetParams = ReturnType<typeof useScopedParams<RenewalsParams>>[1]
 
 /**
  * The whole record, every shown realm's, a page of each at a time. The search
  * is kept here, above the reads, so a realm coming or going keeps it.
  */
-function RenewalRecordCard() {
+function RenewalRecordCard({ params, set }: { params: RenewalsParams; set: SetParams }) {
   const g = useConsole()
   const [query, setQuery] = React.useState("")
   return (
     <RealmLogs ids={g.realms.map((r) => r.id)} logs={[]}>
-      {(logs) => <RecordCard logs={logs} query={query} setQuery={setQuery} />}
+      {(logs) => <RecordCard logs={logs} query={query} setQuery={setQuery} params={params} set={set} />}
     </RealmLogs>
   )
 }
@@ -211,17 +285,28 @@ function RealmLogReader({
   )
 }
 
-function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string; setQuery: (q: string) => void }) {
+function RecordCard({
+  logs,
+  query,
+  setQuery,
+  params,
+  set,
+}: {
+  logs: RealmLog[]
+  query: string
+  setQuery: (q: string) => void
+  params: RenewalsParams
+  set: SetParams
+}) {
   const g = useConsole()
   const refresh = useRefreshRenewalRecord(logs.map((l) => l.realmId))
-  const [params, set] = useScopedParams(parse, renewalsHref)
   const realm = params.realm
   const filter = params.outcome
   const q = query.trim().toLowerCase()
 
   // The realms asked for; below the oldest entry read of one with more to read,
   // another's entries would sit among ones not read yet, so the merged record
-  // stops there until Read older brings its next page.
+  // stops there until Load older brings its next page.
   const wanted = logs.filter((l) => !realm || l.realmId === realm)
   const edge = ({ read }: RealmLog) => (read.hasNextPage && read.data?.length ? read.data[read.data.length - 1].at : "")
   const cutoff = wanted.map(edge).sort().at(-1) ?? ""
@@ -252,157 +337,141 @@ function RecordCard({ logs, query, setQuery }: { logs: RealmLog[]; query: string
   }
   const pending = wanted.some(({ read }) => read.isPending)
   const error = wanted.find(({ read }) => read.error)?.read.error ?? null
-  const one = realm || (g.realms.length === 1 ? g.realms[0].id : "")
-  const csv = buttonVariants({ variant: "outline", size: "sm" })
+  const scoped = realm ? g.realmById(realm) : undefined
 
   return (
-    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-      <PanelHeader
-        title="Renewal record"
-        meta={`${rows.length} entries · newest first`}
-        action={
-          // The whole record as a file, every outcome: one realm's, or one file a realm.
-          one ? (
-            <a href={renewalsCsvHref(one)} download className={csv}>
-              <DownloadIcon data-icon="inline-start" />
-              Export CSV
-            </a>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
-                <DownloadIcon data-icon="inline-start" />
-                Export CSV
-                <ChevronDownIcon data-icon="inline-end" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Full record, one file per realm</DropdownMenuLabel>
-                  {g.realms.map((r) => (
-                    <DropdownMenuItem key={r.id} render={<a href={renewalsCsvHref(r.id)} download />}>
-                      {g.realmLabel(r)} <span className="text-muted-foreground">(CSV)</span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )
-        }
-      />
-      <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Node, reason, source or AnchorID" label="Search renewals" className="sm:w-80" />
-        <Segmented
-          label="Filter by outcome"
-          value={filter}
-          onValueChange={(outcome) => set({ outcome })}
-          items={FILTERS.map((f) => ({
-            ...f,
-            count: f.value === "all" ? matching.length : matching.filter((r) => r.outcome === f.value).length,
-          }))}
-        />
-        <TableRefresh refresh={refresh} label="Refresh renewals" />
-      </DataToolbar>
+    <section aria-label="Renewal record" className="flex min-h-0 flex-1 flex-col">
+      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+        <DataToolbar>
+          <TableSearch value={query} onChange={setQuery} placeholder="Node, reason, source or AnchorID" label="Search renewals" className="sm:w-80" />
+          <Segmented
+            label="Filter by outcome"
+            value={filter}
+            onValueChange={(outcome) => set({ outcome })}
+            items={FILTERS.map((f) => ({
+              ...f,
+              count: f.value === "all" ? matching.length : matching.filter((r) => r.outcome === f.value).length,
+            }))}
+          />
+          <span className="text-xs text-muted-foreground">Newest first · {scoped ? g.realmLabel(scoped) : "all realms"}</span>
+          <TableRefresh refresh={refresh} label="Refresh renewals" />
+        </DataToolbar>
 
-      <div className={cn("flex-1", dataPanelBody)}>
-        {/* A phone gets each renewal as a line to tap, which opens its node. */}
-        <ul aria-label="Renewals" className="divide-y md:hidden">
-          {pageRows.map((r) => (
-            <li key={r.key}>
-              <button
-                type="button"
-                onClick={() => g.openNode(r.nodeId)}
-                className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
-              >
-                <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} label={OUTCOME_WORD[r.outcome]} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="sr-only">Open </span>
-                    <span className="truncate font-medium">{r.node}</span>
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
-                  </span>
-                  <span className={cn("block truncate text-xs", toneText[r.outcome === "refused" ? "bad" : "muted"])}>
-                    {r.outcome === "refused" ? r.reason : OUTCOME_WORD.renewed} · <span className="font-mono">{r.source}</span>
-                  </span>
-                </span>
-                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              </button>
-            </li>
-          ))}
-        </ul>
-
-        <Table className="min-w-225 text-xs max-md:hidden">
-          <TableHeader>
-            <TableRow className={headRow}>
-              <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
-              <TableHead className={head}>Node</TableHead>
-              <TableHead className={cn(head, "w-20")}>Realm</TableHead>
-              <TableHead className={cn(head, "w-22")}>Outcome</TableHead>
-              <TableHead className={head}>Reason</TableHead>
-              <TableHead className={cn(head, "w-32")}>Source</TableHead>
-              <TableHead className={head}>Presented AnchorID</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
+        <div className={cn("flex-1", dataPanelBody)}>
+          {/* A phone gets each renewal as a line to tap, which opens its node. */}
+          <ul aria-label="Renewals" className="divide-y md:hidden">
             {pageRows.map((r) => (
-              <TableRow key={r.key} className="hover:bg-muted">
-                <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(r.at)}</TableCell>
-                <TableCell className={cn(cell, "font-medium")}>
-                  <button
-                    type="button"
-                    onClick={() => g.openNode(r.nodeId)}
-                    className="cursor-pointer underline underline-offset-2 outline-none hover:decoration-2 focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    {r.node}
-                  </button>
-                </TableCell>
-                <TableCell className={cell}>{r.realm}</TableCell>
-                <TableCell className={cell}>
-                  <span className={cn("inline-flex items-center gap-1.5 font-medium", r.outcome === "refused" && toneText.bad)}>
-                    <StatusDot tone={r.outcome === "refused" ? "bad" : "ok"} className="size-2" />
-                    {OUTCOME_WORD[r.outcome]}
+              <li key={r.key} className={cn(r.outcome === "refused" && "bg-destructive/4")}>
+                <button
+                  type="button"
+                  onClick={() => g.openNode(r.nodeId)}
+                  className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                >
+                  <StatusDot tone={r.outcome === "refused" ? "warn" : "ok"} label={OUTCOME_WORD[r.outcome]} className="size-2" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="sr-only">Open </span>
+                      <span className="truncate font-mono font-medium">{r.node}</span>
+                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{ftime(r.at)}</span>
+                    </span>
+                    <span className={cn("block truncate text-xs", r.outcome === "refused" ? "text-foreground" : "text-muted-foreground")}>
+                      {r.outcome === "refused" ? r.reason : OUTCOME_WORD.renewed} · {r.realm} · <span className="font-mono">{r.source}</span>
+                    </span>
                   </span>
-                </TableCell>
-                <TableCell className={cn(cell, "text-muted-foreground")}>{r.reason || "—"}</TableCell>
-                <TableCell className={cn(cell, "font-mono")}>{r.source}</TableCell>
-                <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{short(r.anchor)}</TableCell>
-              </TableRow>
+                  <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              </li>
             ))}
-          </TableRows>
-        </Table>
-        {pending && <Loading label="Loading renewals…" lines={5} className="p-4" />}
-        {!pending && error && <Note>{error.message}</Note>}
-        {!pending && !error && rows.length === 0 && (
-          <NoMatch
-            onClear={
-              filtered
-                ? () => {
-                    set({ outcome: "all" })
-                    setQuery("")
-                  }
-                : undefined
-            }
-          >
-            {narrowed ? "No renewal matches." : "No renewals recorded."}
-          </NoMatch>
-        )}
-      </div>
+          </ul>
 
-      <DataPager pager={pager} />
-      {more && (
-        <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-          Older entries are available.
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto data-disabled:opacity-50"
-            disabled={reading}
-            focusableWhenDisabled
-            onClick={readOlder}
-          >
-            {reading && <Spinner data-icon="inline-start" aria-hidden />}
-            {reading ? "Loading…" : "Load older"}
-          </Button>
+          <Table className="min-w-230 text-xs max-md:hidden">
+            <TableHeader>
+              <TableRow className={headRow}>
+                <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
+                <TableHead className={cn(head, "w-44")}>Node</TableHead>
+                <TableHead className={cn(head, "w-26")}>Outcome</TableHead>
+                <TableHead className={head}>Reason</TableHead>
+                <TableHead className={cn(head, "w-32")}>Source</TableHead>
+                <TableHead className={cn(head, "w-36")}>Presented AnchorID</TableHead>
+                <TableHead className={cn(head, "w-6")}>
+                  <span className="sr-only">Open</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
+              {pageRows.map((r) => {
+                const open = rowOpenProps(() => g.openNode(r.nodeId))
+                const refusedRow = r.outcome === "refused"
+                return (
+                  <TableRow key={r.key} {...open} className={cn(open.className, refusedRow ? "bg-destructive/4 hover:bg-destructive/6" : "hover:bg-muted")}>
+                    <TableCell className={cn(cell, "font-mono text-foreground/60 tabular-nums")}>{ftime(r.at)}</TableCell>
+                    <TableCell className={cell}>
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            g.openNode(r.nodeId)
+                          }}
+                          className="w-fit cursor-pointer truncate font-mono text-sm font-medium underline-offset-2 outline-none hover:underline focus-visible:underline"
+                        >
+                          {r.node}
+                        </button>
+                        <span className="text-foreground/60">{r.realm}</span>
+                      </span>
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <StateMark state={{ tone: refusedRow ? "warn" : "ok", word: OUTCOME_WORD[r.outcome] }} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "whitespace-normal", refusedRow ? "text-foreground" : "text-muted-foreground")}>{r.reason || "—"}</TableCell>
+                    <TableCell className={cn(cell, "font-mono")}>{r.source}</TableCell>
+                    <TableCell className={cn(cell, "font-mono text-foreground/60")} title={r.anchor}>
+                      {short(r.anchor)}
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableRows>
+          </Table>
+          {pending && <Loading label="Loading renewals…" lines={5} className="p-4" />}
+          {!pending && error && <Note>{error.message}</Note>}
+          {!pending && !error && rows.length === 0 && (
+            <NoMatch
+              onClear={
+                filtered
+                  ? () => {
+                      set({ outcome: "all" })
+                      setQuery("")
+                    }
+                  : undefined
+              }
+            >
+              {narrowed ? "No renewal matches." : "No renewals recorded."}
+            </NoMatch>
+          )}
         </div>
-      )}
-    </Card>
+
+        <DataPager pager={pager} />
+        {more && (
+          <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
+            Older entries are available.
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto data-disabled:opacity-50"
+              disabled={reading}
+              focusableWhenDisabled
+              onClick={readOlder}
+            >
+              {reading && <Spinner data-icon="inline-start" aria-hidden />}
+              {reading ? "Loading…" : "Load older"}
+            </Button>
+          </div>
+        )}
+      </Card>
+    </section>
   )
 }
