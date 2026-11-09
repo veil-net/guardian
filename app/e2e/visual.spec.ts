@@ -91,6 +91,10 @@ test.describe("screens @visual", () => {
       await page.goto("/protect/telemetry")
       await page.getByRole("button", { name: "Open genesis-1" }).click()
       const sheet = nodeSheet(page, "genesis-1")
+      // At rest before the tab is pressed: a press on a sheet still sliding in
+      // is retried, and each retry scrolls the tab strip a different way.
+      await expect(sheet).not.toHaveAttribute("data-starting-style")
+      await settle(page)
       await sheet.getByRole("tab", { name: tab }).click()
       await settle(page)
       await expect(sheet).toHaveScreenshot(`node-telemetry-${file}.png`)
