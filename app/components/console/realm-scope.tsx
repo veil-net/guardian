@@ -82,14 +82,14 @@ export function useScopedParams<P>(parse: (sp: URLSearchParams, realm: string) =
  * reader only. One is drawn at a time, so the page has one select named
  * Realm. None with a single realm, where there is nothing to choose.
  */
-export function RealmScope({ place }: { place: "header" | "page" }) {
-  const g = useConsole()
+/**
+ * The scope as it stands, and `choose` to change it as the top bar does: the
+ * address when it names a realm (the scope then follows it), else the scope.
+ * What a phone's scope sheet (`ScopeSheet`) chooses with.
+ */
+export function useRealmChoice() {
   const { realm } = useScopeNow()
   const setRealm = useScopeStore((s) => s.setRealm)
-  const phone = useIsMobile()
-  const id = React.useId()
-  if (g.realms.length < 2 || (place === "page") !== phone) return null
-
   const choose = (next: string) => {
     const q = new URLSearchParams(window.location.search)
     if (q.has("realm")) {
@@ -98,6 +98,15 @@ export function RealmScope({ place }: { place: "header" | "page" }) {
       window.history.replaceState(null, "", `${window.location.pathname}?${q}`)
     } else setRealm(next)
   }
+  return { realm, choose }
+}
+
+export function RealmScope({ place }: { place: "header" | "page" }) {
+  const g = useConsole()
+  const { realm, choose } = useRealmChoice()
+  const phone = useIsMobile()
+  const id = React.useId()
+  if (g.realms.length < 2 || (place === "page") !== phone) return null
 
   const select = (
     <NativeSelect id={id} value={realm} onChange={(e) => choose(e.target.value)} className={place === "header" ? "w-44" : "w-40 min-w-0"}>
