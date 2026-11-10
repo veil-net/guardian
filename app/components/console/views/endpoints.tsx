@@ -7,7 +7,7 @@ import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
-import { authClass, ENDPOINT_FILTERS, EndpointTable, type EndpointFilter } from "@/components/console/discover/endpoints"
+import { authClass, ENDPOINT_FILTERS, EndpointTable, servedTerm, type EndpointFilter, type ServedTerm } from "@/components/console/discover/endpoints"
 import { endpointParts } from "@/components/console/discover/overview-panels"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
@@ -25,7 +25,7 @@ import { Card } from "@/components/ui/card"
  * The TLS endpoints this guardian probes, and whether each negotiates
  * post-quantum key exchange: what Discover sees from the outside, beside what
  * the observers see in transit. Its tiles say the requirement, how the
- * endpoints authenticate and when the certificates issued here run out.
+ * endpoints authenticate and when the certificates they serve run out.
  * Auditors and up read them; a manager watches, probes and stops watching.
  */
 export function EndpointsView() {
@@ -109,8 +109,9 @@ export function EndpointsView() {
 
 /**
  * Three figure tiles: the requirement (post-quantum key exchange), how the
- * endpoints authenticate, and when the certificates issued here and served on
- * them run out. The first narrows the table to the failing ones.
+ * endpoints authenticate, and when the certificates served on them run out,
+ * one per endpoint: one issued here by its record, any other by the probe's
+ * dates for it (`servedTerm`). The first narrows the table to the failing ones.
  */
 function EndpointTiles({
   endpoints,
@@ -130,9 +131,12 @@ function EndpointTiles({
   const passing = parts[0].n
   const authed = probed.filter((e) => e.report?.signature)
   const pqcAuth = authed.filter((e) => safeClass(authClass(e))).length
-  const issued = endpoints.map((e) => (e.served ? certificates?.[e.served.serial] : undefined)).filter((c): c is ApiCertificate => !!c && c.status !== "revoked")
-  const soon = issued.filter((c) => daysLeft(c.notAfter) <= 30).length
-  const external = probed.filter((e) => !e.served && e.outcome !== "unreachable").length
+  // One term per endpoint, so an endpoint serving a certificate from here counts once, by its record.
+  const terms = probed.map((e) => servedTerm(e, certificates))
+  const dated = terms.filter((t): t is ServedTerm => !!t && !t.revoked)
+  const soon = dated.filter((t) => daysLeft(t.notAfter) <= 30).length
+  // Reached, but serving a certificate nothing dates: one from elsewhere, probed by a conflux before 1.1.0.
+  const undated = probed.filter((e, i) => !terms[i] && e.outcome !== "unreachable").length
   const failing = filter === "failing"
   const tiles: Tile[] = [
     {
@@ -170,18 +174,18 @@ function EndpointTiles({
       label: "Expiry",
       state: pending ? "loading" : "ready",
       figure: soon,
-      context: `of ${issued.length} issued here expire within 30 days`,
+      context: `of ${dated.length} ${dated.length === 1 ? "certificate served expires" : "certificates served expire"} within 30 days`,
       bar: {
-        label: `${soon} within 30 days, ${issued.length - soon} later`,
+        label: `${soon} within 30 days, ${dated.length - soon} later`,
         parts: [
           { key: "soon", value: soon, tone: "default" },
-          { key: "later", value: issued.length - soon, tone: "ok" },
+          { key: "later", value: dated.length - soon, tone: "ok" },
         ],
       },
       counts: [
         { key: "soon", tone: "default", n: soon, word: "within 30 days" },
-        { key: "later", tone: "ok", n: issued.length - soon, word: "longer" },
-        { key: "external", tone: "muted", n: external, word: "issued externally" },
+        { key: "later", tone: "ok", n: dated.length - soon, word: "longer" },
+        ...(undated ? [{ key: "undated", tone: "muted" as const, n: undated, word: "undated" }] : []),
       ],
       action: { href: certificatesHref({ status: "expiring" }), label: "Certificates", name: "expiring" },
     },

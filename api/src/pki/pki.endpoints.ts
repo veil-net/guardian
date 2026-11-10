@@ -54,7 +54,8 @@ export interface EndpointActor {
  * negotiated (conflux's docs/cert.md, Probing a server). The chain is checked
  * against this guardian's own roots alone, so a certificate from here is
  * recognised by its serial, and any other is "not issued here", whatever the
- * system's roots would say of it.
+ * system's roots would say of it: named by its issuer and dated from the probe
+ * (`judged`), not joined to a certificate.
  *
  * **What is recorded.** Each probe's answer is the endpoint's row. The record
  * (`pki_events`) gets what changed: the first probe, an outcome that turned, or
@@ -308,6 +309,15 @@ export class EndpointsService
  * A probe's answer against the requirement: a post-quantum key exchange, ML-KEM
  * alone or in a hybrid. A handshake that never completed is unreachable, in
  * conflux's words; a chain that verified to a root here names its leaf.
+ *
+ * **The leaf is dated whatever its chain.** conflux describes the certificate
+ * the server sent first whether or not it verified, so a certificate from
+ * another CA, or one from here that has expired, still has its dates and its
+ * issuer kept, and the console says when it runs out. Its serial is not kept
+ * unless the chain verified: a serial is unique only under its issuer, and a
+ * chain no root here vouches for could carry any, so taking it would let any
+ * server claim a certificate from here. A conflux before 1.1.0 reports no leaf,
+ * and the report then dates nothing.
  */
 export function judged(
   result: Probed | CertToolRefused,
@@ -335,6 +345,13 @@ export function judged(
       : {}),
     ...(chainValid && result.chain.chain?.[0]
       ? { leafSerial: result.chain.chain[0].serial }
+      : {}),
+    ...(result.leaf
+      ? {
+          leafNotBefore: result.leaf.notBefore,
+          leafNotAfter: result.leaf.notAfter,
+          leafIssuer: result.leaf.issuer,
+        }
       : {}),
   };
   if (result.groupClass === 'classical') {

@@ -51,6 +51,9 @@ const at = (days: number, hour = 9, minute = 12) => {
   return d.toISOString()
 }
 
+/** A time as conflux writes one: RFC 3339 in UTC, to the second. */
+const utc = (iso: string) => iso.replace(/\.\d{3}Z$/, "Z")
+
 const ALG: Record<KeyAlgorithm, { name: string; class: "pqc" | "classical" }> = {
   "ml-dsa-44": { name: "ML-DSA-44", class: "pqc" },
   "ml-dsa-65": { name: "ML-DSA-65", class: "pqc" },
@@ -219,16 +222,35 @@ export function createFixturePki() {
   const certBy = (cn: string) => certs.find((c) => c.commonName === cn)!
 
   const probe = (outcome: ApiEndpoint["outcome"], report: ApiProbeReport) => ({ outcome, report })
+  /**
+   * The leaf a server sent, as the probe dates and names it whether or not its
+   * chain verified: given to the two endpoints serving a certificate from
+   * elsewhere, one within 30 days of its end and one comfortable. One watched
+   * later is unreachable, and dated by nothing.
+   */
+  const leaf = (issuer: string, from: number, until: number): ApiProbeReport => ({
+    leafNotBefore: utc(at(from, 0, 0)),
+    leafNotAfter: utc(at(until, 23, 59)),
+    leafIssuer: issuer,
+  })
+  /** And a certificate from here, which the probe dates too: as its record does, by its issuing CA's name. */
+  const leafFromHere = (c: ApiCertificate): ApiProbeReport => ({
+    leafNotBefore: utc(c.notBefore),
+    leafNotAfter: utc(c.notAfter),
+    leafIssuer: authorities.find((a) => a.id === c.authorityId)!.tiers.at(-1)!.subject,
+  })
   const endpoints: ApiEndpoint[] = [
     { host: "intranet.office.example.gov", port: 443, cn: "intranet.office.example.gov", origin: "issued" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "X25519MLKEM768", groupClass: "hybrid", signature: "ML-DSA-65", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc" }) },
     { host: "pkg.office.example.gov", port: 443, cn: "pkg.office.example.gov", origin: "issued" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_256_GCM_SHA384", group: "SecP384r1MLKEM1024", groupClass: "hybrid", signature: "ML-DSA-87", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc" }) },
     { host: "nexus.office.example.gov", port: 8443, cn: "nexus.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "P-384", groupClass: "classical", signature: "ML-DSA-65", signatureClass: "pqc", presentedClass: "pqc", chainValid: true, authentication: "pqc", problem: "classical key exchange: P-384" }) },
     { host: "ldap.office.example.gov", port: 636, cn: "ldap.office.example.gov", origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", group: "P-256", groupClass: "classical", signature: "ECDSA P-384", signatureClass: "classical", presentedClass: "classical", chainValid: true, authentication: "classical", problem: "classical key exchange: P-256" }) },
-    { host: "mail.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", group: "P-256", groupClass: "classical", signature: "RSA 2048", signatureClass: "classical", presentedClass: "classical", chainValid: false, problem: "classical key exchange: P-256" }) },
-    { host: "guardian.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "X25519MLKEM768", groupClass: "hybrid", signature: "ECDSA P-256", signatureClass: "classical", presentedClass: "classical", chainValid: false }) },
+    { host: "mail.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("fails", { version: "TLS 1.2", cipher: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", group: "P-256", groupClass: "classical", signature: "RSA 2048", signatureClass: "classical", presentedClass: "classical", chainValid: false, ...leaf("CN=Example TLS RSA CA,O=Example Trust Services,C=US", -61, 304), problem: "classical key exchange: P-256" }) },
+    { host: "guardian.example.gov", port: 443, cn: null, origin: "operator" as const, ...probe("holds", { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", group: "X25519MLKEM768", groupClass: "hybrid", signature: "ECDSA P-256", signatureClass: "classical", presentedClass: "classical", chainValid: false, ...leaf("CN=Guardian Internal CA,OU=Internal PKI,O=Guardian Control Plane", -807, 18) }) },
   ].map((e, i) => {
     const served = e.cn ? certBy(e.cn) : null
-    const report = served ? { ...e.report, peer: `10.20.0.${40 + i}:${e.port}`, leafSerial: served.serial } : { ...e.report, peer: `10.20.0.${40 + i}:${e.port}` }
+    const report = served
+      ? { ...e.report, peer: `10.20.0.${40 + i}:${e.port}`, leafSerial: served.serial, ...leafFromHere(served) }
+      : { ...e.report, peer: `10.20.0.${40 + i}:${e.port}` }
     const endpoint: ApiEndpoint = {
       id: `e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f40${String(i + 10)}`,
       host: e.host,

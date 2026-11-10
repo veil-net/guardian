@@ -16,7 +16,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Algorithm } from "@/components/console/class-mark"
-import { endpointName, OUTCOME_LABEL, OUTCOME_TONE, PROBE_RESULT } from "@/components/console/certificates/vocabulary"
+import { cnOf, endpointName, OUTCOME_LABEL, OUTCOME_TONE, PROBE_RESULT } from "@/components/console/certificates/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
@@ -58,12 +58,44 @@ export function endpointStatus(e: ApiEndpoint): { word: string; tone: Tone; why:
 /** The class an endpoint authenticates with: the verified chain's, else what it presented. */
 export const authClass = (e: ApiEndpoint) => (e.report?.chainValid ? e.report.authentication : e.report?.presentedClass) ?? null
 
+/** The span of the certificate an endpoint serves, and whether it was revoked. */
+export interface ServedTerm {
+  notBefore: string
+  notAfter: string
+  revoked: boolean
+  /** What its meter is called: the certificate's name, or the endpoint's for one from elsewhere. */
+  name: string
+}
+
+/**
+ * When the certificate an endpoint serves runs out. One issued here is read
+ * from its record, which also knows a revocation; any other from the probe,
+ * which dates the leaf the server sent whether or not its chain verified
+ * (conflux 1.1.0 and later). Null where neither says: an endpoint not reached
+ * or not probed yet, or probed by an older conflux.
+ */
+export function servedTerm(e: ApiEndpoint, certificates: Record<string, ApiCertificate> | undefined): ServedTerm | null {
+  const cert = e.served ? certificates?.[e.served.serial] : undefined
+  if (cert) return { notBefore: cert.notBefore, notAfter: cert.notAfter, revoked: cert.status === "revoked", name: cert.commonName }
+  const r = e.report
+  if (r?.leafNotBefore && r.leafNotAfter) return { notBefore: r.leafNotBefore, notAfter: r.leafNotAfter, revoked: false, name: `${endpointName(e)} certificate` }
+  return null
+}
+
+/**
+ * Who issued the certificate an endpoint serves from elsewhere, as the probe
+ * named them, the way an issued certificate's issuer is named: its CN, else its
+ * whole DN. Null for one from here, which its own name stands for.
+ */
+const issuerOf = (e: ApiEndpoint) => (!e.served && e.report?.leafIssuer ? cnOf(e.report.leafIssuer) : null)
+
 /**
  * Every TLS endpoint this guardian probes: its status as a dot and a word with
  * the reason, the key exchange it agreed and its class, the certificate it
- * serves with how it authenticates, and that certificate's time left (one
- * issued here, joined from the certificates). A manager probes one now and
- * stops watching one, on the row.
+ * serves with how it authenticates, and that certificate's time left: one
+ * issued here joined from the certificates, any other named by its issuer and
+ * dated from the probe (`servedTerm`). A manager probes one now and stops
+ * watching one, on the row.
  */
 export function EndpointTable({
   endpoints,
@@ -73,7 +105,7 @@ export function EndpointTable({
   onFilter,
 }: {
   endpoints: ApiEndpoint[]
-  /** The certificates this guardian issued, by serial: what a served one's time left is read from. */
+  /** The certificates this guardian issued, by serial: what a served one's time left is read from, before the probe's. */
   certificates: Record<string, ApiCertificate> | undefined
   /** The people a role may read, for who added an endpoint. */
   people: Record<string, ApiAccount> | undefined
@@ -85,7 +117,11 @@ export function EndpointTable({
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()
   const pool = endpoints.filter(
-    (e) => !q || endpointName(e).toLowerCase().includes(q) || (e.served?.commonName.toLowerCase().includes(q) ?? false)
+    (e) =>
+      !q ||
+      endpointName(e).toLowerCase().includes(q) ||
+      (e.served?.commonName.toLowerCase().includes(q) ?? false) ||
+      (issuerOf(e)?.toLowerCase().includes(q) ?? false)
   )
   const rows = pool.filter((e) => passes(filter, e)).sort(byStatus)
   const { pageRows, pager } = usePager(rows, 10, `${filter}|${q}`)
@@ -161,7 +197,8 @@ export function EndpointTable({
           <TableRows animateKey={`${filter}|${pager.page}|${pager.size}`}>
             {pageRows.map((e) => {
               const st = endpointStatus(e)
-              const cert = e.served ? certificates?.[e.served.serial] : undefined
+              const term = servedTerm(e, certificates)
+              const issuer = issuerOf(e)
               return (
                 <TableRow key={e.id} className="hover:bg-muted/50">
                   <TableCell className={cn(tableCell, "whitespace-normal")}>
@@ -205,6 +242,11 @@ export function EndpointTable({
                         >
                           {e.served.commonName}
                         </button>
+                      ) : issuer ? (
+                        <span className="max-w-full truncate text-xs" title={e.report?.leafIssuer}>
+                          <span className="text-foreground/60">Issued by </span>
+                          <span className="font-mono font-medium">{issuer}</span>
+                        </span>
                       ) : (
                         <span className="text-xs text-foreground/60">{e.outcome && e.outcome !== "unreachable" ? "Issued externally" : "—"}</span>
                       )}
@@ -212,7 +254,7 @@ export function EndpointTable({
                     </span>
                   </TableCell>
                   <TableCell className={tableCell}>
-                    {cert ? <Expiry c={cert} /> : <span className="text-xs text-muted-foreground">—</span>}
+                    {term ? <Expiry term={term} /> : <span className="text-xs text-muted-foreground">—</span>}
                   </TableCell>
                   <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>{ago(e.probedAt)}</TableCell>
                   <TableCell className={tableCell}>{g.can.commission && <EndpointActions e={e} />}</TableCell>
@@ -241,16 +283,19 @@ export function EndpointTable({
   )
 }
 
-/** A served certificate's time left: the meter in its level's colour (`timeLeftTone`), the days beside it, the date in its tip. */
-function Expiry({ c }: { c: ApiCertificate }) {
-  const d = daysLeft(c.notAfter)
-  const life = Math.max(1, ms(c.notAfter) - ms(c.notBefore))
-  const left = Math.max(0, ms(c.notAfter) - getNow())
-  if (c.status === "revoked") return <span className="text-xs text-muted-foreground">Revoked</span>
+/**
+ * A served certificate's time left, issued here or not: the meter in its
+ * level's colour (`timeLeftTone`), the days beside it, the date in its tip.
+ */
+function Expiry({ term }: { term: ServedTerm }) {
+  const d = daysLeft(term.notAfter)
+  const life = Math.max(1, ms(term.notAfter) - ms(term.notBefore))
+  const left = Math.max(0, ms(term.notAfter) - getNow())
+  if (term.revoked) return <span className="text-xs text-muted-foreground">Revoked</span>
   return (
-    <span className="flex items-center gap-2" title={`${d < 0 ? "Expired" : "Expires"} ${fdate(c.notAfter)}`}>
+    <span className="flex items-center gap-2" title={`${d < 0 ? "Expired" : "Expires"} ${fdate(term.notAfter)}`}>
       <span className="min-w-10 flex-1">
-        <Meter value={(left / life) * 100} tone={timeLeftTone(d)} label={`${c.commonName} time left`} />
+        <Meter value={(left / life) * 100} tone={timeLeftTone(d)} label={`${term.name} time left`} />
       </span>
       <span className="w-10 shrink-0 text-right font-mono text-xs">{d < 0 ? "expired" : `${d} d`}</span>
     </span>

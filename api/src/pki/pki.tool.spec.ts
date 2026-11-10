@@ -9,6 +9,9 @@ import {
   CertToolRefused,
   P12_PASSPHRASE_ENV,
   conflux,
+  type Probed,
+  type ProbedLeaf,
+  type Shown,
 } from './pki.tool';
 import {
   CA_DIR,
@@ -315,11 +318,13 @@ describe('conflux cert, as the certificate service drives it', () => {
     let port: number;
     let roots: string;
     let served: string;
+    let shown: Shown;
 
     beforeAll(async () => {
       port = await freePort();
       const { leaf, pem, key } = await issue(files);
       served = leaf.serial as string;
+      shown = leaf;
       roots = files.rootPem;
       const dir = await import('node:fs/promises').then((fs) =>
         fs.mkdtemp('/tmp/guardian-pki-serve-'),
@@ -370,11 +375,19 @@ describe('conflux cert, as the certificate service drives it', () => {
         });
       });
 
+    /** The certificate served, as the probe should name and date it: as `show` does. */
+    const servedLeaf = (): ProbedLeaf => ({
+      subject: 'CN=intranet.office.example.gov',
+      issuer: 'CN=Northern Command Issuing CA,O=Example',
+      serial: served,
+      notBefore: shown.notBefore as string,
+      notAfter: shown.notAfter as string,
+    });
+
     it('holds over ML-KEM, and names the certificate from here it serves', async () => {
-      const { outcome, report } = judged(
-        await probe(`127.0.0.1:${port}`, true),
-        true,
-      );
+      const probed = await probe(`127.0.0.1:${port}`, true);
+      expect((probed as Probed).leaf).toEqual(servedLeaf());
+      const { outcome, report } = judged(probed, true);
       expect(outcome).toBe('holds');
       expect(report).toMatchObject({
         version: 'TLS 1.3',
@@ -383,14 +396,25 @@ describe('conflux cert, as the certificate service drives it', () => {
         chainValid: true,
         authentication: 'pqc',
         leafSerial: served,
+        leafNotBefore: shown.notBefore,
+        leafNotAfter: shown.notAfter,
+        leafIssuer: 'CN=Northern Command Issuing CA,O=Example',
       });
     });
 
-    it('names no certificate when no root here vouches for the chain', async () => {
-      const { report } = judged(await probe(`127.0.0.1:${port}`, false), false);
+    it('names no certificate when no root here vouches for the chain, and dates the one served all the same', async () => {
+      const probed = await probe(`127.0.0.1:${port}`, false);
+      expect((probed as Probed).chain.valid).toBe(false);
+      expect((probed as Probed).leaf).toEqual(servedLeaf());
+      const { report } = judged(probed, false);
       expect(report.chainValid).toBe(false);
       expect(report.leafSerial).toBeUndefined();
       expect(report.presentedClass).toBe('pqc');
+      expect(report).toMatchObject({
+        leafNotBefore: shown.notBefore,
+        leafNotAfter: shown.notAfter,
+        leafIssuer: 'CN=Northern Command Issuing CA,O=Example',
+      });
     });
 
     it('is unreachable where nothing answers, in conflux’s words', async () => {
@@ -401,6 +425,7 @@ describe('conflux cert, as the certificate service drives it', () => {
       );
       expect(outcome).toBe('unreachable');
       expect(report.problem).toMatch(/connection refused/);
+      expect(report.leafNotAfter).toBeUndefined();
     });
   });
 });
