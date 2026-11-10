@@ -605,6 +605,9 @@ export class EvidenceService {
       e.report?.chainValid === undefined ? null : String(e.report.chainValid),
       e.report?.problem,
       e.served?.serial,
+      e.report?.leafIssuer,
+      e.report?.leafNotBefore,
+      e.report?.leafNotAfter,
     ]);
     return {
       files: [
@@ -627,6 +630,12 @@ export class EvidenceService {
               'chain_valid',
               'problem',
               'served_serial',
+              // The certificate the endpoint served, whoever issued it, as its
+              // last probe dated it: empty where it was not reached, or was
+              // probed by a conflux before 1.1.0, which reported no leaf.
+              'leaf_issuer',
+              'leaf_not_before',
+              'leaf_not_after',
             ],
             rows,
           ),

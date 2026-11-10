@@ -1146,6 +1146,9 @@ describe('Guardian (e2e)', () => {
         groupClass?: string;
         chainValid?: boolean;
         problem?: string;
+        leafIssuer?: string;
+        leafNotBefore?: string;
+        leafNotAfter?: string;
       } | null;
     }
 
@@ -1408,6 +1411,23 @@ describe('Guardian (e2e)', () => {
       expect(['holds', 'fails']).toContain(keycloakTls.outcome);
       expect(keycloakTls.served).toBeNull();
       expect(keycloakTls.report?.chainValid).toBe(false);
+      // Keycloak's certificate is the stack CA's, which no authority here vouches for: the probe
+      // still names and dates it (conflux 1.1.0 on, which the conflux source this suite builds
+      // is), and an auditor's evidence of encryption in transit says the same.
+      const leaf = keycloakTls.report;
+      expect(leaf?.leafIssuer).toBeTruthy();
+      expect(Date.parse(leaf?.leafNotAfter ?? '')).toBeGreaterThan(Date.now());
+      expect(Date.parse(leaf?.leafNotBefore ?? '')).toBeLessThan(Date.now());
+      const probes = (
+        await as('auditor').get('/audit/evidence/tls-probes').expect(200)
+      ).text
+        .trimEnd()
+        .split('\r\n');
+      expect(probes[0]).toMatch(
+        /,served_serial,leaf_issuer,leaf_not_before,leaf_not_after$/,
+      );
+      const row = probes.find((line) => line.startsWith('keycloak,8443,'));
+      expect(row).toContain(`,${leaf?.leafNotBefore},${leaf?.leafNotAfter}`);
 
       const closed = body<EndpointView>(
         await as('manager')
