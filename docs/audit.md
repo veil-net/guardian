@@ -85,7 +85,12 @@ Each item says how far it reaches:
 People and roles come from Keycloak, blocks from each realm's admin node (a realm
 whose admin node does not answer is named, and its blocks left out), and the
 platform configuration is what setup declared, not what was observed from
-outside. Each log file is one consistent read; a pack's files are made one after
+outside. The encryption-in-transit tests (`tls-probes.csv`) give each endpoint's
+negotiated protocol, key exchange and signature, the serial of a certificate
+from here it served, and, whoever issued it, the served certificate's issuer and
+validity (`leaf_issuer`, `leaf_not_before`, `leaf_not_after`, last): empty for an
+endpoint that was not reached, or whose latest probe came from a conflux before
+1.1.0. Each log file is one consistent read; a pack's files are made one after
 another, each stamped with how far it reaches.
 
 ## Evidence packs
