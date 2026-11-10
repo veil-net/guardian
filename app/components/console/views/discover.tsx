@@ -159,7 +159,7 @@ function Discover() {
         open={open}
         window={scope.window}
         policy={scope.policy}
-        plan={inv.data && { services: inv.data.services, realm: scope.realm }}
+        scope={scope.realm}
         onClose={() => setOpen(null)}
       />
     </Page>

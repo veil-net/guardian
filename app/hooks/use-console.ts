@@ -26,7 +26,7 @@ import { nodeKeys, useRealmNodes } from "@/hooks/use-nodes"
 import { realmKeys, useRealms } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 import { useRenewals } from "@/hooks/use-renewals"
-import { telemetryKeys, useRealmTelemetry } from "@/hooks/use-telemetry"
+import { telemetryKeys, useRealmTelemetry, type SeriesRange } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
@@ -278,6 +278,12 @@ export function useConsole() {
     renewals,
     /** The latest renewal refused in any shown realm's last day, as the API names it; null when none was. */
     lastRefusal: renewalsQ.lastRefusal,
+    /**
+     * How many renewals a node has asked for, as its realm's summary counted
+     * them (up to `RENEWAL_COUNT_CAP`); undefined until that is read, and for
+     * a role that may not read it.
+     */
+    renewalCountOf: (nodeId: string): number | undefined => renewalsQ.counts[nodeId],
     rootRealm,
     realmById,
     nodeById,
@@ -369,18 +375,25 @@ export function useRefreshFleet(realmIds?: string[]) {
   return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
 }
 
-/** What one realm's nodes report, read again on the operator's ask: in-band and from Prometheus. */
-export function useRefreshTelemetry(realmId: string) {
-  return useRefresh([telemetryKeys.telemetry(realmId), telemetryKeys.hour(realmId), nodeKeys.nodes(realmId)])
+/**
+ * What one realm's nodes report, read again on the operator's ask: in-band and
+ * from Prometheus, and each node's line over the range shown.
+ */
+export function useRefreshTelemetry(realmId: string, range: SeriesRange) {
+  return useRefresh([
+    telemetryKeys.telemetry(realmId),
+    telemetryKeys.hour(realmId),
+    telemetryKeys.series(realmId, range),
+    nodeKeys.nodes(realmId),
+  ])
 }
 
 /**
- * Manage's records, accounts' and certificates', and the control record of
- * each realm in `realmIds`, read again on the operator's ask: every page
- * loaded so far.
+ * Manage's records, accounts', certificates' and every realm's control
+ * record, read again on the operator's ask: every page loaded so far.
  */
-export function useRefreshManageRecords(realmIds: string[] = []) {
-  return useRefresh([accountKeys.events, pkiKeys.events, ...realmIds.map((id) => controlKeys.events(id))])
+export function useRefreshManageRecords() {
+  return useRefresh([accountKeys.events, pkiKeys.events, controlKeys.all])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

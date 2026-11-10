@@ -3,9 +3,9 @@ import type { Page } from "@playwright/test"
 import { asRole, expect, facet, isMobile, pickFacet, test } from "./fixtures"
 
 /**
- * Manage's record: what was done to accounts, to certificates and through each
- * realm's control, as one log newest first, read a page at a time from the
- * API's logs, each with its whole record as a CSV, narrowed by the facets
+ * Manage's record: what was done to accounts, to certificates and through
+ * every realm's control, as one log newest first, read a page at a time from
+ * the API's logs, each with its whole record as a CSV, narrowed by the facets
  * beside it. The fixture holds 4 account changes, 34 certificate entries and 1
  * control action (rugged-05 blocked in field).
  */
@@ -38,17 +38,15 @@ test("one record of accounts, certificates and control, newest first, with each 
   await expect(page.getByRole("link", { name: "Accounts CSV" })).toHaveCount(0)
 })
 
-test("the control record: each realm's action, its realm and what it reached, with a CSV a realm", async ({ page }) => {
+test("the control record: each realm's action, its realm and what it reached, with every realm's CSV", async ({ page }) => {
   await page.goto("/manage/activity?record=control")
   await expect(page.getByText(/^Showing 1–1 of 1$/)).toBeVisible()
   await expect(line(page, "Blocked rugged-05 in field")).toContainText("Rhea Okafor")
   await expect(line(page, "Blocked rugged-05 in field")).toContainText("“Revoked rugged-05” · reached 4")
   await expect(line(page, "Blocked rugged-05 in field")).toContainText("Done")
-  if (!isMobile(page)) {
-    await expect(line(page, "Blocked rugged-05 in field").getByRole("cell").nth(3)).toHaveText("Control")
-    await expect(page.getByRole("link", { name: "field control CSV" })).toHaveAttribute("href", "/api/guardian/realms/field/control-events.csv?")
-    for (const realm of ["guardian", "office", "lab"]) await expect(page.getByRole("link", { name: `${realm} control CSV` })).toBeVisible()
-  }
+  if (!isMobile(page)) await expect(line(page, "Blocked rugged-05 in field").getByRole("cell").nth(3)).toHaveText("Control")
+  // One file, every realm's: beside the facet on a wide screen, over the table on a phone.
+  await expect(page.getByRole("link", { name: "Control CSV" })).toHaveAttribute("href", "/api/guardian/control-events.csv?")
   // The node it names opens its sheet.
   await line(page, "Blocked rugged-05 in field").getByRole("button", { name: "Open node rugged-05" }).click()
   await expect(page.locator("[data-slot=sheet-content]")).toContainText("rugged-05")
@@ -60,6 +58,8 @@ test("the control record follows the realm scope; accounts and certificates are 
   await expect(line(page, "Blocked rugged-05")).toHaveCount(0)
   await page.goto("/manage/activity?realm=field&record=control")
   await expect(line(page, "Blocked rugged-05 in field")).toBeVisible()
+  // The control file follows the scope too: the realm's own.
+  await expect(page.getByRole("link", { name: "Control CSV" })).toHaveAttribute("href", "/api/guardian/realms/field/control-events.csv?")
 })
 
 test("the outcome and actor facets narrow it, and Clear filters brings it back", async ({ page }) => {

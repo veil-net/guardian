@@ -109,6 +109,8 @@ test.describe("screens @visual", () => {
     await page.getByRole("button", { name: /^Open 10\.20\.0\.12:5432/ }).click()
     const sheet = dialog(page, "10.20.0.12:5432")
     await expect(sheet).toContainText("Observed by")
+    // Its step, once the plan it reads beside the pair is in.
+    await expect(sheet.getByRole("region", { name: "Remediation" })).toContainText(/Step \d+ of \d+/)
     await settle(page)
     await expect(sheet).toHaveScreenshot("inventory-sheet.png")
     await page.keyboard.press("Escape")

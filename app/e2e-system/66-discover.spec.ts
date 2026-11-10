@@ -126,7 +126,11 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
   expect(file.headers()["content-disposition"]).toMatch(/^attachment; filename=".+"$/)
   expect((await file.json()).bomFormat).toBe("CycloneDX")
 
-  // The plan is worked out in the browser, from the same reads.
+  // The plan, worked out by the API from the same rows: its steps, each naming its pairs, and what the other policy moves.
+  const plan = await call(aud, "GET", `/realms/${office}/inventory/plan?window=24h&source=all&policy=nist`)
+  expect(plan.status).toBe(200)
+  expect(plan.body).toMatchObject({ window: "24h", source: "all", policy: "nist", other: { policy: "cnsa" } })
+  for (const step of plan.body.steps as { pairs: unknown[] }[]) expect(step.pairs.length).toBeGreaterThan(0)
   await aud.goto("/discover/plan?window=24h")
   await expect(aud.getByRole("heading", { level: 1, name: "Migration plan" })).toBeVisible()
   await expect(aud.getByRole("status").filter({ hasText: "Loading plan" })).toHaveCount(0)

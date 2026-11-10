@@ -49,13 +49,14 @@ import {
   fixtureInventoryCbom,
   fixtureInventoryCsv,
   fixtureInventoryMachines,
+  fixtureInventoryPlan,
   fixtureInventoryService,
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
-import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
+import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
 function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
@@ -408,6 +409,23 @@ function createFixtureBackend(): FixtureBackend {
       return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
     }
 
+    // /control-events(.csv): every realm's control record in one, archived realms' included.
+    if ((a === "control-events" || a === "control-events.csv") && !id && method === "GET") {
+      const tagged = controlEvents.map((e) => ({ ...withoutRealm(e), realmId: e.realm }))
+      if (a === "control-events") return fixturePage(tagged, query)
+      const names = new Map(realms.map((r) => [r.id, r.name]))
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName("control-events", query),
+        text: fixtureCsv(
+          ["at", "realm", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
+          tagged,
+          query,
+          (e) => [e.at, names.get(e.realmId) ?? e.realmId, e.actor, e.nodeId, e.action, e.outcome, JSON.stringify(e.details), e.message, e.sourceAddr]
+        ),
+      })
+    }
+
     if (a !== "realms") throw new Refusal(404, "Not an operator route.")
 
     // /realms
@@ -551,6 +569,8 @@ function createFixtureBackend(): FixtureBackend {
         lastRefusal: lastRefusal ? renewalOut(lastRefusal) : null,
         // Newest first, so a node's first is its latest.
         latest: mine.filter((r, i) => mine.findIndex((x) => x.nodeId === r.nodeId) === i).map(renewalOut),
+        // Every node's, none as 0, counted no further than the API's cap.
+        counts: Object.fromEntries([...inRealm].map((nodeId) => [nodeId, Math.min(1000, mine.filter((r) => r.nodeId === nodeId).length)])),
       }
     }
     // /realms/:id/renewals/history(.csv): the whole record over a period, or one node's.
@@ -621,7 +641,14 @@ function createFixtureBackend(): FixtureBackend {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
     }
 
-    // /realms/:id/inventory[/services/:serviceId | /machines | /cbom | /csv]: auditor and up.
+    // /realms/:id/telemetry/series: each active node's connections over the range.
+    if (id && b === "telemetry" && nodeId === "series" && method === "GET") {
+      realmOf(id)
+      const here = nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux)
+      return fixtureSeries(here, query.get("range") ?? "1h", DEPLOYMENT.metricsStore)
+    }
+
+    // /realms/:id/inventory[/services/:serviceId | /machines | /plan | /cbom | /csv]: auditor and up.
     if (id && b === "inventory" && method === "GET") {
       const realm = realmOf(id)
       const q = inventoryQuery(query)
@@ -632,6 +659,7 @@ function createFixtureBackend(): FixtureBackend {
         return detail
       }
       if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
+      if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
       if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
       if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
     }

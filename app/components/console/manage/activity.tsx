@@ -30,6 +30,7 @@ import type {
   ApiControlEvent,
   ApiKeycloakChange,
   ApiPkiEvent,
+  ApiRealmControlEvent,
   ApiSignIn,
 } from "@/lib/guardian/api-types"
 import { ftime } from "@/lib/guardian/format"
@@ -286,20 +287,20 @@ export function pkiEntry(e: ApiPkiEvent, ctx: ActivityContext): ActivityEntry {
 const CONTROL_WORD: Record<ApiControlEvent["outcome"], string> = { done: "Done", refused: "Refused", failed: "Failed" }
 
 /**
- * One line of a realm's control record: what an operator did to a node there
- * through the realm's admin node, its realm named after it, and what it came
- * to (anchor's answer, or its words for a refusal).
+ * One line of the control record: what an operator did to a node through its
+ * realm's admin node, its realm named after it, and what it came to (anchor's
+ * answer, or its words for a refusal).
  */
-export function controlEntry(e: ApiControlEvent, realmId: string, ctx: ActivityContext): ActivityEntry {
+export function controlEntry(e: ApiRealmControlEvent, ctx: ActivityContext): ActivityEntry {
   const verb = ACTION[e.action]
   const said = verb.charAt(0).toUpperCase() + verb.slice(1)
   const name = e.nodeId ? ctx.nodeName(e.nodeId) : undefined
-  const realm = ctx.realmName(realmId)
+  const realm = ctx.realmName(e.realmId)
   const node = e.nodeId && name ? <Opens name={name} label="Open node" onOpen={() => ctx.openNode(e.nodeId!)} /> : null
   const target = e.action === "credential-issued" ? "" : name ? ` ${name}` : e.nodeId ? " a node" : ""
   const outcome: Outcome = { word: CONTROL_WORD[e.outcome], tone: OUTCOME[e.outcome] }
   return {
-    key: `control:${realmId}:${e.id}`,
+    key: `control:${e.realmId}:${e.id}`,
     at: e.at,
     record: "Control",
     actor: e.actor,

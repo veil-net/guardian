@@ -41,6 +41,7 @@ import { RealmService } from '../realm/realm.service';
 import { issueNodeCredential } from './conflux-node.credential';
 import {
   nodeViewColumns,
+  RENEWAL_COUNT_CAP,
   toRealmRenewalView,
   type NodeViewRow,
   type RealmRenewalSummary,
@@ -735,7 +736,8 @@ export class ConfluxNodeService {
 
   /**
    * A realm's last day of renewals at a glance: each hour's count of renewed
-   * and refused, its latest refusal, and every node's latest attempt.
+   * and refused, its latest refusal, every node's latest attempt, and how
+   * many attempts each node has made, up to `RENEWAL_COUNT_CAP`.
    *
    * Counted in Postgres, over `node_renewals_realm_at`, so a revoked machine
    * retrying every minute counts as every attempt it made rather than as a
@@ -772,11 +774,25 @@ export class ConfluxNodeService {
       .limit(1)
       .as('last');
 
+    // Each node's attempts, through node_renewals_node_at as `last` is, and
+    // no further than the cap: count(*) over at most that many of its index
+    // entries, one row a node, a node with none counted 0.
+    const recent = this.db
+      .select({ id: nodeRenewals.id })
+      .from(nodeRenewals)
+      .where(eq(nodeRenewals.nodeId, nodes.id))
+      .limit(RENEWAL_COUNT_CAP)
+      .as('recent');
+    const tally = this.db
+      .select({ n: sql<number>`count(*)::int`.as('n') })
+      .from(recent)
+      .as('tally');
+
     // Its hour, 0 the oldest; the clamp keeps a row stamped in the very
     // instant of `now` in the last hour.
     const hour = sql<number>`least(23, floor(extract(epoch from (${nodeRenewals.at} - ${since.toISOString()}::timestamptz)) / 3600))::int`;
 
-    const [, counted, [refusal], latest] = await Promise.all([
+    const [, counted, [refusal], latest, perNode] = await Promise.all([
       this.realms.findOne(realmId),
       this.db
         .select({
@@ -810,6 +826,11 @@ export class ConfluxNodeService {
         .crossJoinLateral(last)
         .where(eq(nodes.realmId, realmId))
         .orderBy(desc(last.at), desc(last.id)),
+      this.db
+        .select({ nodeId: nodes.id, n: tally.n })
+        .from(nodes)
+        .crossJoinLateral(tally)
+        .where(eq(nodes.realmId, realmId)),
     ]);
 
     const byHour = new Map(counted.map((c) => [c.hour, c]));
@@ -821,6 +842,7 @@ export class ConfluxNodeService {
       })),
       lastRefusal: refusal ? toRealmRenewalView(refusal) : null,
       latest: latest.map(toRealmRenewalView),
+      counts: Object.fromEntries(perNode.map((c) => [c.nodeId, c.n])),
     };
   }
 

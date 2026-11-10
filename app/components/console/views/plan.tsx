@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { ChangeRow, changesOf, shortDay } from "@/components/console/discover/overview-panels"
-import { PHASES, planOf, type Change, type Phase } from "@/components/console/discover/plan"
+import { PHASES, targetOf } from "@/components/console/discover/plan"
 import {
   ExportMenu,
   NeedsAuditor,
@@ -43,8 +43,8 @@ import {
 import { collapse } from "@/components/console/motion"
 import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, Segmented, softBadge, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
-import { useScopedInventory, type ScopedInventory } from "@/hooks/use-inventory"
-import type { InventoryBlocker, InventoryPolicy } from "@/lib/guardian/api-types"
+import { useScopedInventory, useScopedPlan, type ScopedInventory, type ScopedPlan, type ScopedStep } from "@/hooks/use-inventory"
+import type { InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -52,10 +52,10 @@ import { NoMatch } from "@/components/console/data-toolbar"
 /**
  * The migration plan: the changes that make the at-risk traffic quantum-safe,
  * in the order to make them: what is exposed now first, then what harvest now,
- * decrypt later threatens, each by the at-risk flows its change fixes, worked
- * out from the inventory. The side that must change for each, how much it
- * fixes, the running total, and what a stricter policy would add. Auditors
- * and up.
+ * decrypt later threatens, each by the at-risk flows its change fixes, as the
+ * API works it out from the inventory. The side that must change for each,
+ * how much it fixes, the running total, and what a stricter policy would add.
+ * Auditors and up.
  */
 export function PlanView() {
   return (
@@ -104,8 +104,9 @@ function Plan() {
   const realms = useScopeRealms(params.realm)
   const filters = { window: params.window, source: params.source, policy: params.policy }
   const other: InventoryPolicy = params.policy === "nist" ? "cnsa" : "nist"
+  // The inventory for its figures, trend and changes; the plan for its steps and the other policy.
   const inv = useScopedInventory(realms, filters, { enabled: g.can.audit, poll: g.live })
-  const alt = useScopedInventory(realms, { ...filters, policy: other }, { enabled: g.can.audit })
+  const planned = useScopedPlan(realms, filters, { enabled: g.can.audit, poll: g.live })
 
   const header = (
     <PageHeader
@@ -136,13 +137,14 @@ function Plan() {
 
   const data = inv.data
   const body = (() => {
-    if (inv.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
+    if (inv.pending || planned.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
     if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />
-    const plan = planOf(data.services)
-    const step = new Map(plan.changes.map((c, i) => [c.key, i + 1]))
-    const of = (who: InventoryBlocker) => plan.changes.filter((c) => c.who === who)
-    const count = (list: Change[], phase: Phase) => list.filter((c) => c.phase === phase).length
+    const plan = planned.data
+    if (planned.error || !plan) return <ReadError title="The plan could not be loaded" error={planned.error} className="bg-card ring-1 ring-foreground/10" />
+    const step = new Map(plan.steps.map((c, i) => [c.key, i + 1]))
+    const of = (who: InventoryBlocker) => plan.steps.filter((c) => c.who === who)
+    const count = (list: ScopedStep[], phase: PlanPhase) => list.filter((c) => c.phase === phase).length
     const toggle = (who: InventoryBlocker) => ({
       label: params.who === who ? "Show all" : "Show",
       pressed: params.who === who,
@@ -151,24 +153,24 @@ function Plan() {
     })
     const server = of("server")
     const client = of("client")
-    const now = count(plan.changes, "now")
+    const now = count(plan.steps, "now")
     const tiles: Tile[] = [
       {
         key: "steps",
         area: "Plan",
         label: "Steps",
-        figure: plan.changes.length,
-        context: `${plan.changes.length === 1 ? "change" : "changes"} for ${plural(plan.atRisk.length, "pair")} at risk`,
+        figure: plan.steps.length,
+        context: `${plan.steps.length === 1 ? "change" : "changes"} for ${plural(plan.atRisk, "pair")} at risk`,
         bar: {
-          label: `${now} exposed now, ${plan.changes.length - now} harvest now, decrypt later`,
+          label: `${now} exposed now, ${plan.steps.length - now} harvest now, decrypt later`,
           parts: [
             { key: "now", value: now, tone: "bad" },
-            { key: "later", value: plan.changes.length - now, tone: "warn" },
+            { key: "later", value: plan.steps.length - now, tone: "warn" },
           ],
         },
         counts: [
           { key: "now", tone: "bad", n: now, word: "exposed now" },
-          { key: "later", tone: "warn", n: plan.changes.length - now, word: "harvest now, decrypt later" },
+          { key: "later", tone: "warn", n: plan.steps.length - now, word: "harvest now, decrypt later" },
         ],
         action: { href: inventoryHref({ realm: params.realm, window: params.window, policy: params.policy, risk: ["critical", "high"] }), label: "View pairs" },
       },
@@ -226,8 +228,8 @@ function Plan() {
             className="min-w-0 grow-999 basis-150"
           />
           <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-            <Progress inv={data} step={step} plan={plan} scope={params} />
-            <OtherPolicy inv={data} alt={alt.data} policy={params.policy} onSwitch={() => set({ policy: other })} />
+            <Progress inv={data} plan={plan} scope={params} />
+            <OtherPolicy other={plan.other} policy={params.policy} onSwitch={() => set({ policy: other })} />
             <Card className="gap-0 py-0">
               <PanelHeader
                 title="Deadlines"
@@ -271,7 +273,7 @@ function Steps({
   onWho,
   className,
 }: {
-  plan: ReturnType<typeof planOf>
+  plan: ScopedPlan
   step: Map<string, number>
   inv: ScopedInventory
   scope: PlanParams
@@ -279,24 +281,24 @@ function Steps({
   onWho: (who: Who) => void
   className?: string
 }) {
-  const minor = (c: Change) => c.phase === "later" && c.flows / plan.flows < MINOR
+  const minor = (c: ScopedStep) => c.phase === "later" && c.flows / plan.flows < MINOR
   // A link to a step behind Show all (a finding's "Open plan step 16") arrives with them all shown. The steps
   // are drawn once the inventory has been read, in the browser, so the address is there to ask.
   const [all, setAll] = React.useState(() => {
     const n = typeof window === "undefined" ? 0 : Number(/^#step-(\d+)$/.exec(window.location.hash)?.[1])
-    return !!n && !!plan.changes[n - 1] && minor(plan.changes[n - 1])
+    return !!n && !!plan.steps[n - 1] && minor(plan.steps[n - 1])
   })
-  const shown = plan.changes.filter((c) => who === "all" || c.who === who)
+  const shown = plan.steps.filter((c) => who === "all" || c.who === who)
   const flows = shown.reduce((n, c) => n + c.flows, 0)
   const hidden = shown.filter(minor)
   // Each step's running total: the flows of every step shown up to it.
   const total = new Map(shown.map((c, i) => [c.key, shown.slice(0, i + 1).reduce((n, x) => n + x.flows, 0)]))
   const items: { value: Who; label: string; count: number }[] = [
-    { value: "all", label: "All", count: plan.changes.length },
-    { value: "server", label: WHO_LABEL.server, count: plan.changes.filter((c) => c.who === "server").length },
-    { value: "client", label: WHO_LABEL.client, count: plan.changes.filter((c) => c.who === "client").length },
+    { value: "all", label: "All", count: plan.steps.length },
+    { value: "server", label: WHO_LABEL.server, count: plan.steps.filter((c) => c.who === "server").length },
+    { value: "client", label: WHO_LABEL.client, count: plan.steps.filter((c) => c.who === "client").length },
   ]
-  const unclear = plan.changes.filter((c) => c.who === "unclear").length
+  const unclear = plan.steps.filter((c) => c.who === "unclear").length
   if (unclear) items.push({ value: "unclear", label: WHO_LABEL.unclear, count: unclear })
 
   return (
@@ -309,7 +311,7 @@ function Steps({
         />
         {shown.length === 0 ? (
           <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-            {plan.changes.length ? "No change on this side." : "No changes required: no pair is at critical or high risk."}
+            {plan.steps.length ? "No change on this side." : "No changes required: no pair is at critical or high risk."}
           </p>
         ) : (
           <>
@@ -374,12 +376,12 @@ function Steps({
 const mono = (text: string) => <span className="font-mono">{text}</span>
 
 /** What a change asks for, in a few words, its subject in mono. */
-function ChangeTitle({ c }: { c: Change }) {
+function ChangeTitle({ c }: { c: ScopedStep }) {
   switch (c.kind) {
     case "upgrade":
       return (
         <>
-          Upgrade {mono(c.subject)} to {c.target} with hybrid key exchange
+          Upgrade {mono(c.subject)} to {targetOf(c)} with hybrid key exchange
         </>
       )
     case "hybrid":
@@ -396,7 +398,7 @@ function ChangeTitle({ c }: { c: Change }) {
 }
 
 /** Under the title: what was seen, in a line. */
-function detail(c: Change) {
+function detail(c: ScopedStep) {
   const s = c.pairs[0]
   if (c.kind === "client") {
     const ready = c.pairs.find((p) => p.serverReady)
@@ -409,7 +411,7 @@ function detail(c: Change) {
 }
 
 /** What changed for a step's pairs in the window: regressed, or no longer observed. */
-function noteOf(c: Change, inv: ScopedInventory) {
+function noteOf(c: ScopedStep, inv: ScopedInventory) {
   const keys = new Set(c.pairs.map((p) => p.key))
   const regressed = inv.changes.regressed.find((x) => keys.has(x.key))
   if (regressed) return { tone: "bad" as const, text: `Regressed ${shortDay(regressed.at)}` }
@@ -419,7 +421,7 @@ function noteOf(c: Change, inv: ScopedInventory) {
 }
 
 interface StepProps {
-  c: Change
+  c: ScopedStep
   n: number
   flows: number
   total: number
@@ -500,16 +502,12 @@ function StepBody({ c, n, flows, total, inv, scope }: StepProps) {
 }
 
 /** How the share has moved, and what changed in the window, each change placed in the plan. */
-function Progress({ inv, step, plan, scope }: { inv: ScopedInventory; step: Map<string, number>; plan: ReturnType<typeof planOf>; scope: DiscoverScope }) {
+function Progress({ inv, plan, scope }: { inv: ScopedInventory; plan: ScopedPlan; scope: DiscoverScope }) {
   const s = inv.summary
   const cryptographic = cryptographicPairs(s)
   const points = inv.trend.map(safePct).filter((x): x is number => x !== null)
   const moved = points.length > 1 ? points.at(-1)! - points[0] : null
   const rows = changesOf(inv).slice(0, 4)
-  const stepOfPair = (key: string) => {
-    const c = plan.changes.find((x) => x.pairs.some((p) => p.key === key))
-    return c ? step.get(c.key) : undefined
-  }
   return (
     <Card className="gap-0 py-0">
       <PanelHeader
@@ -541,7 +539,7 @@ function Progress({ inv, step, plan, scope }: { inv: ScopedInventory; step: Map<
       ) : (
         <ul aria-label={`Changes in ${WINDOW_WORDS[inv.window]}`} className="divide-y">
           {rows.map(({ c, kind }) => {
-            const n = kind === "regressed" ? stepOfPair(c.key) : undefined
+            const n = kind === "regressed" ? plan.stepByPair[c.key] : undefined
             return <ChangeRow key={`${kind}${c.key}`} c={c} kind={kind} said={n ? `Regressed: now step ${n}` : undefined} />
           })}
         </ul>
@@ -550,18 +548,8 @@ function Progress({ inv, step, plan, scope }: { inv: ScopedInventory; step: Map<
   )
 }
 
-/** What the other policy would change: the pairs one passes and the other does not, by group. */
-function OtherPolicy({
-  inv,
-  alt,
-  policy,
-  onSwitch,
-}: {
-  inv: ScopedInventory
-  alt: ScopedInventory | undefined
-  policy: InventoryPolicy
-  onSwitch: () => void
-}) {
+/** What the other policy would change: the pairs one passes and the other does not, by group, as the API compared them. */
+function OtherPolicy({ other, policy, onSwitch }: { other: ScopedPlan["other"]; policy: InventoryPolicy; onSwitch: () => void }) {
   const stricter = policy === "nist"
   const title = stricter ? "Under CNSA 2.0" : `Under ${POLICY_LABEL.nist}`
   const header = (
@@ -575,32 +563,24 @@ function OtherPolicy({
       }
     />
   )
-  if (!alt)
-    return (
-      <Card className="gap-0 py-0">
-        {header}
-        <Loading label="Loading the alternative policy…" lines={3} className="p-4" />
-      </Card>
-    )
-  const safeNow = new Set(inv.services.filter((s) => s.risk === "safe").map((s) => s.key))
-  const safeThere = new Set(alt.services.filter((s) => s.risk === "safe").map((s) => s.key))
-  // Under the stricter policy, what passes now and would not; under the looser, what would pass that does not now.
-  const moved = stricter ? inv.services.filter((s) => safeNow.has(s.key) && !safeThere.has(s.key)) : alt.services.filter((s) => safeThere.has(s.key) && !safeNow.has(s.key))
-  const groups = [...moved.reduce((m, s) => m.set(keyExchangeLabel(s), (m.get(keyExchangeLabel(s)) ?? 0) + 1), new Map<string, number>())].sort(
-    (a, b) => b[1] - a[1]
-  )
+  // Under the stricter policy, what passes now and would not; under the looser, what would pass that does not now:
+  // the same pairs either way, each realm's groups named and summed here.
+  const moved = other.pairs
+  const groups = [
+    ...other.groups.reduce((m, x) => m.set(keyExchangeLabel(x), (m.get(keyExchangeLabel(x)) ?? 0) + x.pairs), new Map<string, number>()),
+  ].sort((a, b) => b[1] - a[1])
   return (
     <Card className="gap-0 py-0">
       {header}
       <div className="flex flex-col gap-2.5 p-4">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="text-3xl font-semibold tracking-tight tabular-nums">{stricter ? `+${moved.length}` : `−${moved.length}`}</span>
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">{stricter ? `+${moved}` : `−${moved}`}</span>
           <span className="text-sm text-muted-foreground">
             {stricter
-              ? moved.length === 1
+              ? moved === 1
                 ? "pair would need a change"
                 : "pairs would need a change"
-              : moved.length === 1
+              : moved === 1
                 ? "pair fewer to change"
                 : "pairs fewer to change"}
           </span>
@@ -617,7 +597,7 @@ function OtherPolicy({
           </ul>
         )}
         <p className="text-xs text-muted-foreground">
-          {moved.length === 0
+          {moved === 0
             ? stricter
               ? "Every pair that passes now would still pass."
               : "No pair would pass that does not now."

@@ -81,8 +81,9 @@ describe('a realm, by its nodes', () => {
 
     await new TelemetryService(prometheus).forNodes([a, b]);
     await new NodeMetricsService(prometheus).realmHour([a, b]);
+    await new NodeMetricsService(prometheus).realmSeries([a, b], '1h');
 
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(5);
     for (const query of asked) {
       expect(query).toContain(`guardian_node=~"${a}|${b}"`);
       expect(query).not.toContain('guardian_realm');
@@ -96,7 +97,39 @@ describe('a realm, by its nodes', () => {
     expect(
       (await new NodeMetricsService(prometheus).realmHour([])).connections,
     ).toEqual([]);
+    expect(
+      await new NodeMetricsService(prometheus).realmSeries([], '24h'),
+    ).toEqual({ nodes: {} });
     expect(asked).toEqual([]);
+  });
+
+  it('reads every node’s connections in one query, over the range at its step, by node', async () => {
+    const asked: { query: string; start: number; end: number; step: number }[] =
+      [];
+    const prometheus = {
+      range: (query: string, start: number, end: number, step: number) => {
+        asked.push({ query, start, end, step });
+        return Promise.resolve([
+          { labels: { guardian_node: a }, points: [[1, 3] as const] },
+          { labels: { guardian_node: b }, points: [] },
+          // A series no node's label names is nobody's line.
+          { labels: {}, points: [[1, 9] as const] },
+        ]);
+      },
+    } as unknown as PrometheusClient;
+
+    const { nodes } = await new NodeMetricsService(prometheus).realmSeries(
+      [a, b],
+      '24h',
+    );
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].query).toBe(
+      `sum by (guardian_node) (anchor_connections{guardian_node=~"${a}|${b}"})`,
+    );
+    expect(asked[0].end - asked[0].start).toBe(86_400);
+    expect(asked[0].step).toBe(720);
+    expect(nodes).toEqual({ [a]: [[1, 3]], [b]: [] });
   });
 
   it('escapes what it is given, for the regex and then the label', () => {

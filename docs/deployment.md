@@ -800,9 +800,10 @@ recreates the roles and databases the first start already made, so psql's
 > database, so take them out before it goes. Signed in to the console, open each
 > under `https://<GUARDIAN_HOST>/api/guardian/`. The logs, each one's whole period
 > as CSV, its `.csv` route with no range -- `accounts/events.csv`,
-> `pki/events.csv`, and for each realm `realms/<id>/control-events.csv` and
-> `realms/<id>/renewals/history.csv`, and Keycloak's records as guardian keeps
-> them, `audit/sign-ins.csv?type=` for each kind and `audit/keycloak-changes.csv`
+> `pki/events.csv`, `control-events.csv` (every realm's, archived realms'
+> included), for each realm `realms/<id>/renewals/history.csv`, and Keycloak's
+> records as guardian keeps them, `audit/sign-ins.csv?type=` for each kind and
+> `audit/keycloak-changes.csv`
 > ([architecture](architecture.md#records-any-period-a-page-at-a-time)). The audit
 > area's as it answers them -- `audit/signing-keys`, every key's public half,
 > retired ones included; `audit/packs`, and for each pack

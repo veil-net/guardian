@@ -81,6 +81,13 @@ test("the action is on record, by whom, for an auditor", async ({ as }) => {
   expect(events.body.items[0]).toEqual(
     expect.objectContaining({ actor: "sysadmin", nodeId: node("db").id, action: "blocked", outcome: "done" })
   )
+  // And in every realm's record, naming the realm, with its name in the file.
+  const all = (await call(aud, "GET", "/control-events")).body.items as { id: string }[]
+  expect(all.find((e) => e.id === events.body.items[0].id)).toEqual({ ...events.body.items[0], realmId: realms.office })
+  const file = await call(aud, "GET", "/control-events.csv")
+  expect(file.status).toBe(200)
+  expect(String(file.body).split("\r\n")[0]).toBe("at,realm,actor,node_id,action,outcome,details,message,source_addr")
+  expect(String(file.body)).toContain(`,office,sysadmin,${node("db").id},blocked,done,`)
   // A manager may not block: realm control's tiers hold at the API.
   const mgr = await as("mgr")
   const refused = await call(mgr, "POST", `/realms/${realms.office}/nodes/${node("db").id}/block`, { reason: "no" })

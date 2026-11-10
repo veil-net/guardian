@@ -7,8 +7,11 @@ import type {
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
+  ApiInventoryPlan,
   ApiInventoryService,
   ApiInventoryServiceDetail,
+  ApiPlanPair,
+  ApiPlanStep,
   InventoryPolicy,
   InventoryRisk,
   InventorySource,
@@ -26,6 +29,7 @@ import { useRefresh } from "@/hooks/use-refresh"
  *     ["realms", realmId, "inventory", { window, source, policy }]                  the inventory
  *     ["realms", realmId, "inventory", "services", serviceId, { window, policy }]   one pair, with its evidence
  *     ["realms", realmId, "inventory", "machines", { window }]                      who observes
+ *     ["realms", realmId, "inventory", "plan", { window, source, policy }]          the migration plan
  *
  * A record, not something the console writes: nothing here is a mutation.
  */
@@ -42,6 +46,8 @@ const inventoryKeys = {
   service: (realmId: string, serviceId: string, { window, policy }: Pick<InventoryFilters, "window" | "policy">) =>
     [...inventoryKeys.inventory(realmId), "services", serviceId, { window, policy }] as const,
   machines: (realmId: string, window: InventoryWindow) => [...inventoryKeys.inventory(realmId), "machines", { window }] as const,
+  plan: (realmId: string, { window, source, policy }: InventoryFilters) =>
+    [...inventoryKeys.inventory(realmId), "plan", { window, source, policy }] as const,
 }
 
 /**
@@ -113,6 +119,22 @@ const machinesQuery = (realmId: string, window: InventoryWindow, poll: boolean) 
   })
 
 /**
+ * `GET /realms/:id/inventory/plan`: the migration plan over every pair, worked
+ * out by the API from the rows the inventory reads, so polled as that is.
+ */
+const planQuery = (realmId: string, filters: InventoryFilters, poll: boolean) =>
+  queryOptions({
+    queryKey: inventoryKeys.plan(realmId, filters),
+    queryFn: async () =>
+      read<ApiInventoryPlan>(
+        await fetch(`${inventoryPath(realmId)}/plan?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`)
+      ),
+    refetchInterval: poll ? 60_000 : false,
+    placeholderData: sameRealm(realmId),
+    retry: retryUnlessAnswered,
+  })
+
+/**
  * Every realm's inventory over the same filters: one read per realm, each the
  * same entry a one-realm read makes, so the Overview's sums and Discover's
  * pages come from one cache. `reports` is in `realmIds`' order, undefined until
@@ -125,11 +147,12 @@ function useRealmInventories(
 ) {
   return useQueries({
     queries: enabled ? realmIds.map((id) => inventoryQuery(id, filters, poll)) : [],
-    combine: combineInventories,
+    combine: combineReports<InventoryReport>,
   })
 }
 
-function combineInventories(results: UseQueryResult<InventoryReport>[]) {
+/** One read per realm, in `realmIds`' order: each realm's answer, undefined until it is in. */
+function combineReports<T>(results: UseQueryResult<T>[]) {
   return {
     reports: results.map((r) => r.data),
     pending: results.some((r) => r.isPending),
@@ -250,6 +273,82 @@ function useKept<T>(ids: string, data: T | undefined) {
   return data ?? (kept?.ids === ids ? kept.data : undefined)
 }
 
+/**
+ * A step of the plan across realms: its realm, a key unique across them, and
+ * its pairs each keyed as a `ScopedService` is, so a pair finds its step.
+ */
+interface ScopedStep extends Omit<ApiPlanStep, "key" | "pairs"> {
+  realmId: string
+  key: string
+  pairs: (ApiPlanPair & { realmId: string; key: string })[]
+}
+
+interface ScopedPlan extends Omit<ApiInventoryPlan, "steps"> {
+  realmIds: string[]
+  /** In the order to make them, across realms. */
+  steps: ScopedStep[]
+  /** Each pair's step, counted from 1, by the pair's key. */
+  stepByPair: Record<string, number>
+}
+
+/**
+ * The plan's order, as the API orders one realm's: exposed now first, then
+ * the change that fixes the most flows, then by subject.
+ */
+const byPlanOrder = (a: ScopedStep, b: ScopedStep) =>
+  WORST.indexOf(a.worst) - WORST.indexOf(b.worst) || b.flows - a.flows || a.subject.localeCompare(b.subject)
+
+/**
+ * `plans` in `realmIds`' order, as one plan: undefined until every one is in.
+ * One realm keeps the API's order; several are put back in it, and their
+ * steps numbered again. A change is never across realms, so none is merged.
+ */
+function mergePlans(realmIds: string[], plans: (ApiInventoryPlan | undefined)[]): ScopedPlan | undefined {
+  if (!plans.length || plans.some((p) => !p)) return undefined
+  const all = plans as ApiInventoryPlan[]
+  const sum = (f: (p: ApiInventoryPlan) => number) => all.reduce((n, p) => n + f(p), 0)
+  const steps = all.flatMap((p, i) =>
+    p.steps.map((s) => ({ ...s, realmId: realmIds[i], key: `${realmIds[i]}|${s.key}`, pairs: s.pairs.map(tagged(realmIds[i])) }))
+  )
+  if (all.length > 1) steps.sort(byPlanOrder)
+  return {
+    realmIds,
+    window: all[0].window,
+    source: all[0].source,
+    policy: all[0].policy,
+    steps,
+    stepByPair: Object.fromEntries(steps.flatMap((s, i) => s.pairs.map((p) => [p.key, i + 1]))),
+    atRisk: sum((p) => p.atRisk),
+    flows: sum((p) => p.flows),
+    other: {
+      policy: all[0].other.policy,
+      pairs: sum((p) => p.other.pairs),
+      groups: all.flatMap((p) => p.other.groups),
+    },
+  }
+}
+
+/**
+ * The migration plan of one realm or several, as one: what the plan page and
+ * a pair's sheet read. One read per realm, under that realm's inventory key;
+ * `data` waits for every realm, and keeps the last answer for the same realms
+ * while new filters are read.
+ */
+function useScopedPlan(
+  realmIds: string[],
+  filters: InventoryFilters,
+  { enabled, poll = false }: { enabled: boolean; poll?: boolean }
+) {
+  const { reports, pending, error } = useQueries({
+    queries: enabled ? realmIds.map((id) => planQuery(id, filters, poll)) : [],
+    combine: combineReports<ApiInventoryPlan>,
+  })
+  const ids = realmIds.join("\n")
+  const data = React.useMemo(() => mergePlans(ids ? ids.split("\n") : [], reports), [ids, reports])
+  const shown = useKept(ids, data)
+  return { data: shown, pending: pending && !shown, error }
+}
+
 /** One pair with its evidence, while its sheet is open. */
 function useInventoryService(
   realmId: string,
@@ -317,9 +416,12 @@ export {
   useRefreshInventories,
   useRefreshInventoryMachines,
   useScopedInventory,
+  useScopedPlan,
   type InventoryFilters,
   type InventoryReport,
   type ScopedChange,
   type ScopedInventory,
+  type ScopedPlan,
   type ScopedService,
+  type ScopedStep,
 }

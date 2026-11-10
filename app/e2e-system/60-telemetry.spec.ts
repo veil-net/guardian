@@ -78,6 +78,11 @@ test("a node's panel shows it now, as gauges, and over time, as charts", async (
   const { body } = await call(aud, "GET", `/realms/${client.realmId}/telemetry/hour`)
   expect(body.prometheus).toBe("ok")
   expect(body.connections.length).toBeGreaterThan(0)
+
+  // Each node's line on its row: every node's connections in one read for the realm, by node id.
+  const series = await call(aud, "GET", `/realms/${client.realmId}/telemetry/series?range=1h`)
+  expect(series.body).toMatchObject({ prometheus: "ok", range: "1h" })
+  expect(series.body.nodes[client.id].length).toBeGreaterThanOrEqual(2)
 })
 
 test("its flows: who it talks to, on what, filtered on real traffic", async ({ as }) => {

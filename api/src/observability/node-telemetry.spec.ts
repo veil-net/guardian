@@ -1,3 +1,5 @@
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+
 import { Reachability } from '../anchor/gen/anchor/v1/common';
 import {
   CollectTelemetryResponse,
@@ -6,10 +8,13 @@ import {
 } from '../anchor/gen/anchor/v1/node';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
-import { joinFlows } from './flows.service';
-import { answerOf } from './in-band.telemetry';
+import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import type { RealmService } from '../realm/realm.service';
+import type { AdminNodeService } from './admin-node.service';
+import { joinFlows, type FlowsService } from './flows.service';
+import { answerOf, type InBandTelemetry } from './in-band.telemetry';
 import { CATALOGUE, GROUPS, stepFor } from './node-metrics.catalogue';
-import { breakdownOf } from './node-metrics.service';
+import { breakdownOf, type NodeMetricsService } from './node-metrics.service';
 import { NodeTelemetryController } from './node-telemetry.controller';
 import { nodeSelector } from './promql';
 
@@ -183,5 +188,82 @@ describe('who may read what', () => {
     expect(rolesOf('flows')).toEqual([GuardianRole.Auditor]);
     expect(rolesOf('answer')).toEqual([GuardianRole.User]);
     expect(rolesOf('history')).toEqual([GuardianRole.User]);
+    expect(rolesOf('series')).toEqual([GuardianRole.User]);
+  });
+});
+
+/**
+ * A realm's lines, one read for every node in it: the realm's 404 before the
+ * store is asked, its nodes as the database has them, and the store's state
+ * beside what it said, as every telemetry answer has it.
+ */
+describe('a realm’s series', () => {
+  const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
+  const OTHER = '6a2812b3-576d-4a81-bf56-5e00089317f5';
+
+  const setup = ({
+    configured = true,
+    answer = (): Promise<{ nodes: Record<string, [number, number][]> }> =>
+      Promise.resolve({ nodes: { [NODE]: [[1, 2]] } }),
+  } = {}) => {
+    const realms = { findOne: jest.fn(() => Promise.resolve({ id: REALM })) };
+    const nodes = {
+      roster: jest.fn(() => Promise.resolve([{ id: NODE }, { id: OTHER }])),
+    };
+    const metrics = {
+      configured: () => configured,
+      realmSeries: jest.fn(answer),
+    };
+    const controller = new NodeTelemetryController(
+      realms as unknown as RealmService,
+      nodes as unknown as ConfluxNodeService,
+      {} as AdminNodeService,
+      {} as InBandTelemetry,
+      metrics as unknown as NodeMetricsService,
+      {} as FlowsService,
+    );
+    return { controller, realms, nodes, metrics };
+  };
+
+  it('asks for the realm’s active nodes over the range, an hour unless asked', async () => {
+    const { controller, nodes, metrics } = setup();
+
+    expect(await controller.series(REALM, { range: '24h' })).toEqual({
+      prometheus: 'ok',
+      nodes: { [NODE]: [[1, 2]] },
+      range: '24h',
+    });
+    expect(nodes.roster).toHaveBeenCalledWith(REALM, 'active');
+    expect(metrics.realmSeries).toHaveBeenCalledWith([NODE, OTHER], '24h');
+
+    expect((await controller.series(REALM, {})).range).toBe('1h');
+    expect(metrics.realmSeries).toHaveBeenLastCalledWith([NODE, OTHER], '1h');
+  });
+
+  it('is the realm’s 404 for a realm that does not exist, and asks the store nothing', async () => {
+    const { controller, realms, metrics } = setup();
+    realms.findOne.mockRejectedValueOnce(
+      new NotFoundException('Realm not found'),
+    );
+
+    await expect(controller.series(REALM, {})).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(metrics.realmSeries).not.toHaveBeenCalled();
+  });
+
+  it('says a store that is absent or down, rather than an empty realm', async () => {
+    expect(
+      await setup({ configured: false }).controller.series(REALM, {}),
+    ).toEqual({ prometheus: 'none', range: '1h' });
+
+    const down = setup({
+      answer: () =>
+        Promise.reject(new ServiceUnavailableException('unreachable')),
+    });
+    expect(await down.controller.series(REALM, { range: '24h' })).toEqual({
+      prometheus: 'down',
+      range: '24h',
+    });
   });
 });

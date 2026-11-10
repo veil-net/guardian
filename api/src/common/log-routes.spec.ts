@@ -20,6 +20,7 @@ import { EndpointsService } from '../pki/pki.endpoints';
 import { PkiController } from '../pki/pki.controller';
 import { PkiService } from '../pki/pki.service';
 import { RealmService } from '../realm/realm.service';
+import { ControlEventsController } from '../realm-control/control-events.controller';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { RealmControlController } from '../realm-control/realm-control.controller';
 import { RealmControlService } from '../realm-control/realm-control.service';
@@ -45,11 +46,16 @@ describe('the paged records', () => {
     events: jest.fn().mockResolvedValue(page),
     eventsCsv: jest.fn(csv),
   };
-  const events = { list: jest.fn().mockResolvedValue(page), csv: jest.fn(csv) };
+  const events = {
+    list: jest.fn().mockResolvedValue(page),
+    csv: jest.fn(csv),
+    listAll: jest.fn().mockResolvedValue(page),
+    csvAll: jest.fn(csv),
+  };
   const realms = {
     findOne: jest.fn().mockResolvedValue({ id: REALM, name: 'Field Office' }),
   };
-  const summary = { hours: [], lastRefusal: null, latest: [] };
+  const summary = { hours: [], lastRefusal: null, latest: [], counts: {} };
   const nodes = {
     realmRenewals: jest.fn().mockResolvedValue(summary),
     realmRenewalHistory: jest.fn().mockResolvedValue(page),
@@ -64,6 +70,7 @@ describe('the paged records', () => {
         AccountsController,
         PkiController,
         RealmControlController,
+        ControlEventsController,
         ConfluxNodeRenewalsController,
       ],
       providers: [
@@ -108,12 +115,14 @@ describe('the paged records', () => {
     '/accounts/events',
     '/pki/events',
     `/realms/${REALM}/control-events`,
+    '/control-events',
     `/realms/${REALM}/renewals/history`,
   ];
   const files = [
     '/accounts/events.csv',
     '/pki/events.csv',
     `/realms/${REALM}/control-events.csv`,
+    '/control-events.csv',
     `/realms/${REALM}/renewals/history.csv`,
   ];
 
@@ -145,6 +154,35 @@ describe('the paged records', () => {
       limit: 250,
       cursor: decodeCursor(cursor),
     });
+  });
+
+  it('reads every realm’s control record at once, the range and the cursor handed on', async () => {
+    const cursor = encodeCursor({
+      at: new Date('2026-11-07T10:15:30.123Z'),
+      id: ROW,
+    });
+    await auditor(`/control-events?limit=5&cursor=${cursor}`).expect(200);
+    expect(events.listAll).toHaveBeenCalledWith({
+      from: undefined,
+      to: undefined,
+      limit: 5,
+      cursor: decodeCursor(cursor),
+    });
+
+    const file = await auditor(
+      '/control-events.csv?from=2026-07-01T00:00:00Z&to=2027-07-01T00:00:00Z',
+    ).expect(200);
+    expect(file.headers['content-disposition']).toBe(
+      'attachment; filename="control-events-2026-07-01-to-2027-07-01.csv"',
+    );
+    expect(events.csvAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: new Date('2026-07-01T00:00:00Z'),
+        to: new Date('2027-07-01T00:00:00Z'),
+      }),
+    );
+    // No realm is named, so none is looked up: an archived one's actions are read too.
+    expect(realms.findOne).not.toHaveBeenCalled();
   });
 
   it('answers a realm’s last day of renewals as one object, at auditor and above', async () => {

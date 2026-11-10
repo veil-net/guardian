@@ -37,7 +37,7 @@ import { useControlEvents } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
-import { renewalsCsvHref, useRenewalHistory } from "@/hooks/use-renewals"
+import { RENEWAL_COUNT_CAP, renewalsCsvHref, useRenewalHistory } from "@/hooks/use-renewals"
 import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
 import { meterTone, toneBadge } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
@@ -100,6 +100,12 @@ function silentWhy(t: Extract<NodeTelemetry, { silent: true }>) {
   return ""
 }
 
+/** A node's renewals as its tab counts them: at the API's cap, "999+", since the count stops there. */
+function renewalsCounted(n: number | undefined) {
+  if (n === undefined) return undefined
+  return n >= RENEWAL_COUNT_CAP ? `${RENEWAL_COUNT_CAP - 1}+` : n
+}
+
 /** Its credential in words, where it needs someone: "Credential expires in 3 days". */
 function credentialSaid(n: NodeView) {
   if (n.revoked || n.credTone === "default") return null
@@ -112,7 +118,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   const state = machineState(n, t)
   const cred = credentialSaid(n)
 
-  const tabs: { value: NodeTab; label: string; body: React.ReactNode }[] = [
+  const tabs: { value: NodeTab; label: string; count?: number | string; body: React.ReactNode }[] = [
     { value: "overview", label: "Overview", body: <OverviewTab n={n} /> },
     { value: "telemetry", label: "Telemetry", body: <MetricsTab n={n} /> },
     // Who it talks to, and the record of what was done to it: an auditor's and up.
@@ -122,7 +128,14 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           { value: "access" as const, label: "Access", body: <AccessTab n={n} /> },
         ]
       : []),
-    { value: "renewals", label: "Renewals", body: <RenewalsTab n={n} /> },
+    // How many it has asked for, for those who may read the record: past the
+    // API's cap the count says only that it is at least that many.
+    {
+      value: "renewals",
+      label: "Renewals",
+      count: g.can.audit ? renewalsCounted(g.renewalCountOf(n.id)) : undefined,
+      body: <RenewalsTab n={n} />,
+    },
   ]
   const tab = tabs.some((x) => x.value === g.state.drawerTab) ? g.state.drawerTab : "overview"
 
@@ -171,7 +184,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         label={n.name}
         value={tab}
         onValueChange={(v) => g.setDrawerTab(v)}
-        items={tabs.map((x) => ({ value: x.value, label: x.label }))}
+        items={tabs.map((x) => ({ value: x.value, label: x.label, count: x.count }))}
         activeRef={tabRef}
         className="px-4 sm:px-5"
         panels={tabs.map((x) => (
