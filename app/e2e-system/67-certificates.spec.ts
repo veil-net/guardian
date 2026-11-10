@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 
 import { call } from "./support/bff"
+import { csvRecords } from "./support/csv"
 import { eventually } from "./support/docker"
 import { CONFLUX, HOST } from "./support/env"
 import { evidence, expect, rail, test } from "./support/fixtures"
@@ -168,6 +169,21 @@ test("a certificate from elsewhere is dated and named from the probe, where this
   } else {
     await expect(row).toContainText("Issued externally")
   }
+
+  // An auditor's evidence of encryption in transit dates it the same way: the latest probe's
+  // leaf, whoever issued it, in the columns after the serial of a certificate from here.
+  const aud = await as("aud")
+  const file = await aud.request.get("/api/guardian/audit/evidence/tls-probes")
+  expect(file.status()).toBe(200)
+  const text = await file.text()
+  expect(text.split("\r\n")[0]).toMatch(/,served_serial,leaf_issuer,leaf_not_before,leaf_not_after$/)
+  const probed = csvRecords(text).filter((r) => r.host === HOST && r.port === "443")
+  expect(probed).toHaveLength(1)
+  expect(probed[0]).toMatchObject(
+    leaf
+      ? { served_serial: "", leaf_issuer: leaf.issuer, leaf_not_before: leaf.notBefore, leaf_not_after: leaf.notAfter }
+      : { served_serial: "", leaf_issuer: "", leaf_not_before: "", leaf_not_after: "" }
+  )
 })
 
 test("an admin revokes it, and the list published says so", async ({ as }) => {
