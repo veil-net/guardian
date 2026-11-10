@@ -12,9 +12,10 @@ import {
 } from "@tanstack/react-query"
 
 import type {
-  ApiAudit,
   ApiAuditDetail,
+  ApiAuditEvidenceItem,
   ApiAuditRequest,
+  ApiAuditSummary,
   ApiAuditTest,
   ApiAuditTestDetail,
   ApiCatalogue,
@@ -45,8 +46,10 @@ import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type By
  *     ["audit", "reviews", id]                           one, with its rows
  *     ["audit", "tests"]                                 every test, as it last ran, by id
  *     ["audit", "tests", id]                             one, with what it found and its history
- *     ["audit", "audits"]                                the audits outside auditors work in, by id
+ *     ["audit", "audits"]                                the audits outside auditors work in, by id, each
+ *                                                        with who is admitted and its requests counted
  *     ["audit", "audits", id]                            one, with its members and requests
+ *     ["audit", "audits", id, "evidence"]                the evidence items its frameworks call on, by id
  */
 const auditKeys = {
   audit: ["audit"] as const,
@@ -62,6 +65,7 @@ const auditKeys = {
   test: (id: string) => [...auditKeys.tests, id] as const,
   audits: ["audit", "audits"] as const,
   auditOf: (id: string) => [...auditKeys.audits, id] as const,
+  auditEvidence: (id: string) => [...auditKeys.auditOf(id), "evidence"] as const,
 }
 
 /**
@@ -346,11 +350,15 @@ function useConfigureAuditTest() {
 
 const auditPath = (id: string) => `/api/guardian/audit/audits/${encodeURIComponent(id)}`
 
-/** `GET /audit/audits`: every audit, or an outside auditor's own. */
+/**
+ * `GET /audit/audits`: every audit, or an outside auditor's own, each with
+ * who is admitted now, how many were removed and its requests by status --
+ * what the list shows, without a read of each audit.
+ */
 function useAudits(enabled: boolean) {
   return useQuery({
     queryKey: auditKeys.audits,
-    queryFn: async () => byId(await read<ApiAudit[]>(await fetch("/api/guardian/audit/audits"))),
+    queryFn: async () => byId(await read<ApiAuditSummary[]>(await fetch("/api/guardian/audit/audits"))),
     enabled,
     retry: retryUnlessAnswered,
   })
@@ -376,9 +384,24 @@ function combineAudits(results: UseQueryResult<ApiAuditDetail>[]) {
   }
 }
 
-/** Each of these audits with its requests, one read each under the audit's own key: what the overview counts open. */
+/** Each of these audits with its requests, one read each under the audit's own key: the overview's, for the audits the list counts requests open in. */
 function useAuditDetails(ids: string[], enabled: boolean) {
   return useQueries({ queries: enabled ? ids.map(auditQuery) : [], combine: combineAudits })
+}
+
+/**
+ * `GET /audit/audits/:id/evidence`: the items the audit's frameworks call on,
+ * by id, named -- what its auditors download through it and an answer may
+ * cite, and all an outside auditor, who reads no catalogue, knows of them.
+ * The catalogue is guardian's version's, so it is read once.
+ */
+function useAuditEvidence(id: string) {
+  return useQuery({
+    queryKey: auditKeys.auditEvidence(id),
+    queryFn: async () => byId(await read<ApiAuditEvidenceItem[]>(await fetch(`${auditPath(id)}/evidence`))),
+    staleTime: Infinity,
+    retry: retryUnlessAnswered,
+  })
 }
 
 /** The audits, read again on the operator's ask: the list, and the one on screen. */
@@ -386,24 +409,42 @@ function useRefreshAudits(id?: string) {
   return useRefresh(id ? [auditKeys.audits, auditKeys.auditOf(id)] : [auditKeys.audits])
 }
 
-/** Every write in an audit answers it, or a request in it: either way the audit is read again. */
-const refetchAudit = (client: QueryClient, id: string) =>
-  client.invalidateQueries({ queryKey: auditKeys.auditOf(id), exact: true })
+/** An audit's entry in the list, as the API counts it, from the audit with its members and requests. */
+const summaryOf = ({ members, requests, ...audit }: ApiAuditDetail): ApiAuditSummary => {
+  const n = (status: ApiAuditRequest["status"]) => requests.filter((r) => r.status === status).length
+  return {
+    ...audit,
+    admitted: members.filter((m) => !m.removedAt).map((m) => m.username),
+    removed: members.filter((m) => m.removedAt).length,
+    requestCounts: { open: n("open"), answered: n("answered"), accepted: n("accepted"), rejected: n("rejected") },
+  }
+}
+
+/** An audit as a write answers it: under its own key, and its entry in the list counted from it. */
+const putAudit = (client: QueryClient, audit: ApiAuditDetail) => {
+  client.setQueryData(auditKeys.auditOf(audit.id), audit)
+  client.setQueryData<ById<ApiAuditSummary>>(auditKeys.audits, (map) => (map ? { ...map, [audit.id]: summaryOf(audit) } : map))
+}
 
 /**
- * `POST /audit/audits`. Admin. Into the list as answered; its own key holds the
- * audit with its members and requests, which its page reads.
+ * `POST /audit/audits`. Admin. Into the list as answered, nobody admitted and
+ * nothing raised; its own key holds the audit with its members and requests,
+ * which its page reads.
  */
 function useCreateAudit() {
   return useMutation({
     mutationFn: async (body: { name: string; frameworks: string[]; from: string; to: string }) =>
-      read<ApiAudit>(await fetch("/api/guardian/audit/audits", { method: "POST", ...jsonBody(body) })),
+      read<ApiAuditSummary>(await fetch("/api/guardian/audit/audits", { method: "POST", ...jsonBody(body) })),
     onSuccess: (audit, _vars, _result, { client }) =>
-      client.setQueryData<ById<ApiAudit>>(auditKeys.audits, (map) => (map ? { ...map, [audit.id]: audit } : map)),
+      client.setQueryData<ById<ApiAuditSummary>>(auditKeys.audits, (map) => (map ? { ...map, [audit.id]: audit } : map)),
   })
 }
 
-/** `POST /audit/audits/:id/members`, or `DELETE …/members/:subject` with `remove`. Admin. */
+/**
+ * `POST /audit/audits/:id/members`, or `DELETE …/members/:subject` with
+ * `remove`. Admin. It answers the audit with its members: its own key holds
+ * it, and the list who is admitted and removed.
+ */
 function useAuditMember() {
   return useMutation({
     mutationFn: async ({ id, account, remove }: { id: string; account: string; remove?: boolean }) =>
@@ -412,7 +453,7 @@ function useAuditMember() {
           ? await fetch(`${auditPath(id)}/members/${encodeURIComponent(account)}`, { method: "DELETE" })
           : await fetch(`${auditPath(id)}/members`, { method: "POST", ...jsonBody({ account }) })
       ),
-    onSuccess: (audit, _vars, _result, { client }) => client.setQueryData(auditKeys.auditOf(audit.id), audit),
+    onSuccess: (audit, _vars, _result, { client }) => putAudit(client, audit),
   })
 }
 
@@ -423,16 +464,16 @@ function useAuditMember() {
 function useCloseAudit() {
   return useMutation({
     mutationFn: async (id: string) => read<ApiAuditDetail>(await fetch(`${auditPath(id)}/close`, { method: "POST" })),
-    onSuccess: (audit, _vars, _result, { client }) => {
-      client.setQueryData(auditKeys.auditOf(audit.id), audit)
-      const { id, name, frameworks, period, status, createdBy, createdAt, closedBy, closedAt } = audit
-      const listed: ApiAudit = { id, name, frameworks, period, status, createdBy, createdAt, closedBy, closedAt }
-      client.setQueryData<ById<ApiAudit>>(auditKeys.audits, (map) => (map ? { ...map, [id]: listed } : map))
-    },
+    onSuccess: (audit, _vars, _result, { client }) => putAudit(client, audit),
   })
 }
 
-/** Raise, comment on, answer or decide a request. Who may do which is the API's. */
+/**
+ * Raise, comment on, answer or decide a request. Who may do which is the
+ * API's. Each answers the request alone, so the audit is read again; the
+ * list's counts move with a request's status, so it is read again too after
+ * all but a comment.
+ */
 function useAuditRequest() {
   return useMutation({
     mutationFn: async (
@@ -449,7 +490,11 @@ function useAuditRequest() {
       if ("answer" in a) return read<ApiAuditRequest>(await fetch(`${req}/answer`, { method: "POST", ...jsonBody({ answer: a.answer, evidence: a.evidence }) }))
       return read<ApiAuditRequest>(await fetch(`${req}/decision`, { method: "POST", ...jsonBody({ decision: a.decision }) }))
     },
-    onSettled: (_r, _e, a, _result, { client }) => refetchAudit(client, a.id),
+    onSettled: (_r, _e, a, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: auditKeys.auditOf(a.id), exact: true }),
+        ...("comment" in a ? [] : [client.invalidateQueries({ queryKey: auditKeys.audits, exact: true })]),
+      ]),
   })
 }
 
@@ -463,6 +508,7 @@ export {
   auditPackHref,
   useAudit,
   useAuditDetails,
+  useAuditEvidence,
   useAuditMember,
   useAuditRequest,
   useAudits,

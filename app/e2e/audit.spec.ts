@@ -107,8 +107,12 @@ test("the access review in progress, and what outside auditors wait on", async (
   await expect(waiting).toContainText("Break-glass account")
   await expect(waiting).toContainText("SOC 2 Type II · FY2026 · raised by e.marsh, 28 Oct 2026")
   await waiting.getByRole("link", { name: "Answer the request: Break-glass account" }).click()
-  await expect(page).toHaveURL(/\/audit\/audits\/5f1c0a2e-0000-4000-8000-00000000c001$/)
+  // The request itself, on its audit's page: focused, and its answer open for a manager.
+  await expect(page).toHaveURL(/\/audit\/audits\/5f1c0a2e-0000-4000-8000-00000000c001\?request=5f1c0a2e-0000-4000-8000-00000000d003$/)
   await expect(page.getByRole("heading", { level: 1, name: "SOC 2 Type II · FY2026" })).toBeVisible()
+  await expect(page.locator("#request-5f1c0a2e-0000-4000-8000-00000000d003")).toBeFocused()
+  await expect(page.getByRole("form", { name: "Edit answer to Break-glass account" })).toBeVisible()
+  await expect(page.getByRole("form", { name: /^Edit answer to/ })).toHaveCount(1)
 
   await page.goBack()
   await review.getByRole("link", { name: /Access review · November 2026/ }).click()
@@ -120,7 +124,12 @@ test("an auditor reads the requests and the review, and decides nothing from her
   await page.goto("/audit")
   await expect(card(page, "Access review").getByRole("link", { name: "Open review" })).toBeVisible()
   await expect(card(page, "Access review")).not.toContainText("you can decide")
-  await expect(card(page, "Auditor requests").getByRole("link", { name: "Open the request: Break-glass account" })).toBeVisible()
+  const link = card(page, "Auditor requests").getByRole("link", { name: "Open the request: Break-glass account" })
+  await expect(link).toHaveAttribute("href", "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001?request=5f1c0a2e-0000-4000-8000-00000000d003")
+  // An auditor answers nothing: the request opens, its answer does not.
+  await link.click()
+  await expect(page.locator("#request-5f1c0a2e-0000-4000-8000-00000000d003")).toBeFocused()
+  await expect(page.getByRole("form", { name: /^Edit answer to/ })).toHaveCount(0)
 })
 
 test("the packs built, how each settled, and what evidence can be made", async ({ page }) => {

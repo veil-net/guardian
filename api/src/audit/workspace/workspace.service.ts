@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AccountsService } from '../../accounts/accounts.service';
@@ -24,7 +24,7 @@ import {
   type AuditRequestRow,
   type AuditRow,
 } from '../../database/schema';
-import { type Framework } from '../catalogue';
+import { type EvidenceItem, type Framework } from '../catalogue';
 import {
   EvidenceService,
   type EvidenceOutput,
@@ -57,6 +57,22 @@ export interface RequestView {
   decidedBy: string | null;
   decidedAt: string | null;
   comments: { at: string; author: string; body: string }[];
+}
+
+/** An audit's requests, how many stand at each status. */
+export type RequestCounts = Record<AuditRequestRow['status'], number>;
+
+/**
+ * An audit as the list has it: who is admitted now and how many were removed,
+ * and its requests counted by status, so the list says how each stands
+ * without a read of each audit. Named apart from the detail's `members` and
+ * `requests`, which are the rows themselves.
+ */
+export interface AuditSummary extends AuditView {
+  /** The current members' usernames, in the order they were admitted. */
+  admitted: string[];
+  removed: number;
+  requestCounts: RequestCounts;
 }
 
 export interface AuditDetail extends AuditView {
@@ -101,10 +117,11 @@ export class WorkspaceService {
     private readonly packs: PackService,
   ) {}
 
+  /** The audit, as the list has it: nobody admitted yet, and nothing raised. */
   async create(
     body: { name: string; frameworks: Framework['id'][]; from: Date; to: Date },
     user: GuardianPrincipal,
-  ): Promise<AuditView> {
+  ): Promise<AuditSummary> {
     if (body.from.getTime() >= body.to.getTime()) {
       throw new BadRequestException(
         'The start of the period must be before its end.',
@@ -122,36 +139,19 @@ export class WorkspaceService {
       })
       .returning();
     this.logger.log(`Audit ${row.id} opened by ${who(user)}`);
-    return toView(row);
+    return { ...toView(row), ...untallied() };
   }
 
-  async list(user: GuardianPrincipal): Promise<AuditView[]> {
-    if (internal(user)) {
-      return (
-        await this.db.select().from(audits).orderBy(desc(audits.createdAt))
-      ).map(toView);
-    }
-    const mine = await this.db
-      .select({ auditId: auditMembers.auditId })
-      .from(auditMembers)
-      .where(
-        and(
-          eq(auditMembers.subject, user.subject),
-          isNull(auditMembers.removedAt),
-        ),
-      );
-    if (!mine.length) return [];
-    const rows = await this.db
-      .select()
-      .from(audits)
-      .where(
-        inArray(
-          audits.id,
-          mine.map((m) => m.auditId),
-        ),
-      )
-      .orderBy(desc(audits.createdAt));
-    return rows.map(toView);
+  /**
+   * Every audit, or an outside auditor's own, each with its tallies. An
+   * outside auditor's are only of the audits it is in, and no more than each
+   * one's detail already shows it: every member, removed or not, and every
+   * request.
+   */
+  async list(user: GuardianPrincipal): Promise<AuditSummary[]> {
+    const rows = await this.readable(user);
+    const tallies = await this.tallies(rows.map((r) => r.id));
+    return rows.map((r) => ({ ...toView(r), ...tallies.get(r.id)! }));
   }
 
   async detail(id: string, user: GuardianPrincipal): Promise<AuditDetail> {
@@ -402,6 +402,29 @@ export class WorkspaceService {
   }
 
   /**
+   * The evidence items the audit's frameworks call on, as the catalogue names
+   * and describes them: what its auditors may read through it, and what an
+   * answer may cite. Whether this guardian makes each one is left out: that
+   * is how the deployment is set up, not the audit, and an item it does not
+   * make says so when it is read.
+   */
+  async evidenceItems(
+    id: string,
+    user: GuardianPrincipal,
+  ): Promise<EvidenceItem[]> {
+    const allowed = itemsOf(await this.access(id, user));
+    return this.evidence
+      .items()
+      .filter((e) => allowed.has(e.id))
+      .map(({ id, name, kind, description }) => ({
+        id,
+        name,
+        kind,
+        description,
+      }));
+  }
+
+  /**
    * One evidence item for the audit's period, and only one its frameworks call
    * on: an outside auditor on a CPS 230 audit reads nothing of who signed in.
    * Recorded.
@@ -440,6 +463,32 @@ export class WorkspaceService {
   }
 
   // --- access --------------------------------------------------------------
+
+  /** The audits the principal may read, newest first: every one, or those it is a current member of. */
+  private async readable(user: GuardianPrincipal): Promise<AuditRow[]> {
+    if (internal(user))
+      return this.db.select().from(audits).orderBy(desc(audits.createdAt));
+    const mine = await this.db
+      .select({ auditId: auditMembers.auditId })
+      .from(auditMembers)
+      .where(
+        and(
+          eq(auditMembers.subject, user.subject),
+          isNull(auditMembers.removedAt),
+        ),
+      );
+    if (!mine.length) return [];
+    return this.db
+      .select()
+      .from(audits)
+      .where(
+        inArray(
+          audits.id,
+          mine.map((m) => m.auditId),
+        ),
+      )
+      .orderBy(desc(audits.createdAt));
+  }
 
   /** The audit, if the principal may read it; 404 to anyone else. */
   async access(id: string, user: GuardianPrincipal): Promise<AuditRow> {
@@ -511,6 +560,43 @@ export class WorkspaceService {
     return (await this.requests(auditId)).find((r) => r.id === requestId)!;
   }
 
+  /** Each audit's members and requests, counted for the list. */
+  private async tallies(ids: string[]): Promise<Map<string, Tally>> {
+    if (!ids.length) return new Map();
+    // Counted by the database, a row an audit and a row a status, not a row a
+    // member or a request: who is admitted now and how many were removed, and
+    // how many requests stand at each status.
+    const [members, requests] = await Promise.all([
+      this.db
+        .select({
+          audit: auditMembers.auditId,
+          admitted: ADMITTED_NOW,
+          removed: count(auditMembers.removedAt),
+        })
+        .from(auditMembers)
+        .where(inArray(auditMembers.auditId, ids))
+        .groupBy(auditMembers.auditId),
+      this.db
+        .select({
+          audit: auditRequests.auditId,
+          status: auditRequests.status,
+          n: count(),
+        })
+        .from(auditRequests)
+        .where(inArray(auditRequests.auditId, ids))
+        .groupBy(auditRequests.auditId, auditRequests.status),
+    ]);
+    const tallies = new Map(ids.map((id) => [id, untallied()]));
+    for (const m of members)
+      Object.assign(tallies.get(m.audit)!, {
+        admitted: m.admitted,
+        removed: m.removed,
+      });
+    for (const r of requests)
+      tallies.get(r.audit)!.requestCounts[r.status] = r.n;
+    return tallies;
+  }
+
   private async requests(auditId: string): Promise<RequestView[]> {
     const rows = await this.db
       .select()
@@ -536,6 +622,27 @@ export class WorkspaceService {
     );
   }
 }
+
+/** What the list counts of an audit beside the audit itself. */
+type Tally = Pick<AuditSummary, 'admitted' | 'removed' | 'requestCounts'>;
+
+/**
+ * An audit's current members' usernames, in the order they were admitted, as
+ * a grouped read aggregates them: none, for an audit whose members were all
+ * removed.
+ */
+const ADMITTED_NOW = sql<string[]>`coalesce(
+  array_agg(${auditMembers.username} order by ${auditMembers.addedAt})
+    filter (where ${auditMembers.removedAt} is null),
+  '{}'
+)`;
+
+/** An audit with nobody admitted and nothing raised. */
+const untallied = (): Tally => ({
+  admitted: [],
+  removed: 0,
+  requestCounts: { open: 0, answered: 0, accepted: 0, rejected: 0 },
+});
 
 /** The evidence items an audit's frameworks call on: what it may read, and cite. */
 function itemsOf(audit: AuditRow): Set<string> {

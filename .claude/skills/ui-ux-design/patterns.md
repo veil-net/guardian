@@ -459,16 +459,18 @@ line names (a person, a certificate) is the link or button in it. A table inside
   its own columns, area and since; Open test), beside the access review in
   progress (how far, its period, who started it, what is left and how much of
   it this admin may decide, Continue review), what outside auditors wait on
-  (Answer for a manager) and the recent packs (a manifest, or Build again on
-  an aborted one's choices), with what can be made and the gaps every pack
-  carries. Build evidence pack is the header's one action.
+  (each leading to the request on its audit's page: Answer for a manager) and
+  the recent packs (a manifest, or Build again on an aborted one's choices),
+  with what can be made and the gaps every pack carries. Build evidence pack is
+  the header's one action.
 - Tests is a fitted table: status, the test with the requirements it maps (one
   framework's by id, or how many in how many, every one in its title), area,
   exceptions "N of M", since, owner and deadline in place (Overdue under the
   deadline); the status filter with counts and the framework select; when the
-  tests last ran and Run tests in the header. On a phone the tests are in
-  their status's group, a heading button each (failing and needing attention
-  open, passing folded away), and the list's foot counts them.
+  tests last ran, how often they run and when next (the API's schedule), and
+  Run tests in the header. On a phone the tests are in their status's group, a
+  heading button each (failing and needing attention open, passing folded
+  away), and the list's foot counts them.
 - The test sheet: its area, its status with since and last run, and Overdue,
   in its header; exceptions, owner and deadline as three facts; what it checks;
   each exception; its `StatusHistory`; the requirements it supports, each with
@@ -514,20 +516,22 @@ line names (a person, a certificate) is the link or button in it. A table inside
   decision changes nothing: People does that.
 - Audits is a fitted table: each audit's frameworks, period, its external
   auditors (by name, and how many admitted and removed) and its requests (how
-  many wait on someone, and how the rest settled), each read under the audit's
-  own key, and its state; search, status with counts and framework.
+  many wait on someone, and how the rest settled), as the list counts them,
+  and its state; search, status with counts and framework.
 - The auditor workspace (Auditors, `/audit/audits`) reads only `useOperator`,
   never the fleet: an outside auditor (`guardian-external-auditor` alone) gets
   it as its whole console (`OutsideShell`: its audits and each one's page, any
   other address leading there). An audit's page says its frameworks, period
   and state in its header with the pack for its period; its requests filtered
-  by status, each with its activity as a `Thread` and what it waits on next;
-  its members, and its evidence for its period; an admin's Close audit last
-  (`EndSection`). Its own auditors raise requests and accept or reject
-  answers; managers answer, pointing at evidence; both comment; an admin opens
-  audits, admits and removes members, and closes them. A closed audit is read,
-  not written: its writes stay, disabled with the reason, and it cannot be
-  opened again.
+  by status, each with its activity as a `Thread` and what it waits on next
+  (one the address names, `?request=`, opened there: in view, focused, and for
+  a manager its answer open); its members, and its evidence for its period
+  (the items its frameworks call on, named, the same for an outside auditor);
+  an admin's Close audit last (`EndSection`). Its own auditors raise requests
+  and accept or reject answers; managers answer, pointing at the audit's own
+  items; both comment; an admin opens audits, admits and removes members, and
+  closes them. A closed audit is read, not written: its writes stay, disabled
+  with the reason, and it cannot be opened again.
 
 ## Shared states
 

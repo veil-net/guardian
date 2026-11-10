@@ -1,9 +1,10 @@
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import type {
   ApiAccount,
-  ApiAudit,
   ApiAuditDetail,
+  ApiAuditEvidenceItem,
   ApiAuditRequest,
+  ApiAuditSummary,
   ApiAuditTest,
   ApiAuditTestDetail,
   ApiCatalogue,
@@ -17,6 +18,7 @@ import type {
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
 import { OUTSIDE_AUDITOR } from "@/lib/guardian/fixtures"
+import { getNow } from "@/lib/guardian/format"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
 /** A refusal the audit routes answer, as the API words it. */
@@ -54,6 +56,9 @@ const RANK: Record<string, number> = { user: 0, auditor: 1, manager: 2, admin: 3
 
 /** The instant the audit fixtures stand at: their tests last ran then. */
 const AUDIT_NOW = "2026-11-03T06:00:00Z"
+
+/** How far apart the API's scheduled test runs are. */
+const HOUR = 3_600_000
 
 /**
  * The audit area as the API answers it (`/audit/…`), over the fixture fleet:
@@ -154,6 +159,10 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     status: t.status,
     since: t.since,
     checkedAt: t.checkedAt,
+    // The next whole hour by the fixtures' clock, as the hourly runs fall on it: the
+    // console says it relative to that clock, so it reads the same on every run.
+    nextRunAt: new Date((Math.floor(getNow() / HOUR) + 1) * HOUR).toISOString(),
+    everySeconds: HOUR / 1000,
     total: t.total,
     found: t.found,
     owner: t.owner,
@@ -214,17 +223,16 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
   const audits: ApiAuditDetail[] = seedAudits()
   let raised = 0
   const isMember = (a: ApiAuditDetail) => a.members.some((m) => m.subject === OUTSIDER_ID && !m.removedAt)
-  const auditOf = (a: ApiAuditDetail): ApiAudit => ({
-    id: a.id,
-    name: a.name,
-    frameworks: a.frameworks,
-    period: a.period,
-    status: a.status,
-    createdBy: a.createdBy,
-    createdAt: a.createdAt,
-    closedBy: a.closedBy,
-    closedAt: a.closedAt,
-  })
+  /** An audit as the list answers it: who is admitted now, how many were removed, and its requests by status. */
+  const auditOf = ({ members, requests, ...audit }: ApiAuditDetail): ApiAuditSummary => {
+    const n = (status: ApiAuditRequest["status"]) => requests.filter((r) => r.status === status).length
+    return {
+      ...audit,
+      admitted: members.filter((m) => !m.removedAt).map((m) => m.username),
+      removed: members.filter((m) => m.removedAt).length,
+      requestCounts: { open: n("open"), answered: n("answered"), accepted: n("accepted"), rejected: n("rejected") },
+    }
+  }
 
   return (method: string, parts: string[], query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown => {
     const [, what, id] = parts
@@ -263,7 +271,10 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       const audit = audits.find((a) => a.id === aid && (!outsider || isMember(a)))
       if (!audit) throw new AuditRefusal(404, "Audit not found.")
       if (method === "GET" && !sub) return audit
+      // Read whatever the audit's state, as a closed audit's evidence still is.
+      if (method === "GET" && sub === "evidence" && !rid) return evidenceOf(audit.frameworks)
       if (method === "GET" && sub === "evidence" && rid) {
+        if (!evidenceOf(audit.frameworks).some((e) => e.id === rid)) throw new AuditRefusal(404, `This audit's frameworks do not include the evidence item ${rid}.`)
         return new AuditFile({ type: "text/csv; charset=utf-8", filename: `${rid}.csv`, text: `item\r\n${rid}\r\n` })
       }
       if (method === "GET" && sub === "packs" && rid === "new") {
@@ -326,10 +337,10 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         }
         if (method === "POST" && act === "answer") {
           may(2)
-          const known = new Set(EVIDENCE.map((e) => e.id))
+          const allowed = new Set(evidenceOf(audit.frameworks).map((e) => e.id))
           const evidence = (b.evidence as string[] | undefined) ?? []
-          const unknown = evidence.filter((e) => !known.has(e))
-          if (unknown.length) throw new AuditRefusal(400, `This audit's frameworks do not include the evidence item ${unknown.join(", ")}.`)
+          const outside = evidence.filter((e) => !allowed.has(e))
+          if (outside.length) throw new AuditRefusal(400, `This audit's frameworks do not include the evidence item ${outside.join(", ")}.`)
           Object.assign(request, { status: "answered", answer: String(b.answer ?? "").trim(), evidence, answeredBy: by, answeredAt: at(), decidedBy: null, decidedAt: null })
           return request
         }
@@ -665,6 +676,17 @@ const EVIDENCE: ApiCatalogue["evidence"] = [
   { id: "known-gaps", name: "Known gaps", kind: "document", description: "Limitations documented in guardian's compliance document, each mapped to the requirements it affects." },
 ]
 
+/**
+ * The evidence items an audit's frameworks call on, as the API's
+ * `PackService.itemsFor` has them -- the known gaps always -- in the
+ * catalogue's order and named as it names them: what the audit's own list
+ * answers, and all it reads or cites.
+ */
+function evidenceOf(frameworks: string[]): ApiAuditEvidenceItem[] {
+  const ids = new Set(["known-gaps", ...FRAMEWORKS.filter((f) => frameworks.includes(f.id)).flatMap((f) => f.controls.flatMap((c) => c.evidence))])
+  return EVIDENCE.filter((e) => ids.has(e.id))
+}
+
 const GAPS: ApiCatalogue["gaps"] = [
   { number: 1, title: "Internal hops behind caddy use plaintext HTTP", status: "open", against: ["nist-800-53:SC-8", "iso27001:8.24"] },
   { number: 2, title: "OS-layer FIPS validation is not claimed", status: "open", against: ["nist-800-53:SC-13", "ism:cryptography"] },
@@ -700,7 +722,7 @@ const KEYS: ApiSigningKey[] = [
 type Status = "passing" | "attention" | "failing"
 
 /** A test as the fixture holds it: as it last ran, what it found, its history (oldest first) and who answers for it. */
-interface TestState extends Omit<ApiAuditTest, "overdue"> {
+interface TestState extends Omit<ApiAuditTest, "overdue" | "nextRunAt" | "everySeconds"> {
   status: Status
   since: string
   ownerId: string | null

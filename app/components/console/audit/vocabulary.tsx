@@ -275,4 +275,6 @@ export function evidencePageHref(p: Partial<EvidenceParams> = {}) {
 }
 
 export const reviewsHref = (review?: string) => `/audit/reviews${review ? `?review=${encodeURIComponent(review)}` : ""}`
-export const auditHref = (id: string) => `/audit/audits/${encodeURIComponent(id)}`
+/** An audit's page, or one request on it: opened there, and for a manager ready to answer. */
+export const auditHref = (id: string, request?: string) =>
+  `/audit/audits/${encodeURIComponent(id)}${request ? `?request=${encodeURIComponent(request)}` : ""}`

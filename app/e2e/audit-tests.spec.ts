@@ -33,12 +33,12 @@ test("every test with its status and since, what it found, its owner and deadlin
     await expect(group(page, "Needs attention")).toContainText(/Needs attention\s*5/)
     await expect(group(page, "Passing")).toHaveAttribute("aria-expanded", "false")
     await expect(group(page, "Passing")).toContainText(/Passing\s*8/)
-    await expect(page.getByText("Last run 3 Nov 06:00 UTC · hourly").filter({ visible: true })).toBeVisible()
+    await expect(page.getByText("Last run 3 Nov 06:00 UTC · every hour, next run in 12m").filter({ visible: true })).toBeVisible()
   } else {
     const filter = page.getByRole("tablist", { name: "Filter tests" })
     await expect(filter.getByRole("tab", { name: "All 16" })).toHaveAttribute("aria-selected", "true")
     for (const name of ["Failing 3", "Needs attention 5", "Passing 8"]) await expect(filter.getByRole("tab", { name })).toBeVisible()
-    await expect(page.getByText("Last run 3 Nov 06:00 UTC · hourly").filter({ visible: true })).toBeVisible()
+    await expect(page.getByText("Last run 3 Nov 06:00 UTC · every hour, next run in 12m").filter({ visible: true })).toBeVisible()
   }
 
   const weak = listed(page, "No connection uses a NULL cipher or TLS older than 1.2")
@@ -103,6 +103,8 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(s).toContainText("Audit test · Manage")
   await expect(s).toContainText("since 22 Sep 2026 · last run 3 Nov 06:00 UTC")
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Tested\s*5 items in the last run/)
+  // When the API runs it next, by the fixtures' clock, and how often.
+  await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Runs\s*Every hour, next run in 12m, and on demand by a manager/)
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Unreadable source\s*Marked Needs attention, never Passing/)
   await expect(s.getByRole("region", { name: "What it checks" }).getByRole("link", { name: "Manage" })).toHaveAttribute("href", "/manage")
   await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenNo authenticator configured"])

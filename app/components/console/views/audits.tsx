@@ -23,7 +23,7 @@ import {
 import { auditorOf, AuditEvidence, AuditMembers, closedReason, CloseAudit, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { NeedsAuditor } from "@/components/console/discover/scope"
+import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import {
   Blocked,
   dataPanel,
@@ -42,9 +42,9 @@ import {
   TableRows,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
-import { auditPackHref, useAudit, useAuditDetails, useAudits, useRefreshAudits } from "@/hooks/use-audit"
+import { auditPackHref, useAudit, useAudits, useRefreshAudits } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
-import type { ApiAudit, ApiAuditDetail, ApiAuditRequest } from "@/lib/guardian/api-types"
+import type { ApiAudit, ApiAuditRequest, ApiAuditSummary } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
 import type { Tone } from "@/lib/guardian/tone"
@@ -100,28 +100,30 @@ export function AuditsView() {
 }
 
 /** Who works in an audit, as a cell says it: its auditors now by name, or none, and what the record holds of them. */
-function membersOf(a: ApiAuditDetail | undefined) {
-  if (!a) return null
-  const now = a.members.filter((m) => !m.removedAt)
-  const gone = a.members.length - now.length
+function membersOf(a: ApiAuditSummary) {
+  const now = a.admitted
   return {
     tone: (now.length ? "ok" : "muted") as Tone,
-    words: now.length ? now.map((m) => m.username).join(", ") : "None admitted",
+    words: now.length ? now.join(", ") : "None admitted",
     mono: now.length > 0,
-    meta: now.length || gone ? [`${now.length} admitted`, gone ? `${gone} removed` : null].filter(Boolean).join(" · ") : a.status === "open" ? "Admit from the audit page" : "",
+    meta:
+      now.length || a.removed
+        ? [`${now.length} admitted`, a.removed ? `${a.removed} removed` : null].filter(Boolean).join(" · ")
+        : a.status === "open"
+          ? "Admit from the audit page"
+          : "",
   }
 }
 
 /** An audit's requests, as a cell says them: how many wait on someone, and how the rest settled. */
-function requestsOf(a: ApiAuditDetail | undefined) {
-  if (!a) return null
-  const n = (s: ApiAuditRequest["status"]) => a.requests.filter((r) => r.status === s).length
-  if (!a.requests.length) return { tone: "muted" as Tone, words: "None raised", meta: "" }
-  const open = n("open")
-  const settled = [`${a.requests.length} raised`, n("answered") ? `${n("answered")} answered` : null, n("accepted") ? `${n("accepted")} accepted` : null, n("rejected") ? `${n("rejected")} rejected` : null]
+function requestsOf(a: ApiAuditSummary) {
+  const { open, answered, accepted, rejected } = a.requestCounts
+  const raised = open + answered + accepted + rejected
+  if (!raised) return { tone: "muted" as Tone, words: "None raised", meta: "" }
+  const settled = [`${raised} raised`, answered ? `${answered} answered` : null, accepted ? `${accepted} accepted` : null, rejected ? `${rejected} rejected` : null]
   return {
-    tone: open ? REQUEST_SAID.open.tone : n("answered") ? REQUEST_SAID.answered.tone : REQUEST_SAID.accepted.tone,
-    words: open ? `${open} open` : n("answered") ? `${n("answered")} awaiting a decision` : "All settled",
+    tone: open ? REQUEST_SAID.open.tone : answered ? REQUEST_SAID.answered.tone : REQUEST_SAID.accepted.tone,
+    words: open ? `${open} open` : answered ? `${answered} awaiting a decision` : "All settled",
     meta: settled.filter(Boolean).join(" · "),
   }
 }
@@ -133,12 +135,6 @@ function AuditList() {
   const audits = useAudits(reads)
   const refresh = useRefreshAudits()
   const all = Object.values(audits.data ?? {}).sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.localeCompare(a.createdAt))
-  // Each audit's members and requests, one read each under the audit's own key.
-  const details = useAuditDetails(
-    all.map((a) => a.id),
-    reads
-  )
-  const detailOf = (id: string) => details.data.find((d) => d.id === id)
   const [query, setQuery] = React.useState("")
   const [status, setStatus] = React.useState<StatusFilter>("all")
   const [framework, setFramework] = React.useState("")
@@ -149,7 +145,7 @@ function AuditList() {
     .filter(
       (a) =>
         !q ||
-        `${a.name} ${a.frameworks.map(frameworkWord).join(" ")} ${(detailOf(a.id)?.members ?? []).map((m) => m.username).join(" ")}`.toLowerCase().includes(q)
+        `${a.name} ${a.frameworks.map(frameworkWord).join(" ")} ${a.admitted.join(" ")}`.toLowerCase().includes(q)
     )
   const { pageRows, pager } = usePager(rows, 10, `${status}|${framework}|${q}`)
   const narrowed = status !== "all" || framework !== "" || q !== ""
@@ -187,8 +183,8 @@ function AuditList() {
       <div className={cn("flex-1", dataPanelBody)}>
         <ul aria-label="Audits" className="divide-y md:hidden">
           {pageRows.map((a) => {
-            const m = membersOf(detailOf(a.id))
-            const r = requestsOf(detailOf(a.id))
+            const m = membersOf(a)
+            const r = requestsOf(a)
             return (
               <li key={a.id}>
                 <Link href={auditHref(a.id)} className="flex min-h-14 items-center gap-3 px-4 py-2.5 outline-none active:bg-muted focus-visible:bg-muted">
@@ -203,11 +199,9 @@ function AuditList() {
                     <span className="mt-0.5 block text-xs text-muted-foreground">
                       {frameworksWords(a.frameworks)} · {periodWords(a.period)}
                     </span>
-                    {m && r && (
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        {m.words} · {r.words}
-                      </span>
-                    )}
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {m.words} · {r.words}
+                    </span>
                   </span>
                   <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 </Link>
@@ -231,8 +225,8 @@ function AuditList() {
           </TableHeader>
           <TableRows animateKey={`${status}|${framework}|${pager.page}|${pager.size}`}>
             {pageRows.map((a) => {
-              const m = membersOf(detailOf(a.id))
-              const r = requestsOf(detailOf(a.id))
+              const m = membersOf(a)
+              const r = requestsOf(a)
               const row = rowOpenProps(() => router.push(auditHref(a.id)))
               return (
                 <TableRow key={a.id} {...row} className={cn(row.className, "hover:bg-muted")}>
@@ -251,30 +245,18 @@ function AuditList() {
                   <TableCell className={cn(cell, "whitespace-normal")}>{frameworksWords(a.frameworks)}</TableCell>
                   <TableCell className={cn(cell, "text-xs tabular-nums")}>{periodWords(a.period)}</TableCell>
                   <TableCell className={cn(cell, "whitespace-normal")}>
-                    {m ? (
-                      <>
-                        <span className="flex items-center gap-1.5">
-                          <StatusDot tone={m.tone} className="size-2" />
-                          <span className={cn("truncate", m.mono && "font-mono")}>{m.words}</span>
-                        </span>
-                        {m.meta && <span className="block text-xs text-muted-foreground">{m.meta}</span>}
-                      </>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">…</span>
-                    )}
+                    <span className="flex items-center gap-1.5">
+                      <StatusDot tone={m.tone} className="size-2" />
+                      <span className={cn("truncate", m.mono && "font-mono")}>{m.words}</span>
+                    </span>
+                    {m.meta && <span className="block text-xs text-muted-foreground">{m.meta}</span>}
                   </TableCell>
                   <TableCell className={cn(cell, "whitespace-normal")}>
-                    {r ? (
-                      <>
-                        <span className="flex items-center gap-1.5">
-                          <StatusDot tone={r.tone} className="size-2" />
-                          {r.words}
-                        </span>
-                        {r.meta && <span className="block text-xs text-muted-foreground tabular-nums">{r.meta}</span>}
-                      </>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">…</span>
-                    )}
+                    <span className="flex items-center gap-1.5">
+                      <StatusDot tone={r.tone} className="size-2" />
+                      {r.words}
+                    </span>
+                    {r.meta && <span className="block text-xs text-muted-foreground tabular-nums">{r.meta}</span>}
                   </TableCell>
                   <TableCell className={cell}>
                     <Mark said={auditSaid(a)} />
@@ -306,18 +288,23 @@ function AuditList() {
 
 type RequestFilter = "all" | ApiAuditRequest["status"]
 
+/** The request the address opens (`?request=…`), as a link from elsewhere names it. */
+const parse = (sp: URLSearchParams) => ({ request: sp.get("request") ?? "" })
+
 /**
  * One audit: its frameworks, period and state in its header with the pack for
  * its period; its requests, each with its conversation, filtered by status;
  * who works in it, and its evidence for its period; an admin's close last.
  * An outside auditor raises and decides; managers answer; an admin admits,
- * removes and closes. An audit this reader may not read is not found,
- * whether it exists or not.
+ * removes and closes. A request the address names (`?request=…`, the
+ * overview's link) is opened where it is. An audit this reader may not read
+ * is not found, whether it exists or not.
  */
 export function AuditView({ id }: { id: string }) {
   const op = useOperator()
   const reads = op.can.audit || op.externalAuditor
   const audit = useAudit(id, reads)
+  const [address] = useAddressParams(parse, (p) => auditHref(id, p.request || undefined))
   const [raising, setRaising] = React.useState(false)
   const [filter, setFilter] = React.useState<RequestFilter>("all")
   const a = audit.data
@@ -426,7 +413,7 @@ export function AuditView({ id }: { id: string }) {
             ) : (
               <ul aria-label="Requests" className="divide-y">
                 {shown.map((r) => (
-                  <RequestItem key={r.id} audit={a} request={r} />
+                  <RequestItem key={r.id} audit={a} request={r} addressed={r.id === address.request} />
                 ))}
               </ul>
             )}
@@ -438,7 +425,7 @@ export function AuditView({ id }: { id: string }) {
             <AuditMembers audit={a} />
           </Card>
           <Card className="gap-0 py-0">
-            <PanelHeader title="Evidence" meta={`For the audit period${op.can.audit ? "" : " · cited in answers"}`} />
+            <PanelHeader title="Evidence" meta="For the audit period" />
             <AuditEvidence audit={a} />
           </Card>
           <CloseAudit audit={a} />

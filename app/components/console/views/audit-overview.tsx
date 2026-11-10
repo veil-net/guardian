@@ -352,13 +352,17 @@ function Decidable({ id }: { id: string }) {
   return <> · {mine} you can decide</>
 }
 
-/** What outside auditors wait on: every unanswered request in an open audit, the oldest first. */
+/**
+ * What outside auditors wait on: every unanswered request in an open audit,
+ * the oldest first, each leading to itself on its audit's page. Only the
+ * audits the list counts a request open in are read whole, for those requests.
+ */
 function RequestsCard() {
   const g = useConsole()
   const audits = useAudits(g.can.audit)
   const open = Object.values(audits.data ?? {}).filter((a) => a.status === "open")
   const details = useAuditDetails(
-    open.map((a) => a.id),
+    open.filter((a) => a.requestCounts.open > 0).map((a) => a.id),
     g.can.audit
   )
   const waiting = details.data
@@ -401,7 +405,7 @@ function RequestsCard() {
                   {a.name} · raised by <span className="font-mono">{r.raisedBy}</span>, {fdate(r.raisedAt)}
                 </span>
               </span>
-              <Link href={auditHref(a.id)} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+              <Link href={auditHref(a.id, r.id)} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
                 {verb}
                 <span className="sr-only"> the request: {r.title}</span>
               </Link>

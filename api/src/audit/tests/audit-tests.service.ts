@@ -48,6 +48,10 @@ export interface TestView {
   /** When it came to be in this status. */
   since: string | null;
   checkedAt: string | null;
+  /** When the next scheduled run falls; null before the schedule starts. */
+  nextRunAt: string | null;
+  /** How far apart the scheduled runs are, in seconds. */
+  everySeconds: number;
   total: number;
   found: number;
   owner: string | null;
@@ -62,14 +66,17 @@ export interface TestDetail extends TestView {
 
 const STATE_KEY = 'tests';
 const HOUR = 3_600_000;
+/** How long after the API starts the first run waits, for the stack to settle. */
+const FIRST_RUN = 60_000;
 /** Items kept per test in the latest result; the count is kept whole. */
 const ITEMS_KEPT = 200;
 
 /**
  * Guardian's tests of its own records, each tied to the requirements it bears
- * on (the catalogue). Run hourly, and on demand by a manager; only a change of
- * status is stored, so how long a test has been failing is exact. An owner and
- * a deadline make a test overdue once it has been wrong longer than allowed.
+ * on (the catalogue). Run hourly, and on demand by a manager; each says when
+ * the next hourly run falls. Only a change of status is stored, so how long a
+ * test has been failing is exact. An owner and a deadline make a test overdue
+ * once it has been wrong longer than allowed.
  */
 @Injectable()
 export class AuditTestsService
@@ -79,6 +86,12 @@ export class AuditTestsService
   private first?: NodeJS.Timeout;
   private timer?: NodeJS.Timeout;
   private running?: Promise<Latest>;
+  /**
+   * When the timers next fire, kept beside them rather than worked out: a
+   * minute after the start until the first run, then the hourly ticks, which
+   * count from the start too. A run a manager asks for moves neither.
+   */
+  private nextAt: Date | null = null;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -90,16 +103,18 @@ export class AuditTestsService
   ) {}
 
   onApplicationBootstrap(): void {
-    // A first run once the stack has settled, then hourly.
-    this.first = setTimeout(
-      () => void this.run().catch(() => undefined),
-      60_000,
-    );
+    // A first run once the stack has settled, then hourly from the start.
+    const start = Date.now();
+    this.nextAt = new Date(start + FIRST_RUN);
+    this.first = setTimeout(() => {
+      this.nextAt = new Date(start + HOUR);
+      void this.run().catch(() => undefined);
+    }, FIRST_RUN);
     this.first.unref();
-    this.timer = setInterval(
-      () => void this.run().catch(() => undefined),
-      HOUR,
-    );
+    this.timer = setInterval(() => {
+      this.nextAt = new Date(this.nextAt!.getTime() + HOUR);
+      void this.run().catch(() => undefined);
+    }, HOUR);
     this.timer.unref();
   }
 
@@ -107,6 +122,7 @@ export class AuditTestsService
   async onApplicationShutdown(): Promise<void> {
     clearTimeout(this.first);
     clearInterval(this.timer);
+    this.nextAt = null;
     await this.running?.catch(() => undefined);
   }
 
@@ -423,6 +439,8 @@ export class AuditTestsService
       status: r?.status ?? null,
       since: r?.since ?? null,
       checkedAt: latest?.checkedAt ?? null,
+      nextRunAt: this.nextAt?.toISOString() ?? null,
+      everySeconds: HOUR / 1000,
       total: r?.total ?? 0,
       found: r?.found ?? 0,
       owner: settings?.ownerUsername ?? null,

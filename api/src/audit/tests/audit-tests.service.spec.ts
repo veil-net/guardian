@@ -74,33 +74,36 @@ const gathered = (now: Date, expired: boolean): Gathered => ({
   ],
 });
 
+const service = (db: Database) =>
+  new AuditTestsService(
+    db,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+
 describe('AuditTestsService', () => {
   it('stores only a change of status, and keeps since across runs that change nothing', async () => {
     const { db, transitions } = store();
-    const service = new AuditTestsService(
-      db,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-    );
+    const tests = service(db);
     const gather = jest.spyOn(
-      service as unknown as { gather: () => Promise<Gathered> },
+      tests as unknown as { gather: () => Promise<Gathered> },
       'gather',
     );
 
     gather.mockResolvedValueOnce(
       gathered(new Date('2026-11-07T10:00:00Z'), false),
     );
-    await service.run();
+    await tests.run();
     const first = transitions.length;
     expect(first).toBe(16);
 
     gather.mockResolvedValueOnce(
       gathered(new Date('2026-11-07T11:00:00Z'), true),
     );
-    await service.run();
+    await tests.run();
     expect(transitions.slice(first)).toEqual([
       expect.objectContaining({
         testId: 'no-expired-machine-credential',
@@ -111,10 +114,10 @@ describe('AuditTestsService', () => {
     gather.mockResolvedValueOnce(
       gathered(new Date('2026-11-07T12:00:00Z'), true),
     );
-    await service.run();
+    await tests.run();
     expect(transitions.length).toBe(first + 1);
 
-    const [test] = (await service.list()).filter(
+    const [test] = (await tests.list()).filter(
       (t) => t.id === 'no-expired-machine-credential',
     );
     expect(test).toMatchObject({
@@ -123,6 +126,62 @@ describe('AuditTestsService', () => {
       checkedAt: '2026-11-07T12:00:00.000Z',
       found: 1,
       total: 1,
+    });
+  });
+
+  describe('the schedule', () => {
+    const start = new Date('2026-11-07T10:00:00Z');
+    beforeEach(() => jest.useFakeTimers({ now: start }));
+    afterEach(() => jest.useRealTimers());
+
+    const next = async (tests: AuditTestsService) => {
+      const listed = await tests.list();
+      expect(new Set(listed.map((t) => t.everySeconds))).toEqual(
+        new Set([3600]),
+      );
+      const at = new Set(listed.map((t) => t.nextRunAt));
+      expect(at.size).toBe(1);
+      return [...at][0];
+    };
+
+    it('says when the timers next run: a minute after the start, then on each hour from it, and Run now moves neither', async () => {
+      const { db } = store();
+      const tests = service(db);
+      const gather = jest
+        .spyOn(
+          tests as unknown as { gather: () => Promise<Gathered> },
+          'gather',
+        )
+        .mockImplementation(() =>
+          Promise.resolve(gathered(new Date(Date.now()), false)),
+        );
+
+      // Nothing is scheduled before the API has started.
+      expect(await next(tests)).toBeNull();
+
+      tests.onApplicationBootstrap();
+      expect(await next(tests)).toBe('2026-11-07T10:01:00.000Z');
+
+      // The first run, a minute in: the next is the first hourly tick.
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(gather).toHaveBeenCalledTimes(1);
+      expect(await next(tests)).toBe('2026-11-07T11:00:00.000Z');
+
+      // A manager's run now leaves the schedule where it was.
+      await tests.run();
+      expect(gather).toHaveBeenCalledTimes(2);
+      expect(await next(tests)).toBe('2026-11-07T11:00:00.000Z');
+
+      // The hourly tick, an hour after the start, moves it on an hour.
+      await jest.advanceTimersByTimeAsync(59 * 60_000);
+      expect(gather).toHaveBeenCalledTimes(3);
+      expect(await next(tests)).toBe('2026-11-07T12:00:00.000Z');
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(await next(tests)).toBe('2026-11-07T13:00:00.000Z');
+
+      // Stopped, it runs no more.
+      await tests.onApplicationShutdown();
+      expect(await next(tests)).toBeNull();
     });
   });
 });

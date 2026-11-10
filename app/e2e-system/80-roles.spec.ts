@@ -107,6 +107,7 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
     ["PATCH", "/audit/tests/no-such-test", {}, 3, 404],
     ["GET", "/audit/audits", undefined, 1, 200],
     ["GET", `/audit/audits/${NOBODY}`, undefined, 1, 404],
+    ["GET", `/audit/audits/${NOBODY}/evidence`, undefined, 1, 404],
     ["POST", "/audit/audits", {}, 3, 400],
     ["POST", `/audit/audits/${NOBODY}/members`, {}, 3, 400],
     ["POST", `/audit/audits/${NOBODY}/requests/${NOBODY}/answer`, {}, 2, 400],

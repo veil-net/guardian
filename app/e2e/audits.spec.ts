@@ -80,6 +80,11 @@ test("an admin opens an audit in steps; none is admitted without an outside audi
   await expect(page).toHaveURL(/\/audit\/audits\/[0-9a-f-]{36}$/)
   await expect(page.getByRole("heading", { level: 1, name: "CPS 234 review 2026" })).toBeVisible()
   await expect(page.getByText("No external auditors admitted.")).toBeVisible()
+  // Its evidence is what CPS 234 calls on, and nothing it does not.
+  const evidence = page.getByRole("list", { name: "Audit evidence" })
+  await expect(evidence.getByRole("listitem")).toHaveCount(14)
+  await expect(evidence).toContainText("Node inventory")
+  await expect(evidence).not.toContainText("Identity provider changes")
   const admit = page.getByRole("button", { name: "Admit" })
   await expect(admit).toBeDisabled()
   // Why, beside it, before anyone tries.
@@ -253,8 +258,16 @@ test("an outside auditor's console is its audits alone, and asks for nothing els
   await expect(toast(page, "Request raised. A manager will answer it here.")).toBeVisible()
   await expect(request(page, "Nodes in the period")).toContainText(/Raised by e\.marsh.*Open/)
 
+  // Every item the audit's frameworks call on, by the name the catalogue gives it, not only those an answer cited.
+  const evidence = page.getByRole("list", { name: "Audit evidence" })
+  await expect(evidence.getByRole("listitem")).toHaveCount(18)
+  await expect(evidence.getByRole("link", { name: `Download Node inventory for ${SOC2}` })).toHaveAttribute(
+    "href",
+    `/api/guardian/audit/audits/${C001}/evidence/machine-inventory`
+  )
+  await expect(evidence).toContainText(/Node inventory\s*Snapshot · As at download/)
   const answered = request(page, "Encryption in transit")
-  await expect(answered.getByRole("link", { name: `Download TLS probes for ${SOC2}` })).toHaveAttribute(
+  await expect(answered.getByRole("link", { name: `Download Encryption-in-transit tests for ${SOC2}` })).toHaveAttribute(
     "href",
     `/api/guardian/audit/audits/${C001}/evidence/tls-probes`
   )
