@@ -10,7 +10,12 @@ import {
   type KeycloakRecordsView,
   type SignInView,
 } from './audit.dto';
-import { AuditService } from './audit.service';
+import { AuditService, type SignInFilter } from './audit.service';
+
+/** The page and its CSV are filtered alike. */
+function signInFilter({ type, user }: SignInQueryDto): SignInFilter {
+  return { type, user };
+}
 
 /**
  * Keycloak's own records of who signed in and what was changed in it, kept by
@@ -28,11 +33,11 @@ export class AuditController {
     return this.audit.records();
   }
 
-  /** Sign-ins and their failures over a period, a page at a time. */
+  /** Sign-ins and their failures over a period, a page at a time: everyone's, or one person's. */
   @Get('sign-ins')
   @Roles(GuardianRole.Auditor)
   signIns(@Query() query: SignInQueryDto): Promise<Page<SignInView>> {
-    return this.audit.signIns(toRange(query), { type: query.type });
+    return this.audit.signIns(toRange(query), signInFilter(query));
   }
 
   @Get('sign-ins.csv')
@@ -40,7 +45,7 @@ export class AuditController {
   async signInsCsv(@Query() query: SignInQueryDto): Promise<StreamableFile> {
     const range = toRange(query);
     return streamedAttachment(
-      await this.audit.signInsCsv(range, { type: query.type }),
+      await this.audit.signInsCsv(range, signInFilter(query)),
       'text/csv; charset=utf-8',
       rangeFilename('sign-ins', range.from, range.to, 'csv'),
     );

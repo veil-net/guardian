@@ -39,20 +39,24 @@ export interface LoginSettings {
   tier?: string | null
   profile?: string
   identityMode: Deployment["identityMode"]
+  /** Keycloak's sign-in page shows the system-use notice (AC-8), and asks consent to it before anything else. */
+  loginBanner: boolean
   /** Why the last sign-in came back: the sentence for the callback's code. */
   error?: string
 }
 
-/** What Keycloak asks for after Sign in, in order. */
+/** What Keycloak asks for after Sign in, in order, after consent to the notice where the deployment shows one. */
 const ASKS: Record<Deployment["identityMode"], string[]> = {
-  standalone: ["Consent to the system-use notice", "Username and password", "One-time code from your authenticator app"],
-  brokered: ["Consent to the system-use notice", "Your agency’s sign-in, or a break-glass account’s username and password"],
+  standalone: ["Username and password", "One-time code from your authenticator app"],
+  brokered: ["Your agency’s sign-in, or a break-glass account’s username and password"],
 }
+const CONSENT = "Consent to the system-use notice"
 
 /**
  * The console's sign-in page: where this is (the deployment and its address),
  * why the last sign-in came back, the use notice, what Keycloak will ask for
- * in order, and Sign in.
+ * in order -- consent to the system-use notice first, only where the
+ * deployment's profile shows it -- and Sign in.
  *
  * Standalone sign-in is username, password and TOTP against Keycloak. Brokered
  * sign-in hands off to the agency IdP, with the local break-glass account
@@ -73,6 +77,7 @@ export function LoginForm({
   const standalone = settings.identityMode === "standalone"
   const signIn = () => router.push("/overview")
   const about = [settings.tier, settings.profile].filter(Boolean).join(" · ")
+  const asks = [...(settings.loginBanner ? [CONSENT] : []), ...ASKS[settings.identityMode]]
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -131,7 +136,7 @@ export function LoginForm({
                   Keycloak then asks for
                 </h2>
                 <ol className="flex flex-col gap-2">
-                  {ASKS[settings.identityMode].map((ask, i) => (
+                  {asks.map((ask, i) => (
                     <li key={ask} className="flex items-center gap-2.5 text-sm">
                       <span aria-hidden className="flex size-5 shrink-0 items-center justify-center bg-muted font-mono text-xs font-medium text-foreground/60">
                         {i + 1}

@@ -180,7 +180,7 @@ after it is made on the page.
 |---|---|
 | **Create** | A username, a name, an email if there is one, and one role or none. The admin is shown a **temporary password, once**, to hand over; the API keeps it nowhere. At the first sign-in Keycloak has the person set up a one-time code (`CONFIGURE_TOTP`) and choose their own password (`UPDATE_PASSWORD`) before anything else |
 | **Change role** | Replaces the account's one guardian role. It applies **at the person's next request**, without signing them out: the API refuses every token they hold that was issued before the change, the console refreshes, and the new token carries the new role |
-| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again |
+| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again. A disabled account shows when it was disabled and by whom (`disabledAt`, `disabledBy`), from the record of the disable made here; one disabled in Keycloak's own console shows neither |
 | **Reset password** | A new temporary password, shown once; every session ends, and the next sign-in asks for a new password |
 | **Delete** | Typed to confirm. Its record stays in the activity log under the username it had |
 | **Unlock** | Lets in an account Keycloak's brute-force detection has locked out, by clearing its failed sign-ins. Recorded like any change; it takes nothing away, so it revokes no token. Allowed in brokered mode too: a lockout is Keycloak's, whoever holds the account |
@@ -263,15 +263,19 @@ database lasts, so a year's sign-ins can be shown to an auditor from guardian.
 
 | Route | Role |
 |---|---|
-| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind | auditor |
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind, `?user=<sub>` for one person's | auditor |
 | `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor |
 | `GET /audit/keycloak` -- how far each record reaches, and how the last read went | auditor |
 
 Both read like every other record ([architecture](architecture.md#records-any-period-a-page-at-a-time)).
 A sign-in read leaves out `CLIENT_LOGIN`, a service account taking a token,
 which guardian's own two clients do every few minutes; it is kept, and
-`?type=CLIENT_LOGIN` returns it. A change names who made it by the username
-Keycloak last recorded for them; an admin event carries only an id.
+`?type=CLIENT_LOGIN` returns it. `?user=` takes a Keycloak `sub`, as
+`GET /accounts` lists it, and reads that person's record alone: a person's page
+in the console reads their sign-ins, refused ones and lockout among them, from
+their own record this way rather than from everyone's. A change names who made
+it by the username Keycloak last recorded for them; an admin event carries only
+an id.
 
 **How.** The API acts as `guardian-audit`, a confidential client with a service
 account and no other flow, whose user holds realm-management `view-events` and
@@ -445,6 +449,12 @@ before, it asks: "Still there?", an alert dialog counting down, with "Stay
 signed in" focused, so Enter, Escape or any activity keeps the session in every
 tab (WCAG 2.2.1). A Keycloak that cannot be reached ends nothing:
 the console says so and tries again.
+
+The console's sign-in page says what Keycloak will ask for once Sign in is
+pressed, in order. Consenting to the system-use notice (AC-8) comes first, and
+is named only where the deployment's profile turns the notice on, which setup
+tells the app as `GUARDIAN_LOGIN_BANNER` from the same setting the realm's
+notice is rendered from ([deployment](deployment.md#the-login-banner)).
 
 ## x509 / CAC / PIV / smartcard
 

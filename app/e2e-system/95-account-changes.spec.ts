@@ -64,6 +64,14 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   await evidence(admin, "35-disable")
   await admin.getByRole("dialog", { name: "Disable aud?" }).getByRole("button", { name: "Disable account" }).click()
   await expect(row(admin, "aud")).toContainText("Disabled")
+  // The account says who disabled it and when, from guardian's record of the disable: sysadmin's token's username.
+  const listed = async () =>
+    ((await call(admin, "GET", "/accounts")).body.accounts as { username: string; disabledAt: string | null; disabledBy: string | null }[]).find(
+      (a) => a.username === "aud"
+    )!
+  const disabled = await listed()
+  expect(disabled.disabledBy).toBe("sysadmin")
+  expect(Date.parse(disabled.disabledAt ?? "")).toBeGreaterThan(Date.now() - 60 * 60 * 1000)
 
   expect((await call(aud, "GET", "/realms")).status).toBe(401)
   await expect(aud.getByText("Your session has ended")).toBeVisible({ timeout: 45_000 })
@@ -77,6 +85,7 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   await row(admin, "aud").getByRole("button", { name: "Enable", exact: true }).click()
   await admin.getByRole("dialog", { name: "Enable aud?" }).getByRole("button", { name: "Enable account" }).click()
   await expect(row(admin, "aud")).toContainText("Active")
+  expect(await listed()).toMatchObject({ disabledAt: null, disabledBy: null })
   await signIn(fresh, person("aud"))
   await expect(fresh.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
   await fresh.context().close()

@@ -845,6 +845,8 @@ function createFixtureBackend(): FixtureBackend {
           lastSignInAt: null,
           lockedOut: false,
           externalAuditor: false,
+          disabledAt: null,
+          disabledBy: null,
         }
         accounts.push(account)
         record("created", account.username, { role: account.role })
@@ -881,6 +883,9 @@ function createFixtureBackend(): FixtureBackend {
           if (!change.enabled) keepAnAdmin(acct)
           acct.enabled = change.enabled
           record(change.enabled ? "enabled" : "disabled", acct.username)
+          // As the API reads them back from the record just written: this operator, now; nobody once enabled.
+          acct.disabledAt = change.enabled ? null : accountEvents[0].at
+          acct.disabledBy = change.enabled ? null : me.username
         }
         return acct
       }

@@ -374,8 +374,8 @@ line names (a person, a certificate) is the link or button in it. A table inside
   issued that lapsed or end within 30 days, the nodes they own that need
   attention), their Profile (the role in place with what it may do, and, when
   removing it, a `ConsequenceList` before Remove role), their Sign-in (what
-  Keycloak still asks, the last sign-in, the lockout, refused sign-ins in the
-  latest record), the account's actions, their nodes, their certificates (Renew
+  Keycloak still asks, the last sign-in, the lockout, refused sign-ins in their
+  own record, read with `?user=`), the account's actions, their nodes, their certificates (Renew
   within 30 days for a manager) and their record as an `ActivityTable`.
 - A person's nodes are those they own (the node's `owner`) and those they
   commissioned (`issuedBy`, their id or username), in service; a manager hands

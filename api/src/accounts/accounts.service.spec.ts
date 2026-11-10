@@ -208,6 +208,8 @@ function setup(
   const store = { fails: false };
   /** Running machines each account owns, as `nodes` would count them. */
   const machines: Record<string, number> = {};
+  /** How many times the record was read for who disabled whom. */
+  const disableReads = { count: 0 };
   const dialect = new PgDialect();
   const db = {
     select: () => ({
@@ -236,6 +238,42 @@ function setup(
           returning: () => Promise.resolve([{ id }]),
         });
       },
+    }),
+    // Each asked-about account's newest enable or disable that Keycloak
+    // carried out, as DISTINCT ON reads it: the latest by `at`, and of two at
+    // the same instant the one written last.
+    selectDistinctOn: () => ({
+      from: () => ({
+        where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => ({
+          orderBy: () => {
+            disableReads.count++;
+            const { params } = dialect.sqlToQuery(cond);
+            const newest = new Map<string, Record<string, unknown>>();
+            const rows = recorded
+              .map((row, i) => ({ row, i }))
+              .filter(
+                ({ row }) =>
+                  params.includes(row.targetSubject) &&
+                  (row.action === 'disabled' || row.action === 'enabled') &&
+                  (row.details as { outcome?: string }).outcome === 'done',
+              )
+              .sort((x, y) => Number(y.row.at) - Number(x.row.at) || y.i - x.i);
+            for (const { row } of rows) {
+              const subject = row.targetSubject as string;
+              if (!newest.has(subject)) {
+                newest.set(subject, {
+                  subject,
+                  action: row.action,
+                  at: row.at,
+                  actorSubject: row.actorSubject,
+                  actorUsername: row.actorUsername,
+                });
+              }
+            }
+            return Promise.resolve([...newest.values()]);
+          },
+        }),
+      }),
     }),
     execute: () =>
       Promise.resolve({
@@ -283,6 +321,7 @@ function setup(
     recorded,
     askedBefore,
     machines,
+    disableReads,
     store,
     revocations,
     service,
@@ -492,6 +531,121 @@ describe('AccountsService', () => {
       await expect(service.unlock(odd, actor)).rejects.toThrow(
         /does not manage it/,
       );
+    });
+  });
+
+  describe('who disabled an account, and when', () => {
+    /** An enable or disable as `change` leaves it once Keycloak has answered. */
+    const done = (
+      action: 'disabled' | 'enabled',
+      target: string,
+      at: string,
+      actor: { subject: string; username: string | null },
+      outcome: 'done' | 'failed' = 'done',
+    ) => ({
+      id: randomUUID(),
+      at: new Date(at),
+      actorSubject: actor.subject,
+      actorUsername: actor.username,
+      action,
+      targetSubject: target,
+      targetUsername: 'whoever',
+      details: { outcome },
+      sourceAddr: null,
+    });
+    const okafor = { subject: randomUUID(), username: 'r.okafor' };
+
+    it('names the admin and the moment of the latest disable done here, while the account stays disabled', async () => {
+      const { keycloak, recorded, service, adminId } = setup();
+      const wren = keycloak.add('j.wren', { enabled: false });
+      const quiet = keycloak.add('quiet', { enabled: false });
+      const tokenless = { subject: randomUUID(), username: null };
+      recorded.push(
+        done('enabled', wren, '2026-09-01T09:00:00Z', okafor),
+        done('disabled', wren, '2026-09-18T07:02:00Z', okafor),
+        // Asked later and refused by Keycloak: it disabled nobody.
+        done('disabled', wren, '2026-09-20T10:00:00Z', tokenless, 'failed'),
+        done('disabled', quiet, '2026-10-02T08:00:00Z', tokenless),
+      );
+
+      const { accounts } = await service.list(adminId);
+      const byName = Object.fromEntries(accounts.map((a) => [a.username, a]));
+
+      expect(byName['j.wren']).toMatchObject({
+        enabled: false,
+        disabledAt: '2026-09-18T07:02:00.000Z',
+        disabledBy: 'r.okafor',
+      });
+      // A token with no username: the admin by their subject.
+      expect(byName.quiet).toMatchObject({
+        disabledAt: '2026-10-02T08:00:00.000Z',
+        disabledBy: tokenless.subject,
+      });
+      expect(byName['first-admin']).toMatchObject({
+        disabledAt: null,
+        disabledBy: null,
+      });
+    });
+
+    it('names nobody for an account disabled around guardian, or enabled here since its disable', async () => {
+      const { keycloak, recorded, service, adminId } = setup();
+      // Disabled in Keycloak's own console: no row here at all.
+      keycloak.add('elsewhere', { enabled: false });
+      // Disabled and enabled here, then disabled again in Keycloak's console.
+      const again = keycloak.add('again', { enabled: false });
+      recorded.push(
+        done('disabled', again, '2026-09-18T07:02:00Z', okafor),
+        done('enabled', again, '2026-09-19T07:02:00Z', okafor),
+      );
+
+      const { accounts } = await service.list(adminId);
+      for (const name of ['elsewhere', 'again']) {
+        expect(accounts.find((a) => a.username === name)).toMatchObject({
+          enabled: false,
+          disabledAt: null,
+          disabledBy: null,
+        });
+      }
+    });
+
+    it('names nobody for an enabled account, and reads nothing when none is disabled', async () => {
+      const { keycloak, recorded, disableReads, service, adminId } = setup();
+      // Disabled here, then enabled in Keycloak's own console.
+      const back = keycloak.add('back');
+      recorded.push(done('disabled', back, '2026-09-18T07:02:00Z', okafor));
+
+      const { accounts } = await service.list(adminId);
+
+      expect(accounts.find((a) => a.username === 'back')).toMatchObject({
+        enabled: true,
+        disabledAt: null,
+        disabledBy: null,
+      });
+      expect(disableReads.count).toBe(0);
+    });
+
+    it('answers a disable with who did it and when, and an enable with neither', async () => {
+      const { keycloak, service, actor } = setup();
+      const id = keycloak.add('aud', { realm: [GuardianRole.Auditor] });
+      const before = Date.now();
+
+      const disabled = await service.update(id, { enabled: false }, actor);
+
+      expect(disabled.disabledBy).toBe('first-admin');
+      expect(Date.parse(disabled.disabledAt!)).toBeGreaterThanOrEqual(
+        before - 1,
+      );
+      // An answer for the disabled account carries it as well.
+      expect(await service.unlock(id, actor)).toMatchObject({
+        disabledAt: disabled.disabledAt,
+        disabledBy: 'first-admin',
+      });
+
+      expect(await service.update(id, { enabled: true }, actor)).toMatchObject({
+        enabled: true,
+        disabledAt: null,
+        disabledBy: null,
+      });
     });
   });
 

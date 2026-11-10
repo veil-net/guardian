@@ -372,7 +372,8 @@ load_conf "$SOURCE" CONF
 # render, re-point and start everything at the old address. Recomputed, never
 # read: the block's writer checks it names nothing outside this list.
 DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
-  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL CONFLUX_RELEASE NODE_UID)
+  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL CONFLUX_RELEASE NODE_UID
+  GUARDIAN_LOGIN_BANNER)
 for key in "${DERIVED_KEYS[@]}"; do
   unset "CONF[$key]"
 done
@@ -865,6 +866,19 @@ KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
 # images are then built on.
 NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
 
+# Whether Keycloak's sign-in pages show the system-use notice (AC-8), for the
+# console's sign-in page, which lists consenting to it only then: on exactly
+# when the realm render below turns the notice on, from the setting it reads
+# and in its order -- secrets/.env's over the profile's, and where neither sets
+# it this shell's, else false. The profile is read here with load_conf rather
+# than sourced ahead of the render; the render checks the value itself, and
+# refuses one that is neither true nor false.
+declare -A PROFILE_CONF=()
+load_conf "$PROFILE_FILE" PROFILE_CONF
+LOGIN_BANNER=off
+[ "${CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${PROFILE_CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${GUARDIAN_LOGIN_BANNER_ENABLED-false}}}" = true ] &&
+  LOGIN_BANNER=on
+
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
 # file has been filled in: a fresh checkout's template differs from every
@@ -1084,7 +1098,8 @@ fi
 # what compose needs spelled out -- the realm file for the mode, the three URLs
 # built from the address, the OTLP endpoint and the CA nodes verify it with, the
 # compose profile for the ingress, the conflux channel the API image is built
-# with, the uid read off the base image. It is
+# with, the uid read off the base image, whether the sign-in pages show the
+# use notice. It is
 # recomputed on every run, and written only when it comes out different, so a
 # run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
 # GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
@@ -1098,6 +1113,7 @@ DERIVED=(
   "GUARDIAN_OTLP_CA_FILE=${OTLP_CA_FILE}"
   "COMPOSE_PROFILES=${PROFILES}"
   "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
+  "GUARDIAN_LOGIN_BANNER=${LOGIN_BANNER}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
 [ -z "$CONFLUX_RELEASE" ] || DERIVED+=("CONFLUX_RELEASE=${CONFLUX_RELEASE}")
@@ -1151,7 +1167,7 @@ except BaseException:
     raise
 DERIVE
 case "$rc" in
-  0)  info "derived the URLs, OTLP endpoint, compose profile, conflux channel and node uid into secrets/.env" ;;
+  0)  info "derived the URLs, OTLP endpoint, compose profile, conflux channel, node uid and use-notice flag into secrets/.env" ;;
   10) skip "derived settings (unchanged)" ;;
   *)  die "could not write the derived settings into secrets/.env" ;;
 esac

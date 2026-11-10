@@ -83,6 +83,23 @@ describe('the audit routes', () => {
     await auditor('/audit/keycloak-changes?type=LOGIN').expect(400);
   });
 
+  it("filters sign-ins, and their CSV, to one person's by Keycloak id, and refuses anything else", async () => {
+    const sub = '2b0f6a3e-58c1-4d2a-9f43-7c1e8d5a6b90';
+    await auditor(`/audit/sign-ins?user=${sub}&type=LOGIN_ERROR`).expect(200);
+    expect(audit.signIns).toHaveBeenCalledWith(expect.anything(), {
+      type: 'LOGIN_ERROR',
+      user: sub,
+    });
+    await auditor(`/audit/sign-ins.csv?user=${sub}`).expect(200);
+    expect(audit.signInsCsv).toHaveBeenCalledWith(expect.anything(), {
+      user: sub,
+    });
+    await auditor('/audit/sign-ins?user=bob').expect(400);
+    await auditor('/audit/sign-ins.csv?user=bob').expect(400);
+    await auditor(`/audit/keycloak-changes?user=${sub}`).expect(400);
+    expect(audit.signIns).toHaveBeenCalledTimes(1);
+  });
+
   it('names each file for what and when', async () => {
     const res = await auditor(
       '/audit/sign-ins.csv?from=2026-07-01T00:00:00Z&to=2027-07-01T00:00:00Z',

@@ -499,6 +499,10 @@ services:
       KEYCLOAK_PUBLIC_URL: "${KEYCLOAK_PUBLIC_URL}"
       GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
       GUARDIAN_MODE: "${GUARDIAN_MODE}"
+      # `on` when Keycloak's sign-in pages show the system-use notice, which the
+      # console's sign-in page then names among what Keycloak asks. setup.sh
+      # derives it from the setting the realm's notice is rendered from.
+      GUARDIAN_LOGIN_BANNER: "${GUARDIAN_LOGIN_BANNER}"
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       # Shown on the settings pages; the app acts on neither.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"

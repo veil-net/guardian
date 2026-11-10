@@ -16,6 +16,7 @@ test.describe.configure({ mode: "serial" })
 interface SignIn {
   type: string
   username: string | null
+  userId: string | null
   error: string | null
   ipAddress: string | null
 }
@@ -65,6 +66,17 @@ test("every sign-in, and every refused one, is in guardian's record by person", 
   // A service account taking a token is no person's sign-in, and is left out.
   const all = (await page(auditor, "/audit/sign-ins?limit=500")) as SignIn[]
   expect(all.some((e) => e.type === "CLIENT_LOGIN")).toBe(false)
+
+  // One person's record alone, by the Keycloak id the accounts list gives: aud's, who signed in for 10-accounts on.
+  const accounts = (await call(auditor, "GET", "/accounts")).body.accounts as { id: string; username: string }[]
+  const aud = accounts.find((a) => a.username === "aud")!
+  const theirs = (await eventually(
+    () => page(auditor, `/audit/sign-ins?user=${aud.id}&limit=500`) as Promise<SignIn[]>,
+    (e) => e.type === "LOGIN"
+  )) as SignIn[]
+  expect(theirs.every((e) => e.userId === aud.id)).toBe(true)
+  expect(all.some((e) => e.userId !== aud.id), "everyone's record holds others' too").toBe(true)
+  expect((await call(auditor, "GET", "/audit/sign-ins?user=aud")).status, "a person is asked for by id").toBe(400)
 })
 
 test("a change made in Keycloak is on the record, by the account that made it", async ({ as }) => {

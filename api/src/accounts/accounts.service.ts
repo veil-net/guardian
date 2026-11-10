@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
@@ -104,15 +104,16 @@ export class AccountsService {
 
   async list(caller: string): Promise<AccountsView> {
     const users = await this.keycloak.listUsers();
-    const [inspected, signIns] = await Promise.all([
+    const [inspected, signIns, disables] = await Promise.all([
       inBatches(users, (user) => this.inspect(user)),
       this.signIns(users.map((user) => user.id)),
+      this.disables(users),
     ]);
 
     return {
       mode: this.mode,
       accounts: users
-        .map((user, i) => toView(user, inspected[i], caller, signIns))
+        .map((user, i) => toView(user, inspected[i], caller, signIns, disables))
         .sort((a, b) => a.username.localeCompare(b.username)),
     };
   }
@@ -197,6 +198,7 @@ export class AccountsService {
           await this.inspect(user),
           actor.subject,
           await this.signIns([id]),
+          await this.disables([user]),
         ),
         temporaryPassword: password,
       };
@@ -263,15 +265,18 @@ export class AccountsService {
       }
 
       // What it is now, from what was just written rather than asked again:
-      // the one guardian role it was given, and whether it is enabled.
+      // the one guardian role it was given, and whether it is enabled -- and
+      // so, once disabled here, the disable just recorded.
+      const now = { ...user, enabled: body.enabled ?? user.enabled };
       return toView(
-        { ...user, enabled: body.enabled ?? user.enabled },
+        now,
         {
           ...inspected,
           role: body.role !== undefined ? body.role : inspected.role,
         },
         actor.subject,
         await this.signIns([id]),
+        await this.disables([now]),
       );
     });
   }
@@ -350,7 +355,13 @@ export class AccountsService {
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
       );
-      return toView(user, inspected, actor.subject, await this.signIns([id]));
+      return toView(
+        user,
+        inspected,
+        actor.subject,
+        await this.signIns([id]),
+        await this.disables([user]),
+      );
     });
   }
 
@@ -441,6 +452,53 @@ export class AccountsService {
       }
     });
     return { facts, locked };
+  }
+
+  /**
+   * When and by whom each of these accounts was disabled, for the disabled
+   * ones whose latest enable or disable done here is a disable: each one's
+   * newest such row of `account_events`, in one read, and none when no
+   * account is disabled. One disabled in Keycloak's own console has no row
+   * here, and one enabled here since has an `enabled` row: neither is named.
+   * Nothing is indexed for one account's rows (`account_events_at` says why),
+   * and the table is small and written only by admins.
+   */
+  private async disables(
+    users: Pick<KeycloakUser, 'id' | 'enabled'>[],
+  ): Promise<Map<string, Disable>> {
+    const ids = users.filter((user) => !user.enabled).map((user) => user.id);
+    if (!ids.length) return new Map();
+    const rows = await this.db
+      .selectDistinctOn([accountEvents.targetSubject], {
+        subject: accountEvents.targetSubject,
+        action: accountEvents.action,
+        at: accountEvents.at,
+        actorSubject: accountEvents.actorSubject,
+        actorUsername: accountEvents.actorUsername,
+      })
+      .from(accountEvents)
+      .where(
+        and(
+          inArray(accountEvents.targetSubject, ids),
+          inArray(accountEvents.action, ['disabled', 'enabled']),
+          // Settled by Keycloak's answer (`change`): one that failed or never
+          // settled did not disable anybody.
+          sql`${accountEvents.details}->>'outcome' = 'done'`,
+        ),
+      )
+      .orderBy(
+        accountEvents.targetSubject,
+        desc(accountEvents.at),
+        desc(accountEvents.id),
+      );
+    return new Map(
+      rows
+        .filter((row) => row.action === 'disabled')
+        .map((row) => [
+          row.subject,
+          { at: row.at, by: row.actorUsername ?? row.actorSubject },
+        ]),
+    );
   }
 
   /**
@@ -731,13 +789,21 @@ interface SignInsOf {
   locked: Map<string, boolean | null>;
 }
 
+/** A disable recorded here: when it took effect, and the admin who asked. */
+interface Disable {
+  at: Date;
+  by: string;
+}
+
 function toView(
   user: KeycloakUser,
   inspected: Inspected,
   caller: string,
   signIns: SignInsOf | null,
+  disables: Map<string, Disable>,
 ): AccountView {
   const last = signIns?.facts.get(user.id)?.lastSignInAt ?? null;
+  const disable = user.enabled ? undefined : disables.get(user.id);
   return {
     id: user.id,
     username: user.username,
@@ -756,6 +822,8 @@ function toView(
     self: user.id === caller,
     lastSignInAt: last?.toISOString() ?? null,
     lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,
+    disabledAt: disable?.at.toISOString() ?? null,
+    disabledBy: disable?.by ?? null,
   };
 }
 

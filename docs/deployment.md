@@ -328,7 +328,7 @@ from the host there, beside the credential:
 | In `secrets/` | What it is |
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
-| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
+| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel, whether the sign-in pages show the use notice) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
 | `postgres_superuser_password` … `inventory_token` | eleven generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
 | `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
@@ -451,8 +451,10 @@ the updater.
 2. Writes `secrets/.env` — on the first run only, from `.env.example` — and the
    block of derived settings at its bottom, which is rewritten only when it
    comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
-   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`, and
-   `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`. Links `./.env` to it for compose
+   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`,
+   `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`, and `GUARDIAN_LOGIN_BANNER`
+   from `GUARDIAN_LOGIN_BANNER_ENABLED` ([below](#the-login-banner)). Links
+   `./.env` to it for compose
 3. Generates eleven secrets under `./secrets/`, and from one of them the API's
    database URL (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
@@ -544,6 +546,16 @@ Each profile turns it on and words it: `GUARDIAN_LOGIN_BANNER_ENABLED`,
 `GUARDIAN_LOGIN_BANNER_TITLE` and `GUARDIAN_LOGIN_BANNER_TEXT` in
 `profiles/*.env`, which the same three in `secrets/.env` override. Setup refuses
 one turned on with no title or text.
+
+The console's own sign-in page lists what Keycloak will ask for, and lists
+consenting to the notice first only when the notice is on. It learns that from
+`GUARDIAN_LOGIN_BANNER`, `on` or `off`, which setup derives into `secrets/.env`
+from `GUARDIAN_LOGIN_BANNER_ENABLED` as the realm is rendered from it -- the
+profile's, with `secrets/.env`'s over it -- and compose hands to the app. So the
+two cannot disagree, and there is nothing else to set: the override is
+`GUARDIAN_LOGIN_BANNER_ENABLED` in `secrets/.env`, and a re-run of setup. It
+discloses nothing: Keycloak's own page shows the notice to anyone, before
+sign-in.
 
 The words live in the Keycloak realm, as the attributes `guardianLoginBannerTitle`
 and `guardianLoginBannerText`, which guardian's login theme

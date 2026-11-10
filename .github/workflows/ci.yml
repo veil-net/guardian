@@ -254,6 +254,7 @@ jobs:
             echo KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth
             echo GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443
             echo NODE_UID=1000
+            echo GUARDIAN_LOGIN_BANNER=on
           } >> "$env"
           out="$(docker compose --env-file "$env" config --quiet 2>&1)"
           [ -z "$out" ] || printf '%s\n' "$out"
@@ -275,6 +276,7 @@ jobs:
             echo KEYCLOAK_PUBLIC_URL=https://guardian.test/auth
             echo GUARDIAN_OTLP_ENDPOINT=guardian.test:443
             echo NODE_UID=1000
+            echo GUARDIAN_LOGIN_BANNER=on
           } >> "$env"
           docker compose --env-file "$env" -f docker-compose.yml -f ci/system/compose.system.yml config --format json \
             | docker run --rm -i "$NODE_IMAGE" node -e '
