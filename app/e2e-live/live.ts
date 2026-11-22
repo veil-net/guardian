@@ -29,8 +29,22 @@ export async function signIn(page: Page, role: Role) {
   await page.locator("#username").fill(`test-${role}`)
   await page.locator("#password").fill(password(role))
   await page.locator("#kc-login").click()
-  await page.waitForURL(/\/dashboard$/)
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible()
+  await page.waitForURL(/\/overview$/)
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+}
+
+/**
+ * Goes to a product, and to one of its pages, by the rail and the sidebar
+ * beside it, as an operator would. A page's link may carry a count after its name.
+ */
+export async function openPage(page: Page, product: string, title?: string) {
+  const sidebar = page.locator("[data-slot=sidebar-container]")
+  await sidebar.getByRole("navigation", { name: "Products", exact: true }).getByRole("link", { name: product, exact: true }).click()
+  if (title)
+    await sidebar
+      .getByRole("navigation", { name: product, exact: true })
+      .getByRole("link", { name: new RegExp(`^${title}( |$)`) })
+      .click()
 }
 
 /**

@@ -18,7 +18,11 @@ describe('credentialWindow', () => {
     (new Date(window.notAfterIso).getTime() - Date.now()) / DAY;
 
   it('uses the configured window when the sub-realm outlasts it', () => {
-    const window = credentialWindow({ realm: subRealm(inDays(180)), days: 90 });
+    const window = credentialWindow({
+      realm: subRealm(inDays(180)),
+      days: 90,
+      resignable: true,
+    });
 
     expect(daysOf(window)).toBeCloseTo(90, 1);
   });
@@ -29,7 +33,11 @@ describe('credentialWindow', () => {
     // And the subject here is a leaf credential: the holder's only response to
     // either date is to renew, so one date tells it exactly when to come back
     // and hides nothing it could act on.
-    const window = credentialWindow({ realm: subRealm(inDays(5)), days: 90 });
+    const window = credentialWindow({
+      realm: subRealm(inDays(5)),
+      days: 90,
+      resignable: true,
+    });
 
     expect(daysOf(window)).toBeCloseTo(5, 1);
   });
@@ -38,6 +46,7 @@ describe('credentialWindow', () => {
     const window = credentialWindow({
       realm: subRealm(new Date(Date.now() + 5 * DAY + 123)),
       days: 90,
+      resignable: true,
     });
 
     expect(window.notAfterIso).toMatch(/\.000Z$/);
@@ -63,10 +72,12 @@ describe('credentialWindow', () => {
     const shortly = credentialWindow({
       realm: guardianRealm(inDays(5)),
       days: 90,
+      resignable: true,
     });
     const lapsed = credentialWindow({
       realm: guardianRealm(inDays(-30)),
       days: 90,
+      resignable: true,
     });
 
     expect(daysOf(shortly)).toBeCloseTo(90, 1);
@@ -78,15 +89,46 @@ describe('credentialWindow', () => {
     // lapsed while nobody looked. Minting a credential that is dead on arrival
     // would look like success and fail at the first handshake.
     expect(() =>
-      credentialWindow({ realm: subRealm(inDays(-1)), days: 90 }),
-    ).toThrow(/already closed/);
+      credentialWindow({
+        realm: subRealm(inDays(-1)),
+        days: 90,
+        resignable: true,
+      }),
+    ).toThrow(/delegation expired at .*, so no credential can be issued/);
   });
 
   it('names the sub-realm date in the refusal, so the fix is in the message', () => {
     const lapsed = inDays(-2);
 
     expect(() =>
-      credentialWindow({ realm: subRealm(lapsed), days: 90 }),
+      credentialWindow({ realm: subRealm(lapsed), days: 90, resignable: true }),
     ).toThrow(new RegExp(lapsed.toISOString()));
+  });
+
+  /**
+   * **The run cut.** After a downgrade to `pathLen` 0 this guardian cannot
+   * re-sign its sub-realms, so a clamp to their delegation would end every
+   * node with it and leave renewal only a closed window to sign: an outage
+   * where anchor would have a cut. Their nodes get the ordinary window, as a
+   * genesis node does, and run cut from the guardian realm at that edge.
+   */
+  it('does not clamp to a sub-realm delegation that nothing can renew', () => {
+    const shortly = credentialWindow({
+      realm: subRealm(inDays(5)),
+      days: 90,
+      resignable: false,
+    });
+
+    expect(daysOf(shortly)).toBeCloseTo(90, 1);
+  });
+
+  it('issues into a lapsed sub-realm that nothing can renew, rather than stopping it', () => {
+    const lapsed = credentialWindow({
+      realm: subRealm(inDays(-30)),
+      days: 90,
+      resignable: false,
+    });
+
+    expect(daysOf(lapsed)).toBeCloseTo(90, 1);
   });
 });

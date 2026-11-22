@@ -31,7 +31,7 @@ export class MintRealmDto {
   @Length(1, 64)
   @Matches(NAME, {
     message:
-      'name may contain letters, numbers, spaces, hyphens and underscores',
+      'name must contain only letters, numbers, spaces, hyphens and underscores',
   })
   @trim()
   name!: string;

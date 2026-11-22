@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { KeyRoundIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
@@ -8,19 +9,25 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { ChoiceList } from "@/components/console/choice-list"
+import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
-import { Note } from "@/components/console/primitives"
+import { softBadge, StatusDot } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
+import { lowestFree } from "@/lib/guardian/address"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
+import { timeLeftTone, toneBadge } from "@/lib/guardian/tone"
 import type { OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
 
 const NAME = /^[A-Za-z0-9 _-]{1,64}$/
+
+const SIGNER_DOWN = "The signer is down, so nothing can be signed. Restart the api container."
 
 const toInt = (ip: string) => ip.split(".").reduce((a, o) => a * 256 + Number(o), 0)
 
@@ -76,16 +83,19 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     addr: "",
     desc: "",
   })
-  // On by default: every node guardian commissions exports its flows unless the
-  // operator says otherwise here. The block is seeded at enrolment, so this is
-  // the one place it is decided without editing the machine.
+  // On by default: every node guardian commissions observes its traffic — its
+  // flow records and the PQC inventory, the API's `flows` — unless the operator
+  // says otherwise here. The block is seeded at enrolment, so this is the one
+  // place it is decided without editing the machine.
   const [flows, setFlows] = React.useState(true)
   const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const commission = useCommissionNode()
   const set = (k: keyof typeof f) => (v: string) => {
     if (k === "taints") setOwnTaints(true)
     setF((s) => ({ ...s, [k]: v, ...(k === "realm" && !ownTaints ? { taints: offered(v) } : {}) }))
     setError("")
+    setProblem(null)
   }
   const field = (k: keyof typeof f) => ({
     value: f[k],
@@ -94,35 +104,39 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   const cr = g.realms.find((r) => r.id === f.realm) ?? g.realms[0]
   const genesis = cr.depth === 0
-  const taken = g.nodes.filter((n) => n.realm === cr.id && n.address).map((n) => Number(n.address!.split(".").pop()))
-  let free = 1
-  while (taken.includes(free)) free++
-  const nextAddr = `${cr.cidr.split("/")[0].split(".").slice(0, 3).join(".")}.${free}`
+  // As the API will allocate it: active nodes only, within the realm's range.
+  const nextAddr =
+    lowestFree(
+      cr.cidr,
+      g.nodes.filter((n) => n.realm === cr.id && n.status === "active" && n.address).map((n) => n.address!)
+    ) ?? "none free"
   const addr = f.addr.trim() || nextAddr
+  const delegation = daysLeft(cr.notAfter)
 
-  /** What is wrong with the identity step, or null: the API's rules, before anything is asked. */
-  function identityProblem(): string | null {
+  /** What is wrong with the identity step, and in which field, or null: the API's rules, before anything is asked. */
+  function identityProblem(): FieldProblem | null {
     const name = f.name.trim()
     const sameRealm = g.nodes.filter((n) => n.realm === cr.id && n.status === "active")
-    if (!name) return "Give the node a name."
-    if (!NAME.test(name)) return "Names take letters, numbers, spaces, hyphens and underscores — up to 64."
-    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return `An active node in this realm is already called ${name}.`
-    if (genesis && !f.pub.trim()) return "A genesis node needs the public address it will listen on."
+    const at = (field: string, message: string) => ({ field, message })
+    if (!name) return at("c-name", "Enter a name for the node.")
+    if (!NAME.test(name)) return at("c-name", "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters).")
+    if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return at("c-name", `An active node named ${name} already exists in this realm.`)
+    if (genesis && !f.pub.trim()) return at("c-pub", "Enter the public address the genesis node will listen on.")
     if (!genesis) {
       const bad = taintsProblem(splitList(f.taints))
-      if (bad) return bad
-      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return `${f.addr.trim()} is not inside ${cr.name}’s range ${cr.cidr}.`
-      if (sameRealm.some((n) => n.address === addr)) return `${addr} is taken in ${cr.name}. The same address in another sub-realm would be fine.`
+      if (bad) return at("c-taints", bad)
+      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return at("c-addr", `${f.addr.trim()} is outside the ${cr.name} range ${cr.cidr}.`)
+      if (sameRealm.some((n) => n.address === addr)) return at("c-addr", `${addr} is already in use in ${cr.name}. It can be reused in another sub-realm.`)
     }
     return null
   }
 
   async function submit() {
-    if (g.signerDown) return setError("The signer has stopped, so nothing can be signed. Restart the api container first.")
+    if (g.signerDown) return setError(SIGNER_DOWN)
     const problem = identityProblem()
     if (problem) {
       steps.go(1)
-      return setError(problem)
+      return setProblem(problem)
     }
     const taints = splitList(f.taints)
     const asked = g.state.modal
@@ -143,7 +157,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       // Otherwise it is dropped unseen: the node is commissioned all the same,
       // and its sheet fetches the manifest again, on the record.
       if (g.replaceModalIf(asked, { kind: "manifest", nodeId: res.node.id, reissue: false, manifest: res.manifest })) g.closeNode()
-      else g.flash(`${res.node.name} is commissioned — download its manifest from its sheet.`)
+      else g.flash(`${res.node.name} commissioned. Download its manifest from the node details.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -151,8 +165,8 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   return (
     <StepsForm
-      title="Commission a node"
-      description="Its identity is drawn and signed here. You get one file to hand over."
+      title="Commission node"
+      description="Generates and signs the node’s identity, delivered as one manifest file."
       steps={STEPS}
       flow={steps}
       check={(at) => (at === 1 ? identityProblem() : null)}
@@ -160,55 +174,55 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       submitLabel="Commission and sign"
       pendingLabel="Signing…"
       pending={commission.isPending}
-      blocked={g.signerDown ? "The signer has stopped, so nothing can be signed. Restart the api container first." : undefined}
+      blocked={g.signerDown ? SIGNER_DOWN : undefined}
       error={error}
       setError={setError}
+      setProblem={setProblem}
     >
       {steps.at === 0 && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
 
       {steps.at === 1 && (
         <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="c-name">Name</FieldLabel>
-            <Input id="c-name" {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />
-            <FieldDescription>Letters, numbers, spaces, - and _. Up to 64.</FieldDescription>
-          </Field>
+          <FormField id="c-name" label="Name" hint="Letters, numbers, spaces, - and _. Up to 64." problem={problemOf(problem, "c-name")}>
+            {(aria) => <Input {...aria} {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />}
+          </FormField>
           {genesis ? (
-            <Field>
-              <LabelWithInfo
-                htmlFor="c-pub"
-                infoLabel="About the public address"
-                info="Every manifest this guardian writes lists it as a bootstrap. The UDP listener is on your machine; this stack opens no port for it."
-              >
-                Public address
-              </LabelWithInfo>
-              <Input id="c-pub" className="font-mono" {...field("pub")} placeholder="genesis-4.example.gov:4700" />
-              <FieldDescription>host:port, reachable over UDP.</FieldDescription>
-            </Field>
+            <FormField
+              id="c-pub"
+              label="Public address"
+              info={{
+                label: "About the public address",
+                text: "Every manifest from this guardian lists it as a bootstrap node. The UDP listener runs on the node; this stack opens no port for it.",
+              }}
+              hint="host:port, reachable over UDP."
+              problem={problemOf(problem, "c-pub")}
+            >
+              {(aria) => <Input {...aria} className="font-mono" {...field("pub")} placeholder="genesis-4.example.gov:4700" />}
+            </FormField>
           ) : (
             <>
-              <Field>
-                <LabelWithInfo
-                  htmlFor="c-taints"
-                  infoLabel="About compartments"
-                  info="Machines exchange data only if one carries every compartment the other does. Leave it empty and conflux mints its own: fine for one machine, wrong for a fleet."
-                >
-                  Compartments
-                </LabelWithInfo>
-                <Input id="c-taints" className="font-mono" {...field("taints")} placeholder={cr.name} />
-                <FieldDescription>Comma-separated. Defaults to the realm’s name.</FieldDescription>
-              </Field>
-              <Field>
-                <LabelWithInfo
-                  htmlFor="c-addr"
-                  infoLabel="About the overlay address"
-                  info="Set one for a machine already written into a firewall."
-                >
-                  Overlay address <span className="font-normal text-muted-foreground">optional</span>
-                </LabelWithInfo>
-                <Input id="c-addr" className="font-mono" {...field("addr")} placeholder={`lowest free: ${nextAddr}`} />
-                <FieldDescription>Leave empty for the lowest free address.</FieldDescription>
-              </Field>
+              <FormField
+                id="c-taints"
+                label="Compartments"
+                info={{
+                  label: "About compartments",
+                  text: "Nodes exchange data only when one carries every compartment the other carries. Left empty, conflux generates its own, which suits a single node but not a fleet.",
+                }}
+                hint="Comma-separated. Defaults to the realm’s name."
+                problem={problemOf(problem, "c-taints")}
+              >
+                {(aria) => <Input {...aria} className="font-mono" {...field("taints")} placeholder={cr.name} />}
+              </FormField>
+              <FormField
+                id="c-addr"
+                label="Overlay address"
+                optional
+                info={{ label: "About the overlay address", text: "Set one for a node already referenced in firewall rules." }}
+                hint={`Leave empty for the lowest free address in ${cr.cidr}.`}
+                problem={problemOf(problem, "c-addr")}
+              >
+                {(aria) => <Input {...aria} className="font-mono" {...field("addr")} placeholder={`Lowest free: ${nextAddr}`} />}
+              </FormField>
             </>
           )}
         </FieldGroup>
@@ -220,19 +234,19 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             <FieldLabel htmlFor="c-desc">
               Description <span className="font-normal text-muted-foreground">optional</span>
             </FieldLabel>
-            <Input id="c-desc" {...field("desc")} placeholder="Where it lives, who looks after it" autoFocus />
+            <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
           <Field orientation="horizontal">
             <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
             <FieldContent>
               <LabelWithInfo
                 htmlFor="c-flows"
-                infoLabel="About flow records"
-                info="Turning it off later is an edit to the machine’s conflux.json and a restart."
+                infoLabel="About observing traffic"
+                info="The node starts with conflux up --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux up --no-observe on the node; to turn it on later, use the command the PQC inventory shows."
               >
-                Export flow records
+                Observe traffic
               </LabelWithInfo>
-              <FieldDescription>Auditors see who it talks to, on which port, and how much.</FieldDescription>
+              <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
             </FieldContent>
           </Field>
         </FieldGroup>
@@ -246,19 +260,30 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             steps.go(i)
           }}
           rows={[
-            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "genesis" : "member"}`, 0],
+            ["Realm", `${g.realmLabel(cr)} · ${genesis ? "Genesis" : "Member"}`, 0],
             ["Name", f.name.trim(), 1],
             ...(genesis
               ? ([["Public address", f.pub.trim(), 1]] as [string, string, number][])
               : ([
-                  ["Compartments", splitList(f.taints).join(", ") || "minted by conflux", 1],
+                  ["Compartments", splitList(f.taints).join(", ") || "Generated by conflux", 1],
                   ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", 2],
-            ["Flow records", flows ? "exported" : "not exported", 2],
+            ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", 2],
           ]}
         >
-          <Note className="text-xs">The manifest holds the node’s secret. It is shown once, after signing.</Note>
+          {!genesis && delegation <= 30 && (
+            <div className="flex gap-2.5 bg-foreground/8 px-3 py-2.5 text-xs/relaxed">
+              <StatusDot tone={timeLeftTone(delegation)} className="mt-1 size-2" />
+              <span>
+                Its credential is capped by the {cr.name} delegation, which ends on {fdate(cr.notAfter)} (in {plural(Math.max(0, delegation), "day")}).
+              </span>
+            </div>
+          )}
+          <div className="flex gap-2.5 bg-muted px-3 py-2.5 text-xs/relaxed">
+            <KeyRoundIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span>The manifest contains the node’s secret. It is shown once after signing; later downloads are logged.</span>
+          </div>
         </StepsReview>
       )}
     </StepsForm>
@@ -281,15 +306,17 @@ function RealmStep({
   return (
     <ChoiceList
       name="c-realm"
-      legend="Which realm does it join?"
+      legend="Realm"
       info={{
         label: "About realms and roles",
-        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for everything beneath, carrying no user data. A sub-realm holds members, which exchange data only within it.",
+        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for every sub-realm, carrying no user data. A sub-realm holds member nodes, which exchange data only within it.",
       }}
       value={value}
       onChange={onChange}
       choices={realms.map((r) => {
         const count = g.nodeCount(r.id)
+        // The guardian realm's genesis nodes renew under the realm credential; a sub-realm's under its delegation.
+        const days = r.depth === 0 ? g.credential.days : daysLeft(r.notAfter)
         return {
           value: r.id,
           title: label(r),
@@ -298,10 +325,26 @@ function RealmStep({
               {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
             </span>
           ),
-          aside: r.depth === 0 ? <Badge>genesis</Badge> : <Badge variant="outline">member</Badge>,
+          aside: (
+            <span className="flex flex-col items-end gap-1">
+              {r.depth === 0 ? (
+                <Badge variant="secondary" className={softBadge}>
+                  Genesis
+                </Badge>
+              ) : (
+                <Badge variant="outline" className={toneBadge.muted}>
+                  Member
+                </Badge>
+              )}
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                <StatusDot tone={timeLeftTone(days)} className="size-2" />
+                {r.depth === 0 ? "Credential" : "Delegation"} {days < 0 ? "expired" : `${days} d`}
+              </span>
+            </span>
+          ),
         }
       })}
-      note="Moving a node to another realm later means commissioning it again."
+      note="Moving a node to another realm later requires commissioning it again."
     />
   )
 }

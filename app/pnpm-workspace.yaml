@@ -8,3 +8,6 @@ allowBuilds:
 # optimiser off -- so it is not installed at all.
 ignoredOptionalDependencies:
   - sharp
+
+overrides:
+  minimatch@>=7.0.0 <11.0.1: ^11.0.1

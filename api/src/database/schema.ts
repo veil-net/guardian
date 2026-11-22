@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   type AnyPgColumn,
@@ -10,6 +11,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -132,8 +134,8 @@ export const guardian = pgTable(
      * The `<guardianId>.<secret>` bearer presented to that URL, sealed.
      *
      * Sealed rather than hashed, because it has to be *presented* rather than
-     * merely recognised — the opposite of a node's renewal secret one table
-     * down, which this deployment only ever compares against.
+     * merely recognised. A node's renewal secret, one table down, is sealed
+     * for the same kind of reason: every manifest download hands it back.
      */
     renewalToken: jsonb('renewal_token').$type<Sealed>(),
 
@@ -145,8 +147,8 @@ export const guardian = pgTable(
     bootstrap: jsonb('bootstrap').$type<string[]>().notNull().default([]),
 
     /**
-     * The tree's telemetry secret, hex, sealed, written into every manifest as
-     * `telemetrySecret`.
+     * The tree's telemetry secret, hex, sealed. Written into no manifest any
+     * more (`docs/contracts/guardian-node.md` §6).
      *
      * **Generated once and never again**, which the single-row rule above
      * already enforces: re-adopting a fresh credential leaves it alone. Current
@@ -410,7 +412,8 @@ export const nodes = pgTable(
     anchorId: text('anchor_id').notNull(),
 
     /**
-     * The 32-byte identity seed, sealed.
+     * The 64-byte identity seed, sealed: the signing seed and the transport
+     * secret beside it, as anchor draws one.
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
      * daemon keeps nothing. It leaves here only inside the machine's manifest:
@@ -489,9 +492,11 @@ export const nodes = pgTable(
      * bound the cardinality of a value it cannot see, so the whole grammar,
      * anchor's limit of 32 included, is `CommissionNodeDto`'s to enforce.
      *
-     * Null is a real answer and is the default: this guardian did not decide,
-     * conflux mints one and says so loudly, and nobody has been put anywhere by a
-     * silent default here either.
+     * Null is a real answer and is the default: no taints, which is the realm's
+     * shared compartment (contract §4). conflux takes an issued manifest's
+     * empty set as exactly that (`importedTaints`); it mints a taint only for an
+     * identity it draws itself. An empty list is stored as null: one
+     * representation of "none" is enough.
      */
     taints: jsonb('taints').$type<Sealed>(),
 
@@ -566,6 +571,19 @@ export const nodes = pgTable(
       .defaultNow(),
     revokedBy: text('revoked_by'),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+
+    /**
+     * Who answers for this machine: a Keycloak `sub`, and the username it had
+     * when it was named, for reading without a lookup.
+     *
+     * The commissioner at first, and a manager can hand it to another enabled
+     * account (`PATCH /realms/:realmId/nodes/:id`), which is recorded as an
+     * `owner-changed` control event. It grants nothing: who may act on a node
+     * is the role ladder's, never the owner's. It is the answer to "whose is
+     * this machine?" that an access review and an incident both ask.
+     */
+    ownerSubject: text('owner_subject').notNull(),
+    ownerUsername: text('owner_username'),
 
     /**
      * When this node last came back for a fresh chain.
@@ -683,7 +701,23 @@ export const nodeRenewals = pgTable(
       .notNull()
       .references(() => nodes.id, { onDelete: 'restrict' }),
 
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * The node's realm, written with the row, so a realm's renewals over a
+     * period read through one index rather than a join to every node it ever
+     * had. A node never changes realm, so it never goes stale.
+     */
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+
+    /**
+     * Milliseconds, what a JavaScript `Date` holds: a page of the record names
+     * its last row exactly (`common/paging.ts`), which microseconds it could
+     * not round-trip would not.
+     */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** `renewed`, or `refused`. */
     outcome: text('outcome').notNull(),
@@ -722,8 +756,18 @@ export const nodeRenewals = pgTable(
     ),
 
     // The query this table exists to answer: what has this machine been doing,
-    // most recent first.
-    index('node_renewals_node_at').on(table.nodeId, table.at.desc()),
+    // most recent first -- the id breaking ties, as every paged read does.
+    index('node_renewals_node_at').on(
+      table.nodeId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // A realm's renewals over a period, a page at a time.
+    index('node_renewals_realm_at').on(
+      table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 
@@ -755,7 +799,7 @@ export const adminNodes = pgTable(
     anchorId: text('anchor_id').notNull(),
 
     /**
-     * The 32-byte identity seed, sealed. Kept so the admin node is the same
+     * The 64-byte identity seed, sealed. Kept so the admin node is the same
      * anchor across restarts: a fresh identity each boot would leave every
      * member a stale peer record per restart.
      */
@@ -793,7 +837,8 @@ export type AccountAction =
   | 'enabled'
   | 'password-reset'
   | 'deleted'
-  | 'signed-out';
+  | 'signed-out'
+  | 'unlocked';
 
 /**
  * Every change an admin made to somebody's account through this API: who, to
@@ -809,7 +854,8 @@ export type AccountAction =
  * Accounts are Keycloak's, so the people here are by subject and by the
  * username they had at the time, and nothing references a table of users --
  * there is none. Never a password: `details` holds the role before and after,
- * and nothing else is written to it.
+ * and how Keycloak answered (`outcome`: the row is written before Keycloak is
+ * asked, `AccountsService.change`), and nothing else is written to it.
  *
  * Grows forever, like `node_renewals`, and for the same reason: shipping and
  * expiring audit records are the deployer's (docs/compliance.md).
@@ -818,7 +864,10 @@ export const accountEvents = pgTable(
   'account_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** The admin: Keycloak `sub`, and the username their token carried. */
     actorSubject: text('actor_subject').notNull(),
@@ -841,31 +890,36 @@ export const accountEvents = pgTable(
   (table) => [
     check(
       'account_events_action_valid',
-      sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out')`,
+      sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked')`,
     ),
     // The history, newest first, and the window TokenRevocations reads back at
     // boot. Nothing asks for one account's alone, so nothing is indexed for it:
     // an index nothing reads is a cost on every write to an append-only table.
-    index('account_events_at').on(table.at.desc()),
+    index('account_events_at').on(table.at.desc(), table.id.desc()),
   ],
 );
 
-/** What an operator did to a node through its realm's admin node. */
+/**
+ * What an operator did to a node: through its realm's admin node, or, for
+ * `owner-changed`, to guardian's own record of whose machine it is.
+ */
 export type ControlAction =
   | 'blocked'
   | 'unblocked'
   | 'taints-moved'
   | 'subnets-set'
-  | 'credential-issued';
+  | 'credential-issued'
+  | 'owner-changed';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
 
 /**
  * Every action an operator took on a node through the realm's admin node —
- * a block, a move to other compartments, a change to what it serves — and
- * every control credential issued for the CLI: who, to what, what, when, from
- * where, and how it went. The AU-2 record of realm control.
+ * a block, a move to other compartments, a change to what it serves — every
+ * control credential issued for the CLI, and every change of a node's owner:
+ * who, to what, what, when, from where, and how it went. The AU-2 record of
+ * realm control.
  *
  * **Refusals are kept, as renewals are.** A block anchor refused is something
  * an assessor asks about as often as one it took, and `outcome` with anchor's
@@ -874,7 +928,8 @@ export type ControlOutcome = 'done' | 'refused' | 'failed';
  * **No taint names.** A node's compartments are sealed where they are stored
  * (`nodes.taints`, `nodes.taint_grant`), so `details` holds a move's
  * generation and how many compartments it named, never the names. A block's
- * reason and a subnets list are kept as given.
+ * reason is kept as given; a subnets list keeps each network, and of one bound
+ * to compartments only how many (`unbound` in `realm-control.service.ts`).
  *
  * Grows forever, like `node_renewals` and `account_events`, and for the same
  * reason: shipping and expiring audit records are the deployer's
@@ -885,7 +940,10 @@ export const controlEvents = pgTable(
   'control_events',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
 
     /** The operator: Keycloak `sub`, and the username their token carried. */
     actorSubject: text('actor_subject').notNull(),
@@ -918,7 +976,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')`,
     ),
     check(
       'control_events_outcome_valid',
@@ -926,7 +984,551 @@ export const controlEvents = pgTable(
     ),
     // A realm's history, newest first. Nothing asks for one node's alone, so
     // nothing is indexed for it (see account_events_at).
-    index('control_events_realm_at').on(table.realmId, table.at.desc()),
+    index('control_events_realm_at').on(
+      table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+  ],
+);
+
+/**
+ * The post-quantum inventory: what each machine's observer saw of the services
+ * it reached, served or passed on, and how each handshake agreed its keys.
+ *
+ * **One row per machine and handshake shape, not per flow.** conflux's observer
+ * exports one `anchor.observed_flow` record per flow per interval; the collector
+ * hands the API those records (`api/src/inventory/`), and each is folded into
+ * the row for its node, where it was seen, the host's part in it, the service,
+ * the application, and what the handshake agreed — key exchange, group, which
+ * side held it back, TLS version and cipher. A row is what the console's
+ * service pair is made of, one machine at a time. A flow is counted once, from
+ * its first record, as anchor's own inventory counts it.
+ *
+ * **Traffic metadata, and read as such.** A row names a server and a port this
+ * machine talked to, the process that did, and when: the same class of record
+ * as the flow counters, so the routes that read it are `guardian-auditor`, and
+ * it is kept 90 days from its last sighting and then deleted (`last_seen`
+ * below), the retention Prometheus keeps the flow counters for. Never a payload.
+ *
+ * **Absent is null, and null matches null.** A flow with no TLS has no version
+ * and no cipher, and a flow whose owner was not found has no application; the
+ * unique constraint is `NULLS NOT DISTINCT` so that two such records are one
+ * row, which is what lets a batch be one `INSERT … ON CONFLICT` rather than a
+ * read before every write.
+ *
+ * Deleted with nothing else: a node is never deleted (RESTRICT, like every
+ * relation here), and this table is not a record of who was admitted to what.
+ */
+export const inventoryFlows = pgTable(
+  'inventory_flows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /**
+     * The machine that saw it: the `guardian_node` its export block names,
+     * checked against an active node here before anything is written.
+     */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'restrict' }),
+
+    /** `interfaces`, the host's own traffic, or `overlay`, its anchor's. */
+    source: text('source').notNull(),
+
+    /** The host's part: `client`, `server`, `forwarded` or `unknown`. */
+    role: text('role').notNull(),
+
+    /** The server's name where one was seen, else its address. */
+    server: text('server').notNull(),
+    serverPort: integer('server_port').notNull(),
+    transport: text('transport').notNull(),
+
+    /** What the flow turned out to be: `tls`, `quic`, `ssh`, `ikev2` … */
+    protocol: text('protocol'),
+
+    /** The process that owned the host's end, where the observer found it. */
+    application: text('application'),
+
+    /** anchor's verdict: `pqc`, `hybrid`, `classical`, `none`, `resumed`, `unknown`. */
+    keyExchange: text('key_exchange').notNull(),
+
+    /** The TLS group, SSH method or IKE methods the keys were agreed with. */
+    group: text('kex_group'),
+
+    /** For a flow that is not post-quantum: who held it back. */
+    lagging: text('lagging'),
+
+    tlsVersion: text('tls_version'),
+    cipher: text('cipher'),
+
+    /**
+     * Flows, and IP bytes and packets each way, since the row was made. Not a
+     * window's: the window chooses which rows are read.
+     */
+    flows: bigint('flows', { mode: 'number' }).notNull().default(0),
+    bytesToServer: bigint('bytes_to_server', { mode: 'number' })
+      .notNull()
+      .default(0),
+    bytesToClient: bigint('bytes_to_client', { mode: 'number' })
+      .notNull()
+      .default(0),
+    packetsToServer: bigint('packets_to_server', { mode: 'number' })
+      .notNull()
+      .default(0),
+    packetsToClient: bigint('packets_to_client', { mode: 'number' })
+      .notNull()
+      .default(0),
+
+    /** Whether the client offered post-quantum on any of its flows. */
+    clientOfferedPq: boolean('client_offered_pq').notNull().default(false),
+
+    /** Where a post-quantum group stands: `nist`, `obsolete`, `non-nist`. */
+    standing: text('standing'),
+
+    /** The class of the server's authentication, or `unobservable`. */
+    authentication: text('authentication'),
+
+    /** The anchor at the overlay's far side, for an overlay flow. */
+    peer: text('peer'),
+
+    /** The systemd unit that owned the process, where there was one. */
+    unit: text('unit'),
+
+    /**
+     * The latest record's handshake facts, as the detail sheet shows them:
+     * offered and key-share groups, signature schemes, ALPN, ECH, the
+     * certificate, SSH's lists. Names and booleans, never a payload.
+     */
+    evidence: jsonb('evidence')
+      .$type<Record<string, string | number | boolean | string[]>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    firstSeen: timestamp('first_seen', { withTimezone: true }).notNull(),
+    lastSeen: timestamp('last_seen', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check(
+      'inventory_flows_source_valid',
+      sql`${table.source} IN ('interfaces', 'overlay')`,
+    ),
+    check(
+      'inventory_flows_role_valid',
+      sql`${table.role} IN ('client', 'server', 'forwarded', 'unknown')`,
+    ),
+    check(
+      'inventory_flows_key_exchange_valid',
+      sql`${table.keyExchange} IN ('pqc', 'hybrid', 'classical', 'none', 'resumed', 'unknown')`,
+    ),
+
+    // What a record is folded into. Every column that tells two handshakes
+    // apart, in the order the routes group them.
+    unique('inventory_flows_shape')
+      .on(
+        table.nodeId,
+        table.source,
+        table.role,
+        table.server,
+        table.serverPort,
+        table.transport,
+        table.protocol,
+        table.application,
+        table.keyExchange,
+        table.group,
+        table.lagging,
+        table.tlsVersion,
+        table.cipher,
+      )
+      .nullsNotDistinct(),
+
+    // A realm's rows in a window: its nodes, newest first.
+    index('inventory_flows_node_last_seen').on(
+      table.nodeId,
+      table.lastSeen.desc(),
+    ),
+
+    // The hourly prune, which reads nothing else.
+    index('inventory_flows_last_seen').on(table.lastSeen),
+  ],
+);
+
+/** One CA certificate of an authority, as `conflux cert show` describes it. */
+export interface AuthorityTier {
+  role: 'root' | 'issuing';
+  subject: string;
+  serial: string;
+  algorithm: string;
+  keyClass: string;
+  signature: string;
+  notBefore: string;
+  notAfter: string;
+  pathLen: number | null;
+}
+
+/**
+ * A certificate authority this guardian keeps, as `conflux cert ca` keeps one: a
+ * root, and with two tiers an issuing CA beneath it.
+ *
+ * **The CA's directory, as columns.** conflux keeps a managed CA in a directory
+ * (`ca.json`, the certificates and keys, `chain.pem`, `index.json`, the CRLs).
+ * Guardian keeps those files here instead, and writes them into a private
+ * directory on the API's tmpfs for the length of one `conflux cert ca` command,
+ * reading back what it changed in the same transaction (`pki/pki.workspace.ts`).
+ * The database is the one place a deployment's state lives, so a backup of it is
+ * a backup of every CA, and nothing about a CA outlives a restart on disk.
+ *
+ * **The keys are sealed twice over.** conflux writes each CA key encrypted under
+ * PBES2 (PBKDF2-HMAC-SHA-256, 600,000 iterations, AES-256-CBC) with a passphrase
+ * of 32 random bytes; that passphrase is sealed with the deployment's seal key,
+ * as a realm's root seed is. The database alone opens neither.
+ *
+ * **What it issued is `certificates`**, not conflux's `issued/`: a command that
+ * revokes is handed the one record it needs. Never deleted (RESTRICT): a CA that
+ * should issue no more is one an admin stops using, and its list is still owed
+ * to whoever relies on what it issued.
+ */
+export const certAuthorities = pgTable(
+  'cert_authorities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+
+    /** Its name: the root is `NAME Root CA`, an issuing CA `NAME Issuing CA`. */
+    name: text('name').notNull().unique(),
+
+    /** The URL segment its revocation lists are published under: `/ca/<slug>/`. */
+    slug: text('slug').notNull().unique(),
+
+    /** The organisation (O) in both CA names, if one was given. */
+    organization: text('organization'),
+
+    /** What it is for, in the operator's words; shown, never certified. */
+    purpose: text('purpose'),
+
+    /** Two tiers (a root and an issuing CA), or one (the root issues). */
+    intermediate: boolean('intermediate').notNull(),
+
+    /** How long what it issues is valid for unless asked, and each CRL. */
+    leafDays: integer('leaf_days').notNull(),
+    crlDays: integer('crl_days').notNull(),
+
+    /** The 32-byte passphrase conflux encrypts the CA's keys under, sealed. */
+    passphrase: jsonb('passphrase').$type<Sealed>().notNull(),
+
+    // The directory, file by file, as conflux wrote it. PEM text throughout;
+    // the two keys are PBES2-encrypted PKCS#8.
+    settings: text('settings').notNull(),
+    rootPem: text('root_pem').notNull(),
+    rootKey: text('root_key').notNull(),
+    intermediatePem: text('intermediate_pem'),
+    intermediateKey: text('intermediate_key'),
+    chainPem: text('chain_pem').notNull(),
+    indexJson: text('index_json').notNull(),
+    crlPem: text('crl_pem').notNull(),
+    rootCrlPem: text('root_crl_pem'),
+
+    /**
+     * Its CA certificates as conflux describes them, root first: what the
+     * authority's card shows of each tier, read once when it was made.
+     */
+    tiers: jsonb('tiers').$type<AuthorityTier[]>().notNull(),
+
+    /** The issuing CA's latest list: its number, and when it lapses. */
+    crlNumber: integer('crl_number').notNull(),
+    crlPublishedAt: timestamp('crl_published_at', {
+      withTimezone: true,
+    }).notNull(),
+    crlNextUpdate: timestamp('crl_next_update', {
+      withTimezone: true,
+    }).notNull(),
+
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+  },
+  (table) => [
+    check(
+      'cert_authorities_tiers_valid',
+      sql`(${table.intermediate} AND ${table.intermediatePem} IS NOT NULL AND ${table.intermediateKey} IS NOT NULL AND ${table.rootCrlPem} IS NOT NULL) OR (NOT ${table.intermediate} AND ${table.intermediatePem} IS NULL AND ${table.intermediateKey} IS NULL AND ${table.rootCrlPem} IS NULL)`,
+    ),
+    check(
+      'cert_authorities_days_valid',
+      sql`${table.leafDays} > 0 AND ${table.crlDays} > 0`,
+    ),
+  ],
+);
+
+/** What a certificate is for, as conflux's profiles name it. */
+export type CertProfile = 'server' | 'client' | 'server+client';
+
+/**
+ * Every certificate an authority here issued: the record of what was issued, as
+ * `issued/` is conflux's, written in the same transaction as the CA's own files.
+ *
+ * **No subscriber's key.** A certificate is issued for a request, and the request
+ * is kept (public: a subject, names and a public key) so the certificate can be
+ * renewed for the same key. A key guardian made for the operator was handed over
+ * once, in a PKCS#12 file, and is in no row.
+ *
+ * Revocation is final, as conflux's is: `revoked_at` once set is never cleared.
+ */
+export const certificates = pgTable(
+  'certificates',
+  {
+    /** The serial as conflux prints it: colon-separated upper-case hex. */
+    serial: text('serial').primaryKey(),
+
+    authorityId: uuid('authority_id')
+      .notNull()
+      .references(() => certAuthorities.id, { onDelete: 'restrict' }),
+
+    commonName: text('common_name').notNull(),
+    subject: text('subject').notNull(),
+
+    /** Its alternative names, DNS names and addresses, as certified. */
+    names: jsonb('names').$type<string[]>().notNull(),
+
+    profile: text('profile').$type<CertProfile>().notNull(),
+
+    /** The subject's key: its algorithm, and whether it is post-quantum. */
+    keyAlgorithm: text('key_algorithm').notNull(),
+    keyClass: text('key_class').$type<'pqc' | 'classical'>().notNull(),
+
+    /** What the issuer signed it with. */
+    signature: text('signature').notNull(),
+
+    /** What it may be used for, as certified. */
+    keyUsage: jsonb('key_usage').$type<string[]>().notNull(),
+    extKeyUsage: jsonb('ext_key_usage').$type<string[]>().notNull(),
+
+    /** Where its issuer's revocation list is published, as certified. */
+    crlUrls: jsonb('crl_urls').$type<string[]>().notNull(),
+
+    /** The chain's class, root to leaf: pqc only when ML-DSA throughout. */
+    authentication: text('authentication')
+      .$type<'pqc' | 'classical'>()
+      .notNull(),
+
+    notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
+    notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
+
+    /** SHA-256 of the certificate, and of its public key (the pin). */
+    sha256: text('sha256').notNull(),
+    spkiSha256: text('spki_sha256').notNull(),
+
+    pem: text('pem').notNull(),
+
+    /** The request it was issued for, kept to renew it for the same key. */
+    request: text('request').notNull(),
+
+    /** `request`: the key stayed where it was made. `generated`: made here, handed over once. */
+    keyOrigin: text('key_origin').$type<'request' | 'generated'>().notNull(),
+
+    /** The certificate this one renewed. */
+    replaces: text('replaces').references(
+      (): AnyPgColumn => certificates.serial,
+      {
+        onDelete: 'restrict',
+      },
+    ),
+
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    issuedBySubject: text('issued_by_subject').notNull(),
+    issuedByUsername: text('issued_by_username'),
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revocationReason: text('revocation_reason'),
+    revokedBySubject: text('revoked_by_subject'),
+    revokedByUsername: text('revoked_by_username'),
+  },
+  (table) => [
+    check(
+      'certificates_profile_valid',
+      sql`${table.profile} IN ('server', 'client', 'server+client')`,
+    ),
+    check(
+      'certificates_key_origin_valid',
+      sql`${table.keyOrigin} IN ('request', 'generated')`,
+    ),
+    check(
+      'certificates_revoked_complete',
+      sql`(${table.revokedAt} IS NULL) = (${table.revocationReason} IS NULL)`,
+    ),
+    // An authority's certificates, as its card counts them.
+    index('certificates_authority').on(table.authorityId),
+  ],
+);
+
+/** How a probe went against the requirement: post-quantum key exchange. */
+export type ProbeOutcome = 'holds' | 'fails' | 'unreachable';
+
+/** What a probe saw, as the console shows it. Names and classes, never a payload. */
+export interface ProbeReport {
+  peer?: string;
+  version?: string;
+  cipher?: string;
+  group?: string;
+  groupClass?: string;
+  signature?: string;
+  signatureClass?: string;
+  presentedClass?: string;
+  /** Whether the chain verified against an authority here. */
+  chainValid?: boolean;
+  /** The chain's class where it verified. */
+  authentication?: string;
+  /**
+   * The leaf's serial, where the chain verified to an authority here: what
+   * names the certificate from here it serves. Never taken from a chain that
+   * did not verify, whose serial anyone could have written.
+   */
+  leafSerial?: string;
+  /**
+   * When the certificate the server sent took effect, as conflux dated it
+   * (RFC 3339, UTC): whether or not its chain verified, so a certificate from
+   * elsewhere is dated too. Absent from a probe by a conflux before 1.1.0.
+   */
+  leafNotBefore?: string;
+  /** When it runs out, as `leafNotBefore` is dated. */
+  leafNotAfter?: string;
+  /** Who issued it, as a distinguished name (`CN=…,O=…`), as `leafNotBefore` is kept. */
+  leafIssuer?: string;
+  /** Why it did not hold, or did not connect. */
+  problem?: string;
+}
+
+/**
+ * A TLS endpoint this guardian probes, every six hours and when asked, with
+ * `conflux cert probe`: what it negotiated, and whether that holds the
+ * requirement, a post-quantum key exchange.
+ *
+ * Added by an operator, or by issuing a server certificate (its name, port
+ * 443). An endpoint is any TLS server, not only one serving a certificate from
+ * here; one that is, by a chain that verifies to an authority here, names it in
+ * `served_serial`.
+ *
+ * Deleted when an operator stops watching it; its probes stay in `pki_events`.
+ */
+export const certEndpoints = pgTable(
+  'cert_endpoints',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    host: text('host').notNull(),
+    port: integer('port').notNull(),
+    /** The name sent and checked; empty for the host's. */
+    serverName: text('server_name').notNull().default(''),
+
+    origin: text('origin').$type<'operator' | 'issued'>().notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    addedBySubject: text('added_by_subject').notNull(),
+    addedByUsername: text('added_by_username'),
+
+    probedAt: timestamp('probed_at', { withTimezone: true }),
+    outcome: text('outcome').$type<ProbeOutcome>(),
+    report: jsonb('report').$type<ProbeReport>(),
+
+    /** The certificate from here it served at its last probe. */
+    servedSerial: text('served_serial').references(() => certificates.serial, {
+      onDelete: 'restrict',
+    }),
+  },
+  (table) => [
+    unique('cert_endpoints_address').on(
+      table.host,
+      table.port,
+      table.serverName,
+    ),
+    check('cert_endpoints_port_valid', sql`${table.port} BETWEEN 1 AND 65535`),
+    check(
+      'cert_endpoints_outcome_valid',
+      sql`${table.outcome} IS NULL OR ${table.outcome} IN ('holds', 'fails', 'unreachable')`,
+    ),
+    check(
+      'cert_endpoints_origin_valid',
+      sql`${table.origin} IN ('operator', 'issued')`,
+    ),
+    index('cert_endpoints_served').on(table.servedSerial),
+  ],
+);
+
+/** What happened to an authority, a certificate or an endpoint. */
+export type PkiAction =
+  | 'authority-created'
+  | 'authority-changed'
+  | 'crl-published'
+  | 'issued'
+  | 'renewed'
+  | 'revoked'
+  | 'endpoint-added'
+  | 'endpoint-removed'
+  | 'served'
+  | 'probe-held'
+  | 'probe-failed'
+  | 'probe-unreachable';
+
+/**
+ * The record of the certificate service: who made an authority, issued,
+ * renewed or revoked a certificate, published a list, or watched an endpoint;
+ * and what the probes found, each time an endpoint's outcome or the certificate
+ * it serves changed. The AU-2 record of what this guardian certified.
+ *
+ * **Failures are kept.** A `conflux cert` command that refused is recorded with
+ * its own words in `message`, as realm control records anchor's.
+ *
+ * `actor_subject` is null for what guardian did on its own: the daily lists and
+ * the probes. An endpoint is named in `details` (host, port), not referenced, as
+ * it may stop being watched. Grows forever, like `control_events`.
+ */
+export const pkiEvents = pgTable(
+  'pki_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Milliseconds; see `nodeRenewals.at`. */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+
+    actorSubject: text('actor_subject'),
+    actorUsername: text('actor_username'),
+
+    action: text('action').$type<PkiAction>().notNull(),
+    outcome: text('outcome').$type<'done' | 'failed'>().notNull(),
+
+    authorityId: uuid('authority_id').references(() => certAuthorities.id, {
+      onDelete: 'restrict',
+    }),
+    serial: text('serial').references(() => certificates.serial, {
+      onDelete: 'restrict',
+    }),
+
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    /** conflux's own words, for a failure. */
+    message: text('message'),
+
+    /** As the API saw it; see `nodeRenewals.sourceAddr`. */
+    sourceAddr: text('source_addr'),
+  },
+  (table) => [
+    check(
+      'pki_events_action_valid',
+      sql`${table.action} IN ('authority-created', 'authority-changed', 'crl-published', 'issued', 'renewed', 'revoked', 'endpoint-added', 'endpoint-removed', 'served', 'probe-held', 'probe-failed', 'probe-unreachable')`,
+    ),
+    check(
+      'pki_events_outcome_valid',
+      sql`${table.outcome} IN ('done', 'failed')`,
+    ),
+    index('pki_events_at').on(table.at.desc(), table.id.desc()),
+    // A certificate's history, as its sheet reads it.
+    index('pki_events_serial_at').on(table.serial, table.at.desc()),
   ],
 );
 
@@ -937,3 +1539,455 @@ export type NodeRenewalRow = typeof nodeRenewals.$inferSelect;
 export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
+export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
+export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
+export type CertificateRow = typeof certificates.$inferSelect;
+export type CertEndpointRow = typeof certEndpoints.$inferSelect;
+export type PkiEventRow = typeof pkiEvents.$inferSelect;
+
+/** Which of Keycloak's two records a row came from. */
+export type KeycloakEventKind = 'user' | 'admin';
+
+/**
+ * Keycloak's own records of the guardian realm, kept here: every sign-in and
+ * its failures (`user`: Keycloak's events), and every change made through its
+ * admin API (`admin`: its admin events) -- in its own console as well as by
+ * guardian-accounts, which is how a change made around guardian shows.
+ *
+ * Read by the `guardian-audit` client, which holds realm-management
+ * `view-events` and nothing else (`KeycloakEventsService`). Keycloak expires
+ * its own after the profile's `eventsExpiration`; these are kept until guardian's
+ * database is, so a period longer than Keycloak's is answered here. After a
+ * reset the table fills again with whatever Keycloak still holds.
+ *
+ * As Keycloak wrote it, less an admin event's `representation`, which can
+ * carry what was set -- a secret among it. `kcId` is Keycloak's own id, so a
+ * row read twice is kept once.
+ */
+export const keycloakEvents = pgTable(
+  'keycloak_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    kcId: text('kc_id').notNull(),
+    kind: text('kind').$type<KeycloakEventKind>().notNull(),
+    /** When Keycloak recorded it, to the millisecond, as Keycloak keeps it. */
+    at: timestamp('at', { withTimezone: true, precision: 3 }).notNull(),
+
+    /** `LOGIN`, `LOGIN_ERROR`, …; for an admin event its operation: `CREATE`, `UPDATE`, … */
+    type: text('type').notNull(),
+    /** An admin event's resource: `USER`, `REALM_ROLE_MAPPING`, … and its path. */
+    resourceType: text('resource_type'),
+    resourcePath: text('resource_path'),
+
+    /** Whose sign-in, or who made the change: a Keycloak user id. */
+    userSubject: text('user_subject'),
+    /** The username Keycloak recorded with it, when it did. */
+    username: text('username'),
+    /** The client signed in to (`guardian-app`), or the one a change came through. */
+    clientId: text('client_id'),
+    ipAddress: text('ip_address'),
+    /** Keycloak's word for a failure: `invalid_user_credentials`, `user_temporarily_disabled`, … */
+    error: text('error'),
+    details: jsonb('details')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+  },
+  (table) => [
+    check(
+      'keycloak_events_kind_valid',
+      sql`${table.kind} IN ('user', 'admin')`,
+    ),
+    uniqueIndex('keycloak_events_kc_id').on(table.kind, table.kcId),
+    index('keycloak_events_kind_at').on(
+      table.kind,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // Each person's last sign-in and last failure, for the accounts list.
+    index('keycloak_events_user_at').on(
+      table.userSubject,
+      table.type,
+      table.at.desc(),
+    ),
+  ],
+);
+
+/**
+ * What the audit area remembers between runs: how far each Keycloak record
+ * has been read, and how the last read went. One row a key.
+ */
+export const auditState = pgTable('audit_state', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+    .notNull()
+    .defaultNow(),
+});
+
+export type KeycloakEventRow = typeof keycloakEvents.$inferSelect;
+
+/** The two signatures an evidence pack's manifest carries. */
+export type SigningAlgorithm = 'ES384' | 'ML-DSA-87';
+
+/**
+ * The keys evidence packs are signed with: ECDSA P-384 always, ML-DSA-87
+ * where the runtime has it. Made at first boot, the private half sealed
+ * (`SealService`), never answered. Retired, never deleted: a pack signed last
+ * year is checked against a key retired since, by its fingerprint.
+ */
+export const signingKeys = pgTable(
+  'signing_keys',
+  {
+    /** SHA-256 of the public key's SPKI DER, hex: what an auditor compares. */
+    id: text('id').primaryKey(),
+    algorithm: text('algorithm').$type<SigningAlgorithm>().notNull(),
+    publicPem: text('public_pem').notNull(),
+    privateKey: jsonb('private_key').$type<Sealed>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    retiredAt: timestamp('retired_at', { withTimezone: true, precision: 3 }),
+    /** Keycloak subject of the admin who rotated it away. */
+    retiredBy: text('retired_by'),
+  },
+  (table) => [
+    check(
+      'signing_keys_algorithm_valid',
+      sql`${table.algorithm} IN ('ES384', 'ML-DSA-87')`,
+    ),
+    // One key in use per algorithm.
+    uniqueIndex('signing_keys_active')
+      .on(table.algorithm)
+      .where(sql`${table.retiredAt} IS NULL`),
+  ],
+);
+
+/** A signature over a pack's manifest, as the pack records it. */
+export interface PackSignature {
+  algorithm: SigningAlgorithm;
+  keyId: string;
+  /** Base64 of the signature bytes: DER for ES384. */
+  signature: string;
+}
+
+/**
+ * Every evidence pack built: who, when, for what, and the exact manifest
+ * bytes that were signed with the signatures over them, so a pack an auditor
+ * holds can be matched to this record. Written `building` before the first
+ * byte goes out, and settled `complete` or `aborted`.
+ */
+export const evidencePacks = pgTable(
+  'evidence_packs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    status: text('status')
+      .$type<'building' | 'complete' | 'aborted'>()
+      .notNull()
+      .default('building'),
+    builtBySubject: text('built_by_subject').notNull(),
+    builtByUsername: text('built_by_username'),
+    sourceAddr: text('source_addr'),
+    startedAt: timestamp('started_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true, precision: 3 }),
+    /** The period asked for; open ends are null. */
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    frameworks: jsonb('frameworks').$type<string[]>().notNull(),
+    realms: jsonb('realms').$type<string[]>().notNull(),
+    /** The manifest exactly as signed, UTF-8. */
+    manifest: text('manifest'),
+    signatures: jsonb('signatures').$type<PackSignature[]>(),
+    /** Why it stopped, for one aborted. */
+    error: text('error'),
+  },
+  (table) => [
+    check(
+      'evidence_packs_status_valid',
+      sql`${table.status} IN ('building', 'complete', 'aborted')`,
+    ),
+    index('evidence_packs_started').on(table.startedAt.desc(), table.id.desc()),
+  ],
+);
+
+/** Every single evidence item downloaded: who, when, which, for what period. */
+export const evidenceDownloads = pgTable(
+  'evidence_downloads',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    actorSubject: text('actor_subject').notNull(),
+    actorUsername: text('actor_username'),
+    sourceAddr: text('source_addr'),
+    item: text('item').notNull(),
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    realmId: uuid('realm_id'),
+  },
+  (table) => [
+    index('evidence_downloads_at').on(table.at.desc(), table.id.desc()),
+  ],
+);
+
+/** What a reviewer decided for one account. */
+export type ReviewDecision = 'keep' | 'change' | 'remove';
+
+/**
+ * A periodic access review: every account as it stood when the review began,
+ * and what a reviewer decided for each. A decision records the review; it
+ * changes no account -- that is done in People, and recorded there.
+ */
+export const accessReviews = pgTable(
+  'access_reviews',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    title: text('title').notNull(),
+    status: text('status').$type<'open' | 'closed'>().notNull().default('open'),
+    /** The period whose access changes each row counts. */
+    periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
+    periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
+    startedBySubject: text('started_by_subject').notNull(),
+    startedByUsername: text('started_by_username'),
+    startedAt: timestamp('started_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    closedBySubject: text('closed_by_subject'),
+    closedByUsername: text('closed_by_username'),
+    closedAt: timestamp('closed_at', { withTimezone: true, precision: 3 }),
+    /** Set when it closed with no admin independent of the one who started it. */
+    noIndependentReviewer: boolean('no_independent_reviewer')
+      .notNull()
+      .default(false),
+    note: text('note'),
+  },
+  (table) => [
+    check(
+      'access_reviews_status_valid',
+      sql`${table.status} IN ('open', 'closed')`,
+    ),
+    index('access_reviews_started').on(table.startedAt.desc(), table.id.desc()),
+  ],
+);
+
+/** One account in a review, as it stood when the review began, and its decision. */
+export const accessReviewItems = pgTable(
+  'access_review_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    reviewId: uuid('review_id')
+      .notNull()
+      .references(() => accessReviews.id, { onDelete: 'restrict' }),
+    accountSubject: text('account_subject').notNull(),
+    username: text('username').notNull(),
+    role: text('role'),
+    enabled: boolean('enabled').notNull(),
+    pending: jsonb('pending').$type<string[]>().notNull(),
+    federated: boolean('federated').notNull(),
+    protected: text('protected'),
+    /** Machines this person commissioned, over all time, as the review began. */
+    machines: integer('machines').notNull(),
+    /** Certificates this person issued in the review's period. */
+    certificates: integer('certificates').notNull(),
+    /** Changes made to this account in the review's period. */
+    accessChanges: integer('access_changes').notNull(),
+    lastSignInAt: timestamp('last_sign_in_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    decision: text('decision').$type<ReviewDecision>(),
+    decidedBySubject: text('decided_by_subject'),
+    decidedByUsername: text('decided_by_username'),
+    decidedAt: timestamp('decided_at', { withTimezone: true, precision: 3 }),
+    note: text('note'),
+  },
+  (table) => [
+    check(
+      'access_review_items_decision_valid',
+      sql`${table.decision} IS NULL OR ${table.decision} IN ('keep', 'change', 'remove')`,
+    ),
+    uniqueIndex('access_review_items_account').on(
+      table.reviewId,
+      table.accountSubject,
+    ),
+  ],
+);
+
+/**
+ * Each time an audit test's status changed, and nothing else: so "failing
+ * since" is exact however often the test runs, and the history is short.
+ * Never compacted, never deleted.
+ */
+export const auditTestTransitions = pgTable(
+  'audit_test_transitions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    testId: text('test_id').notNull(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    status: text('status')
+      .$type<'passing' | 'attention' | 'failing'>()
+      .notNull(),
+    total: integer('total').notNull(),
+    found: integer('found').notNull(),
+  },
+  (table) => [
+    check(
+      'audit_test_transitions_status_valid',
+      sql`${table.status} IN ('passing', 'attention', 'failing')`,
+    ),
+    index('audit_test_transitions_test_at').on(table.testId, table.at.desc()),
+  ],
+);
+
+/** Who answers for a test, and how long it may stay wrong. */
+export const auditTestSettings = pgTable('audit_test_settings', {
+  testId: text('test_id').primaryKey(),
+  ownerSubject: text('owner_subject'),
+  ownerUsername: text('owner_username'),
+  deadlineDays: integer('deadline_days'),
+  updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+    .notNull()
+    .defaultNow(),
+  updatedBy: text('updated_by').notNull(),
+});
+
+/**
+ * An audit an outside auditor works in: its frameworks and its period, the
+ * auditors admitted to it, and what they asked for. Evidence read through an
+ * audit is always for its period.
+ */
+export const audits = pgTable(
+  'audits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    frameworks: jsonb('frameworks').$type<string[]>().notNull(),
+    periodFrom: timestamp('period_from', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    periodTo: timestamp('period_to', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    status: text('status').$type<'open' | 'closed'>().notNull().default('open'),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    closedBySubject: text('closed_by_subject'),
+    closedByUsername: text('closed_by_username'),
+    closedAt: timestamp('closed_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check('audits_status_valid', sql`${table.status} IN ('open', 'closed')`),
+    check('audits_period_valid', sql`${table.periodFrom} < ${table.periodTo}`),
+  ],
+);
+
+/**
+ * Who is admitted to an audit, and when they stopped being: only grows. A
+ * member removed keeps their row, with who removed them.
+ */
+export const auditMembers = pgTable(
+  'audit_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    auditId: uuid('audit_id')
+      .notNull()
+      .references(() => audits.id, { onDelete: 'restrict' }),
+    subject: text('subject').notNull(),
+    username: text('username').notNull(),
+    addedBySubject: text('added_by_subject').notNull(),
+    addedByUsername: text('added_by_username'),
+    addedAt: timestamp('added_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    removedBySubject: text('removed_by_subject'),
+    removedByUsername: text('removed_by_username'),
+    removedAt: timestamp('removed_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    // One current membership per person per audit.
+    uniqueIndex('audit_members_current')
+      .on(table.auditId, table.subject)
+      .where(sql`${table.removedAt} IS NULL`),
+  ],
+);
+
+/** What an auditor asked for in an audit, and how it was answered. */
+export const auditRequests = pgTable(
+  'audit_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    auditId: uuid('audit_id')
+      .notNull()
+      .references(() => audits.id, { onDelete: 'restrict' }),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    raisedBySubject: text('raised_by_subject').notNull(),
+    raisedByUsername: text('raised_by_username'),
+    raisedAt: timestamp('raised_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    status: text('status')
+      .$type<'open' | 'answered' | 'accepted' | 'rejected'>()
+      .notNull()
+      .default('open'),
+    answer: text('answer'),
+    /** The evidence items the answer points at. */
+    evidence: jsonb('evidence')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    answeredBySubject: text('answered_by_subject'),
+    answeredByUsername: text('answered_by_username'),
+    answeredAt: timestamp('answered_at', { withTimezone: true, precision: 3 }),
+    decidedBySubject: text('decided_by_subject'),
+    decidedByUsername: text('decided_by_username'),
+    decidedAt: timestamp('decided_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check(
+      'audit_requests_status_valid',
+      sql`${table.status} IN ('open', 'answered', 'accepted', 'rejected')`,
+    ),
+    index('audit_requests_audit').on(table.auditId, table.raisedAt.desc()),
+  ],
+);
+
+/** The conversation on a request. Only grows. */
+export const auditRequestComments = pgTable(
+  'audit_request_comments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => auditRequests.id, { onDelete: 'restrict' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    authorSubject: text('author_subject').notNull(),
+    authorUsername: text('author_username'),
+    body: text('body').notNull(),
+  },
+  (table) => [
+    index('audit_request_comments_request').on(table.requestId, table.at),
+  ],
+);
+
+export type AuditRow = typeof audits.$inferSelect;
+export type AuditMemberRow = typeof auditMembers.$inferSelect;
+export type AuditRequestRow = typeof auditRequests.$inferSelect;
+
+export type AccessReviewRow = typeof accessReviews.$inferSelect;
+export type AccessReviewItemRow = typeof accessReviewItems.$inferSelect;
+
+export type SigningKeyRow = typeof signingKeys.$inferSelect;
+export type EvidencePackRow = typeof evidencePacks.$inferSelect;

@@ -4,12 +4,12 @@ import * as React from "react"
 import { ArrowDownIcon } from "lucide-react"
 
 import { History } from "@/components/console/node-telemetry/history"
-import { Note } from "@/components/console/node-telemetry/note"
-import { Loading } from "@/components/console/primitives"
+import { Loading, StatusDot } from "@/components/console/primitives"
 import { NowGauges } from "@/components/console/node-telemetry/now-gauges"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useNodeInBand } from "@/hooks/use-node-metrics"
 import { ago } from "@/lib/guardian/format"
+import { ReadError } from "@/components/console/states"
 
 /**
  * A node's metrics: what it says now, as gauges from the admin node's last
@@ -47,37 +47,53 @@ export function MetricsTab({ n }: { n: NodeView }) {
   )
 }
 
+/** A node that has not answered, as a designed state: the mark and what it is, why, and what happens next. */
+function Silent({ title, line, note }: { title: string; line: string; note?: string }) {
+  return (
+    <div className="flex flex-col gap-1.5 bg-card px-4 py-3.5 ring-1 ring-foreground/10">
+      <span className="flex items-center gap-2 text-sm font-semibold">
+        <StatusDot tone="muted" className="size-2" />
+        {title}
+      </span>
+      <span className="text-sm text-foreground/60">{line}</span>
+      {note && <span className="text-xs text-muted-foreground">{note}</span>}
+    </div>
+  )
+}
+
 /** The admin node's last answer, or why there is none. */
 function Now({ n }: { n: NodeView }) {
   const g = useConsole()
   const q = useNodeInBand(n.realm, n.id, { enabled: !n.revoked, poll: g.live })
   const t = g.telemetryOf(n)
 
-  if (n.revoked) return <Note>Revoked nodes are not asked.</Note>
-  if (q.isPending) return <Loading label={`Asking ${n.name}…`} lines={4} />
-  if (q.error) return <Note>{q.error.message}</Note>
+  if (n.revoked) return <Silent title="Not queried" line="Revoked nodes are not queried." />
+  if (q.isPending) return <Loading label={`Querying ${n.name}…`} lines={4} />
+  if (q.error) return <ReadError title="Node state could not be loaded" error={q.error} retry={q} className="p-0" />
 
   const { inBand, answer, failure, askedAt } = q.data
   if (!answer) {
-    return (
-      <Note>
-        {inBand.state === "withheld" || inBand.state === "failed"
-          ? `No admin node in this realm: ${inBand.reason ?? inBand.state}.`
-          : failure
-            ? `Not answered yet — the admin node's last order: ${failure}.`
-            : t.silent && t.why === "never reported"
-              ? "Nothing received yet. It reports once conflux up is running."
-              : "Not asked yet: the realm's admin node asks every node on a short timer."}
-      </Note>
-    )
+    if (inBand.state === "withheld" || inBand.state === "failed")
+      return <Silent title="No admin node" line={`No admin node in this realm: ${inBand.reason ?? inBand.state}.`} />
+    if (failure)
+      return (
+        <Silent
+          title="No response"
+          line={askedAt ? `Last request ${ago(askedAt)}: ${failure}.` : `The admin node's last request: ${failure}.`}
+          note={`The admin node queries every node at a short interval. Figures appear here once ${n.name} answers.`}
+        />
+      )
+    if (t.silent && t.why === "never reported")
+      return <Silent title="No telemetry received yet" line="The node reports once conflux up is running." />
+    return <Silent title="Not queried yet" line="The realm's admin node queries every node at a short interval." />
   }
 
   return (
     <div className="flex flex-col gap-4">
       <p className="text-xs text-foreground/60">
         In-band · answered {ago(answer.at)} to this guardian&apos;s admin node.
-        {failure && askedAt ? ` The last order, ${ago(askedAt)}: ${failure}.` : ""}
-        {answer.truncated ? " The answer was trimmed to fit one frame; some samples are missing." : ""}
+        {failure && askedAt ? ` Last request ${ago(askedAt)}: ${failure}.` : ""}
+        {answer.truncated ? " The response was truncated to fit one frame; some samples are missing." : ""}
       </p>
       <NowGauges answer={answer} />
     </div>

@@ -20,18 +20,31 @@ type Overlay =
    */
   | { kind: "account-password"; username: string; password: string; created: boolean }
   | { kind: "account-enable" | "account-reset" | "account-delete"; accountId: string }
+  | { kind: "issue-certificate"; authorityId?: string }
+  | { kind: "renew-certificate" | "revoke-certificate"; serial: string }
+  | { kind: "new-authority" }
+  | { kind: "watch-endpoint" }
+  /** A signed evidence pack, in steps: for these frameworks, and the period and realm the page showed, if any. */
+  | { kind: "evidence-pack"; frameworks?: string[]; from?: string; to?: string; realms?: string[] }
+  | { kind: "rotate-keys" }
+  | { kind: "start-review" }
+  | { kind: "new-audit" }
 
-/** The tabs under a node's facts in its sheet. */
-type NodeTab = "metrics" | "flows"
+/** The tabs of a node's sheet, under its name and state. */
+type NodeTab = "overview" | "telemetry" | "flows" | "access" | "renewals"
 
 /** Cross-page UI: which node's sheet is open, which dialog, and what was dismissed. */
 interface UiState {
   /** The node whose sheet is open. */
   drawer: string | null
-  /** The tab it shows under the node's facts. */
+  /** The tab it shows. */
   drawerTab: NodeTab
   modal: Overlay | null
   bannerDismissed: boolean
+  /** The certificate whose sheet is open, by serial. */
+  certificate: string | null
+  openCertificate: (serial: string) => void
+  closeCertificate: () => void
   openNode: (nodeId: string, tab?: NodeTab) => void
   setDrawerTab: (tab: NodeTab) => void
   closeNode: () => void
@@ -55,10 +68,13 @@ interface UiState {
 
 const useUiStore = create<UiState>()((set, get) => ({
   drawer: null,
-  drawerTab: "metrics",
+  drawerTab: "overview",
   modal: null,
   bannerDismissed: false,
-  openNode: (nodeId, tab = "metrics") => set({ drawer: nodeId, drawerTab: tab }),
+  certificate: null,
+  openCertificate: (serial) => set({ certificate: serial }),
+  closeCertificate: () => set({ certificate: null }),
+  openNode: (nodeId, tab = "overview") => set({ drawer: nodeId, drawerTab: tab }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
   closeNode: () => set({ drawer: null }),
   openModal: (modal) => set({ modal }),
@@ -74,7 +90,7 @@ const useUiStore = create<UiState>()((set, get) => ({
     return true
   },
   dismissBanner: () => set({ bannerDismissed: true }),
-  reset: () => set({ drawer: null, drawerTab: "metrics", modal: null, bannerDismissed: false }),
+  reset: () => set({ drawer: null, drawerTab: "overview", modal: null, bannerDismissed: false, certificate: null }),
 }))
 
 export { useUiStore, type NodeTab, type Overlay }

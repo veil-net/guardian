@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs"
+import { join } from "node:path"
+
 import { defineConfig, devices } from "@playwright/test"
 
 /**
@@ -18,22 +21,12 @@ import { defineConfig, devices } from "@playwright/test"
  */
 const out = process.env.SYSTEM_ARTIFACTS ?? "system-report"
 
-const ORDER = ["stack", "accounts", "guardian", "realms", "fleet", "dataplane", "control", "telemetry", "renewals", "roles", "lifecycle", "cli-control", "account-changes"]
-const FILE: Record<string, string> = {
-  stack: "00-stack",
-  accounts: "10-accounts",
-  guardian: "20-guardian",
-  realms: "30-realms",
-  fleet: "40-fleet",
-  dataplane: "50-dataplane",
-  control: "55-control",
-  telemetry: "60-telemetry",
-  renewals: "70-renewals",
-  roles: "80-roles",
-  lifecycle: "90-lifecycle",
-  "cli-control": "93-cli-control",
-  "account-changes": "95-account-changes",
-}
+// Every spec in e2e-system/, in the order its number gives, each a project
+// named for its file: a spec cannot be written and left out of the run.
+const SPECS = readdirSync(join(__dirname, "e2e-system"))
+  .filter((f) => f.endsWith(".spec.ts"))
+  .sort()
+const ORDER = SPECS.map((f) => f.replace(/^\d+-/, "").replace(/\.spec\.ts$/, ""))
 
 export default defineConfig({
   testDir: "./e2e-system",
@@ -64,7 +57,7 @@ export default defineConfig({
   projects: [
     ...ORDER.map((name, i) => ({
       name,
-      testMatch: new RegExp(`${FILE[name]}\\.spec\\.ts$`),
+      testMatch: new RegExp(`/${SPECS[i].replace(/\./g, "\\.")}$`),
       dependencies: i === 0 ? [] : [ORDER[i - 1]],
     })),
   ],

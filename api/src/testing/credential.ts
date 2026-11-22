@@ -7,36 +7,42 @@ import {
 } from '../guardian/guardian.credential';
 
 /**
- * What every test that needs a real `anchord` runs on: the production-pinned
- * pair, and the realm credential the user gives.
+ * What every test that needs a real `anchord` runs on: the pair pinned to the
+ * CI tree, and that tree's guardian realm credential.
  *
- * **Pinned, as production is.** A pinned `anchord` issues only beneath its own
+ * **Pinned, as a deployment is.** A pinned `anchord` issues only beneath its own
  * genesis, so no test mints a tree: each issues beneath the guardian realm of
- * `guardian.credentials` — a dedicated, offline credential under the
- * production genesis, put at the repository root and gitignored — exactly as a
- * deployment issues beneath the one it was handed. Missing, a suite fails
- * rather than skips: a suite that silently covers nothing where the file is
- * absent covers nothing in CI the day a secret goes.
+ * `ci/tree/guardian.credentials` — an offline credential under the CI tree's
+ * genesis, committed, since nothing real trusts it (ci/tree/README.md) —
+ * exactly as a deployment issues beneath the one it was handed. The pair is
+ * built from anchor's source pinned to that genesis (ci/anchor-pair.sh).
+ * Missing, a suite fails rather than skips: a suite that silently covers
+ * nothing covers nothing.
  *
- * Its chain is production's, so whatever runs it stays on this host: test
- * anchors bootstrap from each other on loopback, with LAN discovery, port
- * mapping and hole punching off.
+ * Whatever runs it stays on this host all the same: test anchors bootstrap from
+ * each other on loopback, with LAN discovery, port mapping and hole punching
+ * off.
  */
 export const ROOT = join(__dirname, '..', '..', '..');
 
-/** The pinned pair, as setup.sh and the API image take it. */
+/**
+ * The pinned pair the specs run, built by CI from anchor's source at the lock and
+ * pinned to the CI tree (`ci/tree/`). Not what a deployment runs: its API image
+ * takes the pair out of conflux (`src/conflux/`).
+ */
 export const PINNED_BIN = join(ROOT, 'bin');
 export const PINNED_ANCHORD = join(PINNED_BIN, 'anchord-linux-amd64');
 
-/** `guardian.credentials` at the repository root, or wherever this names it. */
+/** The CI tree's guardian credential, or wherever this names one. */
 export const CREDENTIAL_PATH =
-  process.env.GUARDIAN_TEST_CREDENTIAL ?? join(ROOT, 'guardian.credentials');
+  process.env.GUARDIAN_TEST_CREDENTIAL ??
+  join(ROOT, 'ci', 'tree', 'guardian.credentials');
 
 export interface GivenCredential {
   /** The artifact as handed over, for a test that ingests it whole. */
   text: string;
   credential: GuardianCredential;
-  /** The production genesis's public key: the root every chain here verifies to. */
+  /** The genesis public key: the root every chain here verifies to. */
   genesis: Buffer;
   /** The guardian realm's public key and seed. */
   pub: Buffer;
@@ -52,16 +58,15 @@ export function givenCredential(): GivenCredential {
 
   if (!existsSync(PINNED_ANCHORD)) {
     throw new Error(
-      `No pinned anchord at ${PINNED_ANCHORD}. Every test runs the production-` +
-        'pinned pair, built from the pin as reference.md (Binaries) says.',
+      `No pinned anchord at ${PINNED_ANCHORD}. Every test runs the pair ` +
+        'pinned to the CI tree: ci/anchor-pair.sh ../anchor bin (docs/ci.md).',
     );
   }
   if (!existsSync(CREDENTIAL_PATH)) {
     throw new Error(
       `No realm credential at ${CREDENTIAL_PATH}. A pinned anchord issues only ` +
-        'beneath its genesis, so these tests run on the dedicated offline ' +
-        'credential the user gives as guardian.credentials at the repository ' +
-        'root (or GUARDIAN_TEST_CREDENTIAL).',
+        "beneath its genesis, so these tests run on the CI tree's offline " +
+        'credential, ci/tree/guardian.credentials (or GUARDIAN_TEST_CREDENTIAL).',
     );
   }
 
@@ -84,4 +89,25 @@ export function givenCredential(): GivenCredential {
   };
 
   return given;
+}
+
+/**
+ * The conflux the certificate specs run `conflux cert` from: the one CI builds
+ * around the pair (ci/conflux-build.sh, the `conflux` job's `conflux-ci/`), or
+ * wherever `GUARDIAN_TEST_CONFLUX` names one. `conflux cert` uses no anchor, so
+ * any conflux of 1.1.0 or later in FIPS 140-3 mode would do; this is the one a
+ * run already has. Missing, the suite fails rather than skips.
+ */
+export const PINNED_CONFLUX =
+  process.env.GUARDIAN_TEST_CONFLUX ?? join(ROOT, 'conflux-ci', 'conflux');
+
+export function givenConflux(): string {
+  if (!existsSync(PINNED_CONFLUX)) {
+    throw new Error(
+      `No conflux at ${PINNED_CONFLUX}. The certificate specs run conflux cert: ` +
+        'ci/conflux-build.sh <conflux> bin conflux-ci/conflux (docs/ci.md), or ' +
+        'GUARDIAN_TEST_CONFLUX naming one.',
+    );
+  }
+  return PINNED_CONFLUX;
 }

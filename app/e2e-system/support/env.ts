@@ -3,8 +3,8 @@ import { join } from "node:path"
 
 /**
  * What ci/system/inside.sh hands the suite: the run's name, its private tree
- * (and the secrets setup.sh made in it), where the suite keeps state, and the
- * network and image its machines use.
+ * (and the secrets setup.sh made in it), where the suite keeps state, the
+ * network and image its machines use, and the conflux the run was given.
  */
 function need(name: string): string {
   const value = process.env[name]
@@ -17,6 +17,18 @@ export const TREE = need("SYSTEM_TREE")
 export const STATE_FILE = need("SYSTEM_STATE")
 export const NETWORK = need("SYSTEM_NETWORK")
 export const MACHINE_IMAGE = need("SYSTEM_MACHINE_IMAGE")
+/**
+ * The conflux the run was given, the one the API image (setup.sh --conflux) and
+ * the machines run: a spec asks it what it does itself, where that differs
+ * between releases, rather than reading a version.
+ */
+export const CONFLUX = need("SYSTEM_CONFLUX")
+
+/**
+ * The guardian realm's pathLen, as the run's credential signs it: the CI tree's
+ * (`ci/tree/README.md`, minted path-len 2). Its sub-realms are delegated one less.
+ */
+export const REALM_PATH_LEN = 2
 
 export const HOST = "guardian.test"
 export const BASE = `https://${HOST}`

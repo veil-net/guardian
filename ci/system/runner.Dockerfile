@@ -7,7 +7,7 @@
 # needs -- python3, openssl, git -- plus curl for the conflux release and
 # util-linux for flock.
 ARG PLAYWRIGHT_VERSION
-ARG DOCKER_CLI=docker:29-cli@sha256:6fae2214c3121a28d5aa639d09032f61310b7c9c75ffbad1025f261a1b621800
+ARG DOCKER_CLI=docker:29-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb
 
 FROM ${DOCKER_CLI} AS docker
 
@@ -21,5 +21,10 @@ COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 
 # pnpm on PATH, at whatever version package.json pins: corepack fetches it on
-# first use, while the runner still has a way out.
-RUN corepack enable pnpm
+# first use, while the runner still has a way out. Node 25 and later ship no
+# corepack, and Playwright's image is on 26, so an image that lacks it gets the
+# one ci/run.sh installs, in a prefix of its own: npm's global one already holds
+# the image's yarn, which corepack's shims would collide with.
+RUN command -v corepack >/dev/null \
+        || npm install --global --prefix /opt/corepack --no-fund --no-audit --loglevel=error corepack@0.36.0; \
+    PATH="/opt/corepack/bin:$PATH" corepack enable --install-directory /usr/local/bin pnpm

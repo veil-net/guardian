@@ -9,7 +9,7 @@ import {
   type Unit,
 } from './node-metrics.catalogue';
 import { PrometheusClient, type Series } from './prometheus.client';
-import { escapeLabel, nodeSelector } from './promql';
+import { nodeSelector, nodesMatcher } from './promql';
 
 /** One chart of the panel's history, as Prometheus answered it. */
 export interface MetricChartView {
@@ -95,9 +95,10 @@ export class NodeMetricsService {
   /**
    * A realm's last hour, summed across its nodes: connections and relay
    * circuits, every 30 s. What the Telemetry page's live card draws, from the
-   * store rather than invented.
+   * store rather than invented. The nodes are the realm's as the database has
+   * them, never its `guardian_realm` label (`nodesMatcher`).
    */
-  async realmHour(realmAnchorId: string): Promise<{
+  async realmHour(nodeIds: readonly string[]): Promise<{
     start: number;
     end: number;
     connections: [number, number][];
@@ -105,7 +106,9 @@ export class NodeMetricsService {
   }> {
     const end = Math.floor(Date.now() / 1000);
     const start = end - 3600;
-    const selector = `{guardian_realm="${escapeLabel(realmAnchorId)}"}`;
+    const matcher = nodesMatcher(nodeIds);
+    if (!matcher) return { start, end, connections: [], relay: [] };
+    const selector = `{${matcher}}`;
     const [connections, relay] = await Promise.all([
       this.prometheus.range(
         `sum(anchor_connections${selector})`,
@@ -122,6 +125,37 @@ export class NodeMetricsService {
     ]);
 
     return { start, end, connections: first(connections), relay: first(relay) };
+  }
+
+  /**
+   * Each of a realm's nodes' connections over one range, in one query: what
+   * the Telemetry page's rows draw as lines, one read a realm rather than a
+   * node's whole catalogue a row. Keyed by `guardian_node`, the label the
+   * collector stamps from the token a report came with; a node that exported
+   * nothing over the range is absent rather than empty. No nodes, no question.
+   */
+  async realmSeries(
+    nodeIds: readonly string[],
+    range: Range,
+  ): Promise<{ nodes: Record<string, [number, number][]> }> {
+    const matcher = nodesMatcher(nodeIds);
+    if (!matcher) return { nodes: {} };
+    const end = Math.floor(Date.now() / 1000);
+    const { step } = stepFor(range);
+    const series = await this.prometheus.range(
+      `sum by (guardian_node) (anchor_connections{${matcher}})`,
+      end - RANGES[range],
+      end,
+      step,
+    );
+
+    return {
+      nodes: Object.fromEntries(
+        series.flatMap((s) =>
+          s.labels.guardian_node ? [[s.labels.guardian_node, s.points]] : [],
+        ),
+      ),
+    };
   }
 }
 

@@ -10,21 +10,24 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 
 | Path | What |
 |---|---|
-| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait --wait-timeout 900` (`--no-build --pull never` in place of `--build` under `--skip-build`). After the stack is up it reconciles Keycloak as the bootstrap admin (`reconcile_keycloak`: the app client's address, the `guardian-accounts` client, its secret and its four roles, both realms' login theme and banner, merged into their attributes, and the master realm held to the profile's lockout, password, session and event settings). Flags: `--no-start`, `--force`, `--skip-build` (build and pull nothing: the air-gapped path), `--first-admin NAME`, `--seed-test-users`, `-h`. |
-| `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_HOST_IP` (optional second address: on caddy's site and edge certificate; required with `cloudflare`, where `GUARDIAN_OTLP_ENDPOINT` is derived as `<GUARDIAN_HOST_IP>:443` because the tunnel carries no gRPC; setup.sh also derives `GUARDIAN_OTLP_CA_FILE`, the stack CA under `internal`, which the API writes into every export block as `caCert`), `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `GUARDIAN_INGRESS` (`direct`/`cloudflare`: setup.sh derives `COMPOSE_PROFILES`, checks `secrets/cloudflared_token`, refuses `GUARDIAN_TLS=acme`), `KC_*`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, optional `GUARDIAN_INBAND_INTERVAL_SECONDS`/`GUARDIAN_METRIC_INTERVAL_SECONDS`, `GUARDIAN_CONSOLE_CONTROL` (`on`/`off`), the brokered mode's `AGENCY_IDP_*` and `AGENCY_GROUP_*`, `NODE_BASE`, for a second stack on one host `COMPOSE_PROJECT_NAME`, `GUARDIAN_IMAGE_NAMESPACE`, `GUARDIAN_VOLUME_PREFIX`. After the first run, `secrets/.env` is the configuration. |
+| `setup.sh` | Validates `secrets/guardian_credential` and the settings, populates `secrets/` (secrets, PKI, BCFKS keystores, the rendered Keycloak realm, `secrets/.env`), stages the external TLS volumes, then runs `docker compose up -d --build --remove-orphans --wait --wait-timeout 900` (`--no-build --pull never` in place of `--build` under `--skip-build`). After the stack is up it reconciles Keycloak as the bootstrap admin (`reconcile_keycloak`: the app client's address, the `guardian-accounts` client, its secret and its four roles, both realms' login theme and banner, merged into their attributes, the master realm held to the profile's lockout, password, session and event settings, the guardian realm's policy, the `guardian-audit` client -- created where the realm lacks it -- with its secret, `view-events` alone and the `kc-admin-api` scope, and `guardian-external-auditor` held outside the ladder (created where missing, no composites, in no role's): each step in its own subshell (`run STEP …`), so one failing reports itself and the rest still run). It reads the conflux channel off the branch (`main` → `latest`, `dev` → `dev-latest`; any other branch, a detached HEAD or no git is refused unless `--channel` names one), writes it into `secrets/.env` as `CONFLUX_CHANNEL`, and prints the pin; for a channel build it reads which release the channel names (`conflux_release`, python3: the SHA-256 of its `SHA256SUMS`, GitHub's 5xx tried again) and writes it beside the channel as `CONFLUX_RELEASE`, the image's cache key. Flags: `--no-start`, `--force`, `--skip-build` (build and pull nothing: the air-gapped path; the channel is the loaded image's), `--channel latest\|dev-latest`, `--conflux FILE\|DIR` (a conflux handed over, copied into the gitignored `api/conflux-local/`: one linux/amd64 build, or a release directory with `SHA256SUMS`; `CONFLUX_CHANNEL=local`, never updated), `--first-admin NAME`, `--seed-test-users`, `-h`. |
+| `.env.example` | First-run settings: `GUARDIAN_PROFILE`, `GUARDIAN_MODE`, `GUARDIAN_HOST`, `GUARDIAN_HOST_IP` (optional second address: on caddy's site and edge certificate; required with `cloudflare`, where `GUARDIAN_OTLP_ENDPOINT` is derived as `<GUARDIAN_HOST_IP>:443` because the tunnel carries no gRPC; setup.sh also derives `GUARDIAN_OTLP_CA_FILE`, the stack CA under `internal`, which the API writes into every export block as `caCert`), `GUARDIAN_TLS` (+`_CERT`/`_KEY`/`GUARDIAN_ACME_EMAIL`), `GUARDIAN_BIND_ADDR`, `GUARDIAN_INGRESS` (`direct`/`cloudflare`: setup.sh derives `COMPOSE_PROFILES`, checks `secrets/cloudflared_token`, refuses `GUARDIAN_TLS=acme`), `KC_*`, `GUARDIAN_PROMETHEUS_URL`, `GUARDIAN_NODE_CREDENTIAL_DAYS`, `GUARDIAN_DELEGATION_DAYS`, `GUARDIAN_RENEWAL_LEAD_DAYS`, optional `GUARDIAN_INBAND_INTERVAL_SECONDS`/`GUARDIAN_METRIC_INTERVAL_SECONDS`, `GUARDIAN_CONSOLE_CONTROL` (`on`/`off`), `GUARDIAN_CONFLUX_UPDATES` (`on`/`off`: the API's hourly check for a newer release of its channel), the brokered mode's `AGENCY_IDP_*` and `AGENCY_GROUP_*`, `NODE_BASE`, for a second stack on one host `COMPOSE_PROJECT_NAME`, `GUARDIAN_IMAGE_NAMESPACE`, `GUARDIAN_VOLUME_PREFIX`. After the first run, `secrets/.env` is the configuration. |
 | `profiles/{us-dod,au-ism,uk-mod}.env` | Session, password, lockout, and banner settings per baseline. The banner (`GUARDIAN_LOGIN_BANNER_*`) is written into the rendered realm as `attributes.guardianLoginBanner{Title,Text}`, not substituted. |
-| `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`; plus `cloudflared` under the `tunnel` profile (started only with `GUARDIAN_INGRESS=cloudflare`), on `guardian-edge` with `guardian_catls` mounted and the `cloudflared_token` secret. The api build takes `bin/` as the named context `anchorbin`. Images are `${GUARDIAN_IMAGE_NAMESPACE:-guardian}/<svc>:<ver>`; the `${GUARDIAN_VOLUME_PREFIX:-guardian}_{pg,kc,ca,edge}tls` volumes are external. The api alone gets `keycloak_accounts_client_secret`. |
-| `caddy/` | `Caddyfile` with snippets `tls-internal`/`tls-own`/`tls-acme`. Routes: `/auth*` to Keycloak, `POST /nodes/<uuid>/credential` to the API, `/opentelemetry.proto.collector.*` to the collector (h2c), everything else to the app. |
+| `docker-compose.yml` | `postgres`, `keycloak`, `api`, `collector`, `prometheus`, `app`, and `caddy` (only caddy has `ports:`), on `guardian-internal` (`internal: true`) and `guardian-edge`; plus `cloudflared` under the `tunnel` profile (started only with `GUARDIAN_INGRESS=cloudflare`), on `guardian-edge` with `guardian_catls` mounted and the `cloudflared_token` secret. The api build takes `CONFLUX_CHANNEL` as a build arg, and the api a `guardian_conflux` volume (`/var/lib/conflux`, the releases the updater took). Images are `${GUARDIAN_IMAGE_NAMESPACE:-guardian}/<svc>:<ver>`; the `${GUARDIAN_VOLUME_PREFIX:-guardian}_{pg,kc,ca,edge}tls` volumes are external. The api alone gets `keycloak_accounts_client_secret` and `keycloak_audit_client_secret`. |
+| `caddy/` | `Caddyfile` with snippets `tls-internal`/`tls-own`/`tls-acme` and `routes`, which two sites import: `GUARDIAN_HOST`/`GUARDIAN_HOST_IP` on 8443 (the published 443) and the Cloudflare tunnel's on 8444 (`CADDY_TUNNEL_PORT`, published nowhere), whose server alone trusts `CF-Connecting-IP`; every proxy sends `X-Forwarded-For: {client_ip}`. Routes: `/auth*` to Keycloak, `POST /nodes/<uuid>/credential` and GET/HEAD `/ca/<slug>/{ca.crl,root.crl,chain.pem,root.pem}` to the API, `/opentelemetry.proto.collector.*` to the collector (h2c), everything else to the app. |
 | `keycloak/` | `Dockerfile` (upstream + BC-FIPS jars from Maven Central; stage `theme` checks upstream's `login.ftl` against `UPSTREAM_LOGIN_FTL_SHA256`), `entrypoint.sh`, `realms/{standalone,brokered}.json` (`loginTheme: guardian`), `themes/guardian/login/` (the AC-8 notice: `login.ftl`, a copy of keycloak.v2's with guardian blocks, plus `theme.properties`, `messages/`, `resources/css/guardian.css`), `scripts/configure-x509.sh` |
 | `postgres/` | `Dockerfile` (upstream + `postgresql-<major>-pgaudit`), `conf/{postgresql.conf,pg_hba.conf}`, `init/01-init-databases.sh` |
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
-| `api/` | NestJS: `src/{accounts,anchor,auth,config,conflux-node,crypto,database,guardian,health,observability,realm,realm-control}`, `src/testing/` (spec support), `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling), `drizzle/` (the one migration), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) |
+| `api/` | NestJS: `src/{accounts,anchor,audit,auth,common,config,conflux,conflux-node,crypto,database,guardian,health,inventory,observability,pki,realm,realm-control}` (`common/`: paging, CSV streaming and file answers every log shares; `keycloak.ts`, the base every Keycloak service client extends: token, retry, deadline, refusals in the client's own words), `src/testing/` (spec support), `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling; `conflux.mjs`, which stages a conflux release in the image), `drizzle/` (the one migration), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) and `conflux-local/` (setup.sh `--conflux`). `src/conflux/`: `conflux.release.ts` (fetch, check, stage), `conflux.updater.ts` (hourly, on trial), `conflux.pin.ts` (the realm id the credential's genesis makes, proven against `anchord`), `conflux.service.ts`/`.controller.ts` (`GET /conflux`, `GET /conflux/:name`, `POST /conflux/check`) |
 | `app/` | Next.js BFF and console: `app/`, `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
-| `ci/run.sh`, `ci/anchor-bins.mjs` | Run a package command in a container. Fetch the shelf pair into `bin/`. |
-| `ci/system/` | The system suite: `run.sh` (host: bash and docker only), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services), `conflux.lock.json` |
-| `.github/` | `workflows/ci.yml` (jobs `anchor`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `actions/anchor-bins/action.yml` (the pinned pair from the shelf), `actionlint.yaml`; the `api` job writes `GUARDIAN_SYSTEM_CREDENTIAL` to `guardian.credentials` for its length |
-| `bin/` | Gitignored. Exactly `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned, lockdown). |
+| `ci/run.sh` | Run a package command in a container. |
+| `ci/tree/` | The CI tree: genesis, parent and guardian realm, keys committed; `guardian.credentials` is what the suites sign beneath (`README.md` there) |
+| `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Build the pair pinned to the CI tree, from anchor at the lock's commit; build conflux around it, from conflux at a release's commit. Both in Go's image, cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
+| `ci/system/` | The system suite: `run.sh` (host: bash and docker only; `--conflux FILE`, `--credential` defaulting to the CI tree's), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services) |
+| `.github/` | `workflows/ci.yml` (jobs `anchor`, `conflux`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `workflows/branch-flow.yml` and `workflows/back-merge.yml` with their `scripts/`, `actionlint.yaml` |
+| `conflux-ci/` | Gitignored. The conflux CI builds around the pair (`conflux-ci/conflux`, the `conflux` job's artifact), which the certificate specs run `conflux cert` from (`src/testing/credential.ts` `PINNED_CONFLUX`; `GUARDIAN_TEST_CONFLUX` overrides). Copy `$S/conflux` there after step 3. |
+| `bin/` | Gitignored. The CI pair, `anchord-linux-amd64` and `anchorctl-linux-amd64` (pinned to the CI tree, lockdown), which the specs run. No deployment reads it. |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
 ## Running package commands
@@ -33,7 +36,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
-`node:24-trixie-slim`). Host-side commands (`pnpm test:e2e`,
+`node:26-trixie-slim`). Host-side commands (`pnpm test:e2e`,
 `pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
 go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
@@ -48,7 +51,30 @@ Docker Hub's rate limit is met with a registry mirror in `/etc/docker/daemon.jso
 interceptor's CA: build local shadows of the Node and Playwright images with it
 (same tags for `docker run`, and passed as `--build-arg NODE_BASE=`/`DEBIAN_BASE=`
 for image builds, since BuildKit resolves a public tag remotely). Nothing of that is
-committed, and it is said in the summary.
+committed, and it is said in the summary. Seen on 2026-11-02:
+- Debian's mirrors are plain HTTP, which an HTTPS-only proxy refuses: the
+  `DEBIAN_BASE` shadow (`mirror.gcr.io/library/debian@<the pinned digest>`) switches
+  `/etc/apt/sources.list.d/debian.sources` to https, sets `Acquire::https::CAInfo`
+  to the CA, and puts the CA in `/usr/local/share/ca-certificates/` as well, so the
+  `ca-certificates` a Dockerfile installs carries it to curl (Keycloak's BC-FIPS
+  jars). Maven Central answers 429 now and then: build again after a pause.
+- A Playwright image is about 2 GB to pull: prune finished scratch images and stale
+  `GUARDIAN_CI_CACHE/node_modules/<package>-<hash>` trees (only the current
+  lockfiles' are used) before a full `e2e/docker.sh` run.
+- pnpm 12 ignores `npm_config_store_dir`: an install without `--store-dir` in a
+  container whose checkout is a mount writes `.pnpm-store/` into the checkout
+  (`pnpm_config_store_dir`, or the flag, avoids it); delete it, never commit it.
+- The collector's pipelines are proved with synthetic records: a scratch copy of
+  `collector/config.yaml` with the receiver on plain OTLP/HTTP at loopback and
+  `otlp_http/inventory` pointed at a listener that writes each request out, then
+  `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
+  each source, a circuit, a daemon line): the listener must get the observed
+  flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
+  and `anchor_circuit_bytes_total` counters. Keep `bearertokenauth/nodes` and
+  `include_metadata` on the scratch receiver, with a tokens file holding one
+  node's line, and send records whose `guardian_node` names another node: every
+  series and inventory record must come out under the token's node, and no
+  label or attribute may carry the header.
 
 **Where containers cannot reach the network at all** (an egress proxy on the
 host's loopback, and a policy that refuses relaying it or giving containers the
@@ -56,7 +82,9 @@ host's network, as on 2026-10-17): run the package commands on the host instead
 of through `ci/run.sh`, and keep containers to the network-free tools (ShellCheck,
 Caddy, actionlint, a `postgres -C` check in the pinned image).
 - pnpm at the pinned version from npm (`npm i --prefix "$S/pnpm" pnpm@<ver>`, then
-  that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12).
+  that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12,
+  0.36 can, and Node 25 and later ship no corepack at all, which is why
+  `ci/run.sh` installs `corepack@0.36.0` from npm into an image that lacks it).
 - protoc from Maven Central as `PROTOC=`
   (`com/google/protobuf/protoc/4.<ver>/protoc-4.<ver>-linux-x86_64.exe`), checked
   against its `.sha1` and `--version`; `proto:check` then proves it byte for byte.
@@ -72,33 +100,18 @@ Caddy, actionlint, a `postgres -C` check in the pinned image).
   `git ls-remote --tags` when the session cannot reach upstream repositories'
   APIs; a Docker Hub 429 is met by reading the same digest from `mirror.gcr.io`.
 
-**Without `guardian.credentials` or the pin, by the user's leave.** The default
-is still to stop and ask (`SKILL.md`). Where the user says CI covers them
-instead: step 3 is skipped and `bin/` stays empty; the three real-`anchord` specs
-are left out locally (`jest --testPathIgnorePatterns /node_modules/
-'anchor\.client\.spec' 'admin-node\.client\.spec' 'realm\.admin-node\.spec'`) and
-run in CI's `API · unit`; the system suite is CI's `System` job, whose log must
-show its suite step ran (it passes with a notice when the secret is unset).
-Nothing then runs `pnpm test:e2e`, so the Performance rule's e2e half cannot be
-met: such a run changes no `anchord` supervisor, gRPC client, scheduler,
-outbound client or DB pool code, and no schema, unless the user takes CI's
-`API · unit` (the real-`anchord` specs) and `System` as the proof, as they did
-on 2026-10-17; either way it names the invariants only the e2e suites prove as
-unverified.
-
 **Reading CI's proof** (the job logs, through the GitHub MCP tools where `gh`
-cannot read them), before a merge on such a run:
-- `System`: its Playwright summary, `N passed` with no `skipped`. A green job
-  without it ran nothing (the "System suite skipped" notice).
-- `API · unit`: `Test Suites: 30 passed`. The three real-`anchord` specs are the
-  difference from a local run's 27, so a lower count means they did not run.
-- `Anchor · pinned pair`: the `anchor-bins: veil-net/anchor@shelf, genesis …`
-  line, its two digests the shelf manifest's (`get_release_by_tag` shows each
-  asset's), and no unexplained `::warning::` from `anchor-bins` itself: one names a
-  shelf built off the proto lock's commit, the other a republish it waited out.
-  `Input 'app-id' has been deprecated`
-  is the token action's, not the shelf's: the action takes the App's client ID
-  when the repository variable `ANCHOR_APP_CLIENT_ID` is set, which clears it.
+cannot read them), before a merge:
+- `System`: its Playwright summary, `N passed` with no `skipped`.
+- `API · unit`: `Test Suites: N passed`, the four real-`anchord` specs among them
+  (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`: the
+  ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`),
+  and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
+- `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
+  lock's commit. `conflux`: the commit the channel's release names, and
+  `conflux-build: …, conflux <version> (<that commit>)`.
+- `Image · api`: the conflux stage staged the channel's release and its checks
+  passed.
 
 Inside `ci/run.sh`, a pnpm command that writes the lockfile needs
 `--store-dir /pnpm-store`. A change pnpm refuses to apply under
@@ -111,11 +124,11 @@ under `allowBuilds`.
 ## API (`api/`)
 
 ```bash
-N=node:24-trixie-slim
+N=node:26-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
-ci/run.sh $N api pnpm exec jest [path]          # unit; the real-anchord specs run on bin/ and guardian.credentials (Binaries)
+ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-modules (Nest 12 is ESM only; a bare `jest` fails every suite); the real-anchord specs run on bin/ and ci/tree/ (Binaries)
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
 (cd api && pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) ')   # one area, with the describes it builds on (nodes needs realms' sub-realms). pnpm 12 passes `--` on literally, and jest then finds no tests
 (cd api && E2E_KEEP=1 pnpm test:e2e)             # keep guardian-e2e-* up for inspection, swept by the next run
@@ -123,9 +136,15 @@ ci/run.sh $N api pnpm exec jest [path]          # unit; the real-anchord specs r
 
 - e2e prerequisites (`blocker()` in `api/test/support/deployment.ts`): `secrets/`
   populated, the `guardian_{pg,kc,ca}tls` volumes staged (`./setup.sh --no-start`
-  does both), Docker, the pinned pair in `bin/`, `guardian.credentials`, and for
-  `conflux.e2e-spec.ts` a conflux checkout with its own pinned `bin/conflux`
-  (`CONFLUX_SRC`, default `../conflux`). The suite runs on an `--internal`
+  does both; on a host with no deployment, write `secrets/guardian_credential`
+  from `ci/tree/guardian.credentials` and `secrets/.env` from
+  `ci/system/system.env` without its `COMPOSE_*`, `GUARDIAN_IMAGE_NAMESPACE`,
+  `GUARDIAN_VOLUME_PREFIX` and `GUARDIAN_SYSTEM_RUN` lines, then
+  `./setup.sh --no-start --conflux <the conflux built in step 3>`), Node 26 on the
+  host (a host on 22 can take `/usr/local/bin/node` out of `node:26-trixie-slim`), Docker, the CI pair in `bin/`, and a conflux checkout whose
+  `bin/conflux` carries that pair (`CONFLUX_SRC`, default `../conflux`;
+  `ci/conflux-build.sh` puts it there): the image is built from it as a local
+  conflux, as `setup.sh --conflux` builds one. The suite runs on an `--internal`
   network with no egress, stubs
   traveller, and builds every image every run as `guardian-e2e/*:test`. The two
   specs share container names, so never run them concurrently. Everything is
@@ -133,12 +152,13 @@ ci/run.sh $N api pnpm exec jest [path]          # unit; the real-anchord specs r
   `docker rm -f $(docker ps -aqf name=guardian-e2e)` and
   `docker network rm $(docker network ls -qf name=guardian-e2e)`, and the
   `guardian-e2e-collector-credentials` volume.
-- `conflux.e2e-spec.ts`'s machines need a kernel with IPv6: anchor's overlay
+- `conflux.e2e-spec.ts`'s nodes need a kernel with IPv6: anchor's overlay
   addresses are IPv6, so without it (no `/proc/sys/net/ipv6`)
   `conflux.service` exits with "this host will not give this process a TUN
   device: it has no IPv6" and every case fails on reachability, whatever the
-  Debian. Check `journalctl -u conflux` in a kept machine before suspecting the
-  image; where the host has no IPv6, the system suite in CI is the conflux run.
+  Debian. Check `journalctl -u conflux` in a kept node's container before
+  suspecting the image; where the host has no IPv6, the system suite in CI is
+  the conflux run.
 - **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. The
   schema is one migration: a change to `schema.ts` regenerates it with
   `(cd api && rm -rf drizzle && pnpm db:generate initial_schema)` (Rule 4: no
@@ -167,20 +187,24 @@ it.
 ## System suite (CI job `system`, runnable locally)
 
 ```bash
-ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs   # in a scratch copy, to keep ./bin
-ci/system/run.sh --credential <offline realm credential> --bin <dir with the shelf pair> [--keep] [--grep <spec>] [--evidence]
-ci/system/run.sh --sweep                                          # remove whatever runs left
+ci/system/run.sh --conflux "$S/conflux" [--keep] [--grep <spec>] [--evidence]   # on the CI tree (Binaries)
+ci/system/run.sh --sweep                                                     # remove whatever runs left
 ```
 
 Run it from a full clone of the branch (`git clone --no-hardlinks . "$S/sys"`,
 then check the branch out there), never a `git worktree`: `inside.sh` runs
 `git ls-files` in a container, which a worktree's `.git` file cannot serve.
 Sealed (`compose.system.yml`), in its own copy of the tree and under its own
-names, so it leaves this host's deployment alone. Its machines run systemd, so
+names, so it leaves this host's deployment alone. Its nodes run systemd, so
 the host needs cgroup v2 (the preflight refuses otherwise); where it has not,
 CI's `system` job on the pull request is the run. One run per host (a lock in
-`/tmp/guardian-system-lock`). The report and redacted logs land in
-`system-report/` (`--artifacts`). Wall time: record it with the baseline.
+`/tmp/guardian-system-lock`). The report, its test results and the logs land
+in `system-report/` (`--artifacts`), all redacted (`ci/system/redact.py`,
+inside the report's zipped attachments too). `--evidence` adds `evidence/`, a
+screenshot of each key page with every `[data-sensitive]` field masked
+(`app/e2e-system/support/evidence.ts`); CI's run passes it, so a pull request's
+`system-report` artifact shows what the stack and its nodes looked like.
+Wall time: record it with the baseline.
 
 ## Deployment checks (local)
 
@@ -196,22 +220,42 @@ env="$S/guardian.env"
 sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
 printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guardian.example.gov \
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
-  GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 >> "$env"
+  GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 GUARDIAN_LOGIN_BANNER=on >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-C=caddy:2.11.7-alpine   # the tag caddy/Dockerfile pins
+C=caddy:2.11.9-alpine   # the tag caddy/Dockerfile pins
 docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" $C caddy fmt --diff /etc/caddy/Caddyfile \
   | grep -E '^[-+] ' && echo FAIL           # exits 0 either way; a -/+ line is drift
 for tls in internal own acme; do for ip in "" 192.0.2.10; do   # GUARDIAN_HOST alone, and with GUARDIAN_HOST_IP
   docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_HOST_IP=$ip \
     -e GUARDIAN_TLS=$tls -e GUARDIAN_ACME_EMAIL=ops@example.gov $C caddy adapt --config /etc/caddy/Caddyfile >/dev/null
 done; done
+# Which address each listener passes on: caddy with a self-signed certificate at
+# /etc/caddy/tls and /etc/caddy/ca, an echo of X-Forwarded-For as `app` and `api`
+# on one network, then curl --resolve guardian.example.gov:<port>:<caddy> with a
+# forged CF-Connecting-IP: 8443 answers the curl container's own address, 8444
+# the forged one, and 8444 without the header the container's again.
 actionlint                                  # reads .github/actionlint.yaml
 docker compose --env-file "$env" config | grep -n 'published:'   # caddy's 443 only
 ```
 
-Image builds, as CI's `images` job runs them:
-`docker build --build-context anchorbin=bin -t guardian-ci/api api`, and
-`docker build -t guardian-ci/<svc> <svc>` for `app caddy keycloak collector prometheus postgres`.
+Image builds, as CI's `image-api` and `images` jobs run them:
+`docker build --build-arg CONFLUX_CHANNEL=dev-latest --build-arg CONFLUX_RELEASE=sha256:$(curl -fsSL --retry 5 --retry-all-errors https://github.com/veil-net/conflux/releases/download/dev-latest/SHA256SUMS | sha256sum | cut -c1-64) -t guardian-ci/api api`
+(and `latest`; `CONFLUX_RELEASE` is the stage's cache key, so the same release
+rebuilds from cache in seconds and a missing or moved one is refused by name), and `docker build -t guardian-ci/<svc> <svc>` for `app caddy keycloak
+collector prometheus postgres`. The api build fetches the channel's release from
+GitHub inside the image (`NODE_USE_ENV_PROXY=1` honours a proxy); behind an
+intercepting proxy Node 24's fetch crashes in undici's proxy agent (an assertion in
+`Parser.finish`), and Node 26's does not (2026-11-02). Such a proxy's CA has to be
+in the base, so build against a scratch image `FROM` the stock base with the CA
+copied in and `NODE_EXTRA_CA_CERTS` set, passed as `--build-arg NODE_BASE=…`
+together with `--network host --build-arg HTTPS_PROXY=…` (the Dockerfile is never
+edited for it). Keycloak's BC-FIPS jars come from Maven Central the same way: a
+Debian base at the Dockerfile's digest with the CA in
+`/usr/local/share/ca-certificates/`, as `DEBIAN_BASE` -- in the shell for
+`setup.sh` (compose passes it on only when set) and for `test:e2e`, which reads
+`NODE_BASE` and `DEBIAN_BASE` from the environment for the images it builds. Failing that, `--build-arg CONFLUX_CHANNEL=local` with
+`api/conflux-local/conflux` in place proves the same staging checks, and CI's
+`image-api` is the channel build.
 Add `--build-arg NODE_BASE=guardian/node-fips:<v>` only if that image already
 exists. Remove the `guardian-ci/*` tags afterwards.
 
@@ -221,22 +265,23 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 
 | Pin | Lives in |
 |---|---|
-| Node base `node:24-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `.github/actions/anchor-bins/action.yml` (`image`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/fips.md`, `docs/compliance.md`. Stays on the current LTS major and Debian stable. |
-| Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), one digest for all four |
+| Node base `node:26-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/ci.md`, `docs/fips.md`, `docs/compliance.md`, and this skill (`audit.md`'s Tests table, the commands here). `@types/node` follows the FIPS base's major, not this one, so nothing type-checks against an API the FIPS base lacks. Stays on the current LTS major and Debian stable. |
+| Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), `setup.sh` (`STAGE_IMAGE`), one digest for all five |
 | pnpm | `packageManager` in both `package.json` (also recorded in each lockfile), `PNPM_VERSION` in both Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
-| NestJS | held at 11 while `context.md` names it (12 is out) |
-| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep its Node major equal to the stock base's. Hash the tarballs yourself. |
+| NestJS | a major moves with its official migration guide (docs.nestjs.com/migration-guide) and the release notes of each `@nestjs/*` package, read item by item against `src/`; then the installed source where the guide is vague. For 12 (2026-11-03): ESM only, so Jest needs Node ≥ 24.9 **and** `--experimental-vm-modules` (the `test` scripts); passport's `defaultStrategy` belongs in `PassportModule.register` (it is); config 12 changed only the `validationSchema`/`validationOptions` path, which guardian does not use; and lifecycle hooks within a module now run by dependency level (`hierarchyLevel`, one more than the deepest constructor dependency): init and bootstrap dependencies first, shutdown dependents first, where 11 ran a module's hooks in parallel. A hook may await what it depends on (`daemon.ensureStarted()`, `guardian.ready()`, `adminNodes.firstRound`), never a provider that depends on it, which would now deadlock. |
+| FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest), `build-node-fips.sh` (`DEFAULT_TAG`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep it on a Node LTS line, at that line's newest release; move it to another line deliberately, never just because the stock base moved (it may trail it). Hash the tarballs yourself. |
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
-| Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` mounted) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
+| Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
 | Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job, the same tag@digest), this file's deployment checks |
-| cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose pins the same image by tag; keep the two on one release |
+| cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
-| conflux release | `ci/system/conflux.lock.json`: the release the system suite runs, checked by digest. Moves with conflux's releases, and must carry contract §8 (`93-cli-control`) |
+| conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
+| Go (CI builds) | none here: `ci/anchor-pair.sh` and `ci/conflux-build.sh` run `golang:<the go line of the source's go.mod>` |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh`, so bump `@playwright/test` |
-| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `action.yml` |
+| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `branch-flow.yml`, `actions/checkout` in `back-merge.yml` |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
@@ -259,86 +304,104 @@ ci/run.sh $N api pnpm licenses list --json > "$S/api-licences.json"   # likewise
 time. Keep new packages denied unless one needs its build. A transitive
 advisory with a patched release is fixed with `pnpm audit --fix --store-dir
 /pnpm-store`, which writes range-scoped `overrides`; delete an override once
-nothing resolves into its range. Licences: check `pnpm licenses list --prod`
+nothing resolves into its range. One with no patched release is weighed by
+whether it ships: `pnpm audit --prod` is what reaches an image (the API's is
+pruned to production dependencies, the console's is Next's standalone trace),
+so a build-time tool belongs in `devDependencies` -- `shadcn`, whose CLI and the
+`shadcn/tailwind.css` the theme imports are build-time only, carries
+`deepmerge` (GHSA-gcqx-w48m-w2h4, low, unpatched), which then ships nowhere. Licences: check `pnpm licenses list --prod`
 for copyleft (console: `sharp`'s LGPL libvips is kept out with
 `ignoredOptionalDependencies`); MPL in test or build tooling does not ship. The
 repo has no image scanner, so image scanning is skipped unless one is added.
 
 ## Binaries (step 3)
 
-**The pin.** The production genesis pin is anchor's release variable. It must
-equal the `pin` in the shelf manifest:
+**The pair**, anchor at the commit `api/proto/anchor.lock.json` names (after step
+2 that is anchor's `dev`; otherwise a detached worktree at the lock's commit):
 
 ```bash
-PIN=$(gh variable get GENESIS_PIN -R veil-net/anchor)
-SHELF=$(gh release view shelf -R veil-net/anchor --json targetCommitish --jq .targetCommitish)
-gh release download shelf -R veil-net/anchor -p manifest.json -O - | jq -r .pin   # must equal $PIN
-```
-
-Without `gh`, the shelf manifest's `pin` is the same value, and
-`ANCHOR_RELEASE_TOKEN` is whatever token reads the API (`ci/anchor-bins.mjs` reports
-the pin it fetched against).
-
-Never read or build against `../anchor/genesis/`. It has held a genesis key
-beside a `genesis.pin` equal to production's, so treat it as the production
-genesis key; and `make release` **mints a new genesis** when its pin file is
-missing. Never use `../anchor/release/` either (built from that folder).
-
-**Build** (anchor clean, at origin's default branch and at the proto lock's
-commit):
-
-```bash
-A=../anchor; mkdir -p "$S/genesis"; printf '%s\n' "$PIN" > "$S/genesis/genesis.pin"
-before=$(git -C $A status --porcelain)
-make -C $A release GENESIS_DIR="$S/genesis" DIST_TARGETS=linux/amd64 RELEASE=.bin/guardian-release | tee "$S/release.log"
-[ "$(ls -A "$S/genesis")" = genesis.pin ]                  # anything else means the mint rule fired: stop
-grep -qx "release: pinning to $PIN" "$S/release.log"
-R=$A/.bin/guardian-release
-cmp -s $R/anchorctl-linux-amd64 $R/anchoradmin-linux-amd64 && echo "STOP: anchorctl is anchoradmin"
-rm -f $R/anchoradmin-*
-find bin -mindepth 1 -delete 2>/dev/null; mkdir -p bin
-install -m 0755 $R/anchord-linux-amd64 $R/anchorctl-linux-amd64 bin/
+A=../anchor; before=$(git -C $A status --porcelain)
+ci/anchor-pair.sh $A bin            # refuses another commit; checks the lockdown anchorctl
 [ "$(git -C $A status --porcelain)" = "$before" ]
 ```
 
-**Fallback:** if `$PIN` is unavailable or `make release` fails, use
-`ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs`, but only if
-`$SHELF` equals the synced anchor HEAD. Otherwise leave `bin/` untouched and flag
-it.
+It runs `make release DIST_TARGETS=linux/amd64 GENESIS_DIR=/tree` in
+`golang:<go.mod's version>`, with `ci/tree/` mounted read-only: the pin is there,
+so make mints nothing. It writes `$A/release/`, which anchor ignores. Never point
+`GENESIS_DIR` anywhere else, and never read `../anchor/genesis/`: it has held a
+genesis key beside a pin equal to production's, and `make release` **mints a new
+genesis** when its pin file is missing.
+
+**conflux**, at the commit its `dev-latest` release was built from (the
+release's `target_commitish`), around that pair:
+
+```bash
+C=$(gh api repos/veil-net/conflux/releases/tags/dev-latest --jq .target_commitish)
+git -C ../conflux worktree add --detach "$S/conflux-src" "$C"
+ci/conflux-build.sh "$S/conflux-src" bin "$S/conflux"   # also $S/conflux-src/bin/conflux, for CONFLUX_SRC
+install -D -m 0755 "$S/conflux" conflux-ci/conflux       # for the certificate specs (gitignored)
+git -C ../conflux worktree remove --force "$S/conflux-src"  # at teardown
+```
+
+Built from a worktree, `conflux version` names its commit `(unknown)`: the
+worktree's `.git` is a file pointing outside the mount, so git answers nothing
+in the build's container. CI's checkout names it. The embedded pair's digests
+are what matter here, and the script checks them.
+
+The scripts cache under `GUARDIAN_CI_CACHE` (default `~/.cache/guardian-ci`) by
+commit and pin. `GUARDIAN_CI_DOCKER_ARGS` adds `docker run` arguments
+(`--network host --env HTTPS_PROXY --env HTTP_PROXY --env SSL_CERT_FILE=/ca.crt
+--volume <CA>:/ca.crt:ro` behind a proxy), and `GUARDIAN_CI_DOCKER_BUILD_ARGS` the
+`docker build` of `guardian-ci/golang:<version>` (Go's image plus `patch`, which
+anchor's Makefile needs for garble: `--network host --build-arg HTTP_PROXY=…
+--build-arg HTTPS_PROXY=…`). A cold pair, garble included, takes about two
+minutes.
 
 **Verify:**
-- `ls bin` is exactly the two files, and `git ls-files bin` is empty
-- `find . -name 'anchoradmin*' -not -path '*/node_modules/*'` is empty
-- `sha256sum bin/*` equals `$R/` or the shelf manifest
-- `bin/anchorctl-linux-amd64 -h 2>&1 | grep -qE '^ *root '` fails, and
-  `bin/anchorctl-linux-amd64 -socket /nonexistent/a.sock root -out /nonexistent/k`
-  refuses the way anchor's `scripts/client-is-locked.sh` expects (current anchor:
-  exit 2, `unknown command "root"`; older lockdown builds exit 1 with "this build
-  cannot create realm roots")
-- the pinned `anchord` verifies `guardian.credentials`' chain from the pin
-  (`InspectCredential`: the genesis realm ID the chain starts at is the pin) and
-  issues a sub-realm beneath it, which a build pinned to anything else refuses
-  with `not the pinned genesis`
-- the pin equals the `release.pin` a traveller-issued credential carries, where
-  it names one (it has been seen `null`)
-- `docker build --build-context anchorbin=bin api` succeeds
+- `ls bin` is exactly the two files, `git ls-files bin` is empty, and
+  `find . -name 'anchoradmin*' -not -path '*/node_modules/*'` is empty
+- the scripts' own checks passed: the lockdown `anchorctl` (exit 2,
+  `unknown command "root"`, as anchor's `scripts/client-is-locked.sh` expects),
+  and `conflux version` naming the pair's two digests
+- the CI pair's `anchord` verifies `ci/tree/guardian.credentials`' chain from the
+  pin (`InspectCredential`; the real-`anchord` specs do it), and the pin proof
+  refuses a realm under another genesis, naming both (`conflux.pin.spec.ts`)
+- the API image builds from each channel (Deployment checks), or CI's
+  `image-api` does
 
-**Pinned, always, and on the given credential.** A pinned `anchord` issues only
-beneath its own genesis (`pinIssuing`), so nothing here mints a tree: every
-suite runs the pinned pair in `bin/` on `guardian.credentials` (`SKILL.md`, The
-credential you are given), and conflux on its own pinned build. Never build an
-unpinned pair (anchor's `make dist`) for guardian, never relink an `anchord` to
-another genesis, and never rebuild conflux against an unpinned anchor. Record `sha256sum bin/conflux anchor/bin/*` in conflux before a run and
-confirm it after.
+**Pinned, always.** A pinned `anchord` issues only beneath its own genesis
+(`pinIssuing`), so the suites run the CI pair on the CI tree, and the system
+suite and the API e2e that pair inside conflux. Never build an unpinned pair
+(anchor's `make dist`) for guardian, never relink an `anchord` to another
+genesis, and never hand a deployment anything built here.
 
-`api/src/testing/credential.ts` finds both (`GUARDIAN_TEST_CREDENTIAL` overrides the credential's path), and fails a suite that lacks either: the three real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`) throw at import.
-The real-`anchord` unit specs sign beneath the given realm (a lapsed link is a
-sub-realm delegated with a window already over); `test:e2e`'s tree is the given
-credential with unsigned fields changed in the run's own copies (`givenTree()`);
-CI's unit job writes `GUARDIAN_SYSTEM_CREDENTIAL` to `guardian.credentials` for
-its length. What needs a second tree — a lapsed or other-realm credential, a
-renewal the realm above re-signed — has no equivalent from one credential, and
-was dropped (the user's decision, 2026-10-17).
+`api/src/testing/credential.ts` finds both (`GUARDIAN_TEST_CREDENTIAL` overrides
+the credential's path), and fails a suite that lacks either: the four
+real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`,
+`conflux.pin`) throw at import. The real-`anchord` unit specs sign beneath the CI tree's realm
+(a lapsed link is a sub-realm delegated with a window already over);
+`test:e2e`'s tree is that credential with unsigned fields changed in the run's
+own copies (`givenTree()`). What needs a second tree (a lapsed or other-realm
+credential, a renewal the realm above re-signed) can now be minted beneath
+`ci/tree/parent.key` (`ci/tree/README.md`); the cases dropped for want of one
+(2026-10-17) are worth bringing back.
+
+## CI (step 9)
+
+```bash
+git push -u origin "maintenance/$(date +%F)"
+gh pr create --base dev --title "Maintenance $(date +%F): anchor <short lock commit>, <main changes>" --body-file "$S/summary.md"
+gh run watch "$(gh run list --branch "maintenance/$(date +%F)" --workflow ci.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh run view <id> --log-failed                  # a failure's steps
+gh pr merge <n> --merge && git switch dev && git pull --ff-only origin dev
+```
+
+Without `gh`, the GitHub MCP tools do the same (`create_pull_request` with
+`base: dev`, `actions_list`/`get_job_logs`, `merge_pull_request` with
+`merge_method: merge`). `branch-flow` runs beside `ci.yml` and must pass too. The
+jobs: `anchor` and `conflux` (the CI binaries, kept on the runner), `api`, `app`,
+`app-e2e`, `deploy`, `image-api` (the channel's real release), `images`, `system`
+(`docs/ci.md`, What CI runs).
 
 ## Baseline (step 5; re-measure in step 7)
 
@@ -349,7 +412,7 @@ noted either way. Numbers go to `$S`, never into the repo.
 |---|---|
 | Stack cold start | `time ./setup.sh …` on the clean slate (images built and the stack healthy), then `docker compose down && time docker compose up -d --wait` warm |
 | API boot to ready | `docker compose restart api` then poll `docker compose exec -T api node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"` |
-| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `bin/anchord-linux-amd64`, signing beneath `guardian.credentials`' realm key: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
+| `anchord` sign latency | a scratch script in `$S` driving `AnchorDaemon`+`AnchorClient` against `bin/anchord-linux-amd64`, signing beneath the CI tree's realm key: median and p95 of 50 `issueRealmCred` (sub-realm delegation) and 50 `issueAnchorCred` (node credential). Run it with `TS_NODE_PROJECT=api/tsconfig.json pnpm exec ts-node --transpile-only` from `api/`. |
 | Route latency | `(cd api && pnpm test:e2e --json --outputFile "$S/e2e.json")`, then each case's `duration` for the commissioning, manifest, and renewal cases (`--verbose` prints no per-case lines under this config), or a timing loop in `$S` against a kept (`E2E_KEEP=1`) stack |
 | Postgres statements per route | with `E2E_KEEP=1`, run `ALTER SYSTEM SET log_min_duration_statement = 0; SELECT pg_reload_conf();` as `postgres` in `guardian-e2e-postgres`, replay one request per route, then count `duration:` lines in `/var/log/postgresql/` |
 | Image sizes | `docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' \| grep '^guardian'` |
@@ -366,15 +429,14 @@ off it by naming its own stack in its `.env.example` (`COMPOSE_PROJECT_NAME`,
 system suite (`ci/system/`) is that, sealed and scripted; this is the by-hand
 version for the live suite:
 
-1. `git clone --no-hardlinks . "$S/clean"` at the branch, with the pinned pair
-   in its `bin/`.
-2. Copy `guardian.credentials` (offline, no renewal pair) to
-   `$S/clean/secrets/guardian_credential`, 0600, and remove that copy at
-   teardown. Fill `.env.example` there: `GUARDIAN_HOST=localhost`, and the three
-   names, all `clean`.
+1. `git clone --no-hardlinks . "$S/clean"` at the branch.
+2. Copy `ci/tree/guardian.credentials` to `$S/clean/secrets/guardian_credential`,
+   0600. Fill `.env.example` there: `GUARDIAN_HOST=localhost`,
+   `GUARDIAN_CONFLUX_UPDATES=off`, and the three names, all `clean`.
 3. Stop the host's caddy (`docker compose stop caddy`, never `down -v`), which
-   holds 443. Build the clean images with egress still open
-   (`docker compose build` in `$S/clean`).
+   holds 443. Build the clean images with egress still open, around the conflux
+   built for the CI tree: `./setup.sh --no-start --conflux "$S/conflux"`, then
+   `docker compose build` in `$S/clean`.
 4. Block egress, e.g. `sudo iptables -I DOCKER-USER -s 172.16.0.0/12 ! -d
    10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -j DROP`, then
    `time ./setup.sh --skip-build --seed-test-users` in `$S/clean`, then

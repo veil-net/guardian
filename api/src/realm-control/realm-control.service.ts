@@ -16,21 +16,21 @@ import {
 import {
   ConfluxNodeService,
   type NodeCompartments,
+  type NodeRosterRow,
 } from '../conflux-node/conflux-node.service';
+import type { Actor } from '../common/actor';
 import type { ControlAction, NodeRow } from '../database/schema';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, type PrincipalRole } from '../auth/roles';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { controlError } from './control.errors';
-import {
-  ControlEventsService,
-  type ControlActor,
-} from './control-events.service';
+import { ControlEventsService } from './control-events.service';
 import type {
   BlockView,
   BlockedView,
   CompartmentsView,
+  RealmCompartmentsView,
   ControlCredentialView,
   SubnetsView,
 } from './realm-control.dto';
@@ -68,7 +68,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     options: { reason: string; notAfter: Date | null },
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<BlockedView> {
     const node = await this.node(realmId, nodeId);
     const details = {
@@ -119,7 +119,7 @@ export class RealmControlService {
   async unblock(
     realmId: string,
     nodeId: string,
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<{ nodeId: string; reached: number }> {
     const node = await this.node(realmId, nodeId);
 
@@ -146,15 +146,16 @@ export class RealmControlService {
 
     const client = this.adminNodes.adminNodeFor(realmId);
     if (!client) {
-      // A realm that does not exist is a 404, not a missing admin node.
-      await found;
-      const { reason } = this.adminNodes.stateOf({
-        id: realmId,
-        status: 'active',
-      });
+      // A realm that does not exist is a 404, not a missing admin node; one
+      // archived is said as such, since its admin node is never coming up.
+      const realm = await found;
+      if (realm.status !== 'active') {
+        throw new ConflictException('Realm is archived');
+      }
+      const { reason } = this.adminNodes.stateOf(realm);
       throw new ServiceUnavailableException(
         `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
-          'so the blocks it holds cannot be read.',
+          'so its blocks cannot be read.',
       );
     }
 
@@ -165,7 +166,7 @@ export class RealmControlService {
       client.listBlocks().catch((error: unknown) => {
         throw controlError(error);
       }),
-      this.nodes.findAll(realmId),
+      this.nodes.roster(realmId),
     ]);
     const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
 
@@ -187,6 +188,24 @@ export class RealmControlService {
   }
 
   /**
+   * Where every active node in the realm sits, in one read: what
+   * `compartments` answers for one node, for each of them, with its name. From
+   * this guardian's record, so it needs no power and no machine to answer. A
+   * row that will not unseal fails the read, as it fails that node's own.
+   */
+  async realmCompartments(realmId: string): Promise<RealmCompartmentsView[]> {
+    const [, rows] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.nodes.placements(realmId),
+    ]);
+
+    return rows.map((row) => ({
+      ...toCompartmentsView(row.id, this.nodes.compartmentsOf(row)),
+      name: row.name,
+    }));
+  }
+
+  /**
    * Moves a node to other compartments: a Taints order from the realm's admin
    * node, holding taint for the length of it. The node writes the grant down,
    * moves to it and publishes it, so every member holds it to the new set —
@@ -203,7 +222,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     taints: string[],
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<CompartmentsView> {
     const node = await this.node(realmId, nodeId);
 
@@ -242,7 +261,7 @@ export class RealmControlService {
    */
   async subnets(realmId: string, nodeId: string): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
-    this.assertInService(node, 'asked what it serves');
+    this.assertInService(node, 'queried for its served networks');
 
     try {
       const { subnets } = await this.adminNodes.withPower(
@@ -267,7 +286,7 @@ export class RealmControlService {
     realmId: string,
     nodeId: string,
     subnets: string[],
-    actor: ControlActor,
+    actor: Actor,
   ): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
 
@@ -280,7 +299,7 @@ export class RealmControlService {
         actor,
       },
       () => {
-        this.assertInService(node, 'given networks to serve');
+        this.assertInService(node, 'assigned networks to serve');
         return this.adminNodes.withPower(realmId, 'subnets', (client) =>
           client.setPeerSubnets(node.anchorId, subnets, ORDER_MS),
         );
@@ -312,8 +331,8 @@ export class RealmControlService {
   async issueCredential(
     realmId: string,
     request: { powers: ControlPower[]; hours?: number },
-    actor: ControlActor,
-    roles: GuardianRole[],
+    actor: Actor,
+    roles: readonly PrincipalRole[],
   ): Promise<ControlCredentialView> {
     // Found outside the record, which names it; refused inside, as archived.
     const realm = await this.realms.findOne(realmId);
@@ -329,21 +348,21 @@ export class RealmControlService {
         }
         if (this.adminNodes.consoleActs) {
           throw new ConflictException(
-            'Console control is on on this guardian: do this in the console. ' +
-              'Control credentials are issued only with GUARDIAN_CONSOLE_CONTROL=off.',
+            'Console control is enabled on this guardian; use the console instead. ' +
+              'Control credentials are issued only when GUARDIAN_CONSOLE_CONTROL=off.',
           );
         }
         const adminOnly = powers.filter((p) => p !== 'subnets');
         if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
           throw new ForbiddenException(
-            `${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'are' : 'is'} guardian-admin's to hand out.`,
+            `Only an admin can grant the ${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
         const grants = await this.realms.grants();
         const withheld = powers.filter((p) => !grants[p]);
         if (withheld.length) {
           throw new ConflictException(
-            `The delegation this guardian holds does not grant ${withheld.join(' or ')}.`,
+            `This guardian's delegation does not grant ${withheld.join(' or ')}.`,
           );
         }
 
@@ -390,7 +409,7 @@ export class RealmControlService {
   private assertInService(node: NodeRow, what: string): void {
     if (node.status === 'revoked') {
       throw new ConflictException(
-        `${node.name} is revoked and is not ${what}; block it to shut it out now.`,
+        `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`,
       );
     }
   }
@@ -430,7 +449,7 @@ export class RealmControlService {
       nodeId: string | null;
       action: ControlAction;
       details: Record<string, unknown>;
-      actor: ControlActor;
+      actor: Actor;
     },
     run: () => Promise<A>,
     summarise: (answer: A) => R,
@@ -502,7 +521,10 @@ function toCompartmentsView(
   };
 }
 
-function toBlockView(block: BlockedPeer, node: NodeRow | undefined): BlockView {
+function toBlockView(
+  block: BlockedPeer,
+  node: Pick<NodeRosterRow, 'id' | 'name'> | undefined,
+): BlockView {
   return {
     anchorId: block.peer,
     nodeId: node?.id ?? null,

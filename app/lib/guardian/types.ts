@@ -21,11 +21,17 @@ export type Role = "user" | "auditor" | "manager" | "admin"
  * account dialogs offer and what a signed-in account with none is told to ask for.
  */
 export const ROLE_LADDER = [
-  { id: "guardian-admin", what: "shapes the overlay realm tree" },
-  { id: "guardian-manager", what: "commissions and revokes nodes" },
-  { id: "guardian-auditor", what: "reads everything, acts on nothing" },
-  { id: "guardian-user", what: "deploys machines it is handed" },
+  { id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
+  { id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
+  { id: "guardian-auditor", what: "Read-only access to all records." },
+  { id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
 ] as const
+
+/**
+ * The role an auditor from outside holds, apart from the ladder: it reaches
+ * the audits an admin admits its account to, and nothing else.
+ */
+export const EXTERNAL_AUDITOR = "guardian-external-auditor"
 
 /** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
 export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
@@ -94,7 +100,12 @@ export interface Deployment {
 
 /** The signed-in person, as the token says. */
 export interface Session {
-  role: Role
+  /** The highest role of the ladder held; none for an outside auditor. */
+  role: Role | null
+  /** Holds guardian-external-auditor and no role of the ladder: the console is its audits alone. */
+  externalAuditor?: boolean
+  /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */
+  subject: string
   name: string
   username: string
   initials: string
@@ -144,6 +155,8 @@ export interface ConfluxNode {
   flows: boolean
   revokedAt: string | null
   revokedBy: string | null
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null }
 }
 
 export interface RenewalRecord {

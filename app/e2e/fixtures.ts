@@ -14,6 +14,18 @@ export async function guardianAs(page: Page, change: Record<string, unknown>) {
 }
 
 /**
+ * The fixture console signed in as another tier: the session's role comes from
+ * the `guardian_fixture_role` cookie, which only the fixture mode reads. Call it
+ * before the first navigation. `external-auditor` is an outside auditor's
+ * account (Eve Marsh, e.marsh), holding guardian-external-auditor alone, which
+ * the fixtures' audit area answers as the API answers one.
+ */
+export async function asRole(page: Page, role: "user" | "auditor" | "manager" | "admin" | "external-auditor") {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_role", value: role, url }])
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.
@@ -89,7 +101,7 @@ export { expect }
 export async function settle(page: Page) {
   // The console's first read, if it is still in flight: its spinner animates
   // forever, so waiting on animations alone would not wait for it.
-  await expect(page.getByRole("status").filter({ hasText: "Reading the fleet" })).toHaveCount(0)
+  await expect(page.getByRole("status").filter({ hasText: "Loading fleet data" })).toHaveCount(0)
   await page.mouse.move(0, 0)
   await page.evaluate(() =>
     Promise.all(
@@ -103,18 +115,44 @@ export async function settle(page: Page) {
 
 export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768
 
-/** The phone's tab bar: four pages and More. */
-export const tabBar = (page: Page) => page.getByRole("navigation", { name: "Main pages" })
+/** The phone's tab bar: the products the role may use. */
+export const tabBar = (page: Page) => page.locator("nav[data-slot=tab-bar]")
 
-/** The sidebar's navigation, opening the phone's slide-over (the tab bar's More) first where there is one. */
-export async function sidebar(page: Page): Promise<Locator> {
-  if (isMobile(page)) {
-    await tabBar(page).getByRole("button", { name: "More" }).click()
-    const sheet = page.locator("[data-slot=sidebar][data-mobile=true]")
-    await expect(sheet).toBeVisible()
-    return sheet
-  }
-  return page.locator("[data-slot=sidebar-container]")
+/** A wide screen's sidebar: the rail of products, and beside it the current product's pages. */
+export const sidebar = (page: Page) => page.locator("[data-slot=sidebar-container]")
+
+/** A wide screen's rail: the products, and Stack & compliance and Settings at its foot. */
+export const rail = (page: Page) => sidebar(page).getByRole("navigation", { name: "Products", exact: true })
+
+/** A product's own pages: the sidebar beside the rail on a wide screen, the list on its overview on a phone. */
+export const productPages = (page: Page, product: string) =>
+  isMobile(page)
+    ? page.getByRole("navigation", { name: `${product} pages`, exact: true })
+    : sidebar(page).getByRole("navigation", { name: product, exact: true })
+
+/**
+ * Goes to a product, and to one of its pages, as a person would: the rail and
+ * the sidebar on a wide screen; the tab bar and the product's page list on a
+ * phone. A page's link may carry a count after its name.
+ */
+export async function openPage(page: Page, product: string, title?: string) {
+  const products = isMobile(page) ? tabBar(page) : rail(page)
+  await products.getByRole("link", { name: product, exact: true }).click()
+  if (!title) return
+  if (isMobile(page)) await expect(page).toHaveURL(new RegExp(`/${product.toLowerCase()}$`))
+  await productPages(page, product).getByRole("link", { name: new RegExp(`^${title}( |$)`) }).click()
+}
+
+/**
+ * Opens the account menu: at the rail's foot on a wide screen, in the header
+ * on a phone, where it also holds Stack & compliance and Settings.
+ */
+export async function accountMenu(page: Page): Promise<Locator> {
+  const where = isMobile(page) ? page.locator("header") : sidebar(page)
+  await where.getByRole("button", { name: /Rhea Okafor/ }).click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeVisible()
+  return menu
 }
 
 /** A dialog or sheet by its accessible name. Toasts are dialogs too, so the name matters. */
@@ -132,6 +170,34 @@ export const toast = (page: Page, text: string | RegExp) => page.locator("[data-
 export const nodeSheet = (page: Page, name: string) => page.locator("[data-slot=sheet-content]").filter({
   has: page.getByRole("heading", { name, exact: true }),
 })
+
+/**
+ * A facet's choice as the viewport offers it (Activity's, a table with facets
+ * beside it): beside the table on a wide screen, in the Filters sheet on a
+ * phone, which this opens. Its name is its words and its count.
+ */
+export async function facet(page: Page, label: string) {
+  if (isMobile(page)) {
+    if (!(await dialog(page, "Filters").isVisible())) await page.getByRole("button", { name: /^Filters/ }).click()
+    await expect(dialog(page, "Filters")).toBeVisible()
+  }
+  return page.getByRole("checkbox", { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d+$`) })
+}
+
+/**
+ * Ticks or clears a facet's choice, then waits for the address to follow; a
+ * phone's sheet then closes on the rows it leaves (`Show 4 entries`).
+ */
+export async function pickFacet(page: Page, label: string, on = true) {
+  const box = await facet(page, label)
+  await box.click()
+  if (on) await expect(box).toBeChecked()
+  else await expect(box).not.toBeChecked()
+  if (isMobile(page)) {
+    await dialog(page, "Filters").getByRole("button", { name: /^Show \d+ / }).click()
+    await expect(dialog(page, "Filters")).toHaveCount(0)
+  }
+}
 
 /** Rows of the first table on the page, header excluded. */
 export const tableRows = (page: Page) => page.locator("table tbody tr")
@@ -187,4 +253,80 @@ export async function commissionToReview(form: Locator, name: string) {
   await form.getByRole("button", { name: "Next" }).click()
   await form.getByRole("button", { name: "Next" }).click()
   await expect(form.getByRole("button", { name: "Commission and sign" })).toBeVisible()
+}
+
+/**
+ * A Discover page's scope sheet: on a phone, the button at the title's end
+ * opens it (the realm, the policy, the window, the network); a wide screen
+ * has the top bar's realm and the header's choices, so there is nothing to
+ * open. `closeScope` closes it with Done.
+ */
+export async function openScope(page: Page) {
+  if (!isMobile(page)) return
+  await page.getByRole("button", { name: /^Scope: / }).click()
+  await expect(dialog(page, "Scope")).toBeVisible()
+}
+
+export async function closeScope(page: Page) {
+  if (!isMobile(page)) return
+  await dialog(page, "Scope").getByRole("button", { name: "Done" }).click()
+  await expect(dialog(page, "Scope")).toHaveCount(0)
+}
+
+/**
+ * Chooses a Discover page's scope as the viewport offers it: a realm (by id),
+ * a policy, a window or a network (by the words its choice shows).
+ */
+export async function discoverScope(page: Page, change: { realm?: string; policy?: string; window?: string; network?: string }) {
+  await openScope(page)
+  if (change.realm !== undefined) {
+    if (isMobile(page)) {
+      // The choice is the address's, which follows the click a moment later: a click, then the state.
+      const radio = dialog(page, "Scope").locator(`input[type=radio][value="${change.realm}"]`)
+      await radio.click()
+      await expect(radio).toBeChecked()
+    } else await page.getByRole("combobox", { name: "Realm" }).selectOption(change.realm)
+  }
+  if (change.policy) await page.getByRole("tablist", { name: "Policy" }).getByRole("tab", { name: change.policy }).click()
+  if (change.window) await page.getByRole("tablist", { name: "Window" }).getByRole("tab", { name: change.window }).click()
+  if (change.network) {
+    if (isMobile(page)) await page.getByRole("tablist", { name: "Network" }).getByRole("tab", { name: change.network }).click()
+    else await page.getByRole("combobox", { name: "Network" }).selectOption({ label: change.network })
+  }
+  await closeScope(page)
+}
+
+/**
+ * Chooses the realm scope as the viewport offers it: the top bar's select on a
+ * wide screen; on a phone, the button at the title's end ("Realm: All
+ * realms"), opening the scope sheet, whose radio lands as it is chosen.
+ */
+export async function chooseRealm(page: Page, realm: string) {
+  if (!isMobile(page)) return page.getByRole("combobox", { name: "Realm" }).selectOption(realm)
+  await page.getByRole("button", { name: /^Realm: / }).click()
+  const sheet = dialog(page, "Scope")
+  // The choice is the address's, which follows the click a moment later: a click, then the state.
+  const radio = sheet.locator(`input[type=radio][value="${realm}"]`)
+  await radio.click()
+  await expect(radio).toBeChecked()
+  await sheet.getByRole("button", { name: "Done" }).click()
+  await expect(sheet).toHaveCount(0)
+}
+
+/** The realm scope a Protect page reads, as the viewport shows it: the top bar's select, or the scope sheet's choice. */
+export async function expectScope(page: Page, realm: string) {
+  if (!isMobile(page)) return expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue(realm)
+  await page.getByRole("button", { name: /^Realm: / }).click()
+  const sheet = dialog(page, "Scope")
+  await expect(sheet.locator(`input[type=radio][value="${realm}"]`)).toBeChecked()
+  await sheet.getByRole("button", { name: "Done" }).click()
+  await expect(sheet).toHaveCount(0)
+}
+
+/** The realm a Discover page reads, as the viewport shows it: the top bar's select, or the scope sheet's choice. */
+export async function expectRealm(page: Page, realm: string) {
+  if (!isMobile(page)) return expect(page.getByRole("combobox", { name: "Realm" })).toHaveValue(realm)
+  await openScope(page)
+  await expect(dialog(page, "Scope").locator(`input[type=radio][value="${realm}"]`)).toBeChecked()
+  await closeScope(page)
 }

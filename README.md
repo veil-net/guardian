@@ -7,14 +7,14 @@ components with no paid tier anywhere in the stack.
 
 It runs the operator's **own subtree of an overlay realm tree**: a realm root it
 holds the private half of, the sub-realms it delegates beneath it, and the
-machines it admits to each. It mints their credentials and renews them, with a
+nodes it admits to each. It mints their credentials and renews them, with a
 key that never leaves this host — so a deployment goes on running its own fleet
 whatever happens to the one edge that reaches upward.
 
 ```
-keycloak 26.8.1   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
-api               NestJS 11 — OIDC resource server; overlay realms and nodes
+api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
   │               no anchor: no listener, no membership, no peers
   └── admin nodes one anchord per realm, made with it, Credentials off: asks
@@ -22,7 +22,7 @@ api               NestJS 11 — OIDC resource server; overlay realms and nodes
                   compartments, networks -- for ten minutes when asked
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
 collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
-prometheus 3.15   the anchor_* metrics, under anchor's own names
+prometheus 3.16   the anchor_* metrics, under anchor's own names
 ```
 
 ## Documentation
@@ -36,6 +36,7 @@ prometheus 3.15   the anchor_* metrics, under anchor's own names
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
 | **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
+| **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates and TLS probes, made by conflux cert |
 | **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
@@ -45,9 +46,6 @@ attention to the known-gaps register.
 ## Quick start
 
 ```bash
-# 0. The anchor pair, given rather than built. The API supervises anchord.
-cp anchord-linux-amd64 anchorctl-linux-amd64 ./bin/
-
 # 1. The realm credential issued for this guardian, into secrets/.
 mkdir -m 700 secrets && cp ~/guardian_credential secrets/
 
@@ -60,9 +58,17 @@ $EDITOR .env.example
 #    the settings included, as secrets/.env -- then builds and starts it. caddy
 #    on 443 is the only port it publishes. --first-admin makes the first guardian
 #    admin, with a temporary password in secrets/first-admin.env; everyone after
-#    it is made in the console's Accounts page.
+#    it is made in the console's People page.
 ./setup.sh --first-admin <name>
 ```
+
+Nothing anchor-related is copied in. The API image takes conflux's release for
+the branch this checkout is on — `latest` on `main`, `dev-latest` on `dev` —
+and its `anchord` comes out of that, pinned to the genesis the credential must
+descend from: the API checks at boot, and will not run on one pinned elsewhere.
+The same release is what the console hands to nodes, and the API moves onto
+a newer one of its channel within the hour unless `GUARDIAN_CONFLUX_UPDATES=off`.
+See [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
 Nothing asks questions, so the same three steps are an unattended install.
 `secrets/` is the deployment: back it up. Re-running setup is always safe —
@@ -76,8 +82,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # your registry
-# NODE_BASE=registry.example/node-fips:24.22.0
+./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.2
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -91,40 +97,51 @@ assessment.
 
 ## CI
 
+Work goes through `dev`: a branch is cut from `dev` and its pull request opened
+against it, and `main` takes only `dev`, by a pull request the owner opens.
 `.github/workflows/ci.yml` runs on the organisation's self-hosted runner, on
-every pull request and push to `main`: the API's build and unit tests; the
-app's typecheck and browser tests (in Playwright's image, where its screenshot
+every pull request into either: the API's build and unit tests; the app's
+typecheck and browser tests (in Playwright's image, where its screenshot
 baselines are recorded); setup.sh, the compose file and the Caddyfile; and every
-image build. Lint, format and ShellCheck run locally, in the maintenance pass.
+image build, the API's from the base's conflux channel. Lint, format and
+ShellCheck run locally, in the maintenance pass. [docs/ci.md](docs/ci.md) has
+the branches, the jobs and the CI tree.
 
 On every pull request it also runs **the system suite** (`ci/system/run.sh`):
 the whole product, deployed by `setup.sh` with a real realm credential and
-sealed off from everything but its own machines. Two genesis nodes and two
-sub-realms of real conflux machines serve HTTP, TCP and DNS to each other; the
-suite proves what the overlay carries and what it refuses, reads the fleet's
-in-band telemetry, history and flows through the console, revokes, reboots and
-rebuilds machines, and drives every role -- accounts created in the console,
-first sign-ins with a one-time code, demotion, disabling, reset and deletion.
+sealed off from everything but its own nodes, each in its own container. Two
+genesis nodes and two sub-realms of real conflux nodes serve HTTP, TCP and DNS
+to each other; the suite proves what the overlay carries and what it refuses,
+reads the fleet's in-band telemetry, history and flows through the console,
+revokes, reboots and rebuilds nodes, and drives every role -- accounts created
+in the console, first sign-ins with a one-time code, demotion, disabling, reset
+and deletion.
 It runs here too:
 
 ```bash
-ci/system/run.sh --credential <offline realm credential> --bin <the pinned pair> [--keep]
+ci/system/run.sh --conflux <a conflux built around the CI pair> [--keep]
 ```
 
 Every check runs in a container, through `ci/run.sh` — the runner needs Docker
 and nothing else, and the same script runs any check locally:
 
 ```bash
-ci/run.sh node:24-trixie-slim api pnpm exec jest
-ci/run.sh node:24-trixie-slim app pnpm lint
+ci/run.sh node:26-trixie-slim api pnpm test
+ci/run.sh node:26-trixie-slim app pnpm lint
 ```
 
-The anchord pair is never committed. CI fetches anchor's pinned build from the
-`shelf` release of `veil-net/anchor`, verified against its manifest, with a
-one-hour token minted from the organisation's GitHub App — as conflux does
-(`.github/actions/anchor-bins`). With access to anchor, the same fetch fills
-`bin/` locally: `ANCHOR_RELEASE_TOKEN=$(gh auth token) node ci/anchor-bins.mjs`.
-Copying the pair in by hand works as ever.
+The suites run on **the CI tree** (`ci/tree/`): a genesis, a parent realm and a
+guardian realm, minted for tests and committed, since nothing real trusts it. A
+pinned `anchord` signs only beneath its own genesis, so CI builds the pair from
+anchor's source at the commit `api/proto/anchor.lock.json` names, pinned to that
+tree (`ci/anchor-pair.sh`), and a conflux around it from the commit the
+channel's release was built from (`ci/conflux-build.sh`). No binary is
+committed, and no credential secret is needed. The same scripts run locally:
+
+```bash
+ci/anchor-pair.sh ../anchor bin                    # anchor checked out at the lock's commit
+ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release's commit
+```
 
 The API's e2e suite and the app's live suite stay manual: one writes the
 stack's named volumes, the other needs a deployed stack. The system suite needs
@@ -143,20 +160,21 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | Jurisdiction profiles | Verified: `us-dod` and `uk-mod` both produce the expected Keycloak realm |
 | API — `/health`, `/health/ready`, `JwtAuthGuard`, `RolesGuard` | Verified healthy against real Keycloak-issued tokens |
 | `anchord` — supervised, gRPC, credential signing | Verified against the real binary, including the two things anchor does that prose gets wrong: a delegation chain verifies nothing on its own, and a credential's lifetime is the issuer's to choose -- anchor caps none, so Guardian's ninety-day node window is its own |
-| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, on the given `guardian.credentials` with the production-pinned `anchord` |
+| Overlay — ingestion, re-adoption, sub-realms, commissioning, manifests, renewal, revocation | Verified over the HTTP routes, on the CI tree's credential with an `anchord` pinned to it |
 | The delegation above — online renewal, a failing or slow traveller, offline re-issue and rejoin | Verified against a stub built from traveller's contract, on a network with no egress; issuing beneath an expired delegation, by the real-`anchord` unit specs |
-| conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux's own pinned build from its checkout |
+| conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux built from its checkout around the CI pair |
+| conflux by channel — the image's release fetched and checked, the pin proven at boot, the hourly updater, `GET /conflux` | Verified by the unit specs against the CI-pinned `anchord`; the API image from the base's channel in CI |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
 | Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |
-| The whole product, sealed — a production-chained credential, the pinned pair, conflux's release on eight machines in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
+| The whole product, sealed — the CI tree's credential, conflux built from the channel release's commit around the CI pair, in the API image and on eight nodes in two sub-realms: data and its refusals, in-band telemetry, history, flows, renewal, revocation, rebuilds, every role | Verified by the system suite (`ci/system/run.sh`), on every pull request |
 | `node-fips` base image | Written, opt-in, not built here (30–60 min compile) |
 
 Run it yourself — [api/README.md](api/README.md) has the prerequisites:
 
 ```bash
 cd api
-pnpm exec jest      # unit, including cases against the pinned anchord
+pnpm test           # unit, including cases against the pinned anchord
 pnpm test:e2e       # the whole stack, and conflux, against real containers
 ```
 
@@ -168,14 +186,14 @@ from an empty database and the schema's one migration is applied on each one. Ev
 named `guardian-e2e-*` and labelled, so a run killed half way through is swept by
 the next one.
 
-**Everything runs the production-pinned pair, on `guardian.credentials`** — the
-dedicated offline realm credential the maintainers hold, put at the repository
-root — so what the API verifies is the production chain, signed by the realm
-above. It never reads `secrets/guardian_credential`. Traveller is a stub built
+**Everything runs on the CI tree** — `ci/tree/guardian.credentials`, offline,
+with the pair in `bin/` pinned to its genesis — so what the API verifies is a
+real chain, signed by the realm above, under a pinned `anchord` that refuses any
+other. It never reads `secrets/guardian_credential`. Traveller is a stub built
 from its contract, which the suite drives through failure, a slow answer and a
 renewal, and then the deployment is handed the credential re-issued for
-offline. Beside it, `conflux.e2e-spec.ts` runs three machines on conflux's own
-pinned build against the same stack.
+offline. Beside it, `conflux.e2e-spec.ts` runs three nodes on a conflux built
+around the same pair, which the API image runs too.
 
 ## Layout
 
@@ -194,24 +212,30 @@ postgres/
   Dockerfile            Stock PostgreSQL + pgaudit
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
-bin/                    given         anchord + anchorctl, gitignored, ~40 MB
-collector/              Dockerfile    OTLP collector, one credential per node
+bin/                    CI-built      anchord + anchorctl pinned to ci/tree, for the suites; gitignored
+collector/              Dockerfile    OTLP collector, one credential per node; observed flows on to the API
 prometheus/             Dockerfile    the anchor_* metrics, anchor's own names
 api/
   src/anchor/           The daemon supervisor and its gRPC client
+  src/conflux/          conflux's release: fetched, checked, served, kept current
   src/realm/            The overlay realm tree
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
   src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
+  src/inventory/        The post-quantum inventory: the collector's observed flows in, risk out to auditors
+  src/pki/              Certificate authorities, certificates and TLS probes, on conflux cert (docs/certificates.md)
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
   e2e/                  the browser suite on fixtures, with its screenshots
   e2e-system/           the system suite's specs
 ci/
   run.sh                any check, in a container
-  system/               the system suite: sealed stack, machines, runner
+  tree/                 the CI tree: genesis, parent and guardian realm, for tests only
+  anchor-pair.sh        anchor's pair, from source, pinned to the CI tree
+  conflux-build.sh      conflux, from source, around that pair
+  system/               the system suite: sealed stack, nodes, runner
 docs/                   The documents indexed above
 ```
 
@@ -226,7 +250,7 @@ These are covered properly in the docs, but they surprise people:
   → [architecture.md](docs/architecture.md#database-stock-postgresql)
 
 - **No locally-managed passwords in the API.** Keycloak owns every credential.
-  The console's Accounts page creates people through Keycloak's admin API, and
+  The console's People page creates people through Keycloak's admin API, and
   the one password the API ever handles is a temporary one, shown once and kept
   nowhere. In brokered mode the agency IdP owns them and Guardian never sees one.
   → [identity.md](docs/identity.md)
@@ -244,7 +268,7 @@ These are covered properly in the docs, but they surprise people:
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
   → [fips.md](docs/fips.md#the-september-2026-deadline)
 
-- **A machine is commissioned, never enrolled.** Guardian serves no enrolment
+- **A node is commissioned, never enrolled.** Guardian serves no enrolment
   route at all: an operator commissions a node in advance, its identity is drawn
   here, and they are handed one file to install with `conflux enrol`. Anonymous
   self-service enrolment is the public realm's product and the opposite of this
@@ -264,7 +288,9 @@ These are covered properly in the docs, but they surprise people:
   delegated this realm a switch that stops an operator's fleet a month after a
   billing lapse. anchor cuts rather than revokes: every anchor beneath keeps its
   credential, its address and its realm, and two anchors in one realm exchange
-  data however badly the tree above them is broken.
+  data however badly the tree above them is broken. Nor, after a downgrade to
+  `pathLen` 0, to a sub-realm's own delegation that nothing can renew any more:
+  that sub-realm runs cut at its date rather than stopping.
   → [overlay.md](docs/overlay.md#who-renews-what)
 
 - **Two sub-realms may use the same address range.** An address is only ever
@@ -273,13 +299,13 @@ These are covered properly in the docs, but they surprise people:
   → [overlay.md](docs/overlay.md#what-may-talk-to-what)
 
 - **Revocation is refusing to renew.** Nothing is pushed and there is no list to
-  distribute, so the credential window is the revocation latency. anchor has
-  something faster — a block — and guardian publishes it, but no machine it
+  distribute, so revocation takes effect when the current credential expires. anchor has
+  something faster — a block — and guardian publishes it, but no node it
   commissions ever carries that power: a realm's admin node holds it for ten
   minutes around the operator's action, or, with console control off, an
   operator's conflux holds it on a fixed-term credential of a day at most. A
-  stolen machine can act on nothing.
-  → [compliance.md](docs/compliance.md#9-revocation-latency-is-a-credential-window)
+  stolen node can act on nothing.
+  → [compliance.md](docs/compliance.md#9-a-revoked-node-keeps-overlay-access-until-its-credential-expires)
 
 - **The FIPS surface got worse, and it is written down.** `anchord` signs
   credentials with ML-DSA, in Go, outside the validated OpenSSL this image links

@@ -4,7 +4,7 @@
 # CI does: as the calling user, with pnpm on PATH, after a frozen install.
 #
 #   ci/run.sh <image> <package> <command...>
-#   ci/run.sh node:24-trixie-slim api pnpm exec jest
+#   ci/run.sh node:26-trixie-slim api pnpm test
 #
 # The whole checkout is mounted at /repo, so a package still reaches ../bin.
 # Nothing it writes into the checkout is owned by root -- on a self-hosted runner
@@ -56,9 +56,12 @@ exec docker run --rm --init --ipc=host \
   bash -c '
     set -euo pipefail
     # pnpm on PATH, at the version package.json pins -- for anything the command
-    # itself starts, such as the webServer in playwright.config.ts.
-    mkdir -p "$HOME/bin" && corepack enable --install-directory "$HOME/bin" pnpm
-    export PATH="$HOME/bin:$PATH"
+    # itself starts, such as the webServer in playwright.config.ts. Node 25 and
+    # later ship without corepack (Playwright'"'"'s image is on 26), so an image
+    # that lacks it gets it from npm first, into the same directory.
+    mkdir -p "$HOME/bin" && export PATH="$HOME/bin:$PATH"
+    command -v corepack >/dev/null || npm install --global --prefix "$HOME" --no-fund --no-audit --loglevel=error corepack@0.36.0
+    corepack enable --install-directory "$HOME/bin" pnpm
     flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"
   ' _ "$@"

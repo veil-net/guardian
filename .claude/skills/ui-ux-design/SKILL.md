@@ -15,7 +15,7 @@ Read before starting:
 - [rules.md](rules.md): the eleven rules, each with what it means here.
   **Authoritative.** Every design and every diff is checked against it.
 - [patterns.md](patterns.md): the shared composites and how to build them
-  (button roles, `InfoTip`, `InlineEdit`, `Steps`, `DataToolbar`, the phone
+  (button roles, `InfoTip`, `InlineEdit`, `StepsForm`, `DataToolbar`, the phone
   list, motion presets).
 - [editable.md](editable.md): what the API lets each role change, so a design
   offers an edit only where a route takes it.
@@ -66,7 +66,10 @@ Load the `artifact-design` skill, then make the mock-up with the Artifact tool:
 names. One artboard per screen or state, laid out in rows:
 
 - desktop at 1440 wide as a fluid page (`expand: "fill"`), sheets and dialogs
-  at their real width (a sheet is 672, a dialog 512, a stepped dialog 576),
+  at their real width: a sheet is 672 (`sm:max-w-2xl`), a dialog 448
+  (`sm:max-w-md`, most forms) or 512 (`sm:max-w-lg`, one with a table or a
+  long value), a stepped dialog 576 (`stepsDialog`, `sm:max-w-xl`), as is the
+  command palette. None is left at the primitive's own 384,
   and a phone at 390 × 844 for every screen that changes on a phone;
 - a step-by-step flow is one interactive artboard (`is_interactive: true`) the
   user can click through;
@@ -84,9 +87,9 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
 
 ### 4. Implement what was approved
 
-- Add `motion` to `app/` once (`pnpm add motion`) if `package.json` lacks it,
-  and wrap the console once in `MotionConfig reducedMotion="user"` from a client
-  component (patterns.md, Motion).
+- Animate with `motion` through the presets in `components/console/motion.tsx`,
+  which already wraps the console in `MotionConfig reducedMotion="user"`
+  (patterns.md, Motion); never a second wrapper or a hand-rolled keyframe.
 - Build or reuse the composites in patterns.md before touching a view, so every
   page gets the same one. Extend `components/console/primitives.tsx` rather than
   restyling a page locally.
@@ -94,10 +97,11 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
   a component never calls `useQuery`, `useMutation` or `useQueryClient`. A
   refresh button is a hook too (patterns.md, Table toolbar).
 - Copy follows rules.md, rule 6: one short visible line at most, the rest in an
-  `InfoTip`.
+  `InfoTip`; and patterns.md, Wording: the console's terms (node, host network,
+  no cryptography, Not reporting), sentence case, actions named by their verb.
 - Update the e2e specs that pinned moved copy or roles in the same change, in
   all three suites: `e2e/` (fixtures), `e2e-system/` (the sealed stack with real
-  machines, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns
+  nodes, which CI runs) and `e2e-live/` (a deployed stack). A flow that turns
   into steps, a dialog that becomes an inline edit, a renamed button or label
   breaks the other two just as it breaks `e2e/`; walk each with the fixture spec
   that already passes beside it.
@@ -123,8 +127,9 @@ returns a Promise there, so an effect written `() => el.scrollIntoView()` hands
 React a cleanup that is not a function, and closing the form throws. Effects
 take a block body.
 
-`e2e-system/` needs the stack, real machines and the realm credential, so it
-runs in CI only; the change it needs is proved there.
+`e2e-system/` needs the whole stack and real nodes running conflux built for
+the CI tree (`ci/system/run.sh --conflux FILE`, `docs/ci.md`), so it is proved by
+CI's `system` job on the pull request into `dev`, before the merge.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
   redesign. Refresh them only through `e2e/docker.sh --update-snapshots` (the

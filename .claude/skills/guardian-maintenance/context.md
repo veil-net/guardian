@@ -23,7 +23,7 @@ forks, and no paid tier anywhere.
     beneath, and carrying no user data.
   - **Sub-realms:** delegated beneath it. Each is flat, and its nodes are
     members. Sub-realms may reuse address ranges.
-  - **Machines:** commissioned in advance into each realm. A machine is
+  - **Nodes:** commissioned in advance into each realm. A node is
     commissioned, never enrolled: guardian serves no enrolment route. The
     operator hands each node one manifest file to install with `conflux enrol`.
   - What a node does follows from where it sits. It is derived, not accepted.
@@ -91,14 +91,15 @@ forks, and no paid tier anywhere.
   never again. Each node gets its own collector credential, distinct from its
   renewal bearer. Prometheus uses anchor's own `anchor_*` metric names.
 - **Components:**
-  - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone, and
-    four operator roles. It owns every credential. The API never stores or
-    logs a password; in standalone mode its Accounts page may set a temporary
-    one in Keycloak, generated server-side, answered once to the admin who
-    asked, and changed at the first sign-in.
+  - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone,
+    four operator roles, and an outside auditor's role apart from them. It owns
+    every credential. The API never stores or logs a password; in standalone
+    mode the console's People page (Manage) may set a temporary one in
+    Keycloak, generated server-side, answered once to the admin who asked, and
+    changed at the first sign-in.
   - **Postgres:** stock upstream with pgaudit and pgcrypto, TLS enforced,
     least-privilege roles.
-  - **API:** NestJS 11, an OIDC resource server with `JwtAuthGuard` and
+  - **API:** NestJS 12, an OIDC resource server with `JwtAuthGuard` and
     `RolesGuard`. It supervises `anchord` as a child over gRPC on a `0600`
     socket. That `anchord` signs only: no listener, no membership, no peers.
     One more `anchord` per realm, Credentials off, hosts the realm's admin node:
@@ -113,12 +114,19 @@ forks, and no paid tier anywhere.
   host. The FIPS base (`build-node-fips.sh`, 30–60 minutes) is opt-in via
   `NODE_BASE`. Keycloak is strict FIPS regardless.
 - **Binaries:**
-  - The API image bakes in a pinned `anchord` and a lockdown `anchorctl`
-    (`linux-amd64`), pinned to the production genesis guardian descends from.
-  - They come from anchor's `make release`, or the `shelf` release verified
-    against its manifest. For air-gapped installs they are provided in `bin/`.
-  - They are never committed (`bin/` is gitignored). `anchoradmin` never enters
-    guardian.
+  - The API runs the pinned `anchord` and lockdown `anchorctl` (`linux-amd64`)
+    out of conflux, which carries them: the newest conflux release of the
+    branch's channel (`latest` on `main`, pinned to the production genesis;
+    `dev-latest` on `dev`, pinned to the dev genesis), checked and staged when
+    the image is built, and replaced by a newer release of the same channel by
+    the hourly updater once its `anchord` has proven it signs beneath this
+    realm (off with `GUARDIAN_CONFLUX_UPDATES=off`). An air-gapped install hands
+    one over (`setup.sh --conflux`), which is never replaced.
+  - Nodes get conflux from the console (`GET /conflux/:name`), every platform
+    of the release the API runs.
+  - Nothing binary is committed. `anchoradmin` never enters guardian. The suites
+    run a pair and a conflux built pinned to the CI tree (`ci/tree/`), which no
+    deployment uses.
 - **`secrets/` is the deployment.** `setup.sh` never overwrites anything in it
   without `--force`.
 - **Relationships:**
@@ -144,8 +152,8 @@ forks, and no paid tier anywhere.
 - Also in scope:
   - operators and their roles (separation of duties across the four roles,
     break-glass, the bootstrap admin)
-  - anyone who can reach Caddy: the console, the API, the machine renewal route
-    with its node bearer, and the OTLP endpoint
+  - anyone who can reach Caddy: the console, the API, the node renewal route
+    with its bearer, and the OTLP endpoint
   - the `anchord` socket and child process
   - secrets at rest (`secrets/`, sealed columns, keystores) and in transit (TLS
     everywhere internally)

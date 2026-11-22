@@ -13,17 +13,56 @@ import { randomToken, type Session } from "@/lib/server/session"
  * Limited to the operator routes, and a change must come from this console's
  * own origin.
  */
-const ALLOWED = new Set(["guardian", "realms", "accounts", "auth", "health"])
+const ALLOWED = new Set([
+  "guardian",
+  "realms",
+  "accounts",
+  "auth",
+  "health",
+  "conflux",
+  "pki",
+  "audit",
+  "inventory",
+  // Every realm's control record, and its file: each a first segment of its own.
+  "control-events",
+  "control-events.csv",
+])
 const FIXTURE_COOKIE = "guardian_fixture"
+/** The tier a fixture session is tried as (`lib/server/console.ts`): the fixtures' audit area answers by it. */
+const FIXTURE_ROLE = "guardian_fixture_role"
 
 /**
- * The largest body forwarded: the API's own limit (Nest's default JSON body,
- * 100 KB), so nothing the API would refuse is held here first. Every operator
- * write is a few hundred bytes.
+ * The largest body forwarded, in bytes: the API's own limit (Nest's default
+ * JSON body, 100 KB), so nothing the API would refuse is held here first. Every
+ * operator write is a few hundred bytes.
  */
 const MAX_BODY = 100_000
 
 const unavailable = (message: string) => NextResponse.json({ message }, { status: 503 })
+
+/**
+ * A request's body as text, read as it streams in and given up on as soon as
+ * it passes `MAX_BODY` bytes, whatever its Content-Length said or left out:
+ * null then. A body sent in chunks names no length, so the header alone stops
+ * nothing.
+ */
+async function bodyWithin(request: NextRequest): Promise<string | null> {
+  if (!request.body) return ""
+  const reader = request.body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0
+  let text = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + decoder.decode()
+    size += value.byteLength
+    if (size > MAX_BODY) {
+      await reader.cancel()
+      return null
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+}
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params
@@ -37,6 +76,16 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   const origin = live
     ? new URL(liveConfig().appUrl).origin
     : `${request.nextUrl.protocol}//${request.headers.get("host")}`
+  // Reads included: a page on a sibling subdomain can have the browser fetch a
+  // route here, an <img> say, and SameSite=Lax lets the cookie ride along. Some
+  // reads are acts -- a manifest fetch is logged against the operator, and a
+  // node's networks are asked of the machine -- so anything a browser marks as
+  // not this origin's own (or typed in, "none") is refused. No header at all is
+  // no current browser, and no cookie rides on it.
+  const site = request.headers.get("sec-fetch-site")
+  if (site !== null && site !== "same-origin" && site !== "none") {
+    return NextResponse.json({ message: "Cross-site request refused." }, { status: 403 })
+  }
   if (request.method !== "GET" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
@@ -44,8 +93,8 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     if (request.method === "GET" || request.method === "HEAD") return undefined
     const tooLarge = () => NextResponse.json({ message: "The request is too large." }, { status: 413 })
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return tooLarge()
-    const text = await request.text()
-    return text.length > MAX_BODY ? tooLarge() : text
+    const text = await bodyWithin(request)
+    return text === null ? tooLarge() : text
   }
 
   if (!live) {
@@ -58,8 +107,13 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
     }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
-    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed)
-    const res = NextResponse.json(answer.body, { status: answer.status })
+    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
+      role: request.cookies.get(FIXTURE_ROLE)?.value,
+    })
+    // A file — an export, a conflux build — arrives as the API sends one: its own type and name.
+    const res = answer.headers
+      ? new NextResponse(String(answer.body), { status: answer.status, headers: answer.headers })
+      : NextResponse.json(answer.body, { status: answer.status })
     if (!request.cookies.has(FIXTURE_COOKIE)) {
       res.cookies.set(FIXTURE_COOKIE, id, { httpOnly: true, sameSite: "lax", path: "/" })
     }
@@ -108,10 +162,14 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       if (!current) return ended()
       res = await call(current.session)
     }
-    return new NextResponse(res.status === 204 ? null : await res.text(), {
-      status: res.status,
-      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
-    })
+    // The body as the API sent it, byte for byte: most answers are JSON, but a
+    // conflux build (GET /conflux/:name) is a binary that text would corrupt.
+    const headers = new Headers({ "Content-Type": res.headers.get("content-type") ?? "application/json" })
+    for (const name of ["content-length", "content-disposition", "etag"]) {
+      const value = res.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+    return new NextResponse(res.status === 204 ? null : res.body, { status: res.status, headers })
   } catch {
     return unavailable("The API cannot be reached. Try again in a moment.")
   }

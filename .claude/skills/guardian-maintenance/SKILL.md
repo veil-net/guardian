@@ -1,14 +1,16 @@
 ---
 name: guardian-maintenance
-description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included. Syncs guardian with the anchor sibling (proto contract, anchord behaviour, manifest formats, binaries) and with traveller (the guardian renewal API and the conventions guardian mirrors), rebuilds and verifies the pinned anchord/anchorctl pair, updates dependencies and images, audits, optimizes and consolidates area by area, verifies everything, and keeps this skill accurate. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor or traveller, or after either has changed; or to rebuild guardian's anchor binaries.
+description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from dev. Syncs guardian with anchor's dev (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits, optimizes and consolidates area by area, keeps this skill accurate, then verifies the branch in CI on a pull request into dev and merges it there. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
 ---
 
 # Guardian maintenance
 
 One pass over the whole guardian repo. It brings guardian in line with the
-current `anchor` and `traveller` siblings, rebuilds the anchor binaries, updates
-dependencies, then audits, fixes, optimizes and consolidates every area, verifies
-the result, and keeps this skill accurate. The base is always `main`.
+current `anchor`, `traveller` and `conflux` siblings, rebuilds the binaries the
+suites run, updates dependencies, then audits, fixes, optimizes and consolidates
+every area, verifies the result, and keeps this skill accurate. It starts from an
+up-to-date `dev` and ends in a pull request into `dev`, merged once CI is green
+(`CLAUDE.md`; `docs/ci.md`, Branches).
 
 Read every file here before step 1:
 
@@ -28,16 +30,18 @@ files. Nothing from it is committed. **Plan mode:** run step 1's checks read-onl
 (no switch, pull or branch), then produce the plan for steps 2 to 9 without
 making changes.
 
-## The credential you are given
+## The CI tree
 
-The user puts **`guardian.credentials`** at the repository root before a run: a
-dedicated, offline realm credential under the production genesis (no renewal
-pair), gitignored and 0600. It is what every test that needs a realm credential
-runs on, because every binary here is the pinned build (below) and a pinned
-`anchord` issues only beneath its own genesis. Never print it, copy it into
-`secrets/`, commit it, or use it as a deployment's credential. If it is missing
-or expired, stop and ask for one (`reference.md` says what a run does when the
-user says CI covers it instead).
+Every test that needs a realm credential runs on **`ci/tree/guardian.credentials`**:
+an offline guardian realm under a genesis of guardian's own, minted with anchor's
+`anchoradmin` and committed, because nothing real trusts it (`ci/tree/README.md`,
+`docs/ci.md`). A pinned `anchord` issues only beneath its own genesis, so the
+suites run binaries built here pinned to that tree: the pair
+(`ci/anchor-pair.sh`) and a conflux around it (`ci/conflux-build.sh`). Every
+`anchord` anchor or conflux publishes is pinned to the production or the dev
+genesis and refuses this tree, as these refuse every other. The run needs no
+credential from the user. The tree expires on 2036-11-01; re-minting it is the
+user's call (`ci/tree/README.md`).
 
 ## Hazards
 
@@ -50,36 +54,34 @@ These cost something that can't be undone. Check each one before acting.
 - **`make release` mints a new genesis** when its pin file is missing, and
   `../anchor/genesis/` is no scratch tree: it has held a genesis key beside a
   pin equal to production's, so treat it as the production genesis key. Never
-  read it or build against it. Always build with `GENESIS_DIR` pointed at a
-  scratch folder holding only the production pin (`reference.md`, Binaries).
-- **Always the pinned binaries.** Every build and every test uses the
-  production-pinned pair in `bin/` and conflux's own pinned build (or the
-  release `ci/system/conflux.lock.json` names). Never build or run an unpinned
-  anchor, never mint a throwaway genesis, and never rebuild conflux against an
-  unpinned anchor. Test images never take the deployment's tags: the e2e suite
-  builds `guardian-e2e/*`, and compose's own `guardian/*:<version>` tags are the
-  deployment's, so anything built from a second checkout must not reuse them.
+  read it or build against it. The pair is built only by `ci/anchor-pair.sh`,
+  which mounts `ci/tree/` read-only with its pin, so nothing mints
+  (`reference.md`, Binaries).
+- **Always pinned binaries.** Every suite runs the pair pinned to the CI tree
+  and the conflux built around it; a deployment's image runs conflux's own
+  release of its channel. Never build or run an unpinned anchor for guardian,
+  never mint a genesis but the CI tree's (and that only when the user asks), and
+  never put the CI tree's credential or binaries in a deployment. Test images
+  never take the deployment's tags: the e2e suite builds `guardian-e2e/*`, and
+  compose's own `guardian/*:<version>` tags are the deployment's, so anything
+  built from a second checkout must not reuse them.
 - **Starting a database over loses its fleet.** A schema change regenerates the
   one migration (`rules.md` Rule 4), and a deployment's guardian database is
   then started over. Never do that to this host's own stack unless the user
   says so; the suites run on throwaway databases of their own.
 - **Tests never reach a real `renewalUrl`**, and never ingest this host's
-  `secrets/guardian_credential`: only `guardian.credentials`.
-- **`guardian.credentials` is production-chained.** It runs only sealed: through
-  `ci/system/run.sh` (its own copy of the tree, under its own names), or a
-  suite that, like it, has no egress and copies it nowhere but its own run.
+  `secrets/guardian_credential`: only the CI tree's.
 
 ## Workflow
 
 ### 1. Sync
 
-Check out `main`, pull, and branch `maintenance/<date>`. Then fetch `../anchor`,
-`../traveller` and `../conflux`, and fast-forward each to the branch
-`siblings.md` names for it (conflux's current code is not on its default
-branch). The commands are in `siblings.md`. Record which branch each sibling was on. If
-anchor or traveller is missing, stop and say so. If conflux is missing, note it
-and skip the conflux suite. A dirty or stale sibling is never synced or built
-against.
+Switch to `dev`, fast-forward it from origin, and branch `maintenance/<date>`
+from it, never from `main` (`CLAUDE.md`). Then fetch `../anchor`, `../traveller`
+and `../conflux`, and fast-forward each to its `dev`, which guardian's `dev`
+follows. The commands are in `siblings.md`. Record which branch each sibling was
+on. If any is missing, stop and say so: conflux builds the binaries the suites
+run. A dirty or stale sibling is never synced or built against.
 
 ### 2. Sync with anchor and traveller (before dependencies)
 
@@ -98,7 +100,9 @@ against.
    - `realm/` (chain, `pathLen`, expiry, `CutDepth`, `severedAt`)
    - `conflux-node.credential.ts` (lifetimes)
    - `observability/`, `collector/`, `prometheus/` (metric names)
-   - `ci/anchor-bins.mjs` and `api/Dockerfile` (release names, shelf manifest)
+   - `ci/anchor-pair.sh` (anchor's `make release`, `GENESIS_DIR`, the lockdown
+     probe)
+   - `collector/config.yaml` (`anchor.observed_flow`, `anchor.circuit`)
 3. **Traveller API.** Diff the guardian-facing routes and the credential schema
    in `siblings.md` against `guardian.service.ts` (`renewDelegation`),
    `guardian.credential.ts`, `setup.sh`, the e2e support, and the docs: path,
@@ -107,7 +111,12 @@ against.
 4. **Traveller conventions.** Diff each mirrored pair in `siblings.md` and carry
    over fixes and conventions.
 5. **conflux.** Diff `docs/contracts/guardian-node.md` against conflux's side, in
-   both directions.
+   both directions, and guardian's conflux release handling
+   (`api/src/conflux/`, `api/scripts/conflux.mjs`, the `api/Dockerfile` conflux
+   stages, `ci/conflux-build.sh`) against conflux's releases: asset names,
+   `SHA256SUMS`, `conflux version`, the embedded pair, `make build`. And the
+   certificate toolkit the API drives (`api/src/pki/`): `conflux cert`'s flags,
+   JSON answers, exit codes and CA directory (`siblings.md`).
 6. **Adapt.** Update guardian's code, tests, fixtures, scripts, Dockerfiles, CI
    and docs to match. Adopt anchor's and traveller's breaking changes directly,
    with no compatibility layer. The exception is the fixed contracts (Rule 3):
@@ -115,26 +124,21 @@ against.
    `context.md` (for example, a traveller change that would make guardian depend
    on being online), don't touch it. Flag it.
 
-### 3. Build and verify the anchor binaries
+### 3. Build the CI binaries, and check the conflux releases
 
 Follow `reference.md` (Binaries):
 
-1. Build the pinned pair with anchor's `make release` from the production pin.
-   Copy only `anchord-linux-amd64` and `anchorctl-linux-amd64` into `bin/`.
-2. If that's impossible, fetch the shelf with `ci/anchor-bins.mjs`, but only when
-   the shelf is at the synced anchor commit. Otherwise leave `bin/` untouched and
-   flag it.
-3. Verify:
-   - `bin/` holds exactly the two files, with matching digests
-   - `anchorctl` is the lockdown build
-   - no `anchoradmin*` anywhere
-   - the pin matches the `release` pin a credential names
-   - the API image builds with the `anchorbin` context
-4. Leave conflux on its own pinned build: never rebuild it against an unpinned
-   anchor. Record its digests before the run and confirm them after.
+1. The pair: `ci/anchor-pair.sh` from anchor at the proto lock's commit, into
+   `bin/`, pinned to the CI tree.
+2. conflux: `ci/conflux-build.sh` from conflux at the commit its `dev-latest`
+   release was built from, around that pair, into `$S/conflux`.
+3. Verify: what each script checks itself (the lockdown `anchorctl`, the pair
+   conflux carries), no `anchoradmin*` anywhere, `git ls-files bin` empty, the
+   pinned `anchord` verifying the CI tree's chain, and the API image building
+   from each channel's real release (`latest`, `dev-latest`).
 
-Never build an unpinned pair, and never commit a binary. Afterwards, the
-anchor and conflux trees show no tracked-file change.
+Never commit a binary. Afterwards, the anchor and conflux trees show no
+tracked-file change.
 
 ### 4. Update dependencies
 
@@ -143,8 +147,10 @@ anchor and conflux trees show no tracked-file change.
    Postgres/pgaudit, Prometheus, the collector, Caddy, the Node base, ShellCheck,
    pnpm), and the GitHub Actions versions, to their latest stable releases. Then
    install, build, and typecheck.
-2. Keep `node-fips/` and `build-node-fips.sh` on the stock base's Node version,
-   but don't build the FIPS base unless told.
+2. Keep `node-fips/` and `build-node-fips.sh` on a Node LTS line, taking its
+   newest release on that line (a security release above all); move it to a
+   new line deliberately, as its own change, not because the stock base moved.
+   Don't build the FIPS base unless told.
 3. Respect these limits:
    - **Licence:** refuse a version that changes to a non-permissive licence, and
      flag it.
@@ -182,17 +188,16 @@ performance rules. For each area:
 Run everything below and fix what fails.
 
 - **API:**
-  - ESLint, Prettier, build, and `jest`, its real-`anchord` cases on the pinned
-    pair and `guardian.credentials`
-  - `pnpm test:e2e` once in full, on the pinned pair, `guardian.credentials`
-    and conflux's pinned build. It must cover online renewal against a
+  - ESLint, Prettier, build, and `jest`, its real-`anchord` cases on the CI pair
+    and the CI tree
+  - `pnpm test:e2e` once in full, on the CI pair, the CI tree and the conflux
+    built around them (`CONFLUX_SRC`). It must cover online renewal against a
     traveller-contract stub and no egress at all. Anything skipped, or any case
     that didn't reach a real `anchord`, Keycloak, or conflux, is a failure.
 - **Console:** lint, typecheck, and `app/e2e/docker.sh`. Update baselines only
   for intended visual changes.
-- **System suite:** `ci/system/run.sh --credential guardian.credentials --bin
-  bin` once in full, from a full clone of the branch (CI runs it on every pull
-  request, on the same credential held as a repository secret).
+- **System suite:** CI's `system` job on the pull request (step 9), or locally
+  `ci/system/run.sh --conflux "$S/conflux"` from a full clone of the branch.
 - **Deployment:**
   - ShellCheck
   - `setup.sh --help`
@@ -202,8 +207,9 @@ Run everything below and fix what fails.
   - `actionlint`
   - every image build on the stock Node base (the FIPS base only if an image
     already exists)
-- **Clean slate**, if the host allows it: `guardian.credentials`, egress
-  blocked, `setup.sh --skip-build`, then `test:e2e:live` (`reference.md`). Not
+- **Clean slate**, if the host allows it: the CI tree's credential and
+  `setup.sh --conflux "$S/conflux"`, egress blocked, then `test:e2e:live`
+  (`reference.md`). Not
   on a host whose own stack would have to give up its image tags or TLS volumes
   without them being restored exactly.
 - **Local utility checks:** vulnerability and licence scans, `proto:check`, and
@@ -232,17 +238,33 @@ concise, with detail in the supporting files. Never edit `context.md` or
 `rules.md`: propose changes to them in the summary. Commit skill updates on the
 same branch.
 
-### 9. Finish
+### 9. Verify in CI, merge, finish
 
-Commit on the branch, in reviewable commits by area. Don't push, open a PR,
-publish images, or deploy unless told. Write no report file. Switch each sibling
-back to the branch it was on. End with a brief summary covering:
+Commit on the branch, in reviewable commits by area. Then (commands in
+`reference.md`, CI):
+
+- Push the branch and open a pull request against `dev`, naming the base
+  (`--base dev`): `main` is the default branch, and `branch-flow` fails a pull
+  request into it. The body is the summary below.
+- Watch the run. On a failure, read the failed steps' logs, fix the cause on the
+  branch, rerun the local checks the fix touched, push, and watch again, until
+  one run is green throughout. Fix what is wrong, the code or the test; never
+  skip or weaken a test. A run that never starts means the runner is down: stop
+  and say so.
+- Merge into `dev` (a merge commit) and fast-forward local `dev`. Never open or
+  merge a pull request into `main`: that is the owner's, from `dev`. Publish no
+  image and deploy nothing.
+
+Write no report file. Switch each sibling back to the branch it was on. End with
+a brief summary, the same as the pull request's body, covering:
 
 - the anchor, traveller and conflux commits synced against, and what changed as
   a result, traveller API contract changes included
 - the proto lock change
-- the binaries built or fetched: from which source, with which pin, and any
+- the binaries built (the pair's anchor commit, conflux's commit, their
+  digests), the conflux releases each channel's image took, and anything
   skipped, with the reason
+- the pull request, and each failure CI caught on the way to green, with its fix
 - the online, offline and expired scenario results
 - before/after numbers
 - CI/CD changes, and which couldn't be verified without pushing

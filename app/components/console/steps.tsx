@@ -9,13 +9,13 @@
  */
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { CheckIcon, TriangleAlertIcon } from "lucide-react"
+import { CheckIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { FieldError } from "@/components/ui/field"
-import { Meter, Note } from "@/components/console/primitives"
+import { ProblemText, type FieldProblem } from "@/components/console/form-field"
+import { StatusDot } from "@/components/console/primitives"
 import { stepMotion } from "@/components/console/motion"
 
 /** The `DialogContent` classes of a dialog that holds a `StepsForm`: header, steps, a scrolling body, the footer. */
@@ -27,15 +27,27 @@ export interface Step {
 }
 
 /**
- * Numbered steps on a wide screen, "Step 2 of 4 · Identity" on a phone, and the
- * progress under both. A step already done is a way back to it.
+ * The labelled step header: where the flow is in words ("Step 2 of 4 ·
+ * Identity"), announced as it changes, over a bar per step that fills as the
+ * flow moves, each step's number and name under its bar (on a wide screen).
+ * A step already done is a way back to it.
  */
 export function StepsHeader({ steps, at, onGo }: { steps: Step[]; at: number; onGo: (i: number) => void }) {
   return (
     <div className="flex flex-col gap-2">
-      <ol className="hidden items-center gap-2 sm:flex">
+      <p aria-live="polite" className="flex items-baseline gap-1.5 text-xs">
+        <span className="font-semibold">
+          Step {at + 1} of {steps.length}
+        </span>
+        <span aria-hidden className="text-muted-foreground">
+          ·
+        </span>
+        <span className="text-foreground/60">{steps[at].label}</span>
+      </p>
+      <ol aria-label="Steps" className="grid auto-cols-fr grid-flow-col gap-1">
         {steps.map((s, i) => (
-          <li key={s.id} className="flex min-w-0 flex-1 items-center gap-2 last:flex-none">
+          <li key={s.id} className="flex min-w-0 flex-col gap-2">
+            <span aria-hidden className={cn("h-1", i <= at ? "bg-primary dark:bg-sidebar-primary" : "bg-border")} />
             <button
               type="button"
               disabled={i >= at}
@@ -43,7 +55,7 @@ export function StepsHeader({ steps, at, onGo }: { steps: Step[]; at: number; on
               aria-label={i < at ? `Back to ${s.label}` : undefined}
               onClick={() => onGo(i)}
               className={cn(
-                "flex min-w-0 items-center gap-2 text-xs outline-none enabled:cursor-pointer enabled:hover:underline focus-visible:underline",
+                "flex min-w-0 items-center gap-2 text-left text-xs outline-none enabled:cursor-pointer enabled:hover:underline focus-visible:underline max-sm:hidden",
                 i === at ? "font-semibold text-foreground" : i < at ? "text-foreground" : "text-muted-foreground"
               )}
             >
@@ -54,22 +66,17 @@ export function StepsHeader({ steps, at, onGo }: { steps: Step[]; at: number; on
                   i < at
                     ? "bg-primary text-primary-foreground"
                     : i === at
-                      ? "ring-1 ring-primary dark:ring-sidebar-primary"
-                      : "ring-1 ring-border"
+                      ? "ring-1 ring-primary ring-inset dark:ring-sidebar-primary"
+                      : "ring-1 ring-border ring-inset"
                 )}
               >
                 {i < at ? <CheckIcon className="size-3" /> : i + 1}
               </span>
               <span className="truncate">{s.label}</span>
             </button>
-            {i < steps.length - 1 && <span aria-hidden className="h-px min-w-3 flex-1 bg-border" />}
           </li>
         ))}
       </ol>
-      <p className="text-xs text-muted-foreground sm:hidden">
-        Step {at + 1} of {steps.length} · <span className="font-medium text-foreground">{steps[at].label}</span>
-      </p>
-      <Meter value={((at + 1) / steps.length) * 100} tone="ok" label={`Step ${at + 1} of ${steps.length}`} />
     </div>
   )
 }
@@ -113,21 +120,33 @@ export function StepsForm({
   flow,
   check,
   onSubmit,
+  submitHref,
   submitLabel,
   pendingLabel,
   pending,
   blocked,
   error,
   setError,
+  setProblem,
   children,
 }: {
   title: React.ReactNode
   description: React.ReactNode
   steps: Step[]
   flow: Flow
-  /** What is wrong with the step being left, in words, or null to move on. */
-  check?: (at: number) => string | null
-  onSubmit: () => void
+  /**
+   * What is wrong with the step being left, or null to move on: the words, or
+   * a field's own problem, said under that field when the dialog takes it
+   * (`setProblem`), under the step otherwise.
+   */
+  check?: (at: number) => string | FieldProblem | null
+  /** The last step's action; with `submitHref`, run as its link is followed, and `false` stops the link. */
+  onSubmit: () => void | false
+  /**
+   * The last step's action is a link the browser follows (a file it saves, as
+   * a pack is built): its button is that link, and Enter follows it too.
+   */
+  submitHref?: string
   submitLabel: string
   pendingLabel: string
   pending: boolean
@@ -135,17 +154,25 @@ export function StepsForm({
   blocked?: string
   error: string
   setError: (error: string) => void
+  /** Sets the field-level problem the dialog holds and draws under its field (`FormField`). */
+  setProblem?: (problem: FieldProblem | null) => void
   /** The step at `flow.at`. */
   children: React.ReactNode
 }) {
-  const go = (i: number) => {
+  const link = React.useRef<HTMLAnchorElement>(null)
+  const clear = () => {
     setError("")
+    setProblem?.(null)
+  }
+  const go = (i: number) => {
+    clear()
     flow.go(i)
   }
   const next = () => {
-    const problem = check?.(flow.at) ?? null
-    if (problem) return setError(problem)
-    setError("")
+    const found = check?.(flow.at) ?? null
+    clear()
+    if (typeof found === "string") return setError(found)
+    if (found) return setProblem ? setProblem(found) : setError(found.message)
     flow.next()
   }
 
@@ -153,7 +180,8 @@ export function StepsForm({
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        if (flow.last) onSubmit()
+        if (flow.last && submitHref) link.current?.click()
+        else if (flow.last) onSubmit()
         else next()
       }}
       className="contents"
@@ -167,14 +195,14 @@ export function StepsForm({
 
       <div className="-mx-4 overflow-y-auto px-4 py-1">
         {blocked && (
-          <Note role="alert" className="mb-4 flex gap-2 text-foreground">
-            <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0 text-destructive" />
-            {blocked}
-          </Note>
+          <div role="alert" className="mb-4 flex gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
+            <StatusDot tone="bad" className="mt-1.5 size-2" />
+            <b className="font-semibold">{blocked}</b>
+          </div>
         )}
         <StepBody at={flow.at} dir={flow.dir}>
           {children}
-          {error && <FieldError>{error}</FieldError>}
+          {error && <ProblemText>{error}</ProblemText>}
         </StepBody>
       </div>
 
@@ -185,7 +213,20 @@ export function StepsForm({
             Back
           </Button>
         )}
-        {flow.last ? (
+        {flow.last && submitHref ? (
+          <a
+            ref={link}
+            href={submitHref}
+            download
+            aria-disabled={blocked ? true : undefined}
+            onClick={(e) => {
+              if (blocked || onSubmit() === false) e.preventDefault()
+            }}
+            className={cn(buttonVariants(), blocked && "opacity-50")}
+          >
+            {submitLabel}
+          </a>
+        ) : flow.last ? (
           <Button type="submit" disabled={!!blocked || pending} focusableWhenDisabled className="data-disabled:opacity-50">
             {pending ? pendingLabel : submitLabel}
           </Button>
@@ -200,7 +241,7 @@ export function StepsForm({
 }
 
 /**
- * The last step: every choice once more, each with the way back to the step
+ * The last step: every choice once more, each with a Change back to the step
  * that made it, and what the operator must know before acting (`children`).
  */
 export function StepsReview({
@@ -230,9 +271,9 @@ export function StepsReview({
                 size="xs"
                 className="h-auto px-0 dark:text-sidebar-primary"
                 onClick={() => onEdit(step)}
-                aria-label={`Edit ${k.toLowerCase()}`}
+                aria-label={`Change ${k.toLowerCase()}`}
               >
-                Edit
+                Change
               </Button>
             </dd>
           </div>

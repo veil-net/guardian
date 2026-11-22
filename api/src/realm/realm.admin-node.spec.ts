@@ -95,8 +95,11 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     return { realm };
   };
 
-  /** A sealer that only wraps, and an insert that returns what it was given. */
-  const service = () => {
+  /**
+   * A sealer that only wraps, and an insert that returns what it was given.
+   * `resignable` is whether the guardian can still re-sign the sub-realm.
+   */
+  const service = (resignable = true) => {
     const sealer = {
       seal: (value: Buffer) => ({ sealed: value.toString('base64') }),
       open: (sealed: { sealed: string }) =>
@@ -119,6 +122,8 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       sealer,
       new ConfigService({}),
     );
+    // Read from the guardian realm's row, which this suite has no database for.
+    jest.spyOn(realms, 'resignable').mockResolvedValue(resignable);
 
     return { realms, tx, inserted };
   };
@@ -169,7 +174,7 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       days: 2 / 24,
     });
 
-    expect(minted.identitySeed).toHaveLength(32);
+    expect(minted.identitySeed).toHaveLength(64);
     const read = await signer.inspectCredential(
       Buffer.from(minted.chain, 'base64'),
       inline(given.genesis),
@@ -187,6 +192,39 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     expect(minted.notAfter.getTime() - minted.issuedAt.getTime()).toBe(
       2 * 3_600_000,
     );
+  });
+
+  /**
+   * The run cut, against the real signer: a sub-realm this guardian can no
+   * longer re-sign does not end its credentials with its delegation, and anchor
+   * signs and verifies one that outlives it.
+   */
+  it('clamps to a sub-realm delegation it can renew, and signs past one it cannot', async () => {
+    const { realm } = await subRealm();
+    const asked = () => ({
+      taint: 'guardian-cli-00ff',
+      powers: ['block' as const],
+      days: 3,
+    });
+
+    const clamped = await service(true).realms.mintControlAnchor(
+      realm,
+      asked(),
+    );
+    expect(clamped.notAfter.getTime()).toBe(
+      Math.floor(realm.notAfter.getTime() / 1000) * 1000,
+    );
+
+    const cut = await service(false).realms.mintControlAnchor(realm, asked());
+    expect(cut.notAfter.getTime()).toBeGreaterThan(realm.notAfter.getTime());
+    expect(cut.notAfter.getTime() - cut.issuedAt.getTime()).toBe(
+      3 * 86_400_000,
+    );
+    const read = await signer.inspectCredential(
+      Buffer.from(cut.chain, 'base64'),
+      inline(given.genesis),
+    );
+    expect(read.verified).toBe(true);
   });
 
   it('holds no power at all when the chain withholds telemetry', async () => {

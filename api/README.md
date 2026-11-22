@@ -1,45 +1,61 @@
 # Guardian API
 
-The NestJS 11 resource server behind the console: OIDC bearer tokens from
+The NestJS 12 resource server behind the console: OIDC bearer tokens from
 Keycloak checked by `JwtAuthGuard` and `RolesGuard`, Postgres through Drizzle,
 and an `anchord` it supervises as a signer over a `0600` Unix socket. What it
 does and why is in [docs/architecture.md](../docs/architecture.md) and
 [docs/overlay.md](../docs/overlay.md).
 
 Run commands the way CI does, in a container, from the repository root:
-`ci/run.sh node:24-trixie-slim api <command>`. Host-side commands need
+`ci/run.sh node:26-trixie-slim api <command>`. Host-side commands need
 `pnpm install --frozen-lockfile` here first.
 
 ## The anchor binaries
 
-One pair, never committed: the production-pinned `anchord` and lockdown
-`anchorctl` in `../bin/`, from anchor's `make release` or its `shelf` release
-([docs/deployment.md](../docs/deployment.md)). The image a deployment runs bakes
-it in, and every suite runs it — there is no unpinned build.
+The image takes them out of conflux: the newest release of its channel
+(`CONFLUX_CHANNEL`, `latest` or `dev-latest`, which `setup.sh` reads off the
+branch), or a conflux handed over (`local`). Each build carries the pinned
+`anchord` and the lockdown `anchorctl`; the image checks both and keeps them in
+`/opt/conflux`, and `src/conflux/` proves at boot that the `anchord` is pinned to
+this guardian's genesis, serves every build at `GET /conflux`, and moves onto a
+newer release of the channel within the hour (`GUARDIAN_CONFLUX_UPDATES`)
+([docs/deployment.md](../docs/deployment.md#conflux-and-the-anchor-pair)). There
+is no unpinned build anywhere.
 
 ## Tests
 
-A pinned `anchord` issues only beneath its own genesis, so the suites sign
-beneath a realm credential under it: `guardian.credentials` at the repository
-root (or `GUARDIAN_TEST_CREDENTIAL`), the dedicated offline credential the
-maintainers hold, gitignored and never a deployment's. Without it, or without
-`../bin/`, they fail rather than skip (`src/testing/credential.ts`).
+A pinned `anchord` issues only beneath its own genesis, so the suites run on the
+CI tree ([docs/ci.md](../docs/ci.md#the-ci-tree)): the pair in `../bin/`, built
+from anchor's source pinned to it (`ci/anchor-pair.sh`), and its credential,
+`ci/tree/guardian.credentials` (or `GUARDIAN_TEST_CREDENTIAL`), offline and
+committed since nothing real trusts it. Without either they fail rather than
+skip (`src/testing/credential.ts`).
 
 ```bash
-pnpm exec jest                                        # unit, including cases against the pinned anchord
+pnpm test                                             # unit, including cases against the pinned anchord
+pnpm test src/accounts                                # one area
 pnpm test:e2e                                         # the whole stack on a private network with no egress, and conflux
 pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) '   # one area, with the describes it builds on
 E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up to inspect; the next run sweeps them
 ```
 
+Jest runs under `--experimental-vm-modules` (the `test` scripts set it): NestJS 12
+ships as ESM only. The [migration guide](https://docs.nestjs.com/migration-guide)
+asks for Node 24.9 or later, which is needed but not enough: without the flag,
+Jest 30 fails every suite at its first import of `@nestjs/common` ("Must use
+import to load ES Module"), on Node 26 too. So a bare `pnpm exec jest` fails, and
+so does a Node older than 24.9.
+
 The e2e suite needs `../secrets/` and the stack's TLS volumes
-(`./setup.sh --no-start` stages both), Docker, `bin/`, and for
-`test/conflux.e2e-spec.ts` a conflux checkout with `bin/conflux` (`CONFLUX_SRC`,
-default `../../conflux`). It runs on the given `guardian.credentials` (unsigned
-fields changed in the run's own copy), never reads `secrets/guardian_credential`,
-and renews against a stub built from traveller's
-contract (`test/support/traveller-stub.mjs`). Everything it builds or starts is
-named `guardian-e2e-*`.
+(`./setup.sh --no-start` stages both), Docker, `../bin/`, and a conflux checkout
+(`CONFLUX_SRC`, default `../../conflux`) whose `bin/conflux` carries that same
+pair: the API image is built from it as a local conflux, and
+`test/conflux.e2e-spec.ts` runs it on its machines. `ci/conflux-build.sh
+../conflux bin ../conflux/bin/conflux`, from the repository root, builds one. It
+runs on the CI tree's credential (unsigned fields changed in the run's own
+copy), never reads `secrets/guardian_credential`, and renews against a stub
+built from traveller's contract (`test/support/traveller-stub.mjs`). Everything
+it builds or starts is named `guardian-e2e-*`.
 
 ## The anchor contract
 

@@ -22,6 +22,13 @@ export interface LiveConfig {
   keycloakPublicUrl: string
   profile: string
   identityMode: "standalone" | "brokered"
+  /**
+   * `GUARDIAN_LOGIN_BANNER`: on when Keycloak's sign-in pages show the
+   * profile's system-use notice (AC-8) and ask consent to it first. setup.sh
+   * derives it from the setting the realm's notice is rendered from, so the
+   * two cannot disagree; anything but `on` is off.
+   */
+  loginBanner: boolean
   nodeCredentialDays: number
   otlpEndpoint: string
   bindAddr: string
@@ -71,11 +78,12 @@ export function liveConfig(): LiveConfig {
     keycloakPublicUrl: trimSlash(process.env.KEYCLOAK_PUBLIC_URL?.trim() || issuer.replace(/\/realms\/.*$/, "")),
     profile: process.env.GUARDIAN_PROFILE?.trim() || "us-dod",
     identityMode: mode,
+    loginBanner: process.env.GUARDIAN_LOGIN_BANNER?.trim() === "on",
     nodeCredentialDays: Number(process.env.GUARDIAN_NODE_CREDENTIAL_DAYS ?? 90),
     otlpEndpoint: process.env.GUARDIAN_OTLP_ENDPOINT?.trim() ?? "",
     bindAddr: process.env.GUARDIAN_BIND_ADDR?.trim() || "0.0.0.0",
     tls: tls === "own" || tls === "acme" ? tls : "internal",
-    nodeBase: process.env.NODE_BASE?.trim() || "node:24-trixie-slim",
+    nodeBase: process.env.NODE_BASE?.trim() || "node:26-trixie-slim",
   }
   return cached
 }

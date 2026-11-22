@@ -1,36 +1,69 @@
 "use client"
 
-import { ExternalLinkIcon, InfoIcon } from "lucide-react"
+import { ExternalLinkIcon, ServerIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Card } from "@/components/ui/card"
+import { TabsContent } from "@/components/ui/tabs"
+import { CodeBlock } from "@/components/console/code-block"
+import { CopyButton } from "@/components/console/copy-button"
+import { useAddressParams } from "@/components/console/discover/scope"
 import { InfoTip } from "@/components/console/info-tip"
-import { Note, Page, PageHeader } from "@/components/console/primitives"
-import { ftime, tierLabel } from "@/lib/guardian/format"
+import {
+  HeaderFold,
+  Meter,
+  Page,
+  PanelHeader,
+  StatusDot,
+  StickyHeader,
+  UnderlineTabs,
+  type SegmentItem,
+} from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
-import { toneText, type Tone } from "@/lib/guardian/tone"
+import { ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import type { Power } from "@/lib/guardian/types"
 
+/**
+ * How this stack is configured. Read-only: the API has no settings routes, so
+ * every row names where on the host its value is set. Its sections are tabs in
+ * the pinned header, the chosen one in the address (`?section=`); the realm
+ * credential comes first, with its time left, its renewal, and how a new one
+ * is put in place on the host.
+ */
+
+export type SettingsSection = "delegation" | "general" | "identity" | "credentials" | "control" | "telemetry"
+
+const SECTIONS: { value: SettingsSection; label: string }[] = [
+  { value: "delegation", label: "Realm credential" },
+  { value: "general", label: "General" },
+  { value: "identity", label: "Identity" },
+  { value: "credentials", label: "Node credentials" },
+  { value: "control", label: "Realm control" },
+  { value: "telemetry", label: "Telemetry" },
+]
+
+/** Settings, open on a section: the realm credential unless another is named. */
+export function settingsHref(section?: SettingsSection) {
+  return section && section !== "delegation" ? `/settings?section=${section}` : "/settings"
+}
+
+const parse = (sp: URLSearchParams): { section: SettingsSection } => {
+  const s = sp.get("section")
+  return { section: SECTIONS.some((x) => x.value === s) ? (s as SettingsSection) : "delegation" }
+}
+
+/** One setting: what it is (its why in the tip), its value and its state, and where on the host it is set. */
 interface Row {
   k: string
   d: string
-  v: string
-  /** Where on the host the value is set. */
   src: string
-  tone?: Tone
+  v?: string
+  st?: { tone: Tone; word: string }
+  note?: string
 }
-
-const SECTIONS = [
-  { value: "general", label: "General" },
-  { value: "credentials", label: "Node credentials" },
-  { value: "delegation", label: "Realm credential" },
-  { value: "identity", label: "Identity" },
-  { value: "telemetry", label: "Telemetry" },
-  { value: "control", label: "Realm control" },
-]
 
 const GROUP_MAP = [
   { group: "GUARDIAN-ADMINS", role: "guardian-admin" },
@@ -39,272 +72,430 @@ const GROUP_MAP = [
   { group: "GUARDIAN-USERS", role: "guardian-user" },
 ]
 
-/**
- * How this stack is configured. Read-only: the API has no settings routes, so
- * every row names where on the host its value is set.
- */
+/** The commands that put a new realm credential in place, run in the guardian checkout on the host. */
+const REPLACE = [
+  { t: "Copy the new credential into place", cmd: "cp ~/guardian_credential secrets/", d: "It replaces secrets/guardian_credential." },
+  { t: "Validate it", cmd: "./setup.sh", d: "Checks the credential as it checked the first one, and refuses one for another realm." },
+  { t: "Restart the API to adopt it", cmd: "docker compose restart api", d: "The API reads the credential at start." },
+]
+
 export function SettingsView() {
   const g = useConsole()
   const { deployment, store, credential } = g
+  const [params, set] = useAddressParams(parse, (p) => settingsHref(p.section))
   const mode = deployment.identityMode
   const otlp = deployment.otlpEndpoint
   const fips = /node-fips/.test(deployment.nodeBase)
+  const days = credential.days
+  const level = timeLeftTone(days)
 
   const general: Row[] = [
-    { k: "Deployment name", d: "Taken from the realm credential; shown in the sidebar and on every manifest.", v: deployment.name, src: "guardian.guardian_name" },
-    { k: "App URL", d: "Where an operator’s browser reaches this console. Keycloak’s redirect URIs are built from it, so the browser has to use exactly this address.", v: deployment.appUrl, src: "GUARDIAN_HOST · secrets/.env" },
-    { k: "API URL", d: "Where a node renews: written into the renewalUrl of every manifest issued. Changing it strands every node already out there.", v: deployment.apiUrl || "not set — nodes cannot be commissioned", src: "GUARDIAN_HOST · secrets/.env", tone: deployment.apiUrl ? undefined : "warn" },
-    { k: "Jurisdiction profile", d: "Password policy, session lengths and audit settings rendered into the Keycloak realm.", v: deployment.profile, src: "GUARDIAN_PROFILE · secrets/.env" },
-    { k: "Published", d: "caddy on 443 is the only port this stack publishes; the console, Keycloak, the renewal route and OTLP are all behind it. Where it is published is the host firewall owner’s call.", v: `${deployment.bindAddr}:443`, src: "GUARDIAN_BIND_ADDR · secrets/.env" },
-    { k: "Certificate", d: "Where caddy’s certificate comes from. With the stack’s own CA, browsers and nodes must trust secrets/tls/ca-public/ca.crt.", v: deployment.tls, src: "GUARDIAN_TLS · secrets/.env" },
-    { k: "Node base image", d: "FIPS in the Node layer is opt-in: a 30–60 minute build, named here.", v: deployment.nodeBase, src: "NODE_BASE · secrets/.env", tone: fips ? "ok" : "warn" },
+    { k: "Deployment name", d: "Set from the realm credential. Shown in the sidebar and on every manifest.", v: deployment.name, src: "guardian.guardian_name" },
+    { k: "App URL", d: "The console’s address. Keycloak redirect URIs are derived from it, so browsers must use exactly this address.", v: deployment.appUrl, src: "GUARDIAN_HOST · secrets/.env" },
+    deployment.apiUrl
+      ? { k: "API URL", d: "The renewal endpoint written into each manifest’s renewalUrl. Changing it breaks renewal for every node already commissioned.", v: deployment.apiUrl, src: "GUARDIAN_HOST · secrets/.env" }
+      : { k: "API URL", d: "The renewal endpoint written into each manifest’s renewalUrl. Without it, nodes cannot be commissioned.", st: { tone: "warn", word: "Not set" }, note: "nodes cannot be commissioned", src: "GUARDIAN_HOST · secrets/.env" },
+    { k: "Jurisdiction profile", d: "Password policy, session lifetimes and audit settings applied to the Keycloak realm.", v: deployment.profile, src: "GUARDIAN_PROFILE · secrets/.env" },
+    { k: "Published port", d: "caddy on port 443 is the only published port; the console, Keycloak, node renewal and OTLP are served behind it. Exposure is controlled by the host firewall.", v: `${deployment.bindAddr}:443`, src: "GUARDIAN_BIND_ADDR · secrets/.env" },
+    { k: "TLS certificate", d: "Source of caddy’s TLS certificate. With the internal CA, browsers and nodes must trust secrets/tls/ca-public/ca.crt.", v: deployment.tls, src: "GUARDIAN_TLS · secrets/.env" },
+    {
+      k: "Node.js base image",
+      d: "The Node.js runtime image. A FIPS-validated build is optional and takes 30–60 minutes to compile.",
+      v: deployment.nodeBase,
+      st: fips ? { tone: "ok", word: "FIPS-validated" } : { tone: "default", word: "Not FIPS-validated" },
+      src: "NODE_BASE · secrets/.env",
+    },
   ]
+  const generalNeeds = (deployment.apiUrl ? 0 : 1) + (fips ? 0 : 1)
 
   const credentials: Row[] = [
-    { k: "Credential lifetime", d: "The only dial on revocation latency — a revoked node keeps working for up to this long. This guardian allows 90 days at most; anchor no longer caps it.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
-    { k: "Clamp", d: "Each node credential is clamped to its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
-    { k: "Export block", d: "Seeded into every manifest, with a collector credential of its own. Flow records are on unless turned off when the node is commissioned.", v: otlp ? `seeded · ${otlp}` : "not seeded", src: "GUARDIAN_HOST · secrets/.env" },
-    { k: "Taints", d: "Chosen per node at commissioning, and committed to by its credential. None is the realm’s default compartment.", v: "per node", src: "POST /realms/:id/nodes" },
-    { k: "Renewal route", d: "The one machine route. Works after expiry; refusals all look the same to the caller.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
+    { k: "Credential lifetime", d: "Bounds revocation latency: a revoked node can operate until its credential expires. Maximum 90 days.", v: `${g.credDays} days`, src: "GUARDIAN_NODE_CREDENTIAL_DAYS" },
+    { k: "Maximum expiry", d: "A node credential never outlasts its sub-realm’s delegation.", v: "sub-realm notAfter", src: "conflux-node.credential.ts" },
+    otlp
+      ? { k: "Telemetry export", d: "Included in every manifest with a dedicated collector credential. Flow records are enabled unless disabled at commissioning.", st: { tone: "ok", word: "Configured" }, v: otlp, src: "GUARDIAN_HOST · secrets/.env" }
+      : { k: "Telemetry export", d: "Without an OTLP endpoint, manifests carry no export block.", st: { tone: "muted", word: "Not configured" }, src: "GUARDIAN_HOST · secrets/.env" },
+    { k: "Compartments", d: "Set per node at commissioning and bound into its credential. With none set, a node is in the realm’s default compartment.", v: "per node", src: "POST /realms/:id/nodes" },
+    { k: "Renewal endpoint", d: "The only route nodes call. Accepts expired credentials; every refusal returns the same response.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
 
+  const lastRenewal: Row = g.upstreamOffline
+    ? { k: "Last renewal", d: "This credential has no renewal endpoint, so this guardian makes no outbound calls. Replacement credentials are installed manually.", st: { tone: "muted", word: "Offline" }, src: "credential" }
+    : g.upstreamFailing
+      ? { k: "Last renewal", d: "Renewal is failing. Realms and nodes in this tree are unaffected.", st: { tone: "bad", word: "Failing" }, note: credential.error ?? undefined, src: "guardian.last_renewal_at" }
+      : deployment.lastRenewalAt
+        ? { k: "Last renewal", d: "Renewal is automatic.", st: { tone: "ok", word: "OK" }, note: ftime(deployment.lastRenewalAt), src: "guardian.last_renewal_at" }
+        : { k: "Last renewal", d: "Renewal is automatic, in the credential’s last 14 days.", st: { tone: "muted", word: "Not yet due" }, src: "guardian.last_renewal_at" }
+
   const delegation: Row[] = [
-    { k: "Status", d: "Whether a realm credential has been ingested.", v: g.adopted ? "adopted" : "not adopted — nothing to mint with yet", src: "GET /guardian", tone: g.adopted ? "ok" : "warn" },
+    g.adopted
+      ? { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "ok", word: "Adopted" }, src: "GET /guardian" }
+      : { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "warn", word: "Not adopted" }, note: "commissioning unavailable", src: "GET /guardian" },
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
-    { k: "Tier", d: "Display only. The budget is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
+    { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
     {
       k: "Not after",
-      d: "Moves forward at each renewal with Traveller. A lapse cuts this tree from the one above and stops nothing inside it.",
+      d: "Extended at each renewal with Traveller. If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.",
+      v: credential.notAfterLabel,
       // In the dashboard's words: a lapsed delegation is days since, never "-7 days".
-      v: `${credential.notAfterLabel} · ${credential.days < 0 ? `${-credential.days} days since it lapsed` : `${credential.days} days`}${g.cut ? " · cut from the genesis tree" : ""}`,
+      note: `${days < 0 ? `expired ${plural(-days, "day")} ago` : `${plural(days, "day")} remaining`}${g.cut ? " · disconnected from the genesis tree" : ""}`,
       src: "chain",
-      tone: g.cut ? "warn" : undefined,
     },
-    g.upstreamOffline
-      ? { k: "Last renewal", d: "This credential carries no renewal pair, so this guardian never calls out. A fresh one is handed over instead.", v: "offline", src: "credential" }
-      : g.upstreamFailing
-        ? { k: "Last renewal", d: "Renewal is failing. It is allowed to — nothing inside this tree stops.", v: `failing · ${credential.error}`, src: "guardian.last_renewal_at", tone: "bad" }
-        : { k: "Last renewal", d: "Automatic and unattended.", v: g.deployment.lastRenewalAt ? `${ftime(g.deployment.lastRenewalAt)} · ok` : "not yet due", src: "guardian.last_renewal_at", tone: "ok" },
-    { k: "Renews with", d: "The one outbound call this guardian makes. Air-gapped deployments never make it.", v: g.upstreamOffline ? "nothing — offline" : "Traveller", src: "credential · renewalUrl" },
-    { k: "Root key", d: "The private half of this realm’s root. Never returned by any route.", v: "sealed · AES-256-GCM", src: "guardian_seal_key" },
+    lastRenewal,
+    { k: "Renews with", d: "The only outbound connection this guardian makes. Air-gapped deployments make none.", v: g.upstreamOffline ? "None · offline" : "Traveller", src: "credential · renewalUrl" },
+    { k: "Root key", d: "The realm root private key. No route returns it.", st: { tone: "ok", word: "Sealed" }, note: "AES-256-GCM", src: "guardian_seal_key" },
   ]
 
   const identity: Row[] = [
-    { k: "Mode", d: mode === "brokered" ? "Keycloak brokers to the agency IdP, which is authoritative." : "Keycloak holds the user store and enforces TOTP itself.", v: mode, src: "GUARDIAN_MODE · secrets/.env" },
-    { k: "Keycloak realm", d: "Where people sign in and the four roles live. Not an overlay realm.", v: "guardian", src: `keycloak/realms/${mode}.json` },
-    { k: "Clients", d: "The BFF uses authorization code + PKCE; the API only validates tokens.", v: "guardian-app · guardian-api", src: "realm import" },
-    { k: "Break-glass", d: "One local admin for IdP outages. PBKDF2-HMAC-SHA512 at 210,000 iterations. Not visible to this stack — confirm in Keycloak.", v: "held in Keycloak", src: "Keycloak · master realm" },
+    { k: "Mode", d: mode === "brokered" ? "Keycloak brokers to the agency IdP, which is authoritative." : "Keycloak is the user store and enforces TOTP.", v: mode, src: "GUARDIAN_MODE · secrets/.env" },
+    { k: "Keycloak realm", d: "Holds the accounts and the four guardian roles. Unrelated to overlay realms.", v: "guardian", src: `keycloak/realms/${mode}.json` },
+    { k: "Clients", d: "The console (BFF) uses the authorization code flow with PKCE; the API only validates tokens.", v: "guardian-app · guardian-api", src: "realm import" },
+    {
+      k: "Idle sign-out",
+      d: "The console signs out after this period with no key, click, scroll or touch, and warns a minute before.",
+      v: `${Math.round(g.session.idleSeconds / 60)} min`,
+      src: `KC_SSO_IDLE_TIMEOUT · profiles/${deployment.profile}.env`,
+    },
+    { k: "Break-glass account", d: "A local admin account for IdP outages, hashed with PBKDF2-HMAC-SHA512 (210,000 iterations). This stack cannot read it; verify it in Keycloak.", st: { tone: "muted", word: "In Keycloak" }, src: "Keycloak · master realm" },
   ]
 
   const telemetry: Row[] = [
-    { k: "OTLP endpoint", d: "Written into each manifest’s export block: this stack's address on 443, which caddy forwards to the collector.", v: otlp || "not configured", src: "GUARDIAN_HOST · secrets/.env", tone: otlp ? "default" : "muted" },
-    { k: "Metrics store", d: "Internal only, no authentication of its own. Only the API queries it.", v: store === "ok" ? "prometheus:9090 · up" : store === "down" ? "prometheus:9090 · unreachable" : "none", src: "guardian-internal", tone: store === "down" ? "bad" : "default" },
-    { k: "Retention", d: "A starting point. Size the volume against the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
-    { k: "Scrape interval", d: "Prometheus reads what the collector has accumulated.", v: "30s", src: "prometheus.yml" },
-    { k: "Collector credentials", d: "One per node, separate from its renewal bearer. A revoked node’s line disappears at once, and the collector re-reads the file as it changes.", v: `${g.active.length} lines · nodes.tokens · 0600`, src: "bearertokenauth/nodes" },
+    otlp
+      ? { k: "OTLP endpoint", d: "Written into each manifest’s export block: this stack’s address on port 443, forwarded by caddy to the collector.", v: otlp, src: "GUARDIAN_HOST · secrets/.env" }
+      : { k: "OTLP endpoint", d: "Written into each manifest’s export block when set.", st: { tone: "muted", word: "Not configured" }, src: "GUARDIAN_HOST · secrets/.env" },
+    store === "none"
+      ? { k: "Metrics store", d: "None is configured: in-band telemetry only.", st: { tone: "muted", word: "None" }, src: "guardian-internal" }
+      : {
+          k: "Metrics store",
+          d: "Internal network only, with no authentication of its own. Only the API queries it.",
+          v: "prometheus:9090",
+          st: store === "ok" ? { tone: "ok", word: "Up" } : { tone: "bad", word: "Unreachable" },
+          src: "guardian-internal",
+        },
+    { k: "Retention", d: "Default value. Size the volume for the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
+    { k: "Scrape interval", d: "How often Prometheus scrapes the collector.", v: "30 s", src: "prometheus.yml" },
+    { k: "Collector credentials", d: "One per node, separate from its renewal bearer token. A revoked node’s entry is removed immediately; the collector reloads the file on change.", v: `${g.active.length} entries · nodes.tokens · 0600`, src: "bearertokenauth/nodes" },
   ]
 
   const consoleControl = deployment.control === "console"
-  const granted = (power: Power): { v: string; tone: Tone } =>
+  const granted = (power: Power, who: string): Pick<Row, "st" | "note"> =>
     !deployment.powers
-      ? { v: "not known — the signer did not answer", tone: "muted" }
+      ? { st: { tone: "muted", word: "Unknown" }, note: "signer unavailable" }
       : deployment.powers[power]
-        ? { v: "granted", tone: "ok" }
-        : { v: "withheld by this guardian's delegation", tone: "warn" }
-  const acting = (power: Power, who: string): { v: string; tone: Tone } => {
-    const g = granted(power)
-    return g.tone === "ok" ? { v: consoleControl ? `granted · ${who}` : "granted · CLI only", tone: "ok" } : g
-  }
+        ? { st: { tone: "ok", word: "Granted" }, note: who }
+        : { st: { tone: "warn", word: "Not granted" }, note: "by this guardian’s delegation" }
+  const acting = (power: Power, who: string) => granted(power, consoleControl ? who : "CLI only")
 
   const control: Row[] = [
     {
       k: "Console control",
       d: consoleControl
-        ? "Operators block, move and route nodes here, through each realm's admin node."
-        : "Off: no admin node is given a power that acts on members. Operators do the same from conflux, with a control credential.",
-      v: consoleControl ? "on" : "off — CLI",
+        ? "Operators block nodes, move compartments and change served networks from this console, through each realm’s admin node."
+        : "No admin node holds a power over members. Operators perform these actions from conflux with a control credential.",
+      ...(consoleControl ? { st: { tone: "ok" as const, word: "On" } } : { st: { tone: "muted" as const, word: "Off" }, note: "CLI" }),
       src: "GUARDIAN_CONSOLE_CONTROL · secrets/.env",
-      tone: consoleControl ? "ok" : "muted",
     },
     {
       k: "Admin nodes",
-      d: "One per realm, made with the realm and started with this stack. Each orders its realm's telemetry, and is given a power that acts on members for one action at a time.",
+      d: "One per realm, created with the realm and started with this stack. Each collects its realm’s telemetry and holds a power over members for one action at a time.",
       v: "one per realm · in the API container",
       src: "/var/lib/anchor/o · one daemon each",
     },
-    {
-      k: "Telemetry",
-      d: "Read a member's own report. Held between actions, on a week-long credential renewed daily.",
-      ...granted("telemetry"),
-      src: "credential · chain",
-    },
-    {
-      k: "Block",
-      d: "Make a node an outsider to every member of its realm, or let it back in. Held for ten minutes at most, for one action.",
-      ...acting("block", "guardian-admin"),
-      src: "credential · chain",
-    },
-    {
-      k: "Compartments",
-      d: "Move a node to other compartments while it runs. Its credential keeps the ones it was commissioned with.",
-      ...acting("taint", "guardian-admin"),
-      src: "credential · chain",
-    },
-    {
-      k: "Networks served",
-      d: "Change which networks a node forwards for its realm. conflux up --subnet on the machine sets them again.",
-      ...acting("subnets", "guardian-manager"),
-      src: "credential · chain",
-    },
+    { k: "Telemetry", d: "Read each member’s telemetry report. Held continuously, on a 7-day credential renewed daily.", ...granted("telemetry", "held continuously"), src: "credential · chain" },
+    { k: "Block", d: "Exclude a node from every member of its realm, or restore it. Held for at most 10 minutes, for a single action.", ...acting("block", "Admin"), src: "credential · chain" },
+    { k: "Compartments", d: "Move a running node to other compartments. Its credential retains the compartments it was commissioned with.", ...acting("taint", "Admin"), src: "credential · chain" },
+    { k: "Networks served", d: "Change which networks a node routes for its realm. Running conflux up --subnet on the node resets them.", ...acting("subnets", "Manager and Admin"), src: "credential · chain" },
   ]
+
+  const tabs: SegmentItem<SettingsSection>[] = SECTIONS.map((s) => ({
+    ...s,
+    mark:
+      s.value === "delegation" && g.adopted && (level !== "ok" || g.upstreamFailing)
+        ? { tone: g.upstreamFailing && level === "ok" ? "warn" : level, label: g.upstreamFailing ? "renewal failing" : days < 0 ? "expired" : `expires within ${days <= 7 ? 7 : 30} days` }
+        : s.value === "general" && generalNeeds
+          ? { tone: "default", label: `${plural(generalNeeds, "item")} ${generalNeeds === 1 ? "needs" : "need"} attention` }
+          : undefined,
+  }))
 
   return (
     <Page>
-      <PageHeader
-        title="Settings"
-        description="How this guardian stack is configured, read back from GET /guardian and the deployment."
-      />
-
-      <Tabs defaultValue="general" orientation="vertical" className="flex-col gap-4 lg:flex-row lg:items-start">
-        <TabsList variant="line" aria-label="Settings sections" className="w-full shrink-0 items-stretch lg:w-50">
-          {SECTIONS.map((s) => (
-            <TabsTrigger key={s.value} value={s.value} className="h-8 px-2 font-normal data-active:font-medium">
-              {s.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-
-        <div className="flex min-w-0 flex-1 flex-col gap-4">
-          <Note className="flex gap-2.5 px-3.5 py-2.5 text-sm/normal">
-            <InfoIcon aria-hidden className="mt-1 size-3.5 shrink-0" />
-            <p>Read-only: each value is set on the host, and names where.</p>
-          </Note>
-
-          <TabsContent value="general">
-            <Section title="General" description="Where this stack lives and what it answers to." rows={general} />
-          </TabsContent>
-
-          <TabsContent value="credentials">
-            <Section title="Node credentials" description="What every commissioned machine is issued." rows={credentials} />
-          </TabsContent>
-
-          <TabsContent value="delegation">
-            <Section
-              title="Realm credential"
-              description="The one artifact this guardian was given, and the one outbound call."
-              rows={delegation}
-            >
-              <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-                Renewal with Traveller is automatic and unattended. The credential itself is{" "}
-                <span className="font-mono">secrets/guardian_credential</span> on the host, read once at first boot —
-                the root key never passes through a browser.
-              </p>
-            </Section>
-          </TabsContent>
-
-          <TabsContent value="identity">
-            <Section title="Identity" description="Keycloak owns every credential. This stack stores none." rows={identity}>
-              {mode === "brokered" && (
-                <div className="border-t px-4 py-3.5">
-                  <div className="font-medium">Group mapping</div>
-                  <p className="mt-0.5 mb-2.5 text-xs text-muted-foreground">
-                    syncMode FORCE — upstream group changes apply on every login.
-                  </p>
-                  <ul>
-                    {GROUP_MAP.map((m) => (
-                      <li key={m.group} className="flex gap-3 py-1.5 font-mono text-xs">
-                        <span className="w-36 shrink-0 @md:w-45">{m.group}</span>
-                        <span aria-hidden className="text-muted-foreground">
-                          →
-                        </span>
-                        <span className="sr-only">maps to</span>
-                        <span>{m.role}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2 border-t px-4 py-3">
-                <a
-                  href={`${g.deployment.keycloakUrl}/admin/guardian/console`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={buttonVariants({ variant: "outline" })}
-                >
-                  Open Keycloak admin console
-                  <ExternalLinkIcon data-icon="inline-end" aria-hidden />
-                  <span className="sr-only">(opens in a new tab)</span>
-                </a>
+      <UnderlineTabs
+        label="Settings sections"
+        value={params.section}
+        onValueChange={(section) => set({ section })}
+        items={tabs}
+        rootClassName="flex flex-col gap-4"
+        frame={(row) => (
+          <StickyHeader className="flex flex-col gap-3 pb-0 data-stuck:border-transparent">
+            <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
+              <div className="min-w-0 max-w-3xl">
+                <h1 className="text-2xl font-semibold tracking-tight max-md:group-data-stuck/head:text-xl/8">Settings</h1>
+                <HeaderFold>
+                  <p className="mt-0.5 text-sm text-muted-foreground">How this stack is configured. Read-only: each value is set on the host.</p>
+                </HeaderFold>
               </div>
-            </Section>
-          </TabsContent>
+              <span className="ml-auto inline-flex items-center gap-1.5 pb-1 text-xs text-muted-foreground max-lg:hidden">
+                <ServerIcon aria-hidden className="size-3.5" />
+                Read from <span className="font-mono">GET /guardian</span> and the deployment environment
+              </span>
+            </div>
+            {row}
+          </StickyHeader>
+        )}
+        panels={
+          <>
+            <TabsContent value="delegation" className="flex flex-col gap-4">
+              <SettingsCard
+                title="Realm credential"
+                meta="This guardian’s delegation and its renewal with Traveller"
+                action={
+                  <span className="inline-flex items-center gap-2 text-xs">
+                    <StatusDot tone={g.adopted ? "ok" : "warn"} className="size-2" />
+                    {g.adopted ? "Adopted" : "Not adopted"}
+                  </span>
+                }
+                rows={delegation}
+                foot="Read once, at first boot, from secrets/guardian_credential on the host. The root key never passes through a browser."
+              >
+                {g.adopted && (
+                  <div className="grid border-b md:grid-cols-2">
+                    <div className="flex flex-col gap-2.5 px-5 py-4 max-md:border-b md:border-r">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                        <span className="text-3xl font-semibold tracking-tight tabular-nums">{Math.abs(days)}</span>
+                        <span className="text-sm text-muted-foreground">
+                          {days < 0 ? `days since it expired on ${credential.notAfterLabel}` : `days until ${credential.notAfterLabel}`}
+                        </span>
+                        <Badge variant="outline" className={cn(toneBadge[level], "ml-auto self-center")}>
+                          {timeLeftWord(days)}
+                        </Badge>
+                      </div>
+                      <Meter value={credential.pct} tone={level} label="Realm credential remaining" />
+                      <span className="text-xs text-muted-foreground">
+                        {g.upstreamOffline
+                          ? "Replaced manually with a new credential: this deployment renews with nothing."
+                          : "Extended at each renewal with Traveller. Renewal is automatic."}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2.5 px-5 py-4">
+                      <span className="text-xs font-medium text-muted-foreground">Last renewal</span>
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium">
+                        <StatusDot tone={lastRenewal.st!.tone} className="size-2" />
+                        {lastRenewal.st!.word}
+                        {lastRenewal.note && <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        If the credential lapses, only the link to the parent tree is lost; realms and nodes in this tree are
+                        unaffected.
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </SettingsCard>
+              <ReplaceCredential />
+            </TabsContent>
 
-          <TabsContent value="telemetry">
-            <Section
-              title="Telemetry"
-              description="OpenTelemetry Collector in, Prometheus out. Nothing is renamed."
-              rows={telemetry}
-            >
-              <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-                nodes.tokens is rewritten from the database at every commission and revocation.
-              </p>
-            </Section>
-          </TabsContent>
+            <TabsContent value="general">
+              <SettingsCard title="General" meta="Deployment identity, addresses and TLS" rows={general} foot="Change a value in secrets/.env and run ./setup.sh again." />
+            </TabsContent>
 
-          <TabsContent value="control">
-            <Section
-              title="Realm control"
-              description="What operators may do to a running node, and through what."
-              rows={control}
-            >
-              <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-                Nodes themselves are issued no power. Every action is recorded, refusals included, for auditors.
-              </p>
-            </Section>
-          </TabsContent>
-        </div>
-      </Tabs>
+            <TabsContent value="identity">
+              <SettingsCard
+                title="Identity"
+                meta="Keycloak stores every user credential; this stack stores none"
+                action={
+                  <a
+                    href={`${deployment.keycloakUrl}/admin/guardian/console`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    Open Keycloak admin console
+                    <ExternalLinkIcon data-icon="inline-end" aria-hidden />
+                    <span className="sr-only">(opens in a new tab)</span>
+                  </a>
+                }
+                rows={identity}
+                foot={
+                  mode === "brokered"
+                    ? "Accounts come from the agency’s identity provider; sign-in policy is Keycloak’s."
+                    : "Accounts are created and changed on Manage › People; sign-in policy is Keycloak’s."
+                }
+              >
+                {mode === "brokered" && <GroupMapping />}
+              </SettingsCard>
+            </TabsContent>
+
+            <TabsContent value="credentials">
+              <SettingsCard
+                title="Node credentials"
+                meta="Credential policy for commissioned nodes"
+                rows={credentials}
+                foot="A node renews its own credential before it expires; an expired one renews on the node’s next start."
+              />
+            </TabsContent>
+
+            <TabsContent value="control">
+              <SettingsCard
+                title="Realm control"
+                meta="Operator actions on running nodes, and the powers that permit them"
+                rows={control}
+                foot="Nodes hold no powers. Every action, including refusals, is recorded for audit."
+              />
+            </TabsContent>
+
+            <TabsContent value="telemetry">
+              <SettingsCard
+                title="Telemetry"
+                meta="Ingest through the OpenTelemetry Collector, storage in Prometheus"
+                rows={telemetry}
+                foot="nodes.tokens is regenerated from the database on every commissioning and revocation."
+              />
+            </TabsContent>
+          </>
+        }
+      />
     </Page>
   )
 }
 
-/** One settings section: what each value does on the left, the value and where it is set on the right. */
-function Section({
+/** A label mid-sentence: "App URL" reads "app URL", while "API URL" and "Node.js" keep their capitals. */
+function lowerFirst(label: string) {
+  const first = label.split(" ")[0]
+  return /^[A-Z][a-z]+$/.test(first) ? label.charAt(0).toLowerCase() + label.slice(1) : label
+}
+
+const columns = "md:grid-cols-[13rem_minmax(0,1fr)_15rem] xl:grid-cols-[15.5rem_minmax(0,1fr)_20rem]"
+
+/**
+ * One section: its header, what sits above its rows (the realm credential's
+ * time left), then each setting as a row of the table (what it is, its value
+ * and state, where on the host it is set) and the line under them. On a phone
+ * a row stacks its three cells.
+ */
+function SettingsCard({
   title,
-  description,
+  meta,
+  action,
   rows,
+  foot,
   children,
 }: {
   title: string
-  description: string
+  meta: string
+  action?: React.ReactNode
   rows: Row[]
+  foot?: string
   children?: React.ReactNode
 }) {
   return (
-    <Card className="@container gap-0 py-0">
-      <CardHeader className="border-b pt-4">
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <dl>
-        {rows.map((x) => (
-          <div key={x.k} className="grid gap-x-4 gap-y-2 border-b px-4 py-3.5 last:border-b-0 @lg:grid-cols-2">
-            <dt className="flex min-w-0 items-start gap-1.5">
-              <span className="font-medium">{x.k}</span>
-              <InfoTip label={`About ${x.k.toLowerCase()}`} className="mt-0.5">
-                {x.d}
-              </InfoTip>
-            </dt>
-            <dd className="flex min-w-0 flex-col items-start gap-1.5">
-              <span className={cn("max-w-full font-mono text-xs wrap-anywhere", toneText[x.tone ?? "default"])}>{x.v}</span>
-              <Badge variant="outline" className="max-w-full px-1.5 font-mono font-normal text-muted-foreground">
-                {x.src}
-              </Badge>
-            </dd>
+    <Card className="gap-0 py-0">
+      <PanelHeader title={title} meta={meta} action={action} />
+      {children}
+      <div role="table" aria-label={`${title} settings`}>
+        <div role="row" className={cn("grid h-9 items-center gap-4 border-b px-4 max-md:hidden", columns)}>
+          <span role="columnheader" className="text-xs font-medium text-muted-foreground">
+            Setting
+          </span>
+          <span role="columnheader" className="text-xs font-medium text-muted-foreground">
+            Value
+          </span>
+          <span role="columnheader" className="text-xs font-medium text-muted-foreground">
+            Source on the host
+          </span>
+        </div>
+        {rows.map((r) => (
+          <div key={r.k} role="row" className={cn("grid gap-x-4 gap-y-1 border-b px-4 py-2.5 md:min-h-13 md:items-center", columns)}>
+            <span role="rowheader" className="flex min-w-0 items-center gap-1.5 font-medium">
+              {r.k}
+              <InfoTip label={`About ${lowerFirst(r.k)}`}>{r.d}</InfoTip>
+            </span>
+            <span role="cell" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {/* One space between the parts, so the cell reads as the line it shows: "19 Oct 2026 · 25 days remaining". */}
+              {[
+                r.v && (
+                  <span key="v" className="font-mono text-xs wrap-anywhere">
+                    {r.v}
+                  </span>
+                ),
+                r.st && (
+                  <span key="st" className="inline-flex items-center gap-2">
+                    <StatusDot tone={r.st.tone} className="size-2" />
+                    {r.st.word}
+                  </span>
+                ),
+                r.note && (
+                  <span key="note" className="text-foreground/60 wrap-anywhere">
+                    {r.v || r.st ? `· ${r.note}` : r.note}
+                  </span>
+                ),
+              ]
+                .filter(Boolean)
+                .flatMap((part, i) => (i ? [" ", part] : [part]))}
+            </span>
+            <span role="cell" className="font-mono text-xs text-muted-foreground wrap-anywhere">
+              {r.src}
+            </span>
           </div>
         ))}
-      </dl>
-      {children}
+      </div>
+      {foot && <p className="px-4 py-3 text-xs text-muted-foreground">{foot}</p>}
+    </Card>
+  )
+}
+
+/** Brokered mode's groups, as Keycloak maps them to roles. */
+function GroupMapping() {
+  return (
+    <div className="border-b px-4 py-3.5">
+      <div className="font-medium">Group mapping</div>
+      <p className="mt-0.5 mb-2.5 text-xs text-muted-foreground">syncMode FORCE: upstream group changes apply at every sign-in.</p>
+      <ul>
+        {GROUP_MAP.map((m) => (
+          <li key={m.group} className="flex gap-3 py-1.5 font-mono text-xs">
+            <span className="w-36 shrink-0 md:w-45">{m.group}</span>
+            <span aria-hidden className="text-muted-foreground">
+              →
+            </span>
+            <span className="sr-only">maps to</span>
+            <span>{m.role}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** Putting a new realm credential in place, on the host: the steps and their commands, each with Copy. */
+function ReplaceCredential() {
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader title="Replace the realm credential" meta="On the host. No console action exists for this." />
+      <div className="flex flex-col gap-4 p-4">
+        <p className="text-sm text-foreground/60">
+          Needed for a re-issued credential or an offline deployment; online, renewal with Traveller is automatic. Transfer
+          the file out of band: it contains this deployment&apos;s realm root key.
+        </p>
+        <ol className="flex flex-col gap-3">
+          {REPLACE.map((s, i) => (
+            <li key={s.cmd} className="grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-3">
+              <span aria-hidden className="flex size-5 items-center justify-center bg-muted font-mono text-xs font-medium text-foreground/60">
+                {i + 1}
+              </span>
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <span className="font-medium">{s.t}</span>
+                <div className="dark flex items-center gap-2 bg-background pr-1.5 text-foreground">
+                  <CodeBlock prompt lines={[s.cmd]} className="min-w-0 flex-1" />
+                  <CopyButton value={s.cmd} label={`Copy command: ${s.cmd}`} />
+                </div>
+                <span className="text-xs text-muted-foreground">{s.d}</span>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+        Nothing is re-commissioned: sub-realms, nodes and the telemetry secret stay as they are. A credential for another
+        realm is refused, and the current one stays in use.
+      </p>
     </Card>
   )
 }

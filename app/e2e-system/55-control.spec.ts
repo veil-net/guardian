@@ -4,7 +4,7 @@ import { call } from "./support/bff"
 import { docker, eventually, must } from "./support/docker"
 import { MACHINE_IMAGE, NETWORK, RUN } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
-import { Machine } from "./support/machine"
+import { INTO_TUN, Machine } from "./support/machine"
 import { load, node } from "./support/state"
 
 /**
@@ -33,12 +33,15 @@ const echoesFrom = (from: Machine, to: string) =>
 const echoes = () => echoesFrom(client, `${node("db").address!}:5432`)
 
 /** A set of compartments as the console says it. */
-const described = (taints: string[]) => (taints.length ? taints.join(", ") : "the realm’s default compartment")
+const described = (taints: string[]) => (taints.length ? taints.join(", ") : "Default compartment")
 
-const openNode = async (page: Page, name: string) => {
-  await page.goto("/nodes")
+/** A machine's sheet, on its Overview, or on the tab named: Access holds the block. */
+const openNode = async (page: Page, name: string, tab?: "Access") => {
+  await page.goto("/protect/nodes")
   await page.getByRole("button", { name: `Open ${name}` }).click()
-  return sheet(page, name)
+  const opened = sheet(page, name)
+  if (tab) await opened.getByRole("tab", { name: tab }).click()
+  return opened
 }
 
 test("an admin blocks a running machine from the console, and the realm shuts it out", async ({ as }) => {
@@ -46,14 +49,14 @@ test("an admin blocks a running machine from the console, and the realm shuts it
   expect(echoes(), "client reaches db before the block").toBe(true)
 
   const admin = await as("sysadmin")
-  const db = await openNode(admin, "db")
-  await db.getByRole("button", { name: "Block", exact: true }).click()
+  const db = await openNode(admin, "db", "Access")
+  await db.getByRole("button", { name: "Block node", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Block db?" })
   await dialog.getByLabel("Reason").fill("system suite: shut out while it runs")
   await evidence(admin, "55-block-dialog")
   await dialog.getByRole("button", { name: "Block db" }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(db.getByText("blocked", { exact: true }).first()).toBeVisible()
+  await expect(db.getByText("Blocked", { exact: true }).first()).toBeVisible()
 
   // Every member treats db as an outsider now: client's echo stops, with db
   // still running and told nothing.
@@ -75,9 +78,16 @@ test("the action is on record, by whom, for an auditor", async ({ as }) => {
 
   const events = await call(aud, "GET", `/realms/${realms.office}/control-events`)
   expect(events.status).toBe(200)
-  expect(events.body[0]).toEqual(
+  expect(events.body.items[0]).toEqual(
     expect.objectContaining({ actor: "sysadmin", nodeId: node("db").id, action: "blocked", outcome: "done" })
   )
+  // And in every realm's record, naming the realm, with its name in the file.
+  const all = (await call(aud, "GET", "/control-events")).body.items as { id: string }[]
+  expect(all.find((e) => e.id === events.body.items[0].id)).toEqual({ ...events.body.items[0], realmId: realms.office })
+  const file = await call(aud, "GET", "/control-events.csv")
+  expect(file.status).toBe(200)
+  expect(String(file.body).split("\r\n")[0]).toBe("at,realm,actor,node_id,action,outcome,details,message,source_addr")
+  expect(String(file.body)).toContain(`,office,sysadmin,${node("db").id},blocked,done,`)
   // A manager may not block: realm control's tiers hold at the API.
   const mgr = await as("mgr")
   const refused = await call(mgr, "POST", `/realms/${realms.office}/nodes/${node("db").id}/block`, { reason: "no" })
@@ -87,7 +97,7 @@ test("the action is on record, by whom, for an auditor", async ({ as }) => {
 test("unblocking lets it back in, and traffic resumes", async ({ as }) => {
   const { realms } = load()
   const admin = await as("sysadmin")
-  const db = await openNode(admin, "db")
+  const db = await openNode(admin, "db", "Access")
   await db.getByRole("button", { name: "Unblock", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Unblock db?" })
   await dialog.getByRole("button", { name: "Unblock db" }).click()
@@ -134,7 +144,7 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   )
   // On record by how many, never which; and a manager neither reads nor moves compartments.
   const aud = await as("aud")
-  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body as { action: string; details: object }[]
+  const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body.items as { action: string; details: object }[]
   expect(events[0]).toEqual(expect.objectContaining({ action: "taints-moved", outcome: "done", details: { count: 1, gen: expect.any(String) } }))
   const mgr = await as("mgr")
   expect((await call(mgr, "GET", taints)).status).toBe(403)
@@ -150,7 +160,7 @@ test("moving db back puts it where it was commissioned, and client reaches it ag
   const db = await openNode(admin, "db")
   await db.getByRole("button", { name: "Edit compartments" }).click()
   const form = db.getByRole("form", { name: "Edit compartments" })
-  await form.getByRole("button", { name: "Use the commissioned set" }).click()
+  await form.getByRole("button", { name: "Use commissioned set" }).click()
   await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue(commissioned.join(", "))
   await form.getByRole("button", { name: "Move" }).click()
   await expect(form).toHaveCount(0)
@@ -192,7 +202,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     // Asking db what it serves is an order to it, made only when the networks are edited.
     await db.getByRole("button", { name: "Edit networks" }).click()
     const form = db.getByRole("form", { name: "Edit networks" })
-    await expect(form).toContainText("its own configuration")
+    await expect(form).toContainText("Node configuration")
 
     // A network db is not on: anchor refuses the list, and says why.
     await form.getByLabel("Serve").fill("10.99.0.0/24")
@@ -208,7 +218,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     // connection to a host on it goes through db.
     await eventually(
       "client routes the LAN over the overlay",
-      () => /dev anchor0/.test(client.run(["ip", "route", "get", "192.168.77.10"]).out),
+      () => INTO_TUN.test(client.run(["ip", "route", "get", "192.168.77.10"]).out),
       60_000,
       2_000
     )
@@ -220,12 +230,12 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     )
     const aud = await as("aud")
     expect((await call(aud, "GET", subnets)).status, "an auditor does not ask a machine what it serves").toBe(403)
-    const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body as object[]
+    const events = (await call(aud, "GET", `/realms/${realms.office}/control-events`)).body.items as object[]
     expect(events[0]).toEqual(expect.objectContaining({ actor: "mgr", action: "subnets-set", outcome: "done" }))
 
     // Serving nothing takes the LAN away again.
     await db.getByRole("button", { name: "Edit networks" }).click()
-    await expect(form).toContainText("this console")
+    await expect(form).toContainText("This console")
     await form.getByLabel("Serve").fill("")
     await form.getByRole("button", { name: "Serve nothing" }).click()
     await expect(form).toHaveCount(0)

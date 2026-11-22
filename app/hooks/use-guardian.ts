@@ -23,9 +23,13 @@ const guardianQuery = (poll: boolean) =>
     retry: retryUnlessAnswered,
   })
 
-/** Polled every 30 s with `poll`, which only the fleet poller sets: one timer per query, not per reader. */
-function useGuardian({ poll }: { poll: boolean }) {
-  return useQuery(guardianQuery(poll))
+/**
+ * Polled every 30 s with `poll`, which only the fleet poller sets: one timer per
+ * query, not per reader. Not asked (`enabled` false) by an account holding no
+ * role, which the API would refuse.
+ */
+function useGuardian({ poll, enabled = true }: { poll: boolean; enabled?: boolean }) {
+  return useQuery({ ...guardianQuery(poll), enabled })
 }
 
 export { guardianKeys, guardianQuery, useGuardian }

@@ -9,26 +9,24 @@ import {
   Post,
   Put,
   Query,
-  Req,
+  StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
-
 import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentActor, type Actor } from '../common/actor';
+import { rangeFilename, slug, streamedAttachment } from '../common/files';
+import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
-import {
-  ControlEventsService,
-  type ControlActor,
-} from './control-events.service';
+import { ControlEventsService } from './control-events.service';
 import {
   BlockNodeDto,
   IssueControlCredentialDto,
-  ListControlEventsDto,
   MoveTaintsDto,
   SetSubnetsDto,
   type BlockView,
   type BlockedView,
   type CompartmentsView,
+  type RealmCompartmentsView,
   type ControlCredentialView,
   type ControlEventView,
   type SubnetsView,
@@ -71,17 +69,16 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: BlockNodeDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<BlockedView> {
     const notAfter = body.notAfter ? new Date(body.notAfter) : null;
     if (notAfter && notAfter.getTime() <= Date.now()) {
-      throw new BadRequestException('notAfter has already passed');
+      throw new BadRequestException('notAfter is in the past');
     }
     // anchor carries the end in int64 nanoseconds, which run out in 2262.
     if (notAfter && notAfter.getTime() >= LATEST_BLOCK_END) {
       throw new BadRequestException(
-        'notAfter is further off than a block can end; leave it empty for a block that lasts until it is lifted',
+        'notAfter is later than the latest end a block supports; leave it empty for a block that lasts until it is lifted',
       );
     }
 
@@ -89,7 +86,7 @@ export class RealmControlController {
       realmId,
       id,
       { reason: body.reason, notAfter },
-      actorOf(user, request),
+      actor,
     );
   }
 
@@ -98,10 +95,9 @@ export class RealmControlController {
   unblock(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<{ nodeId: string; reached: number }> {
-    return this.control.unblock(realmId, id, actorOf(user, request));
+    return this.control.unblock(realmId, id, actor);
   }
 
   /**
@@ -117,21 +113,28 @@ export class RealmControlController {
     return this.control.compartments(realmId, id);
   }
 
+  /**
+   * Where every active node in the realm sits, in one read, for the console's
+   * access grid. Admin, as the one-node read is: it is the realm's whole
+   * compartment map.
+   */
+  @Get('compartments')
+  @Roles(GuardianRole.Admin)
+  realmCompartments(
+    @Param('realmId', uuid) realmId: string,
+  ): Promise<RealmCompartmentsView[]> {
+    return this.control.realmCompartments(realmId);
+  }
+
   @Put('nodes/:id/taints')
   @Roles(GuardianRole.Admin)
   moveTaints(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: MoveTaintsDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<CompartmentsView> {
-    return this.control.moveTaints(
-      realmId,
-      id,
-      body.taints,
-      actorOf(user, request),
-    );
+    return this.control.moveTaints(realmId, id, body.taints, actor);
   }
 
   /** What a node serves to its realm, asked of the node. */
@@ -150,15 +153,9 @@ export class RealmControlController {
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: SetSubnetsDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<SubnetsView> {
-    return this.control.setSubnets(
-      realmId,
-      id,
-      body.subnets,
-      actorOf(user, request),
-    );
+    return this.control.setSubnets(realmId, id, body.subnets, actor);
   }
 
   /**
@@ -172,15 +169,10 @@ export class RealmControlController {
   issueCredential(
     @Param('realmId', uuid) realmId: string,
     @Body() body: IssueControlCredentialDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
+    @CurrentUser('roles') roles: GuardianPrincipal['roles'],
   ): Promise<ControlCredentialView> {
-    return this.control.issueCredential(
-      realmId,
-      body,
-      actorOf(user, request),
-      user.roles,
-    );
+    return this.control.issueCredential(realmId, body, actor, roles);
   }
 
   /**
@@ -191,22 +183,35 @@ export class RealmControlController {
   @Roles(GuardianRole.Auditor)
   async controlEvents(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: ListControlEventsDto,
-  ): Promise<ControlEventView[]> {
+    @Query() query: RangeQueryDto,
+  ): Promise<Page<ControlEventView>> {
+    const range = toRange(query);
     const [, events] = await Promise.all([
       this.realms.findOne(realmId),
-      this.events.list(realmId, query.limit),
+      this.events.list(realmId, range),
     ]);
 
     return events;
   }
-}
 
-/** Who asked, as accounts records it: `sub`, the username, and the address the API saw. */
-function actorOf(user: GuardianPrincipal, request: Request): ControlActor {
-  return {
-    subject: user.subject,
-    username: user.username ?? null,
-    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-  };
+  /** The record over a period as CSV, whole: `?from&to`. */
+  @Get('control-events.csv')
+  @Roles(GuardianRole.Auditor)
+  async controlEventsCsv(
+    @Param('realmId', uuid) realmId: string,
+    @Query() query: RangeQueryDto,
+  ): Promise<StreamableFile> {
+    const range = toRange(query);
+    const realm = await this.realms.findOne(realmId);
+    return streamedAttachment(
+      this.events.csv(realmId, range),
+      'text/csv; charset=utf-8',
+      rangeFilename(
+        `control-events-${slug(realm.name)}`,
+        range.from,
+        range.to,
+        'csv',
+      ),
+    );
+  }
 }

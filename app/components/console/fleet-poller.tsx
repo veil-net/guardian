@@ -7,9 +7,10 @@ import { useUiStore } from "@/stores/ui"
 
 /**
  * The pages that show what each node reports now, or the blocks in force: the
- * dashboard's runway and health, the node list, telemetry, an overlay realm.
+ * Overview's figures, Protect's overview, the nodes, telemetry, access, an
+ * overlay realm.
  */
-const FLEET_PAGES = /^\/(dashboard|nodes|telemetry|realms\/[^/]+)$/
+const FLEET_PAGES = /^\/(overview|protect|protect\/nodes|protect\/telemetry|protect\/access|protect\/realms\/[^/]+)$/
 
 /**
  * Keeps the open console current: the one place its reads are polled from, so

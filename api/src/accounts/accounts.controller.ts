@@ -9,22 +9,22 @@ import {
   Patch,
   Post,
   Query,
-  Req,
+  StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
-
 import { CurrentUser, Roles } from '../auth/decorators';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { CurrentActor, type Actor } from '../common/actor';
+import { rangeFilename, streamedAttachment } from '../common/files';
+import { RangeQueryDto, toRange, type Page } from '../common/paging';
+import { GuardianRole } from '../auth/roles';
 import {
   CreateAccountDto,
-  ListAccountEventsDto,
   UpdateAccountDto,
   type AccountEventView,
   type AccountView,
   type AccountsView,
   type CreatedAccountView,
 } from './accounts.dto';
-import { AccountsService, type Actor } from './accounts.service';
+import { AccountsService } from './accounts.service';
 
 /**
  * The people who may sign in to this console, and what each may do.
@@ -49,20 +49,43 @@ export class AccountsController {
     return this.accounts.list(subject);
   }
 
+  /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
   @Roles(GuardianRole.Auditor)
-  events(@Query() query: ListAccountEventsDto): Promise<AccountEventView[]> {
-    return this.accounts.events(query.limit);
+  events(@Query() query: RangeQueryDto): Promise<Page<AccountEventView>> {
+    return this.accounts.events(toRange(query));
+  }
+
+  /** The record over a period as CSV, whole: `?from&to`. */
+  @Get('events.csv')
+  @Roles(GuardianRole.Auditor)
+  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+    const range = toRange(query);
+    return streamedAttachment(
+      this.accounts.eventsCsv(range),
+      'text/csv; charset=utf-8',
+      rangeFilename('account-events', range.from, range.to, 'csv'),
+    );
+  }
+
+  /** Lets in an account Keycloak's brute-force detection locked out. */
+  @Post(':id/unlock')
+  @HttpCode(200)
+  @Roles(GuardianRole.Admin)
+  unlock(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentActor() actor: Actor,
+  ): Promise<AccountView> {
+    return this.accounts.unlock(id, actor);
   }
 
   @Post()
   @Roles(GuardianRole.Admin)
   create(
     @Body() body: CreateAccountDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<CreatedAccountView> {
-    return this.accounts.create(body, actorOf(user, request));
+    return this.accounts.create(body, actor);
   }
 
   @Patch(':id')
@@ -70,10 +93,9 @@ export class AccountsController {
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: UpdateAccountDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AccountView> {
-    return this.accounts.update(id, body, actorOf(user, request));
+    return this.accounts.update(id, body, actor);
   }
 
   /** A new temporary password, answered once; the account's sessions end. */
@@ -81,10 +103,9 @@ export class AccountsController {
   @Roles(GuardianRole.Admin)
   resetPassword(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    return this.accounts.resetPassword(id, actorOf(user, request));
+    return this.accounts.resetPassword(id, actor);
   }
 
   @Post(':id/sign-out')
@@ -92,10 +113,9 @@ export class AccountsController {
   @HttpCode(204)
   signOut(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<void> {
-    return this.accounts.signOut(id, actorOf(user, request));
+    return this.accounts.signOut(id, actor);
   }
 
   @Delete(':id')
@@ -103,17 +123,8 @@ export class AccountsController {
   @HttpCode(204)
   remove(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<void> {
-    return this.accounts.remove(id, actorOf(user, request));
+    return this.accounts.remove(id, actor);
   }
-}
-
-function actorOf(user: GuardianPrincipal, request: Request): Actor {
-  return {
-    subject: user.subject,
-    username: user.username,
-    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-  };
 }

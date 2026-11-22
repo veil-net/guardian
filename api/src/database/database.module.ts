@@ -34,6 +34,33 @@ export type Database = NodePgDatabase<typeof schema>;
 const MIGRATIONS_FOLDER = join(__dirname, '..', '..', 'drizzle');
 
 /**
+ * Gives every connection the pool opens an `error` listener of its own, for
+ * as long as it lives, and logs what it hears.
+ *
+ * pg-pool listens on a client only while it sits idle: it takes its listener
+ * off when it hands the client out, and puts it back at release. A connection
+ * that fails while it is out -- Postgres ending a transaction left idle past
+ * `idle_in_transaction_session_timeout`, or restarting -- with no query running
+ * on it emits `error` to nobody, which Node throws, and the API goes down. With
+ * this the failure is logged; the query that next uses the client fails, and
+ * pg-pool drops a broken client at its release rather than lending it again.
+ *
+ * The pool's own `error` listener stays, because pg-pool re-emits an idle
+ * client's failure on the pool and would throw without one; it says nothing,
+ * since the client's listener has already said it.
+ */
+export function guardPool(pool: Pool, logger: Pick<Logger, 'error'>): Pool {
+  pool.on('connect', (client) => {
+    client.on('error', (err) => {
+      logger.error(`A database connection failed: ${err.message}`);
+    });
+  });
+  pool.on('error', () => undefined);
+
+  return pool;
+}
+
+/**
  * PostgreSQL connection pool and the Drizzle handle over it.
  *
  * TLS is configured explicitly rather than left to the connection string.
@@ -73,19 +100,16 @@ const MIGRATIONS_FOLDER = join(__dirname, '..', '..', 'drizzle');
         // handshake and a SCRAM exchange at the next burst, and ten queued
         // everything past ten statements at once. Postgres takes 200
         // connections, Keycloak's pool up to 100 of them.
-        const pool = new Pool({
-          connectionString: url,
-          ssl,
-          max: 50,
-          idleTimeoutMillis: 0,
-          connectionTimeoutMillis: 5_000,
-        });
-
-        pool.on('error', (err) => {
-          logger.error(`Idle client error: ${err.message}`);
-        });
-
-        return pool;
+        return guardPool(
+          new Pool({
+            connectionString: url,
+            ssl,
+            max: 50,
+            idleTimeoutMillis: 0,
+            connectionTimeoutMillis: 5_000,
+          }),
+          logger,
+        );
       },
     },
     {

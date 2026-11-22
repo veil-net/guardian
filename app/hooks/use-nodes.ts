@@ -2,7 +2,7 @@
 
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiNode, CommissionBody } from "@/lib/guardian/api-types"
+import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
 import type { ConfluxNode } from "@/lib/guardian/types"
 import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
@@ -118,4 +118,30 @@ function useRevokeNode() {
   })
 }
 
-export { nodeKeys, nodesQuery, useCommissionNode, useNode, useNodeManifest, useRealmNodes, useRevokeNode }
+/**
+ * Hands a node to another account: `PATCH /realms/:id/nodes/:id { owner }`,
+ * an enabled person's Keycloak id. Requires manager; recorded as a control
+ * event, which is the one thing the answer cannot tell the cache.
+ */
+function useSetNodeOwner() {
+  return useMutation({
+    mutationFn: async ({ node, owner }: { node: Pick<ConfluxNode, "id" | "realm">; owner: string }) =>
+      nodeFromApi(
+        await read<ApiNode>(
+          await fetch(`${nodesPath(node.realm)}/${enc(node.id)}`, { method: "PATCH", ...jsonBody({ owner } satisfies UpdateNodeBody) })
+        )
+      ),
+    onSuccess: (node, _vars, _result, { client }) =>
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
+    // The record, its realm's and every realm's, each with its latest page
+    // beneath it: `controlKeys.events` and `controlKeys.all`, spelled out, since
+    // those keys build on these and a parent never imports a child.
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
+        client.invalidateQueries({ queryKey: ["control-events"] }),
+      ]),
+  })
+}
+
+export { nodeKeys, nodesQuery, useCommissionNode, useNode, useNodeManifest, useRealmNodes, useRevokeNode, useSetNodeOwner }

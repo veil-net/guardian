@@ -31,10 +31,10 @@ import { provision, type Keycloak } from './support/keycloak';
  * different anchor has silently orphaned every peer that knew it. Restarting
  * the container is the reboot.
  *
- * conflux is the sibling checkout's own pinned build (its `bin/conflux`), and
- * guardian signs with the production-pinned pair beneath the given
- * `guardian.credentials`: nothing here is minted or unpinned (see the skill's
- * reference, Binaries).
+ * conflux is the sibling checkout's own build (its `bin/conflux`, which
+ * ci/conflux-build.sh builds around the CI pair), and guardian signs with that
+ * pair beneath the CI tree's `guardian.credentials`: nothing here is minted at
+ * run time or unpinned (docs/ci.md, and the skill's reference, Binaries).
  */
 jest.setTimeout(900_000);
 
@@ -69,7 +69,11 @@ describe('guardian and conflux', () => {
   const GENESIS = 'guardian-e2e-conflux-genesis';
   const LABELS = ['--label', 'guardian-e2e=true'];
 
-  /** Installs a manifest and brings the machine up, as its operator would. */
+  /**
+   * Installs a manifest and brings the machine up, as its operator would: with
+   * the observer, as the console says for a node that exports flows (every node
+   * here), since anchor records a flow only through it.
+   */
   const enrolAndUp = (machine: ConfluxNode, name: string, manifest: string) => {
     const path = installManifest(machine, name, manifest);
     machine.must(
@@ -80,7 +84,7 @@ describe('guardian and conflux', () => {
       '--api',
       'http://api:3001',
     );
-    machine.must('conflux', 'up');
+    machine.must('conflux', 'up', '--observe');
   };
 
   /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
@@ -262,7 +266,7 @@ describe('guardian and conflux', () => {
    */
   it('shows an operator the address and the collector guardian chose', () => {
     // Registers the boot service and starts it.
-    node.must('conflux', 'up');
+    node.must('conflux', 'up', '--observe');
 
     const status = node.must('conflux', 'status');
 
@@ -491,12 +495,14 @@ describe('guardian and conflux', () => {
     const office = body<RealmView[]>(
       await as('admin').get('/realms').expect(200),
     ).find((r) => r.name === 'office')!;
-    const history = body<{ outcome: string }[]>(
+    const history = body<{ items: { outcome: string }[] }>(
       await as('admin')
-        .get(`/realms/${office.id}/nodes/${commissioned.node.id}/renewals`)
+        .get(
+          `/realms/${office.id}/renewals/history?node=${commissioned.node.id}`,
+        )
         .expect(200),
     );
-    expect(history.some((r) => r.outcome === 'renewed')).toBe(true);
+    expect(history.items.some((r) => r.outcome === 'renewed')).toBe(true);
   });
 
   it('comes back from a reboot as the same anchor', async () => {

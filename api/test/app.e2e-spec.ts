@@ -1,13 +1,21 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import request from 'supertest';
 
 import { PINNED_ANCHORD } from '../src/testing/credential';
+import { exportLogs, observedFlow } from '../src/testing/otlp';
 import {
   blocker,
   deploy,
   renewalAnswer,
+  secret,
   withSigner,
   type Deployment,
 } from './support/deployment';
+import { confluxSource } from './support/conflux';
 import {
   claims,
   GUARDIAN_AUDIENCE,
@@ -21,10 +29,10 @@ import {
  *
  * Postgres, Keycloak in strict FIPS, and the API with a real `anchord` inside
  * it, brought up from a clean database on every run, on a network with no
- * egress. The realm credential is the given `guardian.credentials`, beneath
- * which the production-pinned anchord signs, so what the API verifies is a
- * chain that was actually signed rather than a document shaped like one, and
- * traveller is a stub built from its contract.
+ * egress. The realm credential is the CI tree's (`ci/tree/guardian.credentials`),
+ * beneath which the anchord pinned to that tree signs, so what the API verifies
+ * is a chain that was actually signed rather than a document shaped like one,
+ * and traveller is a stub built from its contract.
  *
  * Nothing is mocked and nothing is skipped. A machine that cannot bring this up
  * fails the run rather than passing a suite that covered nothing.
@@ -92,7 +100,6 @@ interface Manifest {
   notAfter: string;
   bootstrap: string[];
   taints: string[];
-  telemetrySecret: string;
   renewalUrl: string;
   renewalAuth: string;
   renewalSecret: string;
@@ -101,6 +108,7 @@ interface Manifest {
 }
 
 interface RenewalView {
+  nodeId: string;
   at: string;
   outcome: string;
   reason: string | null;
@@ -393,7 +401,7 @@ describe('Guardian (e2e)', () => {
 
       // Neither by name nor by value: the realm's root key in either encoding,
       // and the secret half of the renewal token. Asked as a yes or no, so a
-      // failure names which, and never prints the production key it found.
+      // failure names which, and never prints the key it found.
       const { key, renewal } = deployment.tree.credential;
       for (const name of [
         'key',
@@ -609,18 +617,13 @@ describe('Guardian (e2e)', () => {
 
       // The inline raw seed. Decomposed to a file and named with -identity it is
       // refused as "identity: file is corrupt".
-      expect(manifest.identity).toMatch(/^[0-9a-f]{64}$/);
+      // 64 bytes: the signing seed and the transport secret beside it.
+      expect(manifest.identity).toMatch(/^[0-9a-f]{128}$/);
 
       expect(manifest.chain.length).toBeGreaterThan(0);
       expect(manifest.realm).toBe(deployment.realmId);
-      expect(manifest.telemetrySecret).toMatch(/^[0-9a-f]{64}$/);
-    });
-
-    it('never shows the telemetry secret anywhere but a manifest', async () => {
-      for (const path of ['/guardian', '/realms', `/realms/${realmId}/nodes`]) {
-        const raw = (await as('admin').get(path).expect(200)).text;
-        expect(raw).not.toContain(manifest.telemetrySecret);
-      }
+      // anchor reads no telemetry secret any more, and a manifest carries none.
+      expect(manifest).not.toHaveProperty('telemetrySecret');
     });
 
     /**
@@ -939,6 +942,548 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // the post-quantum inventory
+  // ==========================================================================
+
+  /**
+   * Observed flows in, as the collector hands them over, and the inventory out,
+   * to auditors only. No machine observes anything in this suite, so the batch
+   * is the one the collector would send for one: anchor's records, as
+   * `src/testing/otlp.ts` builds them, for a node commissioned here.
+   */
+  describe('the post-quantum inventory', () => {
+    const P = 'anchor.observed_flow.';
+    let realmId: string;
+    let nodeId: string;
+    let inventoryToken: string;
+
+    interface ServiceRowView {
+      id: string;
+      server: string;
+      port: number;
+      risk: string;
+      blocker: string | null;
+      machines: number;
+    }
+
+    const ingest = (batch: object, bearer = inventoryToken) =>
+      anonymous()
+        .post('/otlp/v1/logs')
+        .set('Authorization', `Bearer ${bearer}`)
+        .send(batch);
+
+    beforeAll(async () => {
+      inventoryToken = secret('inventory_token')!;
+
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+
+      nodeId = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'observer' })
+          .expect(201),
+      ).node.id;
+    });
+
+    it('takes the collector’s batch with its bearer, and nothing without it', async () => {
+      const batch = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow({ [`${P}id`]: 1 }),
+        observedFlow({
+          [`${P}id`]: 2,
+          'server.address': 'legacy.example.gov',
+          [`${P}key_exchange`]: 'classical',
+          [`${P}group`]: 'x25519',
+          [`${P}standing`]: undefined,
+          [`${P}lagging`]: 'server',
+          [`${P}tls.key_share_groups`]: ['X25519MLKEM768', 'x25519'],
+        }),
+      ]);
+
+      await anonymous().post('/otlp/v1/logs').send(batch).expect(401);
+      await ingest(batch, 'x'.repeat(inventoryToken.length)).expect(401);
+      expect(body<object>(await ingest(batch).expect(200))).toEqual({});
+
+      // A node this guardian never commissioned is dropped, not refused.
+      await ingest(
+        exportLogs({ id: '6f1c2a5e-0000-4000-8000-00000000dead' }, [
+          observedFlow({ 'server.address': 'stranger.example.gov' }),
+        ]),
+      ).expect(200);
+    });
+
+    it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
+      const view = body<{
+        coverage: { reporting: number; lastRecordAt: string | null };
+        summary: { pairs: number; safe: number; high: number };
+        services: ServiceRowView[];
+      }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory?window=24h`)
+          .expect(200),
+      );
+
+      expect(view.coverage.reporting).toBe(1);
+      expect(view.coverage.lastRecordAt).not.toBeNull();
+      expect(view.services.map((s) => [s.server, s.risk, s.blocker])).toEqual([
+        ['legacy.example.gov', 'high', 'server'],
+        ['api.example.com', 'safe', null],
+      ]);
+      expect(view.summary).toMatchObject({ pairs: 2, safe: 1, high: 1 });
+
+      const detail = body<{
+        why: string;
+        machines: { nodeId: string; name: string }[];
+      }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/services/${view.services[0].id}`)
+          .expect(200),
+      );
+      expect(detail.why).toBe(
+        'The client offered ML-KEM-768; the server chose x25519. The server must change.',
+      );
+      expect(detail.machines).toEqual([
+        expect.objectContaining({ nodeId, name: 'observer' }),
+      ]);
+      await as('auditor')
+        .get(`/realms/${realmId}/inventory/services/${'0'.repeat(32)}`)
+        .expect(404);
+
+      const machines = body<{ nodeId: string; state: string }[]>(
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/machines`)
+          .expect(200),
+      );
+      expect(machines.find((m) => m.nodeId === nodeId)?.state).toBe(
+        'observing',
+      );
+    });
+
+    it('exports it as a CycloneDX CBOM and as CSV', async () => {
+      const cbom = await as('auditor')
+        .get(`/realms/${realmId}/inventory/cbom`)
+        .expect(200);
+      expect(cbom.headers['content-type']).toBe(
+        'application/vnd.cyclonedx+json',
+      );
+      expect(cbom.headers['content-disposition']).toMatch(
+        /^attachment; filename=".+-cbom\.json"$/,
+      );
+      expect(JSON.parse(cbom.text)).toMatchObject({
+        bomFormat: 'CycloneDX',
+        specVersion: '1.6',
+      });
+
+      const csv = await as('auditor')
+        .get(`/realms/${realmId}/inventory/csv`)
+        .expect(200);
+      expect(csv.headers['content-type']).toBe('text/csv; charset=utf-8');
+      expect(csv.text.split('\r\n')[0]).toMatch(/^Nodes,Service,Port,/);
+      expect(csv.text).toContain('observer,legacy.example.gov,443,');
+    });
+
+    it('is no route for a user', async () => {
+      for (const path of [
+        '',
+        '/machines',
+        `/services/${'0'.repeat(32)}`,
+        '/cbom',
+        '/csv',
+      ]) {
+        await as('user').get(`/realms/${realmId}/inventory${path}`).expect(403);
+      }
+    });
+  });
+
+  // ==========================================================================
+  // certificates, on conflux cert
+  // ==========================================================================
+
+  /**
+   * The certificate service against the conflux this deployment runs: an
+   * authority made, certificates issued both ways, renewed and revoked, the
+   * lists published without a session, and endpoints probed from inside the
+   * stack. Every key and signature is that conflux's, in FIPS 140-3 mode.
+   */
+  describe('certificates', () => {
+    interface AuthorityView {
+      id: string;
+      slug: string;
+      issuer: string;
+      pqcThroughout: boolean;
+      tiers: { role: string; algorithm: string; pathLen: number | null }[];
+      crl: {
+        number: number;
+        revoked: number;
+        url: string;
+        rootUrl: string | null;
+      };
+      counts: { issued: number; valid: number; revoked: number };
+    }
+    interface CertificateView {
+      serial: string;
+      commonName: string;
+      names: string[];
+      keyAlgorithm: string;
+      keyOrigin: string;
+      authentication: string;
+      status: string;
+      replaces: string | null;
+      replacedBy: string | null;
+    }
+    interface IssuedView {
+      certificate: CertificateView;
+      pkcs12: string | null;
+      watching: { host: string; port: number } | null;
+    }
+    interface EndpointView {
+      id: string;
+      outcome: string | null;
+      served: { serial: string } | null;
+      report: {
+        groupClass?: string;
+        chainValid?: boolean;
+        problem?: string;
+        leafIssuer?: string;
+        leafNotBefore?: string;
+        leafNotAfter?: string;
+      } | null;
+    }
+
+    let authority: AuthorityView;
+    let made: IssuedView;
+    let requested: CertificateView;
+    let renewed: CertificateView;
+    let csr: string;
+
+    beforeAll(() => {
+      // A request made away from guardian, as an operator's machine makes one:
+      // the key stays in this directory and never reaches the API.
+      const dir = mkdtempSync(join(tmpdir(), 'guardian-e2e-csr-'));
+      try {
+        const conflux = join(confluxSource(), 'bin', 'conflux');
+        execFileSync(
+          conflux,
+          ['cert', 'genkey', '--alg', 'ml-dsa-44', '--out', join(dir, 'k')],
+          { stdio: 'pipe' },
+        );
+        execFileSync(
+          conflux,
+          [
+            'cert',
+            'req',
+            '--key',
+            join(dir, 'k'),
+            '--subject',
+            'CN=gateway-1',
+            '--out',
+            join(dir, 'r'),
+          ],
+          { stdio: 'pipe' },
+        );
+        csr = readFileSync(join(dir, 'r'), 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('says the conflux it runs can make certificates', async () => {
+      expect(
+        body<{ available: boolean }>(
+          await as('auditor').get('/pki/toolkit').expect(200),
+        ),
+      ).toMatchObject({ available: true, reason: null });
+    });
+
+    it('makes a two-tier ML-DSA authority, for an admin alone', async () => {
+      const ask = {
+        name: 'Northern Command',
+        organization: 'Example',
+        intermediate: true,
+        leafDays: 90,
+        crlDays: 7,
+      };
+      await as('manager').post('/pki/authorities').send(ask).expect(403);
+      authority = body<AuthorityView>(
+        await as('admin').post('/pki/authorities').send(ask).expect(201),
+      );
+      expect(authority).toMatchObject({
+        slug: 'northern-command',
+        issuer: 'Northern Command Issuing CA',
+        pqcThroughout: true,
+        crl: { number: 1, revoked: 0 },
+      });
+      expect(
+        authority.tiers.map((t) => [t.role, t.algorithm, t.pathLen]),
+      ).toEqual([
+        ['root', 'ML-DSA-87', 1],
+        ['issuing', 'ML-DSA-65', 0],
+      ]);
+      expect(authority.crl.url).toMatch(/\/ca\/northern-command\/ca\.crl$/);
+
+      await as('admin').post('/pki/authorities').send(ask).expect(409);
+    });
+
+    it('publishes its lists and CA certificates without a session', async () => {
+      const crl = await anonymous()
+        .get('/ca/northern-command/ca.crl')
+        .buffer(true)
+        .parse((res, done) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => done(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(crl.headers['content-type']).toBe('application/pkix-crl');
+      expect((crl.body as Buffer)[0]).toBe(0x30); // DER: a SEQUENCE
+      const chain = await anonymous()
+        .get('/ca/northern-command/chain.pem')
+        .expect(200);
+      expect(chain.text.match(/BEGIN CERTIFICATE/g)).toHaveLength(2);
+      expect(chain.text).not.toContain('PRIVATE KEY');
+      await anonymous().get('/ca/northern-command/root.crl').expect(200);
+      await anonymous().get('/ca/nobody/ca.crl').expect(404);
+    });
+
+    it('issues a key made here once, to a manager, and keeps no key', async () => {
+      const ask = {
+        authorityId: authority.id,
+        algorithm: 'ml-dsa-65',
+        passphrase: 'a passphrase for the file',
+        commonName: 'intranet.office.example.gov',
+        names: ['intranet.office.example.gov', '10.20.0.40'],
+        profile: 'server',
+      };
+      await as('auditor').post('/pki/certificates').send(ask).expect(403);
+      made = body<IssuedView>(
+        await as('manager').post('/pki/certificates').send(ask).expect(201),
+      );
+      expect(made.certificate).toMatchObject({
+        commonName: 'intranet.office.example.gov',
+        names: ['intranet.office.example.gov', '10.20.0.40'],
+        keyAlgorithm: 'ML-DSA-65',
+        keyOrigin: 'generated',
+        authentication: 'pqc',
+        status: 'valid',
+      });
+      expect(Buffer.from(made.pkcs12 ?? '', 'base64').length).toBeGreaterThan(
+        1000,
+      );
+      expect(made.watching).toMatchObject({
+        host: 'intranet.office.example.gov',
+        port: 443,
+      });
+
+      const detail = await as('auditor')
+        .get(`/pki/certificates/${made.certificate.serial.replace(/:/g, '')}`)
+        .expect(200);
+      expect(detail.text).not.toContain('PRIVATE KEY');
+      expect(detail.text).not.toContain('pkcs12');
+      expect(detail.body).toMatchObject({
+        keyUsage: ['digitalSignature'],
+        extKeyUsage: ['serverAuth'],
+        verification: {
+          valid: true,
+          authentication: 'pqc',
+          name: 'intranet.office.example.gov',
+        },
+      });
+      const events = (
+        detail.body as { events: { action: string; actor: string }[] }
+      ).events;
+      expect(events.map((e) => e.action)).toContain('issued');
+    });
+
+    it('reads a signing request before issuing for it, whose key never comes here', async () => {
+      expect(
+        body<object>(
+          await as('manager')
+            .post('/pki/requests')
+            .send({ request: csr })
+            .expect(200),
+        ),
+      ).toMatchObject({
+        commonName: 'gateway-1',
+        key: { algorithm: 'ML-DSA-44', class: 'pqc' },
+        verifies: true,
+      });
+      requested = body<IssuedView>(
+        await as('manager')
+          .post('/pki/certificates')
+          .send({
+            authorityId: authority.id,
+            request: csr,
+            profile: 'client',
+            days: 30,
+          })
+          .expect(201),
+      ).certificate;
+      expect(requested).toMatchObject({
+        commonName: 'gateway-1',
+        keyOrigin: 'request',
+        authentication: 'pqc',
+      });
+    });
+
+    it('refuses what conflux refuses, in its words, and records it', async () => {
+      const refused = await as('manager')
+        .post('/pki/certificates')
+        .send({
+          authorityId: authority.id,
+          request: tampered(csr),
+          profile: 'client',
+        })
+        .expect(400);
+      expect((refused.body as { message: string }).message).toMatch(
+        /^conflux rejected the request: /,
+      );
+    });
+
+    it('renews for the same key, and links the two', async () => {
+      renewed = body<IssuedView>(
+        await as('manager')
+          .post(`/pki/certificates/${requested.serial}/renew`)
+          .send({})
+          .expect(201),
+      ).certificate;
+      expect(renewed).toMatchObject({
+        commonName: 'gateway-1',
+        keyOrigin: 'request',
+        replaces: requested.serial,
+      });
+      const list = body<CertificateView[]>(
+        await as('auditor').get('/pki/certificates').expect(200),
+      );
+      expect(list.find((c) => c.serial === requested.serial)?.replacedBy).toBe(
+        renewed.serial,
+      );
+    });
+
+    it('revokes for an admin alone, once, and the list it publishes says so', async () => {
+      const path = `/pki/certificates/${requested.serial}/revoke`;
+      await as('manager').post(path).send({ reason: 'superseded' }).expect(403);
+      expect(
+        body<CertificateView>(
+          await as('admin')
+            .post(path)
+            .send({ reason: 'superseded' })
+            .expect(200),
+        ),
+      ).toMatchObject({ status: 'revoked' });
+      await as('admin').post(path).send({ reason: 'superseded' }).expect(409);
+
+      const after = body<AuthorityView>(
+        await as('auditor').get(`/pki/authorities/${authority.id}`).expect(200),
+      );
+      expect(after.crl).toMatchObject({ number: 2, revoked: 1 });
+      expect(after.counts).toMatchObject({ issued: 3, revoked: 1 });
+
+      const detail = body<{
+        verification: { valid: boolean; problem: string };
+      }>(
+        await as('auditor')
+          .get(`/pki/certificates/${requested.serial}`)
+          .expect(200),
+      );
+      expect(detail.verification).toMatchObject({ valid: false });
+      expect(detail.verification.problem).toMatch(/revoked \(superseded/);
+    });
+
+    it('publishes the lists again, numbered on', async () => {
+      expect(
+        body<AuthorityView>(
+          await as('admin')
+            .post(`/pki/authorities/${authority.id}/crl`)
+            .expect(201),
+        ).crl.number,
+      ).toBe(3);
+    });
+
+    it('probes an endpoint from inside the stack, and says what it is not', async () => {
+      const keycloakTls = body<EndpointView>(
+        await as('manager')
+          .post('/pki/endpoints')
+          .send({ host: 'keycloak', port: 8443 })
+          .expect(201),
+      );
+      expect(['holds', 'fails']).toContain(keycloakTls.outcome);
+      expect(keycloakTls.served).toBeNull();
+      expect(keycloakTls.report?.chainValid).toBe(false);
+      // Keycloak's certificate is the stack CA's, which no authority here vouches for: the probe
+      // still names and dates it (conflux 1.1.0 on, which the conflux source this suite builds
+      // is), and an auditor's evidence of encryption in transit says the same.
+      const leaf = keycloakTls.report;
+      expect(leaf?.leafIssuer).toBeTruthy();
+      expect(Date.parse(leaf?.leafNotAfter ?? '')).toBeGreaterThan(Date.now());
+      expect(Date.parse(leaf?.leafNotBefore ?? '')).toBeLessThan(Date.now());
+      const probes = (
+        await as('auditor').get('/audit/evidence/tls-probes').expect(200)
+      ).text
+        .trimEnd()
+        .split('\r\n');
+      expect(probes[0]).toMatch(
+        /,served_serial,leaf_issuer,leaf_not_before,leaf_not_after$/,
+      );
+      const row = probes.find((line) => line.startsWith('keycloak,8443,'));
+      expect(row).toContain(`,${leaf?.leafNotBefore},${leaf?.leafNotAfter}`);
+
+      const closed = body<EndpointView>(
+        await as('manager')
+          .post('/pki/endpoints')
+          .send({ host: 'postgres', port: 1 })
+          .expect(201),
+      );
+      expect(closed.outcome).toBe('unreachable');
+      expect(closed.report?.problem).toBeTruthy();
+
+      await as('manager')
+        .post('/pki/endpoints')
+        .send({ host: 'keycloak', port: 8443 })
+        .expect(409);
+      await as('manager')
+        .post('/pki/endpoints')
+        .send({ host: 'https://keycloak', port: 8443 })
+        .expect(400);
+      await as('manager').delete(`/pki/endpoints/${closed.id}`).expect(204);
+    });
+
+    it('hands every form of a certificate to an auditor', async () => {
+      const serial = made.certificate.serial;
+      const pem = await as('auditor')
+        .get(`/pki/certificates/${serial}/files/pem`)
+        .expect(200);
+      expect(pem.headers['content-disposition']).toContain(
+        'intranet.office.example.gov.pem',
+      );
+      const chain = await as('auditor')
+        .get(`/pki/certificates/${serial}/files/chain`)
+        .expect(200);
+      expect(chain.text.match(/BEGIN CERTIFICATE/g)).toHaveLength(2);
+      await as('auditor')
+        .get(`/pki/certificates/${serial}/files/der`)
+        .expect(200);
+      const csv = await as('auditor')
+        .get('/pki/certificates/export.csv')
+        .expect(200);
+      expect(csv.headers['content-type']).toContain('text/csv');
+      expect(csv.text.split('\r\n').filter(Boolean)).toHaveLength(4);
+    });
+
+    it('is no route for a user', async () => {
+      for (const path of [
+        '/pki/certificates',
+        '/pki/authorities',
+        '/pki/endpoints',
+        '/pki/events',
+      ]) {
+        await as('user').get(path).expect(403);
+      }
+    });
+  });
+
+  // ==========================================================================
   // where each tier stops
   // ==========================================================================
 
@@ -1042,8 +1587,9 @@ describe('Guardian (e2e)', () => {
     });
 
     it('keeps the renewal record at auditor, above user', async () => {
+      await as('user').get(`/realms/${subRealmId}/renewals`).expect(403);
       await as('user')
-        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .get(`/realms/${subRealmId}/renewals/history?node=${nodeId}`)
         .expect(403);
 
       // A user needs to know their machine came up, which telemetry answers.
@@ -1053,8 +1599,9 @@ describe('Guardian (e2e)', () => {
         .get(`/realms/${subRealmId}/nodes/${nodeId}/telemetry`)
         .expect(200);
 
+      await as('auditor').get(`/realms/${subRealmId}/renewals`).expect(200);
       await as('auditor')
-        .get(`/realms/${subRealmId}/nodes/${nodeId}/renewals`)
+        .get(`/realms/${subRealmId}/renewals/history?node=${nodeId}`)
         .expect(200);
     });
 
@@ -1241,13 +1788,14 @@ describe('Guardian (e2e)', () => {
      * identical through it.
      */
     it('records every renewal attempt, successes and refusals alike', async () => {
-      const history = body<RenewalView[]>(
+      const { items: history } = body<{ items: RenewalView[] }>(
         await as('auditor')
-          .get(`/realms/${realmId}/nodes/${node.node.id}/renewals`)
+          .get(`/realms/${realmId}/renewals/history?node=${node.node.id}`)
           .expect(200),
       );
 
       expect(history.length).toBeGreaterThanOrEqual(2);
+      expect(history.every((r) => r.nodeId === node.node.id)).toBe(true);
 
       const renewed = history.filter((r) => r.outcome === 'renewed');
       const refused = history.filter((r) => r.outcome === 'refused');
@@ -1262,13 +1810,30 @@ describe('Guardian (e2e)', () => {
       expect(
         refused.some((r) => /secret did not match/.test(r.reason ?? '')),
       ).toBe(true);
-      expect(refused.some((r) => /named anchor/.test(r.reason ?? ''))).toBe(
+      expect(refused.some((r) => /names anchor/.test(r.reason ?? ''))).toBe(
         true,
       );
 
       // What was observed rather than what was claimed.
       expect(history[0].sourceAddr).toBeTruthy();
       expect(history[0].presentedAnchorId).toBeTruthy();
+
+      // The realm's last day at a glance: every attempt counted, by Postgres,
+      // the latest refusal named, and this node's latest attempt.
+      const summary = body<{
+        hours: { at: string; renewed: number; refused: number }[];
+        lastRefusal: RenewalView | null;
+        latest: RenewalView[];
+      }>(await as('auditor').get(`/realms/${realmId}/renewals`).expect(200));
+      expect(summary.hours).toHaveLength(24);
+      const day = (outcome: 'renewed' | 'refused') =>
+        summary.hours.reduce((n, h) => n + h[outcome], 0);
+      expect(day('renewed')).toBeGreaterThanOrEqual(renewed.length);
+      expect(day('refused')).toBeGreaterThanOrEqual(refused.length);
+      expect(summary.lastRefusal?.outcome).toBe('refused');
+      expect(summary.latest.find((r) => r.nodeId === node.node.id)?.at).toBe(
+        history[0].at,
+      );
     });
 
     it('stops renewing a revoked node, which is the whole revocation mechanism', async () => {
@@ -1344,9 +1909,9 @@ describe('Guardian (e2e)', () => {
     let manifest: Manifest;
 
     /**
-     * Commissions, mints and renews: the tree working, from its own root. The
-     * new member's manifest carries the telemetry secret the survivor's did,
-     * which is what "nothing re-commissioned" means to a fleet already out.
+     * Commissions, mints and renews: the tree working, from its own root, with a
+     * new member commissioned beside a fleet already out and nothing of that fleet
+     * re-commissioned.
      */
     const treeWorks = async () => {
       const genesis = body<RealmView[]>(
@@ -1359,15 +1924,10 @@ describe('Guardian (e2e)', () => {
           publicAddr: `genesis-${Date.now()}.e2e:4700`,
         })
         .expect(201);
-      const member = body<CommissionedNodeView>(
-        await as('admin')
-          .post(`/realms/${realmId}/nodes`)
-          .send({ name: `member-${Date.now()}` })
-          .expect(201),
-      );
-      expect(openManifest(member.manifest).telemetrySecret).toBe(
-        manifest.telemetrySecret,
-      );
+      await as('admin')
+        .post(`/realms/${realmId}/nodes`)
+        .send({ name: `member-${Date.now()}` })
+        .expect(201);
       await anonymous()
         .post(`/nodes/${node.node.id}/credential`)
         .set('Authorization', `Bearer ${manifest.renewalSecret}`)
@@ -1494,3 +2054,17 @@ describe('Guardian (e2e)', () => {
     });
   });
 });
+
+/** A request whose signature no longer verifies: one byte of it flipped. */
+function tampered(pem: string): string {
+  const der = Buffer.from(
+    pem.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''),
+    'base64',
+  );
+  der[der.length - 20] ^= 0xff;
+  const body = der
+    .toString('base64')
+    .match(/.{1,64}/g)!
+    .join('\n');
+  return `-----BEGIN CERTIFICATE REQUEST-----\n${body}\n-----END CERTIFICATE REQUEST-----\n`;
+}

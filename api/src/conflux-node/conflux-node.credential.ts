@@ -57,6 +57,23 @@ const DAY_MS = 86_400_000;
  * through `OfferRealmLinks` gossip, which would need a running anchor to offer
  * it to.
  *
+ * ## …unless nothing can renew it: the run cut
+ *
+ * The clamp is only right while this guardian can re-sign the sub-realm: its
+ * own delegation carries a level to spend (`pathLen` ≥ 1). After a downgrade
+ * to 0 it cannot (`RealmService.renewDelegations`), and the clamp then turns a
+ * cut into an outage: every credential in the sub-realm ends with its
+ * delegation, renewal can only sign a window that has closed, and a fleet that
+ * anchor would keep running within its realm stops.
+ *
+ * So for a sub-realm that cannot be re-signed (`resignable` false) the node
+ * gets the ordinary window, as a genesis node does, even past a delegation that
+ * has already lapsed. At that edge the sub-realm is cut from the guardian realm
+ * and its nodes go on exchanging data with each other, which is what a lapsed
+ * delegation means in anchor; the console says so. A credential that buys a
+ * level again re-signs the sub-realm, and its nodes are clamped once more from
+ * their next renewal.
+ *
  * ## Guardian's own delegation from us — **not clamped, and this is the whole
  * argument for self-hosting**
  *
@@ -109,13 +126,19 @@ const DAY_MS = 86_400_000;
  *
  * A window that has already closed is refused rather than issued. The case that
  * matters is commissioning into a sub-realm whose delegation lapsed while nobody
- * looked: minting a credential that is dead on arrival would look like success
- * and fail at the first handshake.
+ * looked, and that this guardian could have re-signed: minting a credential that
+ * is dead on arrival would look like success and fail at the first handshake.
  */
 export function credentialWindow(options: {
   /** The realm this node is being admitted to. */
   realm: Pick<RealmRow, 'parentRealmId' | 'notAfter'>;
   days: number;
+  /**
+   * Whether this guardian can still re-sign a sub-realm's delegation: its own
+   * carries `pathLen` ≥ 1 (`RealmService.resignable`). Read only for a
+   * sub-realm; false is the run cut above.
+   */
+  resignable: boolean;
 }): { notBefore: bigint; notAfter: bigint; notAfterIso: string } {
   // Whole seconds, which is all anchor signs: a window kept to the millisecond
   // would put a `notAfter` in the manifest up to a second past the one in its
@@ -124,22 +147,22 @@ export function credentialWindow(options: {
   const { realm } = options;
 
   // The guardian realm has no parent here, and its `notAfter` is the delegation
-  // from above: never a clamp.
-  const subRealm = realm.parentRealmId !== null;
+  // from above: never a clamp. Nor is a sub-realm's that nothing can renew.
+  const clamped = realm.parentRealmId !== null && options.resignable;
   const until =
     Math.floor(
       Math.min(
         now + options.days * DAY_MS,
-        subRealm ? realm.notAfter.getTime() : Infinity,
+        clamped ? realm.notAfter.getTime() : Infinity,
       ) / 1000,
     ) * 1000;
 
   if (until <= now) {
     throw new ConflictException(
-      "the window for this credential has already closed — the sub-realm's " +
-        'delegation expired at ' +
+      "The sub-realm's delegation expired at " +
         realm.notAfter.toISOString() +
-        '. Renew the sub-realm before commissioning into it.',
+        ', so no credential can be issued in it. Renew the sub-realm before ' +
+        'commissioning nodes into it.',
     );
   }
 
@@ -165,8 +188,14 @@ export async function issueNodeCredential(options: {
   /** The compartments the node runs in. The credential commits to them. */
   taints: string[];
   days: number;
+  /** Whether the realm's delegation can still be re-signed (`credentialWindow`). */
+  resignable: boolean;
 }): Promise<IssuedCredential> {
-  const window = credentialWindow({ realm: options.realm, days: options.days });
+  const window = credentialWindow({
+    realm: options.realm,
+    days: options.days,
+    resignable: options.resignable,
+  });
 
   const { chain } = await options.client.issueAnchorCred({
     root: inline(options.rootSeed),

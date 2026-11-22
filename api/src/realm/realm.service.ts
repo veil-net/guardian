@@ -99,9 +99,8 @@ export class RealmService {
 
     if (!row) {
       throw new ServiceUnavailableException(
-        'This guardian has not been given a realm credential. Put the ' +
-          'artifact downloaded from your account at ' +
-          'secrets/guardian_credential and run setup.sh.',
+        'No realm credential is installed. Save the credential downloaded ' +
+          'from your account to secrets/guardian_credential and run setup.sh.',
       );
     }
 
@@ -151,6 +150,16 @@ export class RealmService {
   }
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
+  /**
+   * Whether this guardian can still re-sign its sub-realms' delegations: its
+   * own carries a level to spend (`pathLen` ≥ 1). After a downgrade to 0 it
+   * cannot (`renewDelegations`), and their nodes then run cut at the
+   * sub-realm's edge rather than stop (`credentialWindow`).
+   */
+  async resignable(): Promise<boolean> {
+    return (await this.root()).pathLen >= 1;
+  }
+
   rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
     return this.sealer.open(realm.rootSeed);
   }
@@ -232,7 +241,7 @@ export class RealmService {
         depth: 0,
         name: options.name,
         description:
-          'The realm this guardian was delegated. Its nodes are the genesis tier.',
+          'The realm delegated to this guardian. Its nodes form the genesis tier.',
         realmId: verified.realmId,
         rootPublicKey: credential.pub,
         rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
@@ -278,8 +287,8 @@ export class RealmService {
    * Refuses a credential for another realm by what it says, before anything is
    * signed or compared: its root key, and its realm id when it gives one. The
    * realm id is the key's, so the two cannot disagree in a genuine document.
+   * Answers the root it was checked against.
    */
-  /** Refuses another realm's credential; the root it was checked against. */
   async refuseAnotherRealm(credential: GuardianCredential): Promise<RealmRow> {
     const root = await this.root();
     this.assertSameRealm(root, credential.realmId, credential.pub);
@@ -297,11 +306,11 @@ export class RealmService {
       pub.toLowerCase() !== root.rootPublicKey.toLowerCase()
     ) {
       throw new ConflictException(
-        `The mounted credential is for realm ${realmId ?? `with root key ${pub.slice(0, 16)}…`} ` +
-          `and this guardian runs ${root.realmId}. A credential for another ` +
-          'realm is another tree, and adopting it would orphan every sub-realm ' +
-          'and node here. Mount a credential for this realm, or deploy a new ' +
-          'guardian.',
+        `The mounted credential is for realm ${realmId ?? `with root key ${pub.slice(0, 16)}…`}, ` +
+          `but this guardian runs realm ${root.realmId}. A credential for ` +
+          'another realm belongs to a different tree; adopting it would orphan ' +
+          'every sub-realm and node here. Mount a credential for this realm, or ' +
+          'deploy a new guardian.',
       );
     }
   }
@@ -327,11 +336,10 @@ export class RealmService {
 
     if (parent.pathLen < 1) {
       throw new ConflictException(
-        'This guardian is delegated with pathLen 0, so it may admit anchors and ' +
-          'delegate no further — it cannot create a sub-realm. Every node lives ' +
-          'in the guardian realm itself on this tier, which means every node can ' +
-          'exchange data with every other. Separating them needs a tier that ' +
-          'buys a level of delegation.',
+        'This guardian is delegated with pathLen 0: it can admit nodes but ' +
+          'cannot create sub-realms. On this tier every node is in the guardian ' +
+          'realm and can exchange data with every other node. Separating nodes ' +
+          'requires a tier that includes a level of delegation.',
       );
     }
 
@@ -390,6 +398,25 @@ export class RealmService {
       // realm has the node guardian runs telemetry and control through from
       // the moment it exists.
       return await this.db.transaction(async (tx) => {
+        // Signed under the guardian realm's chain as it was read above. A
+        // renewal adopted since then has re-signed every sub-realm it could
+        // see, and this one it could not: kept, it would hand its nodes the
+        // superseded link, and be stamped newer than the chain that replaced it,
+        // so no staleness rule would catch it. Locked for share, so a renewal
+        // still to be adopted waits for this one and then re-signs it too.
+        const [held] = await tx
+          .select({ chain: realms.chain })
+          .from(realms)
+          .where(eq(realms.id, parent.id))
+          .for('share');
+        if (held?.chain !== parent.chain) {
+          throw new ConflictException(
+            "This guardian's delegation was renewed while the sub-realm was " +
+              'being signed with the previous one. Nothing was created; create ' +
+              'the sub-realm again.',
+          );
+        }
+
         const [row] = await tx
           .insert(realms)
           .values({
@@ -510,7 +537,11 @@ export class RealmService {
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
     options: { anchorId: string; taint: string; powers: Power[]; days: number },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
-    const window = credentialWindow({ realm, days: options.days });
+    const window = credentialWindow({
+      realm,
+      days: options.days,
+      resignable: realm.parentRealmId === null || (await this.resignable()),
+    });
 
     const { chain } = await this.anchor.issueAnchorCred({
       root: inline(this.rootSeed(realm)),
@@ -611,8 +642,10 @@ export class RealmService {
       this.logger.error(
         `This guardian's delegation now carries pathLen 0, so it may delegate ` +
           `no sub-realm, and the ${children.length} it has cannot be re-signed. ` +
-          'Each keeps the delegation it holds until that lapses. A credential ' +
-          'that buys a level of delegation again is what renews them.',
+          'Each keeps the delegation it holds until that lapses, and is then cut ' +
+          'from this realm: its nodes, no longer clamped to it, keep running ' +
+          'with each other. A credential that buys a level of delegation again ' +
+          'is what renews them.',
       );
 
       return 0;
@@ -832,9 +865,8 @@ export class RealmService {
 
     if (options.realmId !== null && options.realmId !== realmId) {
       throw new BadRequestException(
-        `The credential says it is for realm ${options.realmId} and its chain ` +
-          `admits ${realmId}. Those are different realms, so the document and ` +
-          'the signature disagree.',
+        `The credential names realm ${options.realmId}, but its chain admits ` +
+          `realm ${realmId}. The document and the signature do not match.`,
       );
     }
 
@@ -910,9 +942,8 @@ export class RealmService {
 
     if (realm.parentRealmId === null) {
       throw new ConflictException(
-        'The guardian realm cannot be archived. It is the realm this deployment ' +
-          'was delegated; withdrawing it would leave every sub-realm beneath a ' +
-          'realm that no longer exists.',
+        'The guardian realm cannot be archived. It is the realm delegated to ' +
+          'this deployment, and every sub-realm depends on it.',
       );
     }
 
@@ -927,8 +958,9 @@ export class RealmService {
 
     if (count > 0) {
       throw new ConflictException(
-        `Realm has ${count} active node(s). Revoke them first — archiving would ` +
-          'leave machines holding credentials for a realm nothing renews.',
+        `Realm has ${count} active ${count === 1 ? 'node' : 'nodes'}. Revoke ` +
+          `${count === 1 ? 'it' : 'them'} first; archiving would leave nodes ` +
+          'holding credentials that are no longer renewed.',
       );
     }
 
@@ -990,19 +1022,19 @@ export class RealmService {
       const row = result.rows?.[0];
       if (!row?.usable) {
         throw new BadRequestException(
-          `${cidr} needs at least two host addresses: an IPv4 /30 or larger.`,
+          `${cidr} must have at least two host addresses (an IPv4 /30 or larger).`,
         );
       }
       if (row.reserved) {
         throw new BadRequestException(
           row.reserved === '198.18.0.0/15'
-            ? `${cidr} overlaps 198.18.0.0/15, where anchor answers the IPv4 ` +
-                'peers it translates for. conflux refuses an address there, ' +
-                'so choose another range.'
-            : `${cidr} overlaps ${row.reserved}, which holds no address a ` +
-                'machine sends from (this network, loopback, link-local, ' +
-                'multicast or broadcast). conflux refuses one there, so ' +
-                'choose another range.',
+            ? `${cidr} overlaps 198.18.0.0/15, which anchor reserves for ` +
+                'IPv4 address translation. conflux rejects addresses in this ' +
+                'range; choose another range.'
+            : `${cidr} overlaps ${row.reserved}, a reserved range with no ` +
+                'usable source address (this network, loopback, link-local, ' +
+                'multicast or broadcast). conflux rejects addresses in this ' +
+                'range; choose another range.',
         );
       }
     } catch (error) {
@@ -1012,8 +1044,8 @@ export class RealmService {
       // told an operator nothing about the one character they had to change.
       if (pgErrorCode(error) === INVALID_TEXT_REPRESENTATION) {
         throw new BadRequestException(
-          `${cidr} is not a valid network. Give the network address rather than ` +
-            'a host inside it -- 10.31.0.0/24 rather than 10.31.0.1/24.',
+          `${cidr} is not a valid network. Enter the network address, not a ` +
+            'host address within it (for example, 10.31.0.0/24, not 10.31.0.1/24).',
         );
       }
 
@@ -1037,7 +1069,7 @@ export class RealmService {
 
     if (!row) {
       throw new ServiceUnavailableException(
-        'This guardian has not been given a realm credential.',
+        'No realm credential is installed.',
       );
     }
 
@@ -1053,8 +1085,8 @@ export class RealmService {
 
     if (code === INVALID_TEXT_REPRESENTATION) {
       return new BadRequestException(
-        `${cidr} is not a valid network. Give the network address rather than a ` +
-          'host inside it.',
+        `${cidr} is not a valid network. Enter the network address, not a host ` +
+          'address within it.',
       );
     }
 

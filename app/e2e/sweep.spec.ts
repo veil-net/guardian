@@ -1,22 +1,64 @@
-import { expect, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
+import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
 
 /**
  * Every route: its heading, its tab title, no sideways scroll, white text on the
  * accent, and no accessibility violations.
  */
 const ROUTES = [
-  { path: "/login", heading: "Welcome back", title: "Sign in · Guardian" },
-  { path: "/dashboard", heading: "Dashboard", title: "Dashboard · Guardian" },
-  { path: "/realms", heading: "Realms", title: "Realms · Guardian" },
-  { path: "/realms/g", heading: "Guardian realm", title: "Overlay realm · Guardian" },
-  { path: "/realms/office", heading: "office", title: "Overlay realm · Guardian" },
-  { path: "/realms/field", heading: "field", title: "Overlay realm · Guardian" },
-  { path: "/realms/nope", heading: "Overlay realm not found", title: "Overlay realm · Guardian" },
-  { path: "/nodes", heading: "Nodes", title: "Nodes · Guardian" },
-  { path: "/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },
-  { path: "/renewals", heading: "Renewals", title: "Renewals · Guardian" },
-  { path: "/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
-  { path: "/accounts", heading: "Accounts", title: "Accounts · Guardian" },
+  { path: "/login", heading: "Sign in", title: "Sign in · Guardian" },
+  { path: "/overview", heading: "Overview", title: "Overview · Guardian" },
+  { path: "/discover", heading: "Discover", title: "Discover · Guardian" },
+  { path: "/discover?realm=office", heading: "Discover", title: "Discover · Guardian" },
+  { path: "/discover?realm=lab", heading: "Discover", title: "Discover · Guardian" },
+  { path: "/discover/inventory", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?realm=all", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?tab=algorithms", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?tab=observers", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/inventory?realm=lab", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/plan", heading: "Migration plan", title: "Migration plan · Guardian" },
+  { path: "/discover/plan?realm=office&policy=cnsa", heading: "Migration plan", title: "Migration plan · Guardian" },
+  { path: "/discover/endpoints", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
+  { path: "/discover/endpoints?filter=failing", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
+  { path: "/discover/reports", heading: "Reports", title: "Reports · Guardian" },
+  { path: "/discover/reports?realm=office", heading: "Reports", title: "Reports · Guardian" },
+  { path: "/protect", heading: "Protect", title: "Protect · Guardian" },
+  { path: "/protect/nodes", heading: "Nodes", title: "Nodes · Guardian" },
+  { path: "/protect/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },
+  { path: "/protect/nodes?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002&realm=lab", heading: "Nodes", title: "Nodes · Guardian" },
+  { path: "/protect/realms", heading: "Realms", title: "Realms · Guardian" },
+  { path: "/protect/realms/g", heading: "Guardian realm", title: "Realm · Guardian" },
+  { path: "/protect/realms/office", heading: "office", title: "Realm · Guardian" },
+  { path: "/protect/realms/field", heading: "field", title: "Realm · Guardian" },
+  { path: "/protect/realms/nope", heading: "Realm not found", title: "Realm · Guardian" },
+  { path: "/protect/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
+  { path: "/protect/telemetry?realm=office&window=24h&top=50", heading: "Telemetry", title: "Telemetry · Guardian" },
+  { path: "/protect/access", heading: "Access", title: "Access · Guardian" },
+  { path: "/protect/access?realm=field", heading: "Access", title: "Access · Guardian" },
+  { path: "/protect/renewals", heading: "Renewals", title: "Renewals · Guardian" },
+  { path: "/manage", heading: "Manage", title: "Manage · Guardian" },
+  { path: "/manage/people", heading: "People", title: "People · Guardian" },
+  { path: "/manage/people?filter=pending&role=guardian-user", heading: "People", title: "People · Guardian" },
+  { path: "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002", heading: "Morgan Hale", title: "Person · Guardian" },
+  { path: "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001", heading: "Rhea Okafor", title: "Person · Guardian" },
+  { path: "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003", heading: "Sol Ibarra", title: "Person · Guardian" },
+  { path: "/manage/people/nope", heading: "Person not found", title: "Person · Guardian" },
+  { path: "/manage/certificates", heading: "Certificates", title: "Certificates · Guardian" },
+  { path: "/manage/certificates?status=expiring&key=classical", heading: "Certificates", title: "Certificates · Guardian" },
+  { path: "/manage/authorities", heading: "Authorities", title: "Authorities · Guardian" },
+  { path: "/manage/activity", heading: "Activity", title: "Activity · Guardian" },
+  { path: "/manage/activity?record=certificates", heading: "Activity", title: "Activity · Guardian" },
+  { path: "/audit", heading: "Audit", title: "Audit · Guardian" },
+  { path: "/audit/tests", heading: "Tests", title: "Tests · Guardian" },
+  { path: "/audit/tests?status=failing&framework=soc2", heading: "Tests", title: "Tests · Guardian" },
+  { path: "/audit/controls", heading: "Controls", title: "Controls · Guardian" },
+  { path: "/audit/controls?framework=nist-800-53&status=failing", heading: "Controls", title: "Controls · Guardian" },
+  { path: "/audit/audits/nope", heading: "Audit not found", title: "Audit · Guardian" },
+  { path: "/audit/evidence", heading: "Evidence", title: "Evidence · Guardian" },
+  { path: "/audit/evidence?from=2026-01-01&to=2026-06-30&realm=office&kind=log", heading: "Evidence", title: "Evidence · Guardian" },
+  { path: "/audit/reviews", heading: "Access reviews", title: "Access reviews · Guardian" },
+  { path: "/audit/reviews?review=5f1c0a2e-0000-4000-8000-00000000b001", heading: "Access reviews", title: "Access reviews · Guardian" },
+  { path: "/audit/audits", heading: "Audits", title: "Audits · Guardian" },
+  { path: "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001", heading: "SOC 2 Type II · FY2026", title: "Audit · Guardian" },
   { path: "/deployment", heading: "Stack & compliance", title: "Stack & compliance · Guardian" },
   { path: "/settings", heading: "Settings", title: "Settings · Guardian" },
 ]
@@ -24,6 +66,29 @@ const ROUTES = [
 test.describe("every route @sweep", () => {
   for (const r of ROUTES) {
     test(r.path, async ({ page, expectAccessible }) => {
+      // An audit no one may read is not found, as the API answers it.
+      if (r.heading === "Audit not found") expectRefusal(page, 404)
+      await page.goto(r.path)
+      await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
+      await expect(page).toHaveTitle(r.title)
+      expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+      expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
+      await expectAccessible()
+    })
+  }
+})
+
+/** The outside auditor's console: its audits, and each one; any other address leads to them. */
+const OUTSIDE = [
+  { path: "/audit/audits", heading: "Audits", title: "Audits · Guardian" },
+  { path: "/audit/audits/5f1c0a2e-0000-4000-8000-00000000c001", heading: "SOC 2 Type II · FY2026", title: "Audit · Guardian" },
+  { path: "/overview", heading: "Audits", title: "Audits · Guardian" },
+]
+
+test.describe("an outside auditor's every route @sweep", () => {
+  for (const r of OUTSIDE) {
+    test(r.path, async ({ page, expectAccessible }) => {
+      await asRole(page, "external-auditor")
       await page.goto(r.path)
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)
@@ -35,17 +100,74 @@ test.describe("every route @sweep", () => {
 })
 
 test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {
-  for (const path of ["/login", "/dashboard", "/api/guardian/guardian"]) {
+  for (const path of ["/login", "/overview", "/api/guardian/guardian"]) {
     const headers = (await page.request.get(path, { maxRedirects: 0 })).headers()
     expect(headers["x-frame-options"], path).toBe("DENY")
     expect(headers["content-security-policy"], path).toBe("frame-ancestors 'none'")
     expect(headers["x-content-type-options"], path).toBe("nosniff")
-    expect(headers["referrer-policy"], path).toBe("no-referrer")
+    expect(headers["referrer-policy"], path).toBe("same-origin")
     expect(headers["x-powered-by"], path).toBeUndefined()
   }
 })
 
-test("the root sends people to sign in", async ({ page }) => {
+test("the console's backend answers its own pages only, reads included", async ({ page }) => {
+  for (const site of ["same-site", "cross-site"]) {
+    const res = await page.request.get("/api/guardian/guardian", { headers: { "sec-fetch-site": site } })
+    expect(res.status(), site).toBe(403)
+  }
+  for (const site of ["same-origin", "none"]) {
+    const res = await page.request.get("/api/guardian/guardian", { headers: { "sec-fetch-site": site } })
+    expect(res.status(), site).toBe(200)
+  }
+})
+
+test("the console's backend refuses a body past the API's 100 KB in bytes, however it is sent", async ({ baseURL }) => {
+  const origin = new URL(baseURL!).origin
+  const url = `${origin}/api/guardian/audit/reviews`
+  const headers = { origin, "content-type": "application/json" }
+  // 60,000 two-byte characters: under 100,000 characters, 120,000 bytes.
+  const body = new TextEncoder().encode(JSON.stringify({ title: "é".repeat(60_000) }))
+  /** The body in 16 KB chunks, naming no length. */
+  const chunked = (bytes: Uint8Array) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < bytes.length; i += 16_384) c.enqueue(bytes.slice(i, i + 16_384))
+        c.close()
+      },
+    })
+  const post = (b: BodyInit) => fetch(url, { method: "POST", headers, body: b, duplex: "half" } as RequestInit & { duplex: "half" })
+
+  expect((await post(body)).status, "with its length").toBe(413)
+  expect((await post(chunked(body))).status, "in chunks").toBe(413)
+  // One within the limit, in chunks too, is answered.
+  expect((await post(chunked(new TextEncoder().encode(JSON.stringify({ title: "Chunked review" }))))).ok).toBe(true)
+})
+
+test("a form the console posts names the console's origin, which signing out requires", async ({ page, baseURL }) => {
+  // Every sign-out (the menu, idle, no role) is a form POST, and the route refuses
+  // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`
+  // makes such a form send `Origin: null`, so each one was refused and the
+  // session lived on.
+  await page.goto("/overview")
+  let origin: string | undefined
+  await page.route("**/api/auth/logout", async (route) => {
+    origin = (await route.request().allHeaders())["origin"]
+    await route.fulfill({ status: 204 })
+  })
+  await page.evaluate(() => {
+    const form = document.createElement("form")
+    form.method = "post"
+    form.action = "/api/auth/logout"
+    document.body.append(form)
+    form.submit()
+  })
+  await expect.poll(() => origin).toBe(new URL(baseURL!).origin)
+})
+
+test("the root leads to the overview, which sends anyone signed out to sign in", async ({ page }) => {
+  const res = await page.request.get("/", { maxRedirects: 0 })
+  expect(res.headers()["location"]).toBe("/overview")
+  // The fixture console is always signed in; a live one with no session goes on to /login (lib/server/console.ts).
   await page.goto("/")
-  await expect(page).toHaveURL(/\/login$/)
+  await expect(page).toHaveURL(/\/overview$/)
 })

@@ -3,7 +3,11 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
+import { throttlers } from './common/throttle';
 import accountsConfig from './accounts/accounts.config';
+import auditConfig from './audit/audit.config';
+import { AuditModule } from './audit/audit.module';
+import { EvidenceModule } from './audit/evidence/evidence.module';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -13,9 +17,13 @@ import { RolesGuard } from './auth/roles.guard';
 import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
+import inventoryConfig from './inventory/inventory.config';
+import { InventoryModule } from './inventory/inventory.module';
+import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
+import { PkiModule } from './pki/pki.module';
 import { RealmModule } from './realm/realm.module';
 import { RealmControlModule } from './realm-control/realm-control.module';
 
@@ -26,16 +34,28 @@ import { RealmControlModule } from './realm-control/realm-control.module';
       // Configuration is resolved once at startup and throws on anything
       // required-but-missing, so the process fails immediately rather than
       // serving traffic in a half-configured state.
-      load: [loadConfiguration, guardianConfig, accountsConfig],
+      load: [
+        loadConfiguration,
+        guardianConfig,
+        accountsConfig,
+        auditConfig,
+        inventoryConfig,
+      ],
       cache: true,
     }),
     /**
-     * A ceiling on every route, and a tighter one on the machine route.
+     * A ceiling on every route, and a tighter one on the machine route: per
+     * operator on the routes they reach with a token, per address on the rest,
+     * and a flood ceiling per address on them all (`common/throttle.ts`).
+     * Each is counted per route.
      *
      * Global because the alternative is remembering to decorate each new route
-     * that ever becomes reachable without a session, and the one that is
-     * reachable today was added as a second controller precisely so nobody
-     * would confuse it with the session-authenticated ones. A default this high
+     * that ever becomes reachable without a session. The two reachable today
+     * each have a controller of their own, precisely so nobody would confuse
+     * them with the session-authenticated ones: the machine route, which this
+     * throttles, and the collector's OTLP ingestion, which it skips -- one
+     * caller on the stack's own network, held to its bearer before a byte of
+     * the body is read. A default this high
      * is not a security control on the operator routes -- those need a Keycloak
      * token with an audience and a role -- it is a backstop.
      *
@@ -43,7 +63,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
      * of these behind a load balancer would want a shared store, and would want
      * several other things first.
      */
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+    ThrottlerModule.forRoot(throttlers()),
 
     DatabaseModule,
     CryptoModule,
@@ -70,6 +90,11 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     ConfluxNodeModule,
     GuardianModule,
 
+    // conflux: what the machines are handed and what the signer runs, the live
+    // release of this deployment's channel. Above the realm, because a release
+    // goes live only once the signer has signed on it beneath this guardian's.
+    ConfluxModule,
+
     // A view over the tree rather than part of it, so it depends on both and
     // nothing depends on it. A node that could not be commissioned because a
     // metrics store was down would be a fleet held hostage by a dashboard.
@@ -80,10 +105,21 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // record of it. Nothing depends on it either.
     RealmControlModule,
 
+    // What the machines' observers saw of the cryptography around them,
+    // handed over by the collector and read by auditors. A view, like
+    // ObservabilityModule, with a table of its own; nothing depends on it.
+    InventoryModule,
+
+    // The certificates this guardian issues and the TLS endpoints it probes,
+    // made and checked by conflux cert. Its own tables; nothing depends on it.
+    PkiModule,
+
     // People rather than machines: Keycloak's accounts, changed by admins.
     // Apart from the overlay entirely -- a Keycloak that is down costs the
     // Accounts page and nothing else.
     AccountsModule,
+    AuditModule,
+    EvidenceModule,
   ],
   providers: [
     // Order is significant.

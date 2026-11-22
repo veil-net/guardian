@@ -7,6 +7,7 @@ import { InfoTip } from "@/components/console/info-tip"
 import { Eyebrow, Loading, Segmented } from "@/components/console/primitives"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { TableRefresh } from "@/components/console/data-toolbar"
+import { observeCommand } from "@/components/console/inventory/vocabulary"
 import { Note } from "@/components/console/node-telemetry/note"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
@@ -19,6 +20,7 @@ import type { ApiFlow } from "@/lib/guardian/api-types"
 import { short } from "@/lib/guardian/format"
 import { bytes, compact } from "@/lib/guardian/metric-format"
 import { cn } from "cn"
+import { ReadError } from "@/components/console/states"
 
 const WINDOWS: { value: FlowWindow; label: string }[] = [
   { value: "15m", label: "15m" },
@@ -101,8 +103,8 @@ export function FlowsTab({ n }: { n: NodeView }) {
   const windowControl = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />
 
   const body = (() => {
-    if (q.isPending) return <Loading label="Reading Prometheus…" lines={5} />
-    if (q.error) return <Note>{q.error.message}</Note>
+    if (q.isPending) return <Loading label="Querying Prometheus…" lines={5} />
+    if (q.error) return <ReadError title="Flows could not be loaded" error={q.error} retry={q} className="p-0" />
     const f = q.data
     const arrived = (f.flows?.length ?? 0) + (f.circuits?.length ?? 0) > 0
     if (!f.exportsFlows && !arrived) {
@@ -110,9 +112,9 @@ export function FlowsTab({ n }: { n: NodeView }) {
         <Note>
           <span className="inline-flex items-center gap-1.5">
             This node does not export flow records.
-            <InfoTip label="How to turn flow records on">
-              It was commissioned with them off, or before guardian turned them on. Its export block is set at
-              enrolment, so turning them on is export.flows in the machine&apos;s conflux.json and a restart.
+            <InfoTip label="How to enable flow records">
+              It was commissioned with Observe traffic off. To enable it, run{" "}
+              <span className="font-mono">{observeCommand(g.deployment.otlpEndpoint)}</span> on the node.
             </InfoTip>
           </span>
         </Note>
@@ -123,7 +125,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
         <Note>
           {f.prometheus === "none"
             ? "No metrics store is configured on this deployment."
-            : "Prometheus cannot be reached right now."}
+            : "Prometheus is unreachable."}
         </Note>
       )
     }
@@ -133,17 +135,17 @@ export function FlowsTab({ n }: { n: NodeView }) {
       <>
         {!f.exportsFlows && (
           <Note>
-            Commissioned without flow records, but its conflux.json has turned them on since: these are what it sent.
+            Commissioned without flow records, which were later enabled in its conflux.json. These are the records it sent.
           </Note>
         )}
         {flows.length ? (
           <FlowTable flows={flows} total={f.total ?? flows.length} window={window} refresh={refresh} />
         ) : (
-          <Note>No flow records in the last {window}. A flow is reported every 60 seconds while it is active.</Note>
+          <Note>No flow records in the last {window}. Active flows are reported every 60 seconds.</Note>
         )}
         {circuits.length > 0 && (
           <section className="flex flex-col gap-2">
-            <Eyebrow>Relayed for others</Eyebrow>
+            <Eyebrow>Relayed traffic</Eyebrow>
             <Table className="text-xs">
               <TableHeader>
                 <TableRow>
@@ -162,7 +164,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
                 ))}
               </TableBody>
             </Table>
-            <p className="text-xs text-foreground/60">Hops and bytes only: a relay never sees whose traffic it carries.</p>
+            <p className="text-xs text-foreground/60">Hops and byte counts only; a relay cannot see whose traffic it carries.</p>
           </section>
         )}
       </>
@@ -172,7 +174,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-foreground/60">Flows seen in the window, with their totals so far</span>
+        <span className="text-xs text-foreground/60">Flows in the selected window, with totals so far</span>
         {windowControl}
       </div>
       {body}
@@ -326,8 +328,8 @@ function FlowTable({
       )}
 
       <p className="text-xs text-foreground/60">
-        {total > flows.length ? `The ${flows.length} largest of ${total} flows are listed, and filtered. ` : ""}Sent is
-        what this node sent the peer. Both ends of a pair count the same flow, from their own side.
+        {total > flows.length ? `Showing the ${flows.length} largest of ${total} flows. ` : ""}Sent is traffic from this
+        node to the peer. Both ends report the same flow from their own side.
       </p>
     </section>
   )

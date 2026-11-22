@@ -1,0 +1,330 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  fetchReleaseDocument,
+  stageLocal,
+  stageRelease,
+} from '../conflux/conflux.release';
+import {
+  confluxStandIn,
+  fakeConfluxBuild,
+  fakePair,
+  withSums,
+} from '../testing/conflux.fake';
+import { AnchorBinary } from './anchor.binary';
+import { loadAnchorConfig, type AnchorConfig } from './anchor.config';
+
+/**
+ * What a boot runs: the image's release, or a newer one kept in the state volume
+ * that GitHub still vouches for, and never one it does not. traveller's
+ * anchor.binary.spec.ts covers the same.
+ */
+describe('AnchorBinary', () => {
+  let dir: string;
+  let github: Awaited<ReturnType<typeof confluxStandIn>>;
+  let config: AnchorConfig;
+
+  /** Publishes release `id` and stages it into `into`, as the image or the updater would. */
+  const release = async (id: number, publishedAt: string, into: string) => {
+    const pair = fakePair(mkdtempSync(join(dir, 'pair-')));
+    const build = join(dir, `build-${id}`);
+    fakeConfluxBuild(build, pair);
+    github.publish({
+      tag: 'dev-latest',
+      id,
+      commit: `${id}`.padEnd(40, '0'),
+      publishedAt,
+      files: withSums(mkdtempSync(join(dir, 'sums-')), {
+        'conflux-linux-amd64': build,
+      }),
+    });
+    const fetched = await fetchReleaseDocument({
+      channel: 'dev-latest',
+      api: github.api,
+    });
+    if (fetched.status !== 'found') throw new Error('no release');
+
+    return stageRelease({
+      doc: fetched.doc,
+      channel: 'dev-latest',
+      dir: into,
+      downloads: github.downloads,
+    });
+  };
+
+  const keep = (set: string) =>
+    writeFileSync(join(config.confluxDir, 'current'), `${set}\n`);
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'anchor-binary-'));
+    github = await confluxStandIn();
+    config = {
+      ...loadAnchorConfig({}),
+      confluxChannel: 'dev-latest',
+      confluxSeedDir: join(dir, 'seed'),
+      confluxDir: join(dir, 'state'),
+      confluxApi: github.api,
+      confluxDownloads: github.downloads,
+      confluxRetry: { attempts: 2, baseMs: 1 },
+    };
+    mkdirSync(config.confluxDir);
+  });
+
+  afterEach(async () => {
+    await github.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('runs the configured anchord, and serves nothing, without a channel', async () => {
+    const binary = await AnchorBinary.resolve({
+      ...config,
+      confluxChannel: null,
+      binary: '/srv/bin/anchord',
+    });
+
+    expect(binary.live).toBeNull();
+    expect(binary.path()).toBe('/srv/bin/anchord');
+    expect(binary.status).toMatchObject({ channel: null, updates: false });
+  });
+
+  it('runs the image’s release when nothing newer is kept', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+
+    const binary = await AnchorBinary.resolve(config);
+
+    expect(binary.live?.source).toBe('image');
+    expect(binary.path()).toBe(join(config.confluxSeedDir, 'anchord'));
+    expect(binary.status).toMatchObject({
+      channel: 'dev-latest',
+      source: 'image',
+      updates: true,
+    });
+  });
+
+  it('runs a newer kept release that GitHub still lists byte for byte', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+
+    const binary = await AnchorBinary.resolve(config);
+
+    expect(binary.live).toMatchObject({ source: 'update', dir: set });
+    expect(binary.path()).toBe(join(set, 'anchord'));
+  });
+
+  it('asks GitHub nothing with updates off, and runs the image’s', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    const asked = github.requests.length;
+
+    const binary = await AnchorBinary.resolve({
+      ...config,
+      confluxUpdates: false,
+    });
+
+    expect(binary.live?.source).toBe('image');
+    expect(binary.status.updates).toBe(false);
+    expect(github.requests.length).toBe(asked);
+  });
+
+  it('runs a local conflux the image was given, and asks GitHub nothing', async () => {
+    const build = join(dir, 'conflux-ci');
+    fakeConfluxBuild(build, fakePair(mkdtempSync(join(dir, 'pair-'))));
+    await stageLocal({ from: build, dir: config.confluxSeedDir });
+
+    const binary = await AnchorBinary.resolve({
+      ...config,
+      confluxChannel: 'local',
+    });
+
+    expect(binary.live).toMatchObject({ source: 'local' });
+    expect(binary.path()).toBe(join(config.confluxSeedDir, 'anchord'));
+    expect(binary.status).toMatchObject({
+      channel: null,
+      source: 'local',
+      tag: 'local',
+      updates: false,
+    });
+    expect(github.requests).toEqual([]);
+
+    // And a channel's image is not a local one, nor the other way round.
+    await expect(AnchorBinary.resolve(config)).rejects.toThrow(
+      /built for another channel/,
+    );
+  });
+
+  it('runs the image’s instead of a kept release whose anchord was swapped', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    rmSync(join(set, 'anchord'));
+    writeFileSync(join(set, 'anchord'), '#!/bin/sh\necho planted\n');
+
+    const binary = await AnchorBinary.resolve(config);
+
+    expect(binary.live?.source).toBe('image');
+  });
+
+  it('runs the image’s when GitHub cannot be asked', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    await github.close();
+
+    const binary = await AnchorBinary.resolve(config);
+
+    expect(binary.live?.source).toBe('image');
+  });
+
+  it('runs the image’s when what is kept does not read: a torn release.json, or `current` not a file', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    writeFileSync(join(set, 'release.json'), '{"assets": [');
+
+    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
+      live: { source: 'image' },
+    });
+
+    rmSync(join(config.confluxDir, 'current'));
+    mkdirSync(join(config.confluxDir, 'current'));
+    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
+      live: { source: 'image' },
+    });
+  });
+
+  it('refuses to boot with an anchoradmin build in the image’s release or a kept one', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    writeFileSync(join(set, 'anchoradmin'), 'a realm-root minting tool');
+
+    await expect(AnchorBinary.resolve(config)).rejects.toThrow(/anchoradmin/);
+
+    rmSync(join(set, 'anchoradmin'));
+    writeFileSync(
+      join(config.confluxSeedDir, 'anchoradmin-linux-amd64'),
+      'a realm-root minting tool',
+    );
+    await expect(AnchorBinary.resolve(config)).rejects.toThrow(/anchoradmin/);
+  });
+
+  it('runs a release on trial in the signer alone, and serves and keeps only the live one', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const binary = await AnchorBinary.resolve(config);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    const fetched = await release(2, '2026-11-02T00:00:00Z', set);
+
+    binary.try({ dir: set, release: fetched, source: 'update' });
+
+    expect(binary.path()).toBe(join(set, 'anchord'));
+    // The admin nodes' daemons never run one on trial.
+    expect(binary.liveAnchord.path()).toBe(
+      join(config.confluxSeedDir, 'anchord'),
+    );
+    expect(binary.live?.release.id).toBe(1);
+    expect(binary.status.tag).toBe('dev-latest');
+    expect(binary.status.source).toBe('image');
+    expect(existsSync(join(config.confluxDir, 'current'))).toBe(false);
+
+    binary.endTrial();
+    expect(binary.path()).toBe(join(config.confluxSeedDir, 'anchord'));
+  });
+
+  it('never follows `current` outside the state directory', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const elsewhere = join(dir, 'elsewhere');
+    await release(2, '2026-11-02T00:00:00Z', elsewhere);
+    keep(elsewhere);
+
+    const binary = await AnchorBinary.resolve(config);
+
+    expect(binary.live?.source).toBe('image');
+  });
+
+  it('refuses to boot without the image’s release, or with another channel’s', async () => {
+    await expect(AnchorBinary.resolve(config)).rejects.toThrow(
+      /holds no conflux release/,
+    );
+
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    await expect(
+      AnchorBinary.resolve({ ...config, confluxChannel: 'latest' }),
+    ).rejects.toThrow(/built for another channel/);
+    await expect(
+      AnchorBinary.resolve({ ...config, confluxChannel: 'local' }),
+    ).rejects.toThrow(/built for another channel/);
+  });
+
+  it('keeps a fetched release for the next boot, and forgets one rolled back to the image’s', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const binary = await AnchorBinary.resolve(config);
+    const image = binary.live!;
+    const set = join(config.confluxDir, 'dev-latest-2');
+    const fetched = await release(2, '2026-11-02T00:00:00Z', set);
+
+    binary.use({ dir: set, release: fetched, source: 'update' });
+    expect(binary.liveAnchord.path()).toBe(join(set, 'anchord'));
+    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
+      live: { dir: set },
+    });
+
+    binary.use(image);
+    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
+      live: { source: 'image' },
+    });
+  });
+});
+
+describe('loadAnchorConfig, for conflux', () => {
+  it('runs no conflux, and asks nothing, when the image names no channel', () => {
+    expect(loadAnchorConfig({})).toMatchObject({
+      confluxChannel: null,
+      confluxUpdates: true,
+      confluxSeedDir: '/opt/conflux',
+      confluxDir: '/var/lib/conflux',
+    });
+  });
+
+  it('takes a channel, local, and the off switch', () => {
+    expect(
+      loadAnchorConfig({
+        CONFLUX_CHANNEL: 'latest',
+        GUARDIAN_CONFLUX_UPDATES: 'off',
+      }),
+    ).toMatchObject({ confluxChannel: 'latest', confluxUpdates: false });
+    expect(loadAnchorConfig({ CONFLUX_CHANNEL: 'local' }).confluxChannel).toBe(
+      'local',
+    );
+  });
+
+  it('refuses another channel, a typo in the switch, and an anchord named beside a channel', () => {
+    expect(() => loadAnchorConfig({ CONFLUX_CHANNEL: 'stable' })).toThrow(
+      /latest, dev-latest or local/,
+    );
+    expect(() =>
+      loadAnchorConfig({ GUARDIAN_CONFLUX_UPDATES: 'false' }),
+    ).toThrow(/wants on or off/);
+    expect(() =>
+      loadAnchorConfig({
+        CONFLUX_CHANNEL: 'dev-latest',
+        ANCHORD_BIN: '/usr/local/bin/anchord',
+      }),
+    ).toThrow(/Remove ANCHORD_BIN/);
+  });
+});

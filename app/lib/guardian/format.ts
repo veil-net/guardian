@@ -34,6 +34,12 @@ export function fdate(iso: string) {
   return `${x.getUTCDate()} ${MON[x.getUTCMonth()]} ${x.getUTCFullYear()}`
 }
 
+/** `19 Oct`, where the year goes without saying */
+export function fday(iso: string) {
+  const x = new Date(iso)
+  return `${x.getUTCDate()} ${MON[x.getUTCMonth()]}`
+}
+
 /** `22 Sep 23:10` */
 export function ftime(iso: string) {
   const x = new Date(iso)
@@ -50,6 +56,18 @@ export function ago(iso: string | null) {
   const h = Math.round(m / 60)
   if (h < 48) return `${h}h ago`
   return `${Math.round(h / 24)}d ago`
+}
+
+/** `in 45s`, `in 12m`, `in 3h`, `in 2d`: `ago` for an instant still to come; `now` once it has come. */
+export function until(iso: string) {
+  const s = Math.round((ms(iso) - getNow()) / 1000)
+  if (s <= 0) return "now"
+  if (s < 60) return `in ${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `in ${m}m`
+  const h = Math.round(m / 60)
+  if (h < 48) return `in ${h}h`
+  return `in ${Math.round(h / 24)}d`
 }
 
 /** How long something has been up, in its two largest units: `3d 4h`, `4h 12m`, `12m`, `45s`. */
@@ -96,3 +114,18 @@ export const tierLabel = (tier: string | null) => tier ?? "no tier"
 /** Clamp a ratio to a bar width in percent, never quite empty. */
 export const barPct = (value: number, of: number, floor = 0) =>
   Math.max(floor, Math.min(100, (value / of) * 100))
+
+/** A count with its noun: "1 node", "3 nodes", or the plural given ("2 people"). */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * A dynamic route's segment as an id: Next hands it over percent-encoded, and
+ * a malformed one is left as it came, to show as not found.
+ */
+export function decodeSegment(s: string) {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}

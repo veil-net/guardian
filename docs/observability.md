@@ -1,8 +1,8 @@
 # Observability
 
-**A realm tree has no server to ask.** A machine holds a credential and talks to
+**A realm tree has no server to ask.** A node holds a credential and talks to
 its peers; nothing in the middle holds a connection whose existence answers "who
-is here". So a machine is up or down and, without what follows, nothing in the
+is here". So a node is up or down and, without what follows, nothing in the
 deployment knows which.
 
 anchor implements the answer twice, in two mechanisms with different properties.
@@ -16,10 +16,10 @@ tabulated before anything is configured.
 | | **In-band telemetry** | **OTLP export** |
 |---|---|---|
 | What | one anchor orders a **member of its realm** to report on itself | `anchord` ships metrics to a collector |
-| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters, which name a peer only where a metric does (`anchor_frames_dropped_total`, by the peer's short id). **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much — unless turned off for the node; optionally control-plane spans and daemon logs |
+| Carries | uptime, peers known, connections, reachability, MTU, the routes it serves and accepts, and its own counters, which name a peer only where a metric does (`anchor_frames_dropped_total`, by the peer's short id). **Never** the peer list, events, traffic, or the names of its compartments | the `anchor_*` metrics, and **flow records** — who it talks to, on what port, how much, and how each handshake agreed its keys — unless turned off for the node; optionally control-plane spans and daemon logs |
 | Path | over the **overlay**, on a connection the asker holds or along a relayed route | over the **IP network**, straight out of the daemon |
 | Gate | a signed **order**, same realm only, from a credential whose whole chain grants `CAPABILITY_TELEMETRY`. The member asked cannot opt out | none from the realm policy. The operator configures it |
-| History | none: a snapshot of now | Prometheus, 90 days as shipped |
+| History | none: a snapshot of now | Prometheus, 90 days as shipped; the post-quantum inventory in Postgres, 90 days from a service's last sighting |
 | Used here | **yes**: the console's "now" | **yes**: history, and the fallback |
 
 ### In-band, through each realm's admin node
@@ -36,7 +36,7 @@ guardian issued itself under that realm's root
 - **It is made with its realm.** `RealmService` admits a realm's admin node in the
   transaction that creates the realm — the guardian realm's at adoption — and the API
   starts every one when it boots and keeps it running.
-- **It is nobody's machine.** It has no manifest, no address, no renewal bearer and no
+- **It is nobody's node.** It has no manifest, no address, no renewal bearer and no
   collector credential, it is in no bootstrap list, and it lives in its own
   `admin_nodes` table rather than among the nodes.
 - **It carries no data.** It runs under one taint of its own,
@@ -98,8 +98,8 @@ at all.
 
 **The alternative, for a deployment that cannot do that**: one collector node per
 sub-realm, forwarding upward over the IP network. It is worth it when sub-realm
-machines have no route to the guardian host but do have one to each other — a field
-deployment behind a single uplink is the shape — and it costs one more machine per
+nodes have no route to the guardian host but do have one to each other — a field
+deployment behind a single uplink is the shape — and it costs one more node per
 sub-realm and a second place to configure retention. Nothing in guardian is in the
 way: point those nodes' `export.endpoint` at their local collector instead.
 
@@ -138,7 +138,11 @@ The true, narrower claim:
 > the transport, the destination port, and bytes and packets each way. Never a payload,
 > and never anything about traffic it relays for others but the two hops and the bytes.
 > They are read only at the `guardian-auditor` tier, kept as long as every other series
-> (90 days as shipped), and can be turned off per node at commissioning.
+> (90 days as shipped), and can be turned off per node at commissioning. The observer
+> that records them also records the node's own traffic beyond the overlay — the
+> servers it reaches, the process that reached each, and each handshake's
+> cryptography — which guardian keeps as the post-quantum inventory: auditor-only too,
+> 90 days from a service's last sighting ([below](#the-post-quantum-inventory)).
 
 That is honest, and for this product it is also fine: there is one operator here.
 The narrower claim would only be a problem in a multi-tenant guardian, which this is
@@ -154,7 +158,7 @@ first.
 | **OpenTelemetry Collector** (contrib) | Apache 2.0, CNCF | **chosen** — receives OTLP/gRPC and authenticates per node |
 | **Prometheus** | Apache 2.0, CNCF graduated | **chosen** — stores the `anchor_*` metrics under their own names |
 | Grafana | **Relicensed Apache 2.0 → AGPLv3 in 2021** | AGPL's network clause is restricted or prohibited in much defence procurement |
-| Loki | **AGPLv3** | Same. Also a second store, for logs already on each machine's own journal |
+| Loki | **AGPLv3** | Same. Also a second store, for logs already on each node's own journal |
 | Tempo | **AGPLv3** | Same |
 | Jaeger | Apache 2.0, CNCF graduated | Fine, and not now: it stores control-plane spans operators rarely read, for a third container and a third retention policy |
 | VictoriaMetrics | Apache 2.0 | Better retention and disk behaviour at fleet scale, and the right swap if a deployment outgrows Prometheus. Shorter accreditation track record and its own operational idiom |
@@ -184,11 +188,11 @@ names anchor's documentation uses.
 ## Per-node credentials, and why they are not hashed
 
 Every node gets its own collector secret, **separate from its renewal bearer**. The
-collector is the edge-facing service every machine in the fleet talks to; one secret
+collector is the edge-facing service every node in the fleet talks to; one secret
 for both would mean a compromise of it yields credentials that mint anchor chains.
 
-Per node rather than per realm, because per realm makes revoking one machine mean
-rotating every machine in its realm — and rotating means editing `conflux.json` on
+Per node rather than per realm, because per realm makes revoking one node mean
+rotating every node in its realm — and rotating means editing `conflux.json` on
 each of them and **restarting** conflux, which writes the export block into its
 anchor's configuration as it starts it (anchor itself would take a new one live).
 
@@ -201,6 +205,18 @@ the file**: a node commissioned a minute ago reports with no restart, and a revo
 node's line disappears and the collector refuses it on its next export. That is
 the half of revocation that bites immediately; the other half — its anchor
 credential — lapses on its own schedule.
+
+**The token is also what says which node a report is from.** A node writes its own
+resource attributes, so a node an operator has lost control of could otherwise
+report as another node and put its numbers and its flows on that node's page. The
+collector deletes the `guardian_node` a report carries and stamps the one in the
+`Authorization` header it has just accepted (`resource/identity` and
+`transform/identity` in `collector/config.yaml`), on metrics, flow counters and
+inventory records alike. The header is read into a scratch attribute that a last
+processor deletes whatever happened before it, since every resource attribute
+becomes a Prometheus label. A realm is never read from a report: the API finds a
+realm's series by its nodes as the database lists them, and the inventory takes
+each record's realm from its node's row.
 
 `basicauth`, the obvious choice, reads its htpasswd once at start. Under it every
 node commissioned after the collector started would be refused, and every node
@@ -255,7 +271,7 @@ compose-managed volume. That is a starting point rather than a recommendation:
   assumes ([deployment.md](deployment.md)).
 - **Backup is the operator's.** Nothing here is authoritative: every metric can be
   re-collected, and losing the volume costs history rather than state.
-- **Shipping to a SIEM is the operator's**, exactly as audit shipping already is. The
+- **Shipping to a SIEM is the operator's**, exactly as audit log forwarding already is. The
   collector can fan out to a second exporter; that is a config edit and a rebuilt
   image, because the configuration is baked in rather than mounted.
 - **Cardinality.** anchor's `cardinality_limit` defaults to 2000 attribute sets per
@@ -266,18 +282,33 @@ compose-managed volume. That is a starting point rather than a recommendation:
 ## Flows
 
 A **flow** is one protocol, two addresses and two ports between a node and one peer,
-counted both ways. anchor exports one OTLP **log record** per interval of each flow
-(`anchor.flow`) — every 60 s while it runs, and one as it ends — and the same for each
-circuit it relays (`anchor.circuit`: the hops either side and the bytes and envelopes
-carried, no addresses). A record also carries the source port, the flow id and the
-relays the traffic took, which the collector drops (below).
+counted both ways. A flow is recorded by conflux's **observer**, which runs beside the
+anchor when the node was brought up with `conflux up --observe`: anchor exports one
+OTLP **log record** per interval of each flow it sees (`anchor.observed_flow`) — every
+60 s while it runs, and one as it ends — and one for each circuit it relays
+(`anchor.circuit`: the hops either side and the bytes and envelopes carried, no
+addresses). The observer sees two sources: the anchor's **overlay**, which is what this
+section is about, and the node's own **interfaces**, its traffic beyond the overlay
+with the cryptography of each handshake, which the
+[post-quantum inventory](#the-post-quantum-inventory) keeps. A record also carries the
+source port, the flow id, the relays the traffic took and the handshake's facts, which
+the counters leave out (below).
 
 - **On by default.** Every node guardian commissions carries the export block with
-  `flows: true`, unless "Export flow records" was unticked when it was commissioned. The
-  block is seeded on the machine at enrolment and never again, so turning flows on or off
-  later is `export.flows` in that machine's `conflux.json` and a restart.
-- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline sums each
-  record's bytes and packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
+  `flows: true`, unless "Observe traffic" was unticked when it was commissioned, and
+  the console's commands for it bring the node up with `--observe`. The block is
+  seeded on the node at enrolment and never again; turning flows off later is
+  `conflux up --no-observe` on the node, and on again `conflux up --observe`. A
+  node commissioned with it unticked needs `--export` too, naming the collector
+  (`conflux up --observe --export <GUARDIAN_OTLP_ENDPOINT>`): conflux turns flows on in
+  its export block only for `--export`, keeping the block's headers and TLS settings.
+  That is the command the console's PQC inventory gives, which changes nothing on a
+  node that already sends them.
+- **Into Prometheus, as counters.** The collector's `logs/flows` pipeline takes the
+  overlay's records, puts each in the terms of the node's own side (`transform/overlay`:
+  anchor records a flow by its client and server and which of the two the node was; the
+  source here is the client, the destination the server), and sums their bytes and
+  packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
   `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by
   the peer, both addresses, the transport and the **destination** port — never the source
   port, the flow id or the relay path, each of which would make a series per connection.
@@ -288,10 +319,94 @@ relays the traffic took, which the collector drops (below).
   which the panel filters by peer, protocol and text and sorts by bytes either way.
 - **Both ends count a flow**, each from its own side; "sent" is what this node sent the
   peer.
+- **A realm's largest flows, in one read** (`GET /realms/:realmId/flows?window&top`,
+  auditors and above): `topk` in PromQL over every active member's series, by bytes both
+  ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
+  default — and says nothing of the flows past them, which `topk` does not count. Each row
+  names the member that reported it. A flow between two members is reported by both and
+  counted once, under the member with the lower AnchorID, at the larger of the two counts.
 
 Prometheus cardinality grows with each node's distinct peers, address pairs and
 destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
 no record, and stops tracking new flows past 200,000 at once.
+
+---
+
+## The post-quantum inventory
+
+The same `anchor.observed_flow` records, from both sources, kept whole enough to say
+**how each service a node reached agreed its keys**: post-quantum, hybrid, classical,
+or with no cryptographic protocol at all, with what group, and which side held it back.
+Each flow is rated by its own cryptography: an overlay flow is recorded as it is, not as
+the tunnel that carries it. The console's PQC
+inventory page reads it; anchor's observer decides each verdict
+(`internal/inspect/facts.go`), and guardian decides nothing about a handshake but its
+risk.
+
+**The pipeline.** The collector's second logs pipeline, `logs/inventory`
+(`collector/config.yaml`), takes every record from the same receiver, keeps only
+observed flows (`filter/inventory`: a circuit or a daemon line is dropped), drops the
+one list the inventory never reads — every cipher suite the client offered — and
+batches five seconds or 512 records into one request: OTLP over HTTP, as JSON,
+uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, retried with
+backoff from a queue bounded at 64 batches. It presents `Authorization: Bearer` and
+`secrets/inventory_token`, which `setup.sh` draws and compose mounts into the collector
+and the API and nothing else. The flows pipeline beside it is unchanged.
+
+**The route is not reachable from outside the stack.** caddy forwards nothing under
+`/otlp` (its OTLP paths are the collector's gRPC ones), and the console's
+backend-for-frontend forwards no `otlp` path. The API compares the bearer in constant
+time — 401 for anything else, 503 when it was started without the secret — reads the
+body with a parser of its own, at most 4 MiB, gzip accepted and bounded once inflated
+too, while every other route keeps the 100 KB it had, and answers `{}`. It is not
+throttled: its one caller batches, and a fleet's flows are its volume.
+
+**What is kept**, in `inventory_flows`: a row per node and handshake shape — the
+node, the source, the host's part (client, server, forwarded), the server's name or
+address, its port and transport, the protocol, the application (the process that owned
+the host's end), the key exchange, its group, which side held it back, the TLS version
+and the cipher — holding flows (each counted once, from its first record, as anchor's
+own inventory counts them), bytes and packets each way, whether the client offered
+post-quantum, the group's standing, the class of the server's authentication, the
+overlay peer, the systemd unit, the first and last sightings, and the latest record's
+handshake facts as evidence: the groups offered and key-shared, signature schemes,
+ALPN, ECH, the server name the client asked for, the certificate's key and signature
+algorithms where TLS 1.2 shows them, SSH's methods, host key and software banners, the
+QUIC version. A batch is one `INSERT … ON CONFLICT DO UPDATE`.
+
+**What is not:** the client's address and port, the user and process id, the flow id,
+the relays, the offered cipher suites, and any payload. A record from a node this
+guardian does not know, or has revoked, is dropped; so is one older than the retention.
+A record is attributed by the `guardian_node` the collector stamps from the token the
+node authenticated with, as the Prometheus series are, and its realm is that node's,
+never what the record says.
+
+**Kept 90 days from a service's last sighting**, then deleted, hourly from the API's
+start — the retention the flow counters have in Prometheus.
+
+**Risk is decided on every read, never stored** (`api/src/inventory/inventory.risk.ts`),
+so a policy is a query parameter and a change to the rules applies to everything kept:
+
+| Risk | When |
+|---|---|
+| Critical risk | exposed now, no quantum computer needed: a NULL cipher suite, TLS 1.1 or older, TLS 1.2 or older with RSA key transport or without forward secrecy, an SHA-1 SSH key exchange (RFC 9142) |
+| High risk | any other classical key exchange: harvest now, decrypt later |
+| Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
+| Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
+| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
+| No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
+
+A **service pair** — an application reaching a service — is at its worst assessed row's
+risk across the nodes that saw it in the window, and Not assessed only when none was
+assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
+offered post-quantum and it chose otherwise; the client, when it offered none; unclear
+otherwise. A client-blocked pair is **server-ready** when its server was seen
+quantum-safe with another application or from another node.
+
+Flows, bytes and the rest are each row's since it was made, not the window's: the
+window chooses which rows are read, by their last sighting, as the flows panel's does.
+The trend counts a row on every day between its first and last sighting, since nothing
+finer is kept.
 
 ---
 
@@ -301,15 +416,17 @@ Prometheus is on `guardian-internal` and nothing outside the stack reaches it: i
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the admin nodes,
 over these routes — `guardian-user`, which through the composites is every role and is
-the tier they are for, except flows:
+the tier they are for, except flows and the inventory, which Postgres holds:
 
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
 GET /realms/:realmId/telemetry/hour           the realm's last hour, summed across nodes
+GET /realms/:realmId/telemetry/series         each node's connections, ?range=1h|6h|24h|7d, by node id
 GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
 GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
 GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
+GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — auditor
 ```
 
 The node panel draws the last three under the node's facts, which stay in view. Its
@@ -320,12 +437,43 @@ flows in a table of their own.
 filled with nothing but the node's id, escaped — so the panel draws a node's whole
 history without guardian proxying an expression language.
 
+The post-quantum inventory is read from Postgres, by auditors and above, over these:
+
+```
+GET /realms/:realmId/inventory                coverage, summary, services worst first, changes, trend
+GET /realms/:realmId/inventory/services/:id   one service pair: why, evidence, who saw it
+GET /realms/:realmId/inventory/machines       which nodes observe, and how ready each is
+GET /realms/:realmId/inventory/plan           the migration plan, and what the other policy moves
+GET /realms/:realmId/inventory/cbom           a CycloneDX 1.6 CBOM, to save
+GET /realms/:realmId/inventory/csv            one line per service pair, to save
+GET /inventory/cbom                           every realm's CBOM in one file, to save
+```
+
+The all-realm CBOM is the realms' own merged: one `platform` component per realm, each
+service's `bom-ref` qualified by its realm (`realm/<id>/service/<pair>`) so two realms'
+never collide, and a cryptographic asset two realms both use listed once, with every
+cipher suite and algorithm either saw. Its metadata names how many realms, and the
+window, source and policy they were read under, as a realm's own does. The realms are read
+at once. It is checked against the bundled CycloneDX 1.6 schema like the realm's.
+
+The plan gathers the at-risk pairs into the changes that fix them: every pair at critical
+or high risk, one change per server that must change and one per application that must,
+those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
+It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
+step names its pairs by id, so a pair's sheet names its step. Beside the steps, `other`
+compares the same rows under the policy not asked for: the pairs quantum-safe under NIST
+and not under CNSA 2.0, by the group NIST read.
+
+Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
+and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's
+own active nodes, not its sub-realms'. A `guardian-user` is refused them all.
+
 Three things about the shape are deliberate.
 
 **Nodes come from the database and telemetry is joined onto them**, never the
 other way round. A node that has never reported has to appear — it is the one an
 operator is looking for — and a listing built from the metrics store would
-contain exactly the machines that are fine.
+contain exactly the nodes that are fine.
 
 **Every field is nullable and a silent node reads as `null`, not zero.** "Zero
 connections" and "we have not heard from it" look identical on a dashboard and
@@ -345,7 +493,7 @@ dark when the truth is that the metrics store is.
 
 Seven figures are read — connections, peers known, neighbours, reachability,
 overlay MTU, routes served, relay circuits — plus uptime in-band, because those
-answer "what is this machine doing now". Reachability and MTU may be missing over
+answer "what is this node doing now". Reachability and MTU may be missing over
 OTLP: each is recorded when it changes, and a value the anchor settled on before
 its export attached never reaches the collector. Over OTLP reachability counts from
 0, the daemon's own numbering, and guardian moves it up one to the proto's, which an
@@ -357,9 +505,12 @@ expression language behind an authenticated route.
 ### The labels that make any of it possible
 
 anchor exports the `anchor_*` series under its own names and nothing else, so
-the only thing saying which machine a series came from is the resource
+the only thing saying which node a series came from is the resource
 attributes guardian writes into each node's export block: `guardian_node`,
 `guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`.
+The collector replaces `guardian_node` with the node its token names, so that one
+is the collector's word, not the node's; the rest are labels for a reader, and
+guardian decides nothing by them.
 
 Underscored rather than the dotted convention OpenTelemetry prefers, because
 they become Prometheus label names directly and a dot is not one — letting the
@@ -368,13 +519,13 @@ written in the manifest.
 
 Without them a whole fleet is one time series per metric, overwritten by
 whichever node reported last. That looks like working telemetry right up until
-somebody asks about a specific machine.
+somebody asks about a specific node.
 
 ## The conflux side
 
 An export set over the socket — `conflux anchorctl export -endpoint …` — configures
 the running daemon and **dies with it**. A reboot, a crash, or a restart after a
-credential renewal comes back silent, and the only symptom is a machine quietly
+credential renewal comes back silent, and the only symptom is a node quietly
 missing from a dashboard.
 
 So the durable configuration is an `export` block in `conflux.json`, rendered to

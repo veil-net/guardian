@@ -4,14 +4,31 @@ import {
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { desc } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
 
-import { GuardianRole } from '../auth/roles';
-import { TokenRevocations } from '../auth/token-revocations';
+import { KeycloakEventsService } from '../audit/keycloak-events.service';
+import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
+import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
+import type { Actor } from '../common/actor';
+import { streamCsv, type Transaction } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
+import {
+  endsAccess,
+  revokes,
+  TokenRevocations,
+} from '../auth/token-revocations';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { accountEvents, type AccountAction } from '../database/schema';
+import { accountEvents, nodes, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
   toAccountEventView,
@@ -29,13 +46,6 @@ import {
 } from './keycloak-admin.client';
 import { temporaryPassword } from './temporary-password';
 
-/** Whoever is asking, and from where: what every record of a change carries. */
-export interface Actor {
-  subject: string;
-  username?: string;
-  sourceAddr: string | null;
-}
-
 /** What guardian read about one account, beyond Keycloak's user record. */
 interface Inspected {
   /** The highest guardian role held, through composites and groups. */
@@ -44,6 +54,8 @@ interface Inspected {
   direct: KeycloakRole[];
   federated: boolean;
   protected: string | null;
+  /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
+  externalAuditor: boolean;
 }
 
 /**
@@ -84,6 +96,7 @@ export class AccountsService {
     private readonly keycloak: KeycloakAdmin,
     private readonly revocations: TokenRevocations,
     @Inject(DRIZZLE) private readonly db: Database,
+    private readonly records: KeycloakEventsService,
     config: ConfigService,
   ) {
     this.mode = config.getOrThrow<AccountsConfig>('accounts').mode;
@@ -91,14 +104,42 @@ export class AccountsService {
 
   async list(caller: string): Promise<AccountsView> {
     const users = await this.keycloak.listUsers();
-    const inspected = await inBatches(users, (user) => this.inspect(user));
+    const [inspected, signIns, disables] = await Promise.all([
+      inBatches(users, (user) => this.inspect(user)),
+      this.signIns(users.map((user) => user.id)),
+      this.disables(users),
+    ]);
 
     return {
       mode: this.mode,
       accounts: users
-        .map((user, i) => toView(user, inspected[i], caller))
+        .map((user, i) => toView(user, inspected[i], caller, signIns, disables))
         .sort((a, b) => a.username.localeCompare(b.username)),
     };
+  }
+
+  /**
+   * An account a machine can be handed to: one that exists, is enabled, and is
+   * a person rather than a service account. Its username as it is now, for
+   * the record. Read-only: naming an owner changes nothing in Keycloak.
+   */
+  async ownerFor(id: string): Promise<{ subject: string; username: string }> {
+    const user = await this.keycloak.getUser(id);
+    if (
+      user.serviceAccountClientId ||
+      user.username.startsWith('service-account-')
+    ) {
+      throw new BadRequestException(
+        `${user.username} is a service account and cannot own a node. Choose a person's account.`,
+      );
+    }
+    if (!user.enabled) {
+      throw new ConflictException(
+        `${user.username} is disabled. Enable the account first, or choose another.`,
+      );
+    }
+
+    return { subject: user.id, username: user.username };
   }
 
   async create(
@@ -152,7 +193,13 @@ export class AccountsService {
       const user = await this.keycloak.getUser(id);
 
       return {
-        account: toView(user, await this.inspect(user), actor.subject),
+        account: toView(
+          user,
+          await this.inspect(user),
+          actor.subject,
+          await this.signIns([id]),
+          await this.disables([user]),
+        ),
         temporaryPassword: password,
       };
     });
@@ -165,7 +212,7 @@ export class AccountsService {
   ): Promise<AccountView> {
     if (body.role === undefined && body.enabled === undefined) {
       throw new BadRequestException(
-        'Say what to change: role, enabled, or both',
+        'Specify a change: role, enabled, or both.',
       );
     }
 
@@ -173,23 +220,25 @@ export class AccountsService {
       const { user, inspected } = await this.target(id, actor);
 
       if (body.role !== undefined && body.role !== inspected.role) {
-        this.standaloneOnly('re-roled');
+        this.standaloneOnly('assigned roles');
         if (inspected.role === GuardianRole.Admin && user.enabled) {
           await this.assertAnotherAdmin(id);
         }
-        await this.grant(id, body.role, inspected.direct);
-        this.revocations.revoke(id);
-        await this.record(actor, 'role-changed', id, user.username, {
-          from: inspected.role,
-          to: body.role,
-        });
+        const to = body.role;
+        await this.change(
+          actor,
+          'role-changed',
+          user,
+          { from: inspected.role, to },
+          () => this.grant(id, to, inspected.direct),
+        );
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
         if (this.mode === 'brokered' && !inspected.federated) {
           throw new ConflictException(
-            `${user.username} is a local account in a brokered deployment -- the break-glass one, ` +
-              'most likely -- and is changed in Keycloak itself, deliberately, not here',
+            `${user.username} is a local account in a brokered deployment (typically ` +
+              'the break-glass account) and can only be changed in Keycloak.',
           );
         }
         // The role as it now stands: one demoted above needs no second check.
@@ -199,33 +248,35 @@ export class AccountsService {
         ) {
           await this.assertAnotherAdmin(id);
         }
-        await this.keycloak.setEnabled(id, body.enabled);
-        // Disabled whatever logging out does: the token is refused and the
-        // change recorded even if Keycloak fails to end the sessions, and
-        // the failure still reaches the admin who asked.
-        try {
-          if (!body.enabled) await this.keycloak.logout(id);
-        } finally {
-          if (!body.enabled) this.revocations.revoke(id);
-          await this.record(
-            actor,
-            body.enabled ? 'enabled' : 'disabled',
-            id,
-            user.username,
-            {},
-          );
-        }
+        const enabled = body.enabled;
+        // Disabled whatever logging out does: the token is refused even if
+        // Keycloak fails to end the sessions, and the failure is recorded and
+        // still reaches the admin who asked.
+        await this.change(
+          actor,
+          enabled ? 'enabled' : 'disabled',
+          user,
+          {},
+          async () => {
+            await this.keycloak.setEnabled(id, enabled);
+            if (!enabled) await this.keycloak.logout(id);
+          },
+        );
       }
 
       // What it is now, from what was just written rather than asked again:
-      // the one guardian role it was given, and whether it is enabled.
+      // the one guardian role it was given, and whether it is enabled -- and
+      // so, once disabled here, the disable just recorded.
+      const now = { ...user, enabled: body.enabled ?? user.enabled };
       return toView(
-        { ...user, enabled: body.enabled ?? user.enabled },
+        now,
         {
           ...inspected,
           role: body.role !== undefined ? body.role : inspected.role,
         },
         actor.subject,
+        await this.signIns([id]),
+        await this.disables([now]),
       );
     });
   }
@@ -234,22 +285,18 @@ export class AccountsService {
     id: string,
     actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    this.standaloneOnly('given a new password');
+    this.standaloneOnly('given new passwords');
 
     return this.serial(async () => {
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
-      await this.keycloak.setTemporaryPassword(id, password);
       // Whoever held the old one is out, wherever they were signed in -- and
-      // their token refused and the reset recorded even if Keycloak fails to
-      // end the sessions.
-      try {
+      // their token refused even if Keycloak fails to end the sessions.
+      await this.change(actor, 'password-reset', user, {}, async () => {
+        await this.keycloak.setTemporaryPassword(id, password);
         await this.keycloak.logout(id);
-      } finally {
-        this.revocations.revoke(id);
-        await this.record(actor, 'password-reset', id, user.username, {});
-      }
+      });
 
       return { temporaryPassword: password };
     });
@@ -263,12 +310,58 @@ export class AccountsService {
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
       }
+      await this.assertOwnsNoMachines(id, user.username);
 
-      await this.keycloak.deleteUser(id);
-      this.revocations.revoke(id);
-      await this.record(actor, 'deleted', id, user.username, {
-        role: inspected.role,
-      });
+      await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
+        this.keycloak.deleteUser(id),
+      );
+    });
+  }
+
+  /**
+   * Refuses to delete an account that still answers for a running machine.
+   * Every machine has an owner who is an enabled person (`ownerFor`), and an
+   * account deleted from under its machines would leave them answering to
+   * nobody, with nothing to say who should. Its machines are handed on first
+   * -- a manager's `PATCH /realms/:r/nodes/:id { owner }`, recorded -- and
+   * then it goes. A revoked machine keeps its owner as a record, and holds up
+   * nothing.
+   */
+  private async assertOwnsNoMachines(
+    id: string,
+    username: string,
+  ): Promise<void> {
+    const [{ owned }] = await this.db
+      .select({ owned: sql<number>`count(*)::int` })
+      .from(nodes)
+      .where(and(eq(nodes.ownerSubject, id), eq(nodes.status, 'active')));
+    if (owned > 0) {
+      throw new ConflictException(
+        `${username} still owns ${owned === 1 ? 'an active node' : `${owned} active nodes`}. ` +
+          'Transfer ownership first (Nodes, Owner), then delete the account.',
+      );
+    }
+  }
+
+  /**
+   * Lets in an account Keycloak's brute-force detection has locked out, by
+   * clearing its failures. Recorded like any change; it revokes nothing, since
+   * it takes nothing away. Allowed in brokered mode too: a lockout is
+   * Keycloak's, whoever holds the account.
+   */
+  async unlock(id: string, actor: Actor): Promise<AccountView> {
+    return this.serial(async () => {
+      const { user, inspected } = await this.target(id, actor);
+      await this.change(actor, 'unlocked', user, {}, () =>
+        this.keycloak.unlock(id),
+      );
+      return toView(
+        user,
+        inspected,
+        actor.subject,
+        await this.signIns([id]),
+        await this.disables([user]),
+      );
     });
   }
 
@@ -277,20 +370,135 @@ export class AccountsService {
     await this.serial(async () => {
       const { user } = await this.target(id, actor);
 
-      await this.keycloak.logout(id);
-      this.revocations.revoke(id);
-      await this.record(actor, 'signed-out', id, user.username, {});
+      await this.change(actor, 'signed-out', user, {}, () =>
+        this.keycloak.logout(id),
+      );
     });
   }
 
-  async events(limit = 100): Promise<AccountEventView[]> {
-    const rows = await this.db
+  /** The record over a period, a page at a time, newest first. */
+  async events(range: Range): Promise<Page<AccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1);
+    return toPage(rows, range.limit, toAccountEventView);
+  }
+
+  /** The record over a period as CSV, however long; see `streamCsv`. */
+  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'action',
+        'target',
+        'outcome',
+        'details',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.readEvents(tx, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = toAccountEventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.action,
+          e.target,
+          e.outcome,
+          JSON.stringify(e.details),
+          e.sourceAddr,
+        ];
+      },
+    });
+  }
+
+  private readEvents(
+    db: Database | Transaction,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
       .select()
       .from(accountEvents)
-      .orderBy(desc(accountEvents.at))
+      .where(and(...rangeWhere(accountEvents.at, accountEvents.id, range)))
+      .orderBy(...newestFirst(accountEvents.at, accountEvents.id))
       .limit(limit);
+  }
 
-    return rows.map(toAccountEventView);
+  /**
+   * Last sign-in and lockout for these accounts, or null when Keycloak's
+   * records have never been read here. Keycloak is asked about a lockout only
+   * for an account whose last failed sign-in came after its last good one --
+   * any other cannot be locked out -- rather than once for every account.
+   */
+  private async signIns(ids: string[]): Promise<SignInsOf | null> {
+    if (!this.records.configured) return null;
+    if (!(await this.records.state()).syncedAt) return null;
+
+    const facts = await signInFacts(this.db, ids);
+    const suspects = ids.filter((id) => {
+      const f = facts.get(id);
+      return (
+        !!f?.lastFailureAt &&
+        (!f.lastSignInAt || f.lastFailureAt > f.lastSignInAt)
+      );
+    });
+    const locked = new Map<string, boolean | null>();
+    await inBatches(suspects, async (id) => {
+      try {
+        locked.set(id, (await this.keycloak.bruteForceStatus(id)).disabled);
+      } catch {
+        // Unknown, not unlocked: Keycloak did not say.
+        locked.set(id, null);
+      }
+    });
+    return { facts, locked };
+  }
+
+  /**
+   * When and by whom each of these accounts was disabled, for the disabled
+   * ones whose latest enable or disable done here is a disable: each one's
+   * newest such row of `account_events`, in one read, and none when no
+   * account is disabled. One disabled in Keycloak's own console has no row
+   * here, and one enabled here since has an `enabled` row: neither is named.
+   * Nothing is indexed for one account's rows (`account_events_at` says why),
+   * and the table is small and written only by admins.
+   */
+  private async disables(
+    users: Pick<KeycloakUser, 'id' | 'enabled'>[],
+  ): Promise<Map<string, Disable>> {
+    const ids = users.filter((user) => !user.enabled).map((user) => user.id);
+    if (!ids.length) return new Map();
+    const rows = await this.db
+      .selectDistinctOn([accountEvents.targetSubject], {
+        subject: accountEvents.targetSubject,
+        action: accountEvents.action,
+        at: accountEvents.at,
+        actorSubject: accountEvents.actorSubject,
+        actorUsername: accountEvents.actorUsername,
+      })
+      .from(accountEvents)
+      .where(
+        and(
+          inArray(accountEvents.targetSubject, ids),
+          inArray(accountEvents.action, ['disabled', 'enabled']),
+          // Settled by Keycloak's answer (`change`): one that failed or never
+          // settled did not disable anybody.
+          sql`${accountEvents.details}->>'outcome' = 'done'`,
+        ),
+      )
+      .orderBy(
+        accountEvents.targetSubject,
+        desc(accountEvents.at),
+        desc(accountEvents.id),
+      );
+    return new Map(
+      rows
+        .filter((row) => row.action === 'disabled')
+        .map((row) => [
+          row.subject,
+          { at: row.at, by: row.actorUsername ?? row.actorSubject },
+        ]),
+    );
   }
 
   /**
@@ -303,8 +511,8 @@ export class AccountsService {
   ): Promise<{ user: KeycloakUser; inspected: Inspected }> {
     if (id === actor.subject) {
       throw new ConflictException(
-        'That is your own account. Another admin changes it, so nobody can lock themselves ' +
-          'out or promote themselves.',
+        'You cannot change your own account. Another admin must make the change, so ' +
+          'that no one can lock themselves out or grant themselves a role.',
       );
     }
 
@@ -312,7 +520,7 @@ export class AccountsService {
     const inspected = await this.inspect(user);
     if (inspected.protected) {
       throw new ConflictException(
-        `${user.username} ${inspected.protected}, so guardian leaves it alone. Change it in Keycloak.`,
+        `${user.username} ${inspected.protected}, so guardian does not manage it. Change it in Keycloak.`,
       );
     }
 
@@ -330,7 +538,12 @@ export class AccountsService {
     const direct = mappings.realmMappings ?? [];
     const foreign = direct
       .map((role) => role.name)
-      .filter((name) => !GRANTABLE.has(name) && !IMPLICIT.has(name));
+      .filter(
+        (name) =>
+          !GRANTABLE.has(name) &&
+          !IMPLICIT.has(name) &&
+          name !== EXTERNAL_AUDITOR,
+      );
     const clientRoles = Object.entries(mappings.clientMappings ?? {}).flatMap(
       ([client, { mappings: roles = [] }]) =>
         roles.map((role) => `${client} ${role.name}`),
@@ -350,6 +563,7 @@ export class AccountsService {
       direct: direct.filter((role) => GRANTABLE.has(role.name)),
       federated: federated.length > 0,
       protected: reason,
+      externalAuditor: effective.some((role) => role.name === EXTERNAL_AUDITOR),
     };
   }
 
@@ -373,7 +587,7 @@ export class AccountsService {
     const wanted = available.find((candidate) => candidate.name === name);
     if (!wanted) {
       throw new ConflictException(
-        `Keycloak offers no ${role} role to map. The realm is missing it; see docs/deployment.md#upgrades.`,
+        `Keycloak has no ${role} role to assign. The realm is missing it; see docs/deployment.md#upgrades.`,
       );
     }
     await this.keycloak.addRealmRoles(id, [wanted]);
@@ -393,7 +607,7 @@ export class AccountsService {
 
     if (!found) {
       throw new ConflictException(
-        'That would leave no enabled guardian admin. Make another admin first.',
+        'This would leave no enabled admin. Make another account an admin first.',
       );
     }
   }
@@ -401,16 +615,110 @@ export class AccountsService {
   private standaloneOnly(what: string): void {
     if (this.mode === 'brokered') {
       throw new ConflictException(
-        `Accounts are not ${what} here: in brokered mode the agency identity provider holds them, ` +
-          'and its groups grant the roles at every sign-in. Change them there.',
+        `Accounts cannot be ${what} here. In brokered mode the agency identity provider ` +
+          'manages accounts, and its groups assign roles at each sign-in. Make the change there.',
       );
     }
   }
 
   /**
-   * The AU-2 record of a change, in the table and the log. Keycloak has already
-   * changed by now, so a record that fails to write is logged loudly and does
-   * not fail the request: the change happened either way.
+   * Makes a change to an account in Keycloak under its AU-2 record, **written
+   * first**.
+   *
+   * The record is also what `TokenRevocations` reads back at boot, so one lost
+   * after the change was made would let a restart forget a revocation: the
+   * demoted or disabled holder's token would work again for the rest of its
+   * fifteen minutes. So it is written before Keycloak is asked, and a write
+   * that fails changes nothing (503). It is written `pending`, and settled
+   * once Keycloak has answered: `done`, at the moment Keycloak finished, which
+   * is the moment the change took effect; or `failed`, at the moment it was
+   * asked, with the error still reaching the admin. One the API never settled
+   * -- it stopped while Keycloak was answering -- stays `pending`, which is
+   * what it is: asked, outcome unknown.
+   *
+   * Tokens issued before it are refused (`revokes`) whatever Keycloak
+   * answered: a change that failed half way -- a role removed and the new one
+   * not added, an account disabled whose sessions did not end -- has still
+   * changed something, and a refused token costs its holder one refresh. A
+   * change that takes access away (`endsAccess`) refuses them before Keycloak
+   * is asked as well, once the record is written, so an old token stops at
+   * once however long Keycloak takes to answer.
+   */
+  private async change<T>(
+    actor: Actor,
+    action: AccountAction,
+    target: Pick<KeycloakUser, 'id' | 'username'>,
+    details: Record<string, unknown>,
+    act: () => Promise<T>,
+  ): Promise<T> {
+    const by = actor.username ?? actor.subject;
+    const what = `${by} ${action} ${target.username}`;
+    let id: string;
+    try {
+      [{ id }] = await this.db
+        .insert(accountEvents)
+        .values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username ?? null,
+          action,
+          targetSubject: target.id,
+          targetUsername: target.username,
+          details: { ...details, outcome: 'pending' },
+          sourceAddr: actor.sourceAddr,
+        })
+        .returning({ id: accountEvents.id });
+    } catch (error) {
+      this.logger.error(
+        `Could not record that ${what}, so it was not done: ${String(error)}`,
+      );
+      throw new ServiceUnavailableException(
+        'The change could not be recorded, so it was not made. Try again when ' +
+          "guardian's database is available.",
+      );
+    }
+
+    const settle = async (outcome: 'done' | 'failed') => {
+      try {
+        await this.db
+          .update(accountEvents)
+          .set({
+            details: { ...details, outcome },
+            ...(outcome === 'done' ? { at: new Date() } : {}),
+          })
+          .where(eq(accountEvents.id, id));
+      } catch (error) {
+        this.logger.error(
+          `Could not record that ${what} was ${outcome}; it reads pending: ${String(error)}`,
+        );
+      }
+    };
+
+    if (endsAccess(action)) this.revocations.revoke(target.id);
+    try {
+      const result = await act();
+      await settle('done');
+      this.logger.log(
+        `Account ${action}: ${target.username} by ${by} from ${actor.sourceAddr ?? 'unknown'}` +
+          (Object.keys(details).length ? ` ${JSON.stringify(details)}` : ''),
+      );
+
+      return result;
+    } catch (error) {
+      await settle('failed');
+      this.logger.error(
+        `Account ${action} failed: ${target.username} by ${by}: ${String(error)}`,
+      );
+      throw error;
+    } finally {
+      if (revokes(action)) this.revocations.revoke(target.id);
+    }
+  }
+
+  /**
+   * The record of an account made here, written once Keycloak has made it,
+   * since only then has it a subject to name. Nothing is revoked by a creation,
+   * so a record that fails to write is logged loudly and does not fail the
+   * request: what it costs is the history, not a token.
    */
   private async record(
     actor: Actor,
@@ -475,11 +783,27 @@ function highest(names: string[]): GuardianRole | null {
   return null;
 }
 
+/** Sign-in facts for a set of accounts, and which of them are locked out. */
+interface SignInsOf {
+  facts: Map<string, SignInFacts>;
+  locked: Map<string, boolean | null>;
+}
+
+/** A disable recorded here: when it took effect, and the admin who asked. */
+interface Disable {
+  at: Date;
+  by: string;
+}
+
 function toView(
   user: KeycloakUser,
   inspected: Inspected,
   caller: string,
+  signIns: SignInsOf | null,
+  disables: Map<string, Disable>,
 ): AccountView {
+  const last = signIns?.facts.get(user.id)?.lastSignInAt ?? null;
+  const disable = user.enabled ? undefined : disables.get(user.id);
   return {
     id: user.id,
     username: user.username,
@@ -494,7 +818,12 @@ function toView(
     pending: user.requiredActions ?? [],
     federated: inspected.federated,
     protected: inspected.protected,
+    externalAuditor: inspected.externalAuditor,
     self: user.id === caller,
+    lastSignInAt: last?.toISOString() ?? null,
+    lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,
+    disabledAt: disable?.at.toISOString() ?? null,
+    disabledBy: disable?.by ?? null,
   };
 }
 

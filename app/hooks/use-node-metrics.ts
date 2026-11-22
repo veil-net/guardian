@@ -32,6 +32,16 @@ type FlowWindow = "15m" | "1h" | "24h"
 const enc = encodeURIComponent
 const nodePath = (realmId: string, nodeId: string) => `/api/guardian/realms/${enc(realmId)}/nodes/${enc(nodeId)}`
 
+/**
+ * A new range or window keeps the last answer on screen until its own arrives;
+ * another node never shows this one's, under its name. The node id is the
+ * key's fourth part (`nodeKeys.node`).
+ */
+const sameNode =
+  (nodeId: string) =>
+  <T>(previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
+    previousQuery?.queryKey[3] === nodeId ? keepPreviousData(previous) : undefined
+
 /** `GET …/in-band`: asked every 30 s by the admin node, so read every 15 s. */
 const inBandQuery = (realmId: string, nodeId: string, poll: boolean) =>
   queryOptions({
@@ -47,7 +57,7 @@ const historyQuery = (realmId: string, nodeId: string, range: HistoryRange, poll
     queryKey: nodeMetricKeys.history(realmId, nodeId, range),
     queryFn: async () => read<ApiNodeHistory>(await fetch(`${nodePath(realmId, nodeId)}/metrics?range=${range}`)),
     refetchInterval: poll ? 60_000 : false,
-    placeholderData: keepPreviousData,
+    placeholderData: sameNode(nodeId),
     retry: retryUnlessAnswered,
   })
 
@@ -57,7 +67,7 @@ const flowsQuery = (realmId: string, nodeId: string, window: FlowWindow, poll: b
     queryKey: nodeMetricKeys.flows(realmId, nodeId, window),
     queryFn: async () => read<ApiNodeFlows>(await fetch(`${nodePath(realmId, nodeId)}/flows?window=${window}`)),
     refetchInterval: poll ? 60_000 : false,
-    placeholderData: keepPreviousData,
+    placeholderData: sameNode(nodeId),
     retry: retryUnlessAnswered,
   })
 

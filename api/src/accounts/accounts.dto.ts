@@ -3,13 +3,10 @@ import {
   IsBoolean,
   IsEmail,
   IsIn,
-  IsInt,
   IsOptional,
   IsString,
   Length,
   Matches,
-  Max,
-  Min,
   ValidateIf,
 } from 'class-validator';
 
@@ -40,10 +37,11 @@ export class CreateAccountDto {
   @trimLower()
   @Matches(USERNAME, {
     message:
-      'username wants 2-63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
+      'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
   })
   @Matches(/^(?!service-account-)/, {
-    message: 'service-account- is Keycloak’s prefix for a client’s own user',
+    message:
+      'username must not start with "service-account-", which Keycloak reserves for client service accounts',
   })
   username!: string;
 
@@ -81,17 +79,6 @@ export class UpdateAccountDto {
   enabled?: boolean;
 }
 
-export class ListAccountEventsDto {
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? Number(value) : value,
-  )
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  limit?: number;
-}
-
 /**
  * One person, as the Accounts page shows them.
  *
@@ -114,8 +101,31 @@ export interface AccountView {
   /** Signed in through the agency IdP: the account is its, not this stack's. */
   federated: boolean;
   protected: string | null;
+  /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
+  externalAuditor: boolean;
   /** The caller's own account, which no admin may change for themselves. */
   self: boolean;
+  /**
+   * Their last sign-in, from Keycloak's records as guardian keeps them
+   * (`keycloak_events`); null when there is none there, or the records have
+   * not been read (`lockedOut` is then null too).
+   */
+  lastSignInAt: string | null;
+  /**
+   * Locked out by Keycloak's brute-force detection; null when that cannot be
+   * told, because Keycloak's records have not been read.
+   */
+  lockedOut: boolean | null;
+  /**
+   * When the account was disabled and by whom (their username, or their
+   * subject when their token carried none), from guardian's own record of
+   * the disable: set only while the account is disabled and the latest enable
+   * or disable done here is that disable. Null for an enabled account, and for
+   * one disabled around guardian, in Keycloak's own console, which only
+   * Keycloak's admin events record.
+   */
+  disabledAt: string | null;
+  disabledBy: string | null;
 }
 
 export interface AccountsView {
@@ -131,22 +141,36 @@ export interface CreatedAccountView {
 
 export interface AccountEventView {
   id: string;
+  /** When it took effect; for one that failed or never settled, when it was asked. */
   at: string;
   actor: string;
   action: AccountEventRow['action'];
   target: string;
+  /**
+   * How Keycloak answered: `done`; `failed`, with the error given to the admin
+   * who asked; or `pending`, asked and never settled because the API stopped
+   * while Keycloak was answering (`AccountsService.change`).
+   */
+  outcome: AccountEventOutcome;
+  /** The role before and after, or the one it had: nothing else. */
   details: Record<string, unknown>;
   sourceAddr: string | null;
 }
 
+export type AccountEventOutcome = 'done' | 'failed' | 'pending';
+
 export function toAccountEventView(row: AccountEventRow): AccountEventView {
+  const { outcome, ...details } = row.details;
+
   return {
     id: row.id,
     at: row.at.toISOString(),
     actor: row.actorUsername ?? row.actorSubject,
     action: row.action,
     target: row.targetUsername,
-    details: row.details,
+    // A creation is recorded once it is done, and carries no outcome.
+    outcome: outcome === 'failed' || outcome === 'pending' ? outcome : 'done',
+    details,
     sourceAddr: row.sourceAddr,
   };
 }

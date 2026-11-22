@@ -16,6 +16,8 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
+import { accountKeys } from "@/hooks/use-accounts"
+import { pkiKeys } from "@/hooks/use-certificates"
 import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
@@ -23,15 +25,16 @@ import { useMe } from "@/hooks/use-me"
 import { nodeKeys, useRealmNodes } from "@/hooks/use-nodes"
 import { realmKeys, useRealms } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
-import { renewalKeys, useRenewals } from "@/hooks/use-renewals"
-import { telemetryKeys, useRealmTelemetry } from "@/hooks/use-telemetry"
+import { useRenewals } from "@/hooks/use-renewals"
+import { telemetryKeys, useRealmTelemetry, type SeriesRange } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock } from "@/lib/guardian/api-types"
-import type { ConfluxNode, NodeTelemetry, OverlayRealm, Role } from "@/lib/guardian/types"
+import { EXTERNAL_AUDITOR, type ConfluxNode, type NodeTelemetry, type OverlayRealm, type Role } from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
+import { useScopeStore } from "@/stores/scope"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
 
@@ -77,10 +80,34 @@ export interface RealmView extends OverlayRealm {
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
 
+/**
+ * Who the operator is and what they may do, read without the fleet: the
+ * session as signed in, and the roles the API reads off the current token
+ * once it has been asked (an admin may have changed them since). The auditor
+ * workspace reads only this, so an outside auditor -- who may read nothing
+ * else -- is asked nothing else of.
+ */
+export function useOperator() {
+  const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
+  const live = mode === "live"
+  const me = useMe(live, { poll: false })
+  const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
+  const rank = role ? ROLES.indexOf(role) : -1
+  return {
+    live,
+    session,
+    me,
+    role,
+    rank,
+    can: { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 },
+    /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
+    externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
+    flash: (title: string) => toast.add({ title }),
+  }
+}
+
 export function useConsole() {
-  const { mode, session, settings } = useSessionStore(
-    useShallow((s) => ({ mode: s.mode, session: s.session, settings: s.settings }))
-  )
+  const { settings } = useSessionStore(useShallow((s) => ({ settings: s.settings })))
   const ui = useUiStore(
     useShallow((s) => ({
       drawer: s.drawer,
@@ -90,6 +117,9 @@ export function useConsole() {
       bannerDismissed: s.bannerDismissed,
       openNode: s.openNode,
       closeNode: s.closeNode,
+      certificate: s.certificate,
+      openCertificate: s.openCertificate,
+      closeCertificate: s.closeCertificate,
       openModal: s.openModal,
       closeModal: s.closeModal,
       closeModalIf: s.closeModalIf,
@@ -98,18 +128,17 @@ export function useConsole() {
     }))
   )
 
-  const live = mode === "live"
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const me = useMe(live, { poll: false })
-  const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
-  const rank = role ? ROLES.indexOf(role) : -1
+  const { live, session, me, role, rank, externalAuditor } = useOperator()
+  // With no role the API refuses every read of the fleet: none is asked.
+  const fleet = role !== null
 
-  const guardian = useGuardian({ poll: false })
+  const guardian = useGuardian({ poll: false, enabled: fleet })
   const health = useHealth({ poll: false })
-  const realmsQ = useRealms()
+  const realmsQ = useRealms({ enabled: fleet })
   const allRealms = Object.values(realmsQ.data ?? {})
-  const activeIds = activeIdsOf(allRealms)
+  const activeIds = fleet ? activeIdsOf(allRealms) : []
   const nodesQ = useRealmNodes(activeIds)
   const renewalsQ = useRenewals(activeIds, rank >= 1)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
@@ -127,7 +156,11 @@ export function useConsole() {
   const allNodes = nodesQ.data
   const renewals = renewalsQ.data
 
-  const realms = allRealms.filter((r) => r.status !== "archived" && (pathLen > 0 || r.depth === 0))
+  // Every active realm the API lists, whatever the tier now says. A guardian
+  // whose delegation buys no level (pathLen 0) has no sub-realm to list unless
+  // a downgrade took the level away -- and then its sub-realms, and their nodes,
+  // are still running, cut at their dates (the run cut), and must stay in sight.
+  const realms = allRealms.filter((r) => r.status !== "archived")
   const archived = allRealms.filter((r) => r.status === "archived")
   const realmIds = new Set(realms.map((r) => r.id))
   const nodes = allNodes.filter((n) => realmIds.has(n.realm))
@@ -210,6 +243,8 @@ export function useConsole() {
     roleId: role ? `guardian-${role}` : "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
+    /** Holds guardian-external-auditor: with no role of the ladder, its console is the outside auditor's. */
+    externalAuditor,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
     // GUARDIAN_CONSOLE_CONTROL=off: the console shows what is in force and acts
@@ -241,6 +276,14 @@ export function useConsole() {
     active,
     expiring: active.filter((n) => daysLeft(n.notAfter) <= 7),
     renewals,
+    /** The latest renewal refused in any shown realm's last day, as the API names it; null when none was. */
+    lastRefusal: renewalsQ.lastRefusal,
+    /**
+     * How many renewals a node has asked for, as its realm's summary counted
+     * them (up to `RENEWAL_COUNT_CAP`); undefined until that is read, and for
+     * a role that may not read it.
+     */
+    renewalCountOf: (nodeId: string): number | undefined => renewalsQ.counts[nodeId],
     rootRealm,
     realmById,
     nodeById,
@@ -278,7 +321,9 @@ export function useConsole() {
         // to take a working console away.
         (me.error instanceof ApiError && me.error.status === 401 ? me.error : null),
     },
-    state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed },
+    state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed, certificate: ui.certificate },
+    openCertificate: ui.openCertificate,
+    closeCertificate: ui.closeCertificate,
     setDrawerTab: ui.setDrawerTab,
     openNode: ui.openNode,
     closeNode: ui.closeNode,
@@ -302,15 +347,18 @@ export function useConsole() {
  * Who the operator is, whether the API is ready, and how the delegation above
  * stands (renewal, the cut), whenever the console is live; what each node
  * reports and the blocks in force only while something on screen shows them
- * (`fleet`). Fixtures never change, so they are never polled.
+ * (`fleet`). Fixtures never change, so they are never polled. An account whose
+ * role was taken away is asked who it is and nothing of the fleet, which the
+ * API would refuse.
  */
 export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const live = useSessionStore((s) => s.mode === "live")
   useMe(live, { poll: live })
   useHealth({ poll: live })
-  const guardian = useGuardian({ poll: live })
-  const realms = useRealms()
-  const activeIds = activeIdsOf(Object.values(realms.data ?? {}))
+  const reads = useOperator().role !== null
+  const guardian = useGuardian({ poll: live, enabled: reads })
+  const realms = useRealms({ enabled: reads })
+  const activeIds = reads ? activeIdsOf(Object.values(realms.data ?? {})) : []
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
@@ -327,16 +375,25 @@ export function useRefreshFleet(realmIds?: string[]) {
   return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
 }
 
-/** The renewal record, read again on the operator's ask: every realm's that is shown. */
-export function useRefreshRenewals() {
-  const realms = useRealms()
-  const ids = activeIdsOf(Object.values(realms.data ?? {}))
-  return useRefresh(ids.map(renewalKeys.renewals))
+/**
+ * What one realm's nodes report, read again on the operator's ask: in-band and
+ * from Prometheus, and each node's line over the range shown.
+ */
+export function useRefreshTelemetry(realmId: string, range: SeriesRange) {
+  return useRefresh([
+    telemetryKeys.telemetry(realmId),
+    telemetryKeys.hour(realmId),
+    telemetryKeys.series(realmId, range),
+    nodeKeys.nodes(realmId),
+  ])
 }
 
-/** What one realm's nodes report, read again on the operator's ask: in-band and from Prometheus. */
-export function useRefreshTelemetry(realmId: string) {
-  return useRefresh([telemetryKeys.telemetry(realmId), telemetryKeys.hour(realmId), nodeKeys.nodes(realmId)])
+/**
+ * Manage's records, accounts', certificates' and every realm's control
+ * record, read again on the operator's ask: every page loaded so far.
+ */
+export function useRefreshManageRecords() {
+  return useRefresh([accountKeys.events, pkiKeys.events, controlKeys.all])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */
@@ -358,5 +415,6 @@ export function useForgetSession() {
     client.clear()
     useUiStore.getState().reset()
     useSessionStore.getState().reset()
+    useScopeStore.getState().reset()
   }, [client])
 }

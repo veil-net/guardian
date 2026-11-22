@@ -175,7 +175,7 @@ export class InBandTelemetry
     await Promise.allSettled(
       this.adminNodes.observing().map(async ({ realm, client }) => {
         try {
-          const nodes = await this.nodes.findAll(realm.id);
+          const nodes = await this.nodes.roster(realm.id);
           const active = nodes.filter((node) => node.status === 'active');
           await Promise.all(
             active.map((node) => this.ask(client, node.id, node.anchorId)),
@@ -338,13 +338,13 @@ export function answerOf(
 function failureOf(reason: Reason | null, error: unknown): string {
   switch (reason) {
     case Reason.REASON_ORDER_UNREACHABLE:
-      return 'no path to it from the admin node';
+      return 'no route from the admin node';
     case Reason.REASON_ORDER_TIMEOUT:
-      return 'it did not answer in time';
+      return 'no response in time';
     case Reason.REASON_ORDER_REFUSED:
       return `the order was refused: ${describe(error)}`;
     case Reason.REASON_ORDER_FAILED:
-      return `it answered with an error: ${describe(error)}`;
+      return `the node returned an error: ${describe(error)}`;
     default:
       return describe(error);
   }

@@ -7,7 +7,18 @@ import {
   ResetPasswordDialog,
   TemporaryPasswordDialog,
 } from "@/components/console/account-dialogs"
+import { EvidencePackDialog, RotateKeysDialog } from "@/components/console/audit/pack-dialog"
+import { StartReviewDialog } from "@/components/console/audit/review-controls"
+import { NewAuditDialog } from "@/components/console/audit/workspace"
 import { BlockDialog, UnblockDialog } from "@/components/console/block-dialogs"
+import { CertificateSheet } from "@/components/console/certificates/certificate-sheet"
+import {
+  IssueCertificateDialog,
+  NewAuthorityDialog,
+  RenewCertificateDialog,
+  RevokeCertificateDialog,
+  WatchEndpointDialog,
+} from "@/components/console/certificates/dialogs"
 import { ControlCredentialDialog } from "@/components/console/control-credential"
 import { CommissionDialog } from "@/components/console/commission-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
@@ -33,6 +44,16 @@ export function ConsoleOverlays() {
       <EnableAccountDialog />
       <ResetPasswordDialog />
       <DeleteAccountDialog />
+      <CertificateSheet />
+      <IssueCertificateDialog />
+      <RenewCertificateDialog />
+      <RevokeCertificateDialog />
+      <NewAuthorityDialog />
+      <WatchEndpointDialog />
+      <EvidencePackDialog />
+      <RotateKeysDialog />
+      <StartReviewDialog />
+      <NewAuditDialog />
     </>
   )
 }

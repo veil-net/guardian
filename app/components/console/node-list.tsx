@@ -4,34 +4,72 @@ import { ChevronRightIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { StatusDot } from "@/components/console/primitives"
-import type { NodeView } from "@/hooks/use-console"
-import { toneText } from "@/lib/guardian/tone"
+import { Meter, StatusDot } from "@/components/console/primitives"
+import { credShort, machineState, observerOf } from "@/components/console/protect/vocabulary"
+import { useConsole, type NodeView } from "@/hooks/use-console"
+import { meterTone, toneBadge } from "@/lib/guardian/tone"
 
-/** One node on a phone: the whole row opens it, and it carries what needs attention. */
+/** What its observer says, in a phone row's words. */
+const OBSERVER_SAID = { Observing: "Observing", "Not reporting": "Observer not reporting", Off: "Observer off" } as const
+
+/**
+ * One node on a phone: the whole row opens it. Its name and its credential's
+ * days, its state as the dot and the word with its realm and the credential's
+ * meter, then its observer and its address.
+ */
 export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void }) {
+  const g = useConsole()
+  const t = g.telemetryOf(n)
+  const state = machineState(n, t)
+  const observer = observerOf(n, t)
   return (
     <button
       type="button"
       onClick={onOpen}
       className={cn(
-        "flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left outline-none active:bg-muted focus-visible:bg-muted",
+        "flex w-full items-center gap-3 py-3 pr-2 pl-4 text-left outline-none active:bg-muted focus-visible:bg-muted",
         n.revoked && "text-muted-foreground"
       )}
     >
-      <StatusDot tone={n.dotTone} />
-      <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-1.5">
-          {/* Its name is what it shows, "Open" first: a label that left the rest out would not match what a voice user reads. */}
-          <span className="sr-only">Open </span>
-          <span className="truncate font-medium">{n.name}</span>
-          {n.block && <Badge variant="destructive">blocked</Badge>}
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        {/* Its name is what it shows, "Open" first: a label that left the rest out would not match what a voice user reads. */}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate font-mono font-medium">
+            <span className="sr-only">Open </span>
+            {n.name}
+          </span>
+          <span className="shrink-0 font-mono text-xs tabular-nums">
+            <span className="sr-only">Credential </span>
+            {credShort(n)}
+          </span>
         </span>
-        <span className="block truncate font-mono text-xs text-muted-foreground">
-          {n.realmName} · {n.addrShown ?? "—"}
+        <span className="flex min-w-0 items-center gap-2 text-sm">
+          <span className="flex shrink-0 items-center gap-2">
+            <StatusDot tone={state.tone} className="size-2" />
+            {state.word}
+          </span>
+          {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
+          {n.revoked && n.block && (
+            <Badge variant="outline" className={toneBadge.bad}>
+              Blocked
+            </Badge>
+          )}
+          <span className="min-w-0 truncate text-xs text-muted-foreground">· {n.realmName}</span>
+          <span aria-hidden className="ml-auto w-14 shrink-0">
+            <Meter value={n.pct} tone={meterTone(n.credTone)} />
+          </span>
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          {observer && (
+            <>
+              <StatusDot tone={observer === "Observing" ? "ok" : "muted"} />
+              <span className="shrink-0">{OBSERVER_SAID[observer]}</span>
+              <span aria-hidden>·</span>
+            </>
+          )}
+          <span className="min-w-0 truncate font-mono">{n.addrShown ?? "—"}</span>
         </span>
       </span>
-      <span className={cn("shrink-0 text-xs font-medium", toneText[n.credTone])}>{n.credLabel}</span>
       <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
     </button>
   )

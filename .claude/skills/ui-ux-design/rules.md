@@ -31,8 +31,16 @@ spinner, table, tabs, textarea, toast, tooltip.
   `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `input`,
   `ring`, `chart-1…5`, `sidebar-*`), with an opacity modifier where needed
   (`bg-destructive/10`, `text-foreground/60`).
-- Status: `toneText`, `toneFill`, `toneForDays` from `lib/guardian/tone.ts`.
-  Every status also carries a word; colour is never the only signal.
+- Status: `toneText`, `toneFill`, `toneBadge`, `toneForDays`, `meterTone` from
+  `lib/guardian/tone.ts`, within the theme: Critical is `--destructive`, High
+  `--destructive` at 60%, Medium `--foreground`, healthy `--sidebar-primary`,
+  inactive `--muted-foreground`. Every status also carries a word; colour is
+  never the only signal.
+- A status badge is soft: its level's tint behind words in the page's own
+  colour, with a 6 px square mark (`toneBadge`, `riskBadge`). No red text,
+  solid red fill or red outline on a badge.
+- A figure or a value is the page's colour too; its level is a mark beside it
+  (`ToneMark`), a bar or a badge, never red text.
 - `--primary` is too dark on dark surfaces: text and marks use
   `text-primary dark:text-sidebar-primary`, as `toneText.ok` does.
 - Text and icons on the accent (a teal fill: `bg-primary`, `bg-accent`,
@@ -47,7 +55,9 @@ spinner, table, tabs, textarea, toast, tooltip.
 - Secondary text on `bg-muted` is `text-foreground/60`, not
   `text-muted-foreground` (AA contrast).
 - Type: `text-xs` to `text-3xl` only, `font-mono` for identifiers, addresses,
-  numbers and anything a person copies. No arbitrary font size.
+  numbers in a table or a fact, and anything a person copies; a headline
+  figure (a figure tile's, a card's) is tabular sans (`tabular-nums`). No
+  arbitrary font size.
 - Radius is 0 everywhere. Spacing comes from Tailwind's scale.
 
 ## 4. Animation is `motion`
@@ -74,7 +84,7 @@ spinner, table, tabs, textarea, toast, tooltip.
   a node's state is always the dot plus word, a credential is always the meter,
   "Commission node" is always the primary action at the page header's end.
 - Build from `components/console/primitives.tsx` (`Page`, `PageHeader`,
-  `PanelHeader`, `StatTile`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
+  `PanelHeader`, `FigureStrip`, `KeyFigure`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
   table classes) and the composites in patterns.md. A one-off style for one page
   is a sign the primitive needs extending instead.
 - Every control maps to a hook in `hooks/` that calls a real route
@@ -127,10 +137,11 @@ events). A pending button shows a `Spinner` and says what it is doing
 ## 8. Complex flows are steps
 
 Any flow with more than one group of decisions, or more than four fields, is a
-`Steps` flow (patterns.md): one group per step, a progress header, Back and
-Next, a review step that lists every choice with a way back to change it, and
-the final button named for what it does ("Commission and sign"). Each step
-validates before Next. Commissioning a node, minting a sub-realm,
+`StepsForm` flow (patterns.md): one group per step, a labelled progress header
+("Step 2 of 4 · Identity"), Back and Next, a review step that lists every
+choice with a Change back to it, and the final button named for what it does
+("Commission and sign"). Each step validates before Next, and says a field's
+problem under that field. Commissioning a node, creating a sub-realm,
 creating an account and issuing a control credential are built this way.
 
 ## 9. Tables: pagination, filters, search, refresh
@@ -149,11 +160,14 @@ place. The header row is sentence case, muted, on the card.
 - Every screen works at 390 px with no sideways page scroll.
 - A many-column table becomes a card list below `md` (patterns.md, Phone list);
   a table that must stay a table scrolls inside its own `overflow-x-auto` box.
-- The page header's primary action stays reachable at the top, the full width.
+- The page header's primary action stays reachable at the top, the full width,
+  pinned there as the page scrolls; the description folds away once it does.
   Toolbars wrap. Grids fall to one column.
-- The tab bar moves between pages: Dashboard, Realms, Nodes, Renewals, and
-  More for the sidebar with the rest. Nothing sits under it: the page ends
-  clear of it.
+- The tab bar moves between the products the role may use: Overview,
+  Discover, Protect, Manage and Audit (Overview and Protect for a user). Each
+  leads to its product's overview, which lists the product's own pages at its
+  top (`ProductPages`); Stack & compliance and Settings are in the account
+  menu. Nothing sits under it: the page ends clear of it.
 - A sheet comes from the bottom, under the thumb, up to just below the top.
 - Dialogs keep a `max-h` with the body scrolling and the footer pinned.
 - Touch targets: a whole list row is the target; standalone touch actions use
@@ -172,5 +186,5 @@ place. The header row is sentence case, muted, on the card.
 - What cuts something off (revoke, block, disable, archive, delete) still
   confirms in a dialog that states the consequence; the button that opens it
   sits beside the value it changes.
-- A read that is itself an order to a machine (what a node serves) is asked
+- A read that is itself an order to a node (what it serves) is asked
   only when the operator opens the edit.

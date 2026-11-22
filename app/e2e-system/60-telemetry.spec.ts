@@ -18,13 +18,14 @@ test.describe.configure({ mode: "serial" })
 const sheet = (page: Page, name: string) =>
   page.locator("[data-slot=sheet-content]").filter({ has: page.getByRole("heading", { name, exact: true }) })
 
+/** A machine's sheet from the Telemetry page, open on its Telemetry tab. */
 async function openNode(page: Page, realm: "root" | "office" | "lab", name: string) {
-  await page.goto("/telemetry")
-  await page.getByLabel("Realm").selectOption(load().realms[realm])
-  await page.getByRole("tab", { name: "Nodes" }).click()
+  await page.goto("/protect/telemetry")
+  await page.getByRole("combobox", { name: /^Realm/ }).selectOption(load().realms[realm])
   await page.getByRole("button", { name: `Open ${name}` }).click()
   const panel = sheet(page, name)
   await expect(panel).toBeVisible()
+  await panel.getByRole("tab", { name: "Telemetry" }).click()
   return panel
 }
 
@@ -39,11 +40,12 @@ test("every node answers in-band through its realm's admin node, then over OTLP"
     await eventually(`${name} exports over OTLP`, async () => (await call(aud, "GET", path)).body.telemetry.otlpLastSeen, 90_000)
   }
 
-  await aud.goto("/telemetry")
-  await aud.getByLabel("Realm").selectOption(load().realms.office)
-  await expect(aud.getByRole("tab", { name: "Overview" })).toBeVisible()
+  await aud.goto("/protect/telemetry")
+  await aud.getByRole("combobox", { name: /^Realm/ }).selectOption(load().realms.office)
+  await expect(aud.getByRole("region", { name: "office now" })).toBeVisible()
   await evidence(aud, "17-telemetry-overview")
-  await aud.getByRole("tab", { name: "Nodes" }).click()
+  const rows = aud.locator("[data-slot=card]").filter({ has: aud.getByRole("heading", { name: /^Current readings/ }) }).locator("tbody tr")
+  await expect(rows.filter({ hasText: "client" }).first()).toContainText("in-band")
   await expect(aud.getByRole("button", { name: "Open client" })).toBeVisible()
   await evidence(aud, "18-telemetry-nodes")
 })
@@ -76,6 +78,11 @@ test("a node's panel shows it now, as gauges, and over time, as charts", async (
   const { body } = await call(aud, "GET", `/realms/${client.realmId}/telemetry/hour`)
   expect(body.prometheus).toBe("ok")
   expect(body.connections.length).toBeGreaterThan(0)
+
+  // Each node's line on its row: every node's connections in one read for the realm, by node id.
+  const series = await call(aud, "GET", `/realms/${client.realmId}/telemetry/series?range=1h`)
+  expect(series.body).toMatchObject({ prometheus: "ok", range: "1h" })
+  expect(series.body.nodes[client.id].length).toBeGreaterThanOrEqual(2)
 })
 
 test("its flows: who it talks to, on what, filtered on real traffic", async ({ as }) => {
@@ -109,6 +116,13 @@ test("its flows: who it talks to, on what, filtered on real traffic", async ({ a
   await expect(rows.first()).toContainText("db")
   await expect(rows.filter({ hasNotText: "5432" })).toHaveCount(0)
   await evidence(aud, "22-node-flows-searched")
+
+  // The realm's largest flows, across its members, on the Telemetry page.
+  await aud.keyboard.press("Escape")
+  await aud.goto(`/protect/telemetry?realm=${client.realmId}&window=15m`)
+  const largest = aud.locator("[data-slot=card]").filter({ has: aud.getByRole("heading", { name: /^Largest flows/ }) })
+  await expect(largest.locator("tbody tr").filter({ hasText: "client" }).filter({ hasText: "web" }).first()).toBeVisible()
+  await evidence(aud, "22-realm-flows")
 })
 
 test("lab-1 sees lab-2's DNS questions; lab-2 itself exports no flow records", async ({ as }) => {

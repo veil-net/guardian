@@ -11,11 +11,11 @@ is a **Keycloak realm** configuration, not an application concern.
 > | | |
 > |---|---|
 > | **Keycloak realm** | `guardian`, in the identity provider. Where *people* sign in; where the four roles below live. This page. |
-> | **overlay realm** | a root key and the credentials it signs. What separates one set of *machines* from another. [overlay.md](overlay.md). |
+> | **overlay realm** | a root key and the credentials it signs. What separates one set of *nodes* from another. [overlay.md](overlay.md). |
 >
 > The convention across this documentation and the code is to write both out in
 > full, always. "Realm" on its own means neither. Where they appear together —
-> an operator holding a role in a Keycloak realm, commissioning a machine into
+> an operator holding a role in a Keycloak realm, commissioning a node into
 > an overlay realm — the sentence says which each time, even when it reads
 > heavily, because the reader who has to re-derive it is the reader who gets it
 > wrong.
@@ -167,7 +167,7 @@ EOF
 ## Accounts in the console
 
 Standalone, the people who may sign in are made and changed in the console's
-**Accounts** page, by admins. Auditors read it — who holds which role, who has
+**People** page (Manage), by admins. Auditors read it — who holds which role, who has
 not finished signing in for the first time, who is disabled, and every change
 and who made it — which is the access review, and so do managers and admins,
 whose roles include the auditor's. Users do not see it.
@@ -180,9 +180,16 @@ after it is made on the page.
 |---|---|
 | **Create** | A username, a name, an email if there is one, and one role or none. The admin is shown a **temporary password, once**, to hand over; the API keeps it nowhere. At the first sign-in Keycloak has the person set up a one-time code (`CONFIGURE_TOTP`) and choose their own password (`UPDATE_PASSWORD`) before anything else |
 | **Change role** | Replaces the account's one guardian role. It applies **at the person's next request**, without signing them out: the API refuses every token they hold that was issued before the change, the console refreshes, and the new token carries the new role |
-| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again |
+| **Disable / enable** | Disabling ends every session at once; the console says "Your session has ended" and sign-in is refused until an admin enables the account again. A disabled account shows when it was disabled and by whom (`disabledAt`, `disabledBy`), from the record of the disable made here; one disabled in Keycloak's own console shows neither |
 | **Reset password** | A new temporary password, shown once; every session ends, and the next sign-in asks for a new password |
 | **Delete** | Typed to confirm. Its record stays in the activity log under the username it had |
+| **Unlock** | Lets in an account Keycloak's brute-force detection has locked out, by clearing its failed sign-ins. Recorded like any change; it takes nothing away, so it revokes no token. Allowed in brokered mode too: a lockout is Keycloak's, whoever holds the account |
+
+Each account also shows its **last sign-in** and whether Keycloak has **locked
+it out**, from Keycloak's own records as guardian keeps them ([below](#keycloaks-own-records)).
+Keycloak is asked about a lockout only for an account whose last failed sign-in
+came after its last good one, rather than once per account per listing. Until
+those records have been read both read as unknown.
 
 **What guardian will not do:**
 
@@ -191,6 +198,10 @@ after it is made on the page.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
+- **Delete an account that still owns a running node.** Every node answers
+  to an enabled person; a manager hands it on first (Nodes, Owner, recorded),
+  then the account goes. A revoked node keeps its owner as a record and
+  holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
@@ -208,16 +219,93 @@ realm-management `view-users`, `query-users`, `manage-users` and `view-clients`
 — the last because without it Keycloak hides every client-role mapping from it,
 and a `realm-admin` would look like anybody else. It cannot list the Keycloak
 realm's roles, so a role is mapped from the user's own `available` list, and
-Keycloak refuses to let it grant any admin role it does not hold. The realm
+Keycloak refuses to let it grant any admin role it does not hold. Its one
+client scope is `kc-admin-api`: since Keycloak 26.8.2 the admin API takes only a
+token that carries that scope and the realm's admin API address as its audience,
+and answers any other with 401. Nothing else goes into its tokens. The realm
 template carries the client; `./setup.sh` gives it the secret in `./secrets/` and
-puts its roles back to exactly these four on every run, signing in as the bootstrap
-admin; with that account disabled, setup names what to set by hand.
+puts its roles back to exactly these four and its scopes to exactly that one on
+every run, signing in as the bootstrap admin; with that account disabled, setup
+names what to set by hand. A realm imported before 26.8.2 has the scope, made by
+Keycloak's upgrade, but given only to Keycloak's own admin clients: until setup
+runs (or an admin adds it under Clients, `guardian-accounts`, Client scopes, as
+a Default scope), the People page answers that Keycloak refused the client.
 
 **The record.** Every change is a row in `account_events` — when, which admin,
-what, whose account, from where, and the role before and after — and a log
-line. Keycloak's own admin events record the same changes, attributed to the
-service account; between the two, a change made here and one made in
-Keycloak's console can be told apart.
+what, whose account, from where, the role before and after, and how Keycloak
+answered — and a log line. Keycloak's own admin events record the same changes,
+attributed to the service account; between the two, a change made here and one
+made in Keycloak's console can be told apart.
+
+**Written before Keycloak is asked.** The record is also what the API reads back
+at start to go on refusing tokens issued before a change, so one lost after the
+change was made would let a restart forget the revocation. A change is therefore
+recorded `pending` first, and a record that cannot be written refuses the change
+(503) with Keycloak untouched. Once Keycloak answers it is settled: `done`, timed
+to the moment the change took effect, or `failed`, with the error still
+reaching the admin who asked. Tokens issued before it are refused either way: a
+change that failed half way has still changed something. A change that takes
+access away -- disabling, a password reset, a sign-out, a deletion -- refuses them
+before Keycloak is asked as well, once the record is written, so an old token
+stops at once however long Keycloak takes; a role change refuses them only once
+Keycloak has answered, so the refresh it causes fetches the new role. A creation
+is recorded once Keycloak has made the account, since only then has it a
+subject; it revokes nothing.
+
+## Keycloak's own records
+
+Keycloak records every sign-in and every failed one (its *events*), and every
+change made through its admin API (its *admin events*) -- in its own console as
+well as by `guardian-accounts`, which is how a change made around guardian shows.
+It keeps them for the profile's `eventsExpiration`, 90 days. Guardian reads both
+into its own database, `keycloak_events`, and keeps them for as long as its
+database lasts, so a year's sign-ins can be shown to an auditor from guardian.
+
+| Route | Role |
+|---|---|
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` -- `?type=LOGIN_ERROR` for one kind, `?user=<sub>` for one person's | auditor |
+| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor |
+| `GET /audit/keycloak` -- how far each record reaches, and how the last read went | auditor |
+
+Both read like every other record ([architecture](architecture.md#records-any-period-a-page-at-a-time)).
+A sign-in read leaves out `CLIENT_LOGIN`, a service account taking a token,
+which guardian's own two clients do every few minutes; it is kept, and
+`?type=CLIENT_LOGIN` returns it. `?user=` takes a Keycloak `sub`, as
+`GET /accounts` lists it, and reads that person's record alone: a person's page
+in the console reads their sign-ins, refused ones and lockout among them, from
+their own record this way rather than from everyone's. A change names who made
+it by the username Keycloak last recorded for them; an admin event carries only
+an id.
+
+**How.** The API acts as `guardian-audit`, a confidential client with a service
+account and no other flow, whose user holds realm-management `view-events` and
+nothing else: it reads both records and cannot read a user, a client or a role,
+let alone change one. Its one client scope is `kc-admin-api`, as
+`guardian-accounts`' is. Every five minutes, and when a route is read and the
+last read is more than half a minute old, the API reads both records oldest
+first from the newest instant it holds (Keycloak's `dateFrom`, in
+milliseconds); a record read twice is kept once, by Keycloak's own id. On an
+empty table that is everything Keycloak still holds, so a guardian database
+started over fills again with as much as Keycloak kept. What is kept is what
+Keycloak wrote, less an admin event's `representation`, which can carry what was
+set. A route answers 503 until a read has once succeeded -- no client, or one
+Keycloak refuses -- and after that answers from what is held even while
+Keycloak is down; `GET /audit/keycloak` says when the last read failed and why.
+
+**Where it comes from.** Both realm templates carry the client. Keycloak imports
+a realm once, so a deployment set up before it existed has no such client:
+`./setup.sh` creates it, signing in as the bootstrap admin, and on every run puts
+its secret (`./secrets/keycloak_audit_client_secret`, mounted into the API
+alone), its role and its scope back to exactly these. With the bootstrap admin
+disabled, setup says what to do by hand: in Keycloak's admin console, realm
+guardian, create the client `guardian-audit` with client authentication and
+service accounts on and every other flow off, set its secret to the file's
+contents, give its service account realm-management `view-events` alone, and make
+`kc-admin-api` its only default client scope.
+
+**What it does not cover.** The `master` Keycloak realm, where the bootstrap
+admin and Keycloak's own administrators sign in, is not read
+([compliance](compliance.md), known gaps).
 
 **Limits.** Token revocation lives in the API's memory, seeded from
 `account_events` at start, which assumes one API instance (as the throttle
@@ -231,7 +319,7 @@ more at most.
 
 Four tiers, declared in the **Keycloak realm** and emitted in the access token as
 a `guardian_roles` claim. They govern what a person may do to the **overlay
-realm** tree and the machines in it — two different things called "realm", as the
+realm** tree and the nodes in it — two different things called "realm", as the
 box at the top of this page says.
 
 | Keycloak realm role | What it is |
@@ -239,7 +327,19 @@ box at the top of this page says.
 | `guardian-admin` | Shapes the deployment: the overlay realm tree, and anything irreversible |
 | `guardian-manager` | Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all |
 | `guardian-auditor` | Reads everything, including the renewal record. Acts on nothing |
-| `guardian-user` | Deploys machines with credentials handed to them, and reads enough to see whether it worked |
+| `guardian-user` | Deploys nodes with credentials handed to them, and reads enough to see whether it worked |
+
+A fifth role stands **outside the ladder**: `guardian-external-auditor`, for an
+auditor from outside the organisation. No composite contains it and it contains
+none, so it carries nothing of the four. On its own it reaches `/auth/me` and the
+audits its holder is a member of ([audit](audit.md#the-auditor-workspace)), for
+those audits' period, and nothing else: every other route is refused to an
+account holding no tier of the ladder. It is granted in Keycloak -- or by an
+identity-provider mapper the deployer adds in brokered mode -- never by guardian,
+which lists such an account (`externalAuditor`) and leaves the role alone. Both
+realm templates carry it, and `./setup.sh` creates it in a realm imported before
+it existed and keeps it outside the ladder: it takes any role added to it out,
+and takes it out of any role it was added to.
 
 ### They are a ladder, and Keycloak holds it
 
@@ -276,8 +376,11 @@ an overlay realm or a node is Guardian's decision and is made in Guardian.
 | mint, rename or archive an overlay realm | ✓ | | | |
 | block, unblock; read or move a node's compartments | ✓ | | | |
 | set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
-| read flow records and control activity | ✓ | ✓ | ✓ | |
+| read flow records, the post-quantum inventory and control activity | ✓ | ✓ | ✓ | |
 | read accounts and their change record | ✓ | ✓ | ✓ | |
+| read certificates, authorities, endpoints and their record | ✓ | ✓ | ✓ | |
+| issue or renew a certificate; watch and probe an endpoint | ✓ | ✓ | | |
+| revoke a certificate; make an authority, change it, publish its lists | ✓ | | | |
 | create, re-role, disable, reset or delete an account | ✓ | | | |
 
 Two of those are worth the sentence they cost.
@@ -294,14 +397,17 @@ operator mints.)
 **The manifest is `manager`, not `user`.** It carries the identity seed and the
 renewal bearer, so whoever holds it *is* that anchor and can keep it current. A
 user is somebody a manager gave one to; letting the lowest tier fetch any
-machine's would make it able to walk off with the fleet. There is no user-facing
-renewal route either, and none is needed: the machine renews itself over the
+node's would make it able to walk off with the fleet. There is no user-facing
+renewal route either, and none is needed: the node renews itself over the
 `@Public()` route below, with the bearer inside the file it was given.
 
-## Machines are not people, and are authenticated somewhere else entirely
+## Nodes are not people, and are authenticated somewhere else entirely
 
-One route in this API is `@Public()` to the session guard: where a commissioned
-machine comes back for a fresh credential. It has no session, no Keycloak
+One route in this API that changes anything is `@Public()` to the session guard:
+where a commissioned node comes back for a fresh credential. The others are
+the health probes, the certificate authorities' distribution point (`/ca/`,
+published files, read-only) and the collector's OTLP ingestion, which caddy
+does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak
 subject, and routinely an expired credential.
 
 `@Public()` is **not the same as unauthenticated.** It is public to
@@ -310,7 +416,7 @@ subject, and routinely an expired credential.
 per-node secret sealed in the database, together with the node id in the path and
 the AnchorID in the body.
 
-Keeping the two mechanisms visibly separate is the point: a machine route sitting
+Keeping the two mechanisms visibly separate is the point: a node route sitting
 among session-authenticated ones invites somebody to assume it is one. It has its
 own controller for that reason. See
 [contracts/guardian-node.md](contracts/guardian-node.md).
@@ -337,9 +443,18 @@ maximum lifespan — when Keycloak refuses a refresh (the account was disabled,
 reset or deleted), or when nobody has used the console for the idle period
 Keycloak gave the sign-in: the console polls, and a poll that refreshes the
 token would otherwise keep an unattended tab signed in to the maximum, so the
-console itself watches for a key, a click, a scroll or a touch in any of its
-tabs and signs out without one. A Keycloak that cannot be reached ends nothing:
+console itself watches for a key, a click, a scroll, a touch or the window
+brought back into focus in any of its tabs and signs out without one. A minute
+before, it asks: "Still there?", an alert dialog counting down, with "Stay
+signed in" focused, so Enter, Escape or any activity keeps the session in every
+tab (WCAG 2.2.1). A Keycloak that cannot be reached ends nothing:
 the console says so and tries again.
+
+The console's sign-in page says what Keycloak will ask for once Sign in is
+pressed, in order. Consenting to the system-use notice (AC-8) comes first, and
+is named only where the deployment's profile turns the notice on, which setup
+tells the app as `GUARDIAN_LOGIN_BANNER` from the same setting the realm's
+notice is rendered from ([deployment](deployment.md#the-login-banner)).
 
 ## x509 / CAC / PIV / smartcard
 

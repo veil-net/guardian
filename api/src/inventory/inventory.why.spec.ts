@@ -1,0 +1,162 @@
+import { assess, blockerOf, type Policy } from './inventory.risk';
+import { why, type Worst } from './inventory.why';
+
+/** The detail sheet's sentence for each kind of handshake. */
+const say = (
+  over: Partial<Worst['row']>,
+  policy: Policy = 'nist',
+  serverReady = false,
+): string => {
+  const row: Worst['row'] = {
+    keyExchange: 'classical',
+    group: 'x25519',
+    standing: null,
+    lagging: null,
+    protocol: 'tls',
+    tlsVersion: 'TLS 1.3',
+    cipher: 'TLS_AES_128_GCM_SHA256',
+    clientOfferedPq: false,
+    evidence: {},
+    ...over,
+  };
+  const { risk, reason } = assess(row, policy);
+  return why(
+    { row, risk, reason },
+    blockerOf(risk, row.lagging),
+    serverReady,
+    policy,
+  );
+};
+
+describe('why', () => {
+  it('names what the client offered and what the server chose, for a server that refused', () => {
+    expect(
+      say({
+        lagging: 'server',
+        clientOfferedPq: true,
+        evidence: { 'tls.key_share_groups': ['X25519MLKEM768', 'x25519'] },
+      }),
+    ).toBe(
+      'The client offered ML-KEM-768; the server chose x25519. The server must change.',
+    );
+    expect(
+      say({
+        protocol: 'ssh',
+        group: 'curve25519-sha256',
+        lagging: 'server',
+        clientOfferedPq: true,
+        evidence: {
+          'ssh.client_kex': ['sntrup761x25519-sha512', 'curve25519-sha256'],
+        },
+      }),
+    ).toBe(
+      'The client offered sntrup761x25519-sha512; the server chose ' +
+        'curve25519-sha256. The server must change.',
+    );
+  });
+
+  it('puts it on the client that offered nothing, and says when the server is ready', () => {
+    expect(say({ lagging: 'client' })).toBe(
+      'The client offered no post-quantum group, so the server chose x25519. ' +
+        'The client must change.',
+    );
+    expect(say({ lagging: 'client' }, 'nist', true)).toBe(
+      'The client offered no post-quantum group, so the server chose x25519. ' +
+        'The client must change; the server already negotiates post-quantum ' +
+        'key exchange with other clients.',
+    );
+  });
+
+  it('says when it cannot tell', () => {
+    expect(
+      say({
+        lagging: 'unknown',
+        clientOfferedPq: true,
+        evidence: { 'tls.supported_groups': ['X25519MLKEM768', 'x25519'] },
+      }),
+    ).toBe(
+      'The client listed ML-KEM-768 without sending a key share for it, and the ' +
+        'server chose x25519. The server may have avoided an extra round trip, ' +
+        'so the side that must change cannot be determined.',
+    );
+    expect(say({ lagging: 'unknown' })).toBe(
+      "Only the server's choice, x25519, was observed, so the side that must change cannot be determined.",
+    );
+  });
+
+  it('says there is nothing to assess where no cryptographic protocol is used', () => {
+    expect(say({ keyExchange: 'none', protocol: 'dns', group: null })).toBe(
+      'This traffic carries no cryptographic protocol, so there is no key exchange to assess.',
+    );
+  });
+
+  it('says what is broken today', () => {
+    expect(say({ tlsVersion: 'TLS 1.1' })).toBe(
+      'TLS 1.1 is deprecated and insecure, even without a quantum computer.',
+    );
+    expect(
+      say({
+        tlsVersion: 'TLS 1.2',
+        group: 'rsa',
+        cipher: 'TLS_RSA_WITH_AES_128_GCM_SHA256',
+      }),
+    ).toMatch(/RSA key/);
+    expect(
+      say({
+        tlsVersion: 'TLS 1.2',
+        group: null,
+        cipher: 'TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256',
+      }),
+    ).toMatch(/^TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256 uses no ephemeral key/);
+    expect(
+      say({
+        tlsVersion: 'TLS 1.2',
+        group: null,
+        cipher: 'TLS_ECDH_anon_WITH_AES_128_CBC_SHA',
+      }),
+    ).toBe(
+      'The key exchange is unauthenticated, so an attacker on the network ' +
+        'path can intercept the connection.',
+    );
+    expect(say({ protocol: 'ssh', group: 'diffie-hellman-group1-sha1' })).toBe(
+      'diffie-hellman-group1-sha1 relies on SHA-1, which RFC 9142 deprecates.',
+    );
+  });
+
+  it('says why post-quantum is not enough, or is', () => {
+    const pq = { keyExchange: 'hybrid', lagging: null } as const;
+    expect(
+      say({ ...pq, group: 'sntrup761x25519-sha512', standing: 'non-nist' }),
+    ).toBe(
+      'sntrup761x25519-sha512 is post-quantum but not NIST-standard (FIPS 203).',
+    );
+    expect(
+      say({ ...pq, group: 'X25519Kyber768Draft00', standing: 'obsolete' }),
+    ).toBe(
+      'X25519Kyber768Draft00 is a pre-standard Kyber draft, not ML-KEM (FIPS 203).',
+    );
+    expect(
+      say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' }, 'cnsa'),
+    ).toBe(
+      'X25519MLKEM768 is NIST-standard, but CNSA 2.0 requires ML-KEM-1024.',
+    );
+    expect(say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' })).toBe(
+      'The key exchange used X25519MLKEM768 (ML-KEM-768, FIPS 203).',
+    );
+    expect(
+      say({ ...pq, group: 'SecP384r1MLKEM1024', standing: 'nist' }, 'cnsa'),
+    ).toBe(
+      'The key exchange used SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
+        'which meets CNSA 2.0.',
+    );
+  });
+
+  it('says why nothing could be assessed', () => {
+    expect(say({ keyExchange: 'resumed', group: null })).toBe(
+      'Every flow resumed an earlier session, so no key exchange was observed.',
+    );
+    expect(say({ keyExchange: 'unknown', group: null })).toBe(
+      'The full handshake was not observed, so the key exchange is unknown.',
+    );
+  });
+});

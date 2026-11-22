@@ -10,7 +10,9 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { eq } from 'drizzle-orm';
 import { join } from 'node:path';
+import type { Subscription } from 'rxjs';
 
+import { AnchorBinary } from '../anchor/anchor.binary';
 import {
   ANCHOR_CONFIG,
   assertSocketPath,
@@ -131,6 +133,9 @@ export class AdminNodeService
   private timer?: NodeJS.Timeout;
   private stopping = false;
 
+  /** Moves every admin node onto a conflux release once it is taken. */
+  private moves?: Subscription;
+
   /** How often the admin nodes are brought in line with the realms. */
   private readonly tickMs: number;
 
@@ -145,6 +150,7 @@ export class AdminNodeService
     private readonly guardian: GuardianService,
     private readonly sealer: SealService,
     config: ConfigService,
+    private readonly binary: AnchorBinary,
   ) {
     this.firstRound = new Promise(
       (resolve) => (this.settleFirstRound = resolve),
@@ -164,6 +170,19 @@ export class AdminNodeService
    * side effect of the telemetry rounds.
    */
   onApplicationBootstrap(): void {
+    // Each admin node runs the live release's anchord, never one on trial: a
+    // release reaches them once the signer has proved it (`ConfluxUpdater`), and
+    // then at once, through the crash path, which starts each anchor again.
+    this.moves = this.binary.changed$.subscribe(() => {
+      const anchord = this.binary.livePath();
+      for (const running of this.running.values()) {
+        if (running.daemon.runs(anchord)) continue;
+        this.logger.log(
+          `Restarting the admin node of ${running.realm.name} onto ${anchord}`,
+        );
+        running.daemon.recycle(running.daemon.generation);
+      }
+    });
     void this.guardian.ready().then(
       () => this.loop(),
       () => undefined,
@@ -215,9 +234,7 @@ export class AdminNodeService
     if (this.grants && !this.grants.grants.telemetry) {
       return {
         state: 'withheld',
-        reason:
-          "this guardian's own delegation does not grant telemetry, so no " +
-          'credential it issues can carry it',
+        reason: "this guardian's delegation does not grant telemetry",
       };
     }
 
@@ -228,7 +245,7 @@ export class AdminNodeService
     return realm.status === 'active'
       ? {
           state: 'starting',
-          reason: `its admin node is brought up within ${this.tickMs / 1000} s`,
+          reason: `the admin node starts within ${this.tickMs / 1000} s`,
         }
       : { state: 'off', reason: null };
   }
@@ -266,8 +283,8 @@ export class AdminNodeService
   ): Promise<T> {
     if (!this.consoleControl) {
       throw new ConflictException(
-        'Console control is off on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
-          'Do this from conflux, with a control credential guardian issues.',
+        'Console control is disabled on this guardian (GUARDIAN_CONSOLE_CONTROL=off). ' +
+          'Use conflux with a control credential issued by guardian.',
       );
     }
 
@@ -275,14 +292,14 @@ export class AdminNodeService
     if (!grants[power]) {
       throw new ConflictException(
         `This guardian's delegation does not grant ${power}, so no credential ` +
-          'it issues can carry it. A realm credential whose delegation grants ' +
-          'it enables this.',
+          `it issues can include it. A realm credential whose delegation grants ` +
+          `${power} is required.`,
       );
     }
 
     const running = this.running.get(realmId);
     if (running?.state !== 'running') {
-      const reason = running?.reason ?? 'it has not been brought up yet';
+      const reason = running?.reason ?? 'it has not started yet';
       throw new ServiceUnavailableException(
         `The admin node of this realm is not running: ${reason}.`,
       );
@@ -481,7 +498,7 @@ export class AdminNodeService
     if (!row) throw new Error(`${realm.name} has no admin node`);
 
     const config = adminNodeDaemonConfig(this.base, realm);
-    const daemon = new AnchorDaemon(config);
+    const daemon = new AnchorDaemon(config, this.binary.liveAnchord);
     const client = new AdminNodeClient(daemon, config);
     const running: Running = {
       realm,
@@ -511,7 +528,7 @@ export class AdminNodeService
       running.connected = true;
     } catch (error) {
       running.state = 'failed';
-      running.reason = `its anchord did not start: ${describe(error)}`;
+      running.reason = `anchord did not start: ${describe(error)}`;
       this.logger.error(`Admin node of ${realm.name}: ${running.reason}`);
       return;
     }
@@ -560,7 +577,7 @@ export class AdminNodeService
       running.standingPending = false;
       running.reason = bootstrap.length
         ? null
-        : 'no genesis node is commissioned yet, so it has nothing to dial';
+        : 'no genesis node is commissioned yet, so it has no bootstrap address';
       this.logger.log(
         `Admin node ${started.id.slice(0, 16)}… is up in ${running.realm.name}`,
       );
@@ -576,7 +593,7 @@ export class AdminNodeService
       }
 
       running.state = 'failed';
-      running.reason = `its anchor did not start: ${describe(error)}`;
+      running.reason = `the admin node's anchor did not start: ${describe(error)}`;
       this.logger.error(
         `Admin node of ${running.realm.name}: ${running.reason}`,
       );
@@ -598,10 +615,12 @@ export class AdminNodeService
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
     // Clamped to a sub-realm's delegation, a standing credential can be no
     // longer than it already is until that delegation is renewed: signing it
-    // again would only write the same date, every round.
+    // again would only write the same date, every round. One nothing can
+    // renew is not clamped (`credentialWindow`, the run cut), so it is signed.
     if (
       running.realm.parentRealmId !== null &&
-      running.row.notAfter.getTime() >= running.realm.notAfter.getTime()
+      running.row.notAfter.getTime() >= running.realm.notAfter.getTime() &&
+      (await this.realms.resignable())
     ) {
       return;
     }
@@ -690,6 +709,7 @@ export class AdminNodeService
 
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
+    this.moves?.unsubscribe();
     if (this.timer) clearTimeout(this.timer);
     await this.syncing.catch(() => undefined);
     await this.stopAll();

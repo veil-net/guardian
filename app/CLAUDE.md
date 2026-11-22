@@ -8,9 +8,22 @@ Five rules, and nothing else talks to the API:
    `mutationFn` of a TanStack Query hook, and nowhere else in the browser.
 2. **Stores are Zustand `create` stores**, never vanilla stores.
 3. **Query keys are hierarchical**: `[collection, id, subCollection, subId, …]`.
-4. **A collection is cached as a map keyed by id.** A log — renewals, control
-   and account events — stays an ordered array, newest first: its order is the
-   record, and nothing looks an entry up by id.
+4. **A collection is cached as a map keyed by id.** A log — renewals, control,
+   account and certificate events — stays an ordered array, newest first: its
+   order is the record, and nothing looks an entry up by id. The API hands a log
+   out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
+   whose `select: pageItems` flattens the pages into that array, and its
+   `.csv` is a link (`…CsvHref`), never a fetch. A page across realms reads
+   control's log as the API keeps it across them, once
+   (`useAllControlEvents`), never one realm's log at a time. So is every file Audit hands
+   out -- an evidence item, a pack, a manifest, a signature, a review's CSV:
+   a pack is built as it downloads, so after its link is followed the pack list
+   is read again a moment later, and polled while one is building
+   (`useFollowPack`). Two logs shown as one
+   (Manage's Activity: the account and certificate logs, and every realm's
+   control log narrowed to the realm scope in the browser) are merged only
+   down to the oldest entry read of a log that has more; the next page is
+   that log's `fetchNextPage`.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -27,12 +40,17 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
 ## Hooks — one file per resource, requests inline
 
 `hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
-`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-control.ts`,
-`use-accounts.ts`, `use-me.ts`. Each file owns its resource end to end:
+`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-inventory.ts`,
+`use-conflux.ts`, `use-control.ts`, `use-certificates.ts`,
+`use-accounts.ts`, `use-audit.ts`, `use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
-`hooks/use-console.ts` composes them for the pages and only reads.
+`hooks/use-console.ts` composes them for the pages and only reads (and holds
+the refreshes that span resources, such as `useRefreshManageRecords`), and
+`useOperator`, who the operator is and what they may do without reading the
+fleet: the auditor workspace reads only that, since an outside auditor may
+read nothing else.
 
 The request is written where it is used, in full: path, method, body.
 
@@ -73,11 +91,32 @@ realmKeys.realm(id)                  ["realms", realmId]
 nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
 nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId)        ["realms", realmId, "renewals"]
+renewalKeys.history(realmId, filter) ["realms", realmId, "renewals", "history", { from, to, node }]
 telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
+telemetryKeys.series(realmId, range) ["realms", realmId, "telemetry", "series", { range }]
+telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
+inventoryKeys.plan(realmId, filters) ["realms", realmId, "inventory", "plan", { window, source, policy }]
+controlKeys.all                      ["control-events"]
+controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
+controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
+pkiKeys.events                       ["pki", "events"]
+auditKeys.catalogue                  ["audit", "catalogue"]
+auditKeys.signIns(filter)            ["audit", "sign-ins", { from, to, type, user }]
+auditKeys.changes(range)             ["audit", "keycloak-changes", { from, to }]
+auditKeys.evidence                   ["audit", "evidence"]
+auditKeys.packs                      ["audit", "packs"]
+auditKeys.signingKeys                ["audit", "signing-keys"]
+auditKeys.reviews                    ["audit", "reviews"]
+auditKeys.review(id)                 ["audit", "reviews", reviewId]
+auditKeys.tests                      ["audit", "tests"]
+auditKeys.test(id)                   ["audit", "tests", testId]
+auditKeys.audits                     ["audit", "audits"]
+auditKeys.auditOf(id)                ["audit", "audits", auditId]
+auditKeys.auditEvidence(id)          ["audit", "audits", auditId, "evidence"]
 meKeys.me                            ["auth", "me"]
 ```
 
@@ -96,7 +135,16 @@ A collection's query returns `Record<id, T>` (`byId()` in the `queryFn`), and
 each document also has its own key. Hooks that compose several collections
 (`useQueries` with a stable
 [`combine`](https://tanstack.com/query/latest/docs/framework/react/reference/useQueries))
-flatten the maps for the page.
+flatten the maps for the page. A read across every realm is one query per
+realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
+`useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
+and `useRealmInventories`, whose entries are a
+one-realm read's own, so the Overview's sums and Discover's pages share one
+cache. `useScopedInventory` sums them into the one shape every Discover page
+draws, one realm or all, and `useScopedPlan` puts each realm's migration plan
+in the plan's order. Where the API answers across realms itself, the read is
+one: `useLatestControlEvents` is `GET /control-events?limit=5`, every realm's
+latest under `controlKeys.latest()`.
 
 A document query seeds itself from its collection's map, with
 `initialDataUpdatedAt` so staleness counts from when the map was fetched
@@ -111,7 +159,10 @@ come first; invalidation is for what the response does not contain.
   own key with `putEntry()` — immutably, and never into a map nobody has loaded.
 - **`onSettled` invalidates only what the API alone can say**, by its full key
   with `exact: true` — commissioning or revoking a node refetches that overlay
-  realm's telemetry and nothing else.
+  realm's telemetry and nothing else. A log invalidates its own prefix, which
+  holds the record and its latest page and nothing else: every control write
+  reaches its realm's `controlKeys.events(realmId)` and every realm's
+  `controlKeys.all` that way.
 - Callbacks take the query client from their trailing `context`
   (`onSuccess(data, variables, onMutateResult, context)` → `context.client`), so
   the cache write lives in the mutation definition, never in a click handler.
@@ -126,7 +177,9 @@ come first; invalidation is for what the response does not contain.
   `gcTime: 0`, so the mutation cache lets go of it with the dialog. The dialog
   that shows it opens only if the one that asked is still open
   (`replaceModalIf`), and forgets it once it has closed (`useLatest`'s
-  `forget`, from `onOpenChangeComplete`).
+  `forget`, from `onOpenChangeComplete`); one that hands over its own answer
+  -- a key, a control credential -- does both with `useOnce`. A sheet lets go
+  of what it showed the same way, so its reads stop with it.
 
 ## Stores — Zustand `create`, in `stores/`
 
@@ -173,6 +226,14 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   [`connection()`](https://nextjs.org/docs/app/api-reference/functions/connection)
   before it asks `dataMode()` or `liveConfig()` — otherwise `next build`, which
   runs with no `API_INTERNAL_URL`, prerenders the fixture answer for good.
+- **An outside auditor's console is its audits alone.** An account holding
+  `guardian-external-auditor` and no role of the ladder is not sent to the
+  no-role page: `consoleInit` marks its session `externalAuditor`, and the
+  `(console)` layout draws `OutsideShell` in place of the shell -- the audits
+  it is a member of at `/audit/audits` and `/audit/audits/[id]`, any other
+  address leading there, and no read of the fleet. With fixtures it is the
+  `guardian_fixture_role=external-auditor` cookie, which the fixture audit area
+  answers as the API answers such an account.
 - **Roles follow the token, not the sign-in.** Every refresh re-reads the
   operator through the API's `/auth/me`, one refresh per session at a time —
   the refresh token is single-use, and a page fires a dozen queries at once.
@@ -183,15 +244,23 @@ fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
   Keycloak refuses ends the session, and one it cannot answer — Keycloak
   restarting — is a 503 that ends nothing. In the browser `useMe()` polls the
   same, and a 403 on any write re-asks it (`lib/query-client.ts`), so an open
-  page follows a role change within seconds.
+  page follows a role change within seconds. An account whose role of the
+  ladder is taken away asks nothing of the fleet: it is told it has no role,
+  or, holding `guardian-external-auditor`, the layout is asked again and draws
+  the outside auditor's console. Once the console has shown, a read that
+  starts later (a sub-realm just minted, a role that reads more) loads in its
+  own place: `ConsoleGate`'s skeleton is for the first read alone.
 - **The cookie has no lifetime; presence does.** The session lasts as long as
   its refresh token, and the console signs out after the idle period Keycloak
-  gave the sign-in with no key, click, scroll or touch in any tab
-  (`components/console/idle-sign-out.tsx`, AC-11). Polls never count: they
-  refresh the token, which to Keycloak is a session in use.
+  gave the sign-in with no key, click, scroll, touch or return to the window in
+  any tab, warning a minute before (`components/console/idle-sign-out.tsx`,
+  AC-11, WCAG 2.2.1). Polls never count: they refresh the token, which to
+  Keycloak is a session in use; nor does an element taking focus, so the
+  warning focusing its own button does not close it.
 - **Nothing is held for a caller with no session** beyond a bounded set of
   sign-ins in progress (`lib/server/session.ts`), and a request body is read
-  only after its session is checked, up to the API's own 100 KB.
+  only after its session is checked, as it streams in, and given up (413) once
+  it passes the API's own 100 KB in bytes, whatever its Content-Length said.
 - **In the stack it sits behind caddy**, on one address with Keycloak at `/auth`.
   `GUARDIAN_APP_URL` is where the browser reaches it and what Keycloak's redirect
   URIs name; the back channel — token exchange, refresh, the API — runs on the

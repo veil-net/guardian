@@ -1,0 +1,854 @@
+/**
+ * A conflux release: found, fetched (or handed over), checked, and laid out on disk.
+ *
+ * conflux is what every machine this guardian commissions runs, and what this API's
+ * own `anchord` comes out of. Every build of it embeds the pinned `anchord` and the
+ * lockdown `anchorctl` from anchor's release for its channel, so one release is both
+ * what the console hands out (`GET /conflux`) and the daemon this API supervises. The
+ * image takes the newest of its channel at build time, or a conflux it is given
+ * (`setup.sh --conflux`), and `ConfluxUpdater` keeps a channel's current while the
+ * API runs. traveller does the same with the same module (its docs/release.md).
+ *
+ * **One implementation for every place that stages one.** The image build runs this
+ * file directly (`scripts/conflux.mjs`, under Node's type stripping), and the API
+ * imports it. So it uses Node's built-ins and nothing else, and only syntax that
+ * strips to JavaScript: no enums, no parameter properties, `import type` for types.
+ *
+ * **What vouches for what arrives.** The release document, which GitHub's API answers
+ * over TLS, gives each asset's SHA-256. Every file is held to that digest *and* to the
+ * release's own `SHA256SUMS` before it is put anywhere it could run from, as conflux's
+ * own `update` and install script hold theirs. Nothing reads a URL out of the
+ * document: a download is built from the downloads base, the tag and the asset's
+ * name, so a tag republished mid-fetch fails a compare rather than mixing releases.
+ * conflux is public: no token is needed, and none is sent unless one is handed in.
+ *
+ * A local conflux (`stageLocal`) has no GitHub to vouch for it: whoever handed it over
+ * does, by handing it over. What is asked of its linux build is the same.
+ */
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  copyFileSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+
+/** The release document, from GitHub's API. */
+export const CONFLUX_API = 'https://api.github.com/repos/veil-net/conflux';
+
+/** Where a release's files download from, by tag and name. */
+export const CONFLUX_DOWNLOADS =
+  'https://github.com/veil-net/conflux/releases/download';
+
+/**
+ * The two channels: `latest` is conflux's release (built from its `version3`, with
+ * anchor's `latest` embedded), `dev-latest` its dev build (from its `dev`, with
+ * anchor's `dev-latest`). A deployment from guardian's `main` runs the first and one
+ * from `dev` the second.
+ */
+export const CHANNELS = ['latest', 'dev-latest'] as const;
+export type Channel = (typeof CHANNELS)[number];
+
+export const isChannel = (value: unknown): value is Channel =>
+  (CHANNELS as readonly unknown[]).includes(value);
+
+/** The linux/amd64 build: the one this API runs, so the one checked by running it. */
+export const HOST_BUILD = 'conflux-linux-amd64';
+
+/** Written last into a staged release, so its presence means the rest is there. */
+export const RELEASE_FILE = 'release.json';
+
+/** The `anchord` extracted from `HOST_BUILD`, which the API supervises. */
+export const ANCHORD_FILE = 'anchord';
+
+/**
+ * The lockdown `anchorctl` extracted beside it. The API never runs one; it is there
+ * for an operator debugging a chain inside the container (`/usr/local/bin/anchorctl`
+ * names the image's).
+ */
+export const ANCHORCTL_FILE = 'anchorctl';
+
+export const SUMS = 'SHA256SUMS';
+
+/** `conflux-<os>-<arch>[.exe]`: a build. Anything else a release lists is not served. */
+const BUILD = /^conflux-([a-z0-9]+)-([a-z0-9]+)(?:\.exe)?$/;
+
+/** One file a machine can download, as `GET /conflux` lists it. */
+export type ConfluxAsset = {
+  name: string;
+  os: string;
+  arch: string;
+  bytes: number;
+  sha256: string;
+};
+
+/** A staged release: what `release.json` holds. */
+export type ConfluxRelease = {
+  /** The channel it was fetched from; null for a local conflux. */
+  channel: Channel | null;
+  /** Set on a release staged from a conflux handed over (`stageLocal`). */
+  local?: true;
+  /** The channel's tag (`latest`, `dev-latest`), or `local`. */
+  tag: string;
+  /** GitHub's id for this release: a republished tag is a new id. 0 when local. */
+  id: number;
+  /** The conflux commit it was built from. */
+  commit: string;
+  /** When GitHub published it, or when a local one was staged. */
+  publishedAt: string;
+  assets: ConfluxAsset[];
+  /** The digests of the extracted pair, as the conflux build itself reports them. */
+  anchordSha256: string;
+  anchorctlSha256: string;
+};
+
+/** The parts of GitHub's release document this reads. */
+export type ReleaseDocument = {
+  id: number;
+  tag_name: string;
+  target_commitish: string;
+  published_at: string;
+  assets: {
+    name: string;
+    size: number;
+    digest?: string | null;
+    state: string;
+  }[];
+};
+
+/**
+ * A release that failed a check: what it holds is not what it says, or not what
+ * this deployment may run. Kept refused until the channel moves, where any other
+ * failure (GitHub or a download not answering) is tried again at the next check.
+ *
+ * `message` is shown to operators (`GET /conflux`), so it names what failed and
+ * never a local path; `detail` is for the log.
+ */
+export class ReleaseRefused extends Error {
+  readonly detail: string;
+
+  constructor(message: string, detail = '') {
+    super(message);
+    this.name = 'ReleaseRefused';
+    this.detail = detail;
+  }
+}
+
+export type Fetched =
+  | { status: 'unchanged' }
+  | { status: 'found'; doc: ReleaseDocument; etag: string | null };
+
+const USER_AGENT = 'veilnet-guardian';
+
+/**
+ * How a fetch from GitHub is tried again. GitHub's release downloads answer a 5xx,
+ * a 504 above all, often enough that one is no news of the release, and an image
+ * build or an hourly check that gave up on the first would fail on nothing. So a
+ * 408, 429 or 5xx, or no answer at all (refused, reset, cut part way), is tried
+ * `attempts` times in all, waiting `baseMs` and then twice as long each time, or as
+ * long as a `Retry-After` asks within a minute. Anything else GitHub answers -- a
+ * 404, a 403 -- is its answer, and a file that is not what the release lists is
+ * refused (`ReleaseRefused`): neither is tried again.
+ */
+export interface RetryPolicy {
+  attempts: number;
+  baseMs: number;
+}
+
+/** Five tries, over about half a minute: 2, 4, 8 and 16 s between them. */
+export const RETRY: RetryPolicy = { attempts: 5, baseMs: 2_000 };
+
+/** An answer worth asking again for: see `RetryPolicy`. */
+class Transient extends Error {
+  readonly waitMs: number | null;
+
+  constructor(message: string, waitMs: number | null) {
+    super(message);
+    this.name = 'Transient';
+    this.waitMs = waitMs;
+  }
+}
+
+/** Throws the answer a fetch got when it is not a success, as one to ask again for or not. */
+function refuseAnswer(url: string, res: Response): never {
+  const message = `${url} answered ${res.status} ${res.statusText}`;
+  if (res.status === 408 || res.status === 429 || res.status >= 500) {
+    const after = Number(res.headers.get('retry-after'));
+    throw new Transient(
+      message,
+      Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : null,
+    );
+  }
+  throw new Error(message);
+}
+
+/**
+ * Whether a failure is the network's: undici's fetch fails with a `TypeError`
+ * ("fetch failed", "terminated") and a socket error carries its code.
+ */
+function noAnswer(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
+  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
+  return [code, cause].some(
+    (c) =>
+      typeof c === 'string' &&
+      /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR)/.test(
+        c,
+      ),
+  );
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason as Error);
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason as Error);
+      },
+      { once: true },
+    );
+  });
+}
+
+/** Runs `attempt` under `policy`, as `RetryPolicy` says. */
+async function retrying<T>(
+  policy: RetryPolicy,
+  signal: AbortSignal | undefined,
+  attempt: () => Promise<T>,
+): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const again = error instanceof Transient || noAnswer(error);
+      if (!again || n >= policy.attempts || signal?.aborted) throw error;
+      const backoff = policy.baseMs * 2 ** (n - 1);
+      await pause(
+        error instanceof Transient && error.waitMs !== null
+          ? Math.max(backoff, error.waitMs)
+          : backoff,
+        signal,
+      );
+    }
+  }
+}
+
+/**
+ * The channel's release document. With an `etag` from an earlier answer, an unchanged
+ * release is a 304 and costs nothing to read. Tried again as `retry` says.
+ */
+export async function fetchReleaseDocument(options: {
+  channel: Channel;
+  api?: string;
+  etag?: string | null;
+  token?: string;
+  signal?: AbortSignal;
+  retry?: RetryPolicy;
+}): Promise<Fetched> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': USER_AGENT,
+  };
+  if (options.etag) headers['If-None-Match'] = options.etag;
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+
+  const url = `${options.api ?? CONFLUX_API}/releases/tags/${options.channel}`;
+  return retrying(options.retry ?? RETRY, options.signal, async () => {
+    const res = await fetch(url, { headers, signal: options.signal });
+    if (res.status === 304) return { status: 'unchanged' } as const;
+    if (!res.ok) {
+      await res.body?.cancel();
+      refuseAnswer(url, res);
+    }
+
+    const doc = (await res.json()) as ReleaseDocument;
+    if (doc.tag_name !== options.channel) {
+      throw new Error(`${url} answered the release ${doc.tag_name}`);
+    }
+
+    return { status: 'found', doc, etag: res.headers.get('etag') } as const;
+  });
+}
+
+/**
+ * Fetches a release into `dir`, checks it, and writes `release.json` last.
+ *
+ * `dir` must not exist: a staged release is never written over, so a crash leaves a
+ * directory without `release.json`, which nothing reads. `only` narrows the assets
+ * fetched; `HOST_BUILD` is always among them when the release has one, and is the
+ * one run, so the pair it carries is extracted beside it and checked.
+ */
+export async function stageRelease(options: {
+  doc: ReleaseDocument;
+  channel: Channel;
+  dir: string;
+  downloads?: string;
+  only?: string[];
+  signal?: AbortSignal;
+  retry?: RetryPolicy;
+}): Promise<ConfluxRelease> {
+  const { doc, channel, dir } = options;
+  const retry = options.retry ?? RETRY;
+  const base = `${options.downloads ?? CONFLUX_DOWNLOADS}/${doc.tag_name}`;
+
+  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
+    // conflux carries the lockdown anchorctl and never anchoradmin, the one build
+    // that can create a realm root. A release holding one is refused whole.
+    throw new ReleaseRefused('it lists an anchoradmin build');
+  }
+  const pending = doc.assets.filter((a) => a.state !== 'uploaded');
+  if (pending.length > 0) {
+    throw new Error(
+      `conflux ${doc.tag_name} is being republished: ${pending.map((a) => a.name).join(', ')} not uploaded yet`,
+    );
+  }
+
+  // Every file is held to the digest GitHub lists for it, SHA256SUMS included:
+  // a file with none rests on nothing but the bytes that arrived.
+  const sumsAsset = doc.assets.find((a) => a.name === SUMS);
+  const wanted = buildsOf(doc).filter(
+    (a) =>
+      !options.only || options.only.includes(a.name) || a.name === HOST_BUILD,
+  );
+  if (!sumsAsset) throw new ReleaseRefused(`it has no ${SUMS}`);
+  if (!wanted.some((a) => a.name === HOST_BUILD)) {
+    throw new ReleaseRefused(`it has no ${HOST_BUILD}, which this API runs`);
+  }
+  for (const asset of [sumsAsset, ...wanted]) {
+    if (!digestOf(asset)) {
+      throw new ReleaseRefused(`GitHub lists no digest for ${asset.name}`);
+    }
+  }
+
+  // One signal for every download, so the first that fails stops the rest
+  // before the caller removes the directory they are writing into.
+  const stop = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, stop.signal])
+    : stop.signal;
+
+  mkdirSync(dir, { recursive: false, mode: 0o755 });
+
+  await download(`${base}/${SUMS}`, join(dir, SUMS), {
+    expect: digestOf(sumsAsset)!,
+    signal,
+    retry,
+  });
+  const sums = parseSums(readFileSync(join(dir, SUMS), 'utf8'));
+
+  const fetching = wanted.map(async (asset): Promise<ConfluxAsset> => {
+    const listed = sums.get(asset.name);
+    if (!listed) {
+      throw new ReleaseRefused(`${asset.name} is not in its ${SUMS}`);
+    }
+    if (digestOf(asset) !== listed) {
+      throw new ReleaseRefused(
+        `${asset.name}: GitHub lists ${digestOf(asset)}, ${SUMS} ${listed}`,
+      );
+    }
+    await download(`${base}/${asset.name}`, join(dir, asset.name), {
+      expect: listed,
+      signal,
+      retry,
+    });
+
+    return assetOf(asset, listed);
+  });
+  let assets: ConfluxAsset[];
+  try {
+    assets = await Promise.all(fetching);
+  } catch (error) {
+    stop.abort();
+    await Promise.allSettled(fetching);
+    throw error;
+  }
+
+  const pair = await extractPair(join(dir, HOST_BUILD), dir);
+
+  return writeRelease(dir, {
+    channel,
+    tag: doc.tag_name,
+    id: doc.id,
+    commit: doc.target_commitish,
+    publishedAt: doc.published_at,
+    assets: assets.sort((a, b) => a.name.localeCompare(b.name)),
+    anchordSha256: pair.anchord,
+    anchorctlSha256: pair.anchorctl,
+  });
+}
+
+/**
+ * Stages a conflux handed over rather than fetched: `setup.sh --conflux`, for CI's
+ * conflux built around a pair pinned to its own tree, and for an install with no way
+ * out to GitHub.
+ *
+ * `from` is one build, taken as `conflux-linux-amd64` whatever its name, or a
+ * directory laid out as a release is (conflux's `dist/`): a `SHA256SUMS`, and every
+ * build it lists beside it, each held to its line. Only builds are taken. Either way
+ * the linux build is run and asked exactly what a fetched one is, and the release is
+ * marked `local`: no channel, so nothing ever replaces it but another image.
+ */
+export async function stageLocal(options: {
+  from: string;
+  dir: string;
+}): Promise<ConfluxRelease> {
+  const { dir } = options;
+  const builds = localBuilds(options.from);
+
+  mkdirSync(dir, { recursive: false, mode: 0o755 });
+
+  const assets: ConfluxAsset[] = [];
+  for (const build of builds) {
+    const target = join(dir, build.name);
+    copyFileSync(build.path, `${target}.part`);
+    const sha256 = await sha256File(`${target}.part`);
+    if (build.sha256 && sha256 !== build.sha256) {
+      rmSync(`${target}.part`, { force: true });
+      throw new ReleaseRefused(
+        `${build.name} is ${sha256}, not the ${build.sha256} its ${SUMS} lists`,
+      );
+    }
+    renameSync(`${target}.part`, target);
+    assets.push(
+      assetOf({ name: build.name, size: statSync(target).size }, sha256),
+    );
+  }
+  assets.sort((a, b) => a.name.localeCompare(b.name));
+  // Written afresh, for exactly what is served: `sha256sum -c` against it checks
+  // every build a machine can download here, and nothing it cannot.
+  writeFileSync(
+    join(dir, SUMS),
+    assets.map((a) => `${a.sha256}  ${a.name}\n`).join(''),
+  );
+
+  const pair = await extractPair(join(dir, HOST_BUILD), dir);
+
+  return writeRelease(dir, {
+    channel: null,
+    local: true,
+    tag: 'local',
+    id: 0,
+    commit: pair.revision,
+    publishedAt: new Date().toISOString(),
+    assets,
+    anchordSha256: pair.anchord,
+    anchorctlSha256: pair.anchorctl,
+  });
+}
+
+/**
+ * A staged release, or null for a directory that holds none, only part of one, or
+ * a `release.json` that does not parse.
+ *
+ * **An `anchoradmin` file in it is refused outright**, which fails a boot: it is
+ * the one build that can create a realm root, and a release holding one must never
+ * be served (no release lists one, so it can only have been put there).
+ */
+export function readRelease(dir: string): ConfluxRelease | null {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  if (names.some((name) => name.startsWith('anchoradmin'))) {
+    throw new Error(
+      `${dir} holds an anchoradmin build, the one that can create a realm root. ` +
+        `Remove it; nothing here ships it.`,
+    );
+  }
+  let release: ConfluxRelease | null;
+  try {
+    release = JSON.parse(
+      readFileSync(join(dir, RELEASE_FILE), 'utf8'),
+    ) as ConfluxRelease | null;
+  } catch {
+    return null;
+  }
+  const present = (name: unknown) =>
+    typeof name === 'string' &&
+    (name === ANCHORD_FILE ||
+      name === ANCHORCTL_FILE ||
+      name === SUMS ||
+      BUILD.test(name)) &&
+    names.includes(name);
+  if (
+    typeof release !== 'object' ||
+    release === null ||
+    !Array.isArray(release.assets) ||
+    !present(ANCHORD_FILE) ||
+    !present(ANCHORCTL_FILE) ||
+    !present(SUMS) ||
+    !release.assets.every((a: ConfluxAsset | null) => present(a?.name))
+  ) {
+    return null;
+  }
+
+  return release;
+}
+
+/**
+ * Whether the files in `dir` are, byte for byte, what `doc` lists, and its pair is
+ * the one its linux build carries.
+ *
+ * What a release kept in a writable directory has to pass before it is run again
+ * after a restart. The API can write there, so nothing it wrote is taken on its own
+ * word: **the set of files and their digests come from GitHub's answer**, not from
+ * `release.json`, every one is hashed before anything is run, and the pair is held
+ * to what the build just checked against GitHub names.
+ */
+export async function verifyRelease(
+  dir: string,
+  release: ConfluxRelease,
+  doc: ReleaseDocument,
+): Promise<boolean> {
+  const builds = buildsOf(doc);
+  if (
+    doc.id !== release.id ||
+    doc.tag_name !== release.tag ||
+    doc.target_commitish !== release.commit ||
+    doc.published_at !== release.publishedAt ||
+    !builds.some((a) => a.name === HOST_BUILD) ||
+    !Array.isArray(release.assets) ||
+    builds.length !== release.assets.length
+  ) {
+    return false;
+  }
+  for (const listed of [
+    ...doc.assets.filter((a) => a.name === SUMS),
+    ...builds,
+  ]) {
+    const digest = digestOf(listed);
+    if (!digest || !existsSync(join(dir, listed.name))) return false;
+    if ((await sha256File(join(dir, listed.name))) !== digest) return false;
+    if (listed.name === SUMS) continue;
+    const kept = release.assets.find((a) => a.name === listed.name);
+    if (JSON.stringify(kept) !== JSON.stringify(assetOf(listed, digest))) {
+      return false;
+    }
+  }
+  const reported = await embeddedDigests(join(dir, HOST_BUILD));
+
+  return (
+    reported.anchord === release.anchordSha256 &&
+    reported.anchorctl === release.anchorctlSha256 &&
+    (await sha256File(join(dir, ANCHORD_FILE))) === release.anchordSha256 &&
+    (await sha256File(join(dir, ANCHORCTL_FILE))) === release.anchorctlSha256
+  );
+}
+
+/** SHA-256 of a file, hex, streamed. */
+export async function sha256File(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(path), hash);
+
+  return hash.digest('hex');
+}
+
+// ---------------------------------------------------------------------------
+
+/** Writes `release.json` last, and whole: its presence is what says the rest is there. */
+function writeRelease(dir: string, release: ConfluxRelease): ConfluxRelease {
+  const file = join(dir, RELEASE_FILE);
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(release, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+
+  return release;
+}
+
+/** What a local conflux holds: its builds, and the digest each is held to. */
+function localBuilds(
+  from: string,
+): { name: string; path: string; sha256: string | null }[] {
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(from);
+  } catch (error) {
+    throw new Error(`${from} cannot be read: ${(error as Error).message}`, {
+      cause: error,
+    });
+  }
+  if (stat.isFile()) return [{ name: HOST_BUILD, path: from, sha256: null }];
+  if (!stat.isDirectory()) {
+    throw new Error(`${from} is neither a conflux build nor a directory`);
+  }
+
+  const names = readdirSync(from);
+  if (names.some((name) => name.startsWith('anchoradmin'))) {
+    throw new ReleaseRefused('it holds an anchoradmin build');
+  }
+  if (!names.includes(SUMS)) {
+    throw new ReleaseRefused(
+      `it has no ${SUMS}: a directory is taken as a release, every build held to its line`,
+    );
+  }
+  const builds = [...parseSums(readFileSync(join(from, SUMS), 'utf8'))]
+    .filter(([name]) => BUILD.test(name))
+    .map(([name, sha256]) => ({ name, path: join(from, name), sha256 }));
+  for (const build of builds) {
+    if (!names.includes(build.name)) {
+      throw new ReleaseRefused(`${build.name} is in its ${SUMS} but not there`);
+    }
+  }
+  if (!builds.some((b) => b.name === HOST_BUILD)) {
+    throw new ReleaseRefused(`it has no ${HOST_BUILD}, which this API runs`);
+  }
+
+  return builds;
+}
+
+/**
+ * Runs the linux build and takes its pair out.
+ *
+ * Three answers are required, and each is asked rather than read:
+ *
+ * - its `anchorctl` is the lockdown build: asked for `root`, it answers
+ *   `unknown command "root"` with exit status 2. Anything else is refused;
+ * - it extracts its pair (`conflux anchorctl -h`, with `CONFLUX_DIR` a scratch
+ *   directory, puts it in `bin/<set>/`, which is how conflux runs it), and the pair
+ *   there is the one `conflux version` names;
+ * - that `anchord` runs here and is the daemon (`-h` names `-socket`).
+ *
+ * Run with `PATH` and the scratch directory and nothing else of this process's
+ * environment, which holds every secret the API has.
+ */
+async function extractPair(
+  conflux: string,
+  dir: string,
+): Promise<{ anchord: string; anchorctl: string; revision: string }> {
+  chmodSync(conflux, 0o755);
+  const scratch = join(dir, `.extract-${randomBytes(6).toString('hex')}`);
+  mkdirSync(scratch, { mode: 0o700 });
+
+  try {
+    const env = {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: scratch,
+      CONFLUX_DIR: scratch,
+    };
+
+    const root = await run(
+      conflux,
+      [
+        'anchorctl',
+        '-socket',
+        '/nonexistent/anchor.sock',
+        'root',
+        '-out',
+        '/nonexistent/root.key',
+      ],
+      env,
+    );
+    if (root.status !== 2 || !root.output.includes('unknown command "root"')) {
+      throw new ReleaseRefused(
+        `its anchorctl is not the lockdown build (the root command exited ${root.status})`,
+        root.output.slice(-400),
+      );
+    }
+
+    const reported = await embeddedDigests(conflux, env);
+
+    const help = await run(conflux, ['anchorctl', '-h'], env);
+    if (help.status !== 0) {
+      throw new ReleaseRefused(
+        'its anchorctl does not run here',
+        help.output.slice(-400),
+      );
+    }
+    const sets = existsSync(join(scratch, 'bin'))
+      ? readdirSync(join(scratch, 'bin')).filter((name) =>
+          existsSync(join(scratch, 'bin', name, ANCHORD_FILE)),
+        )
+      : [];
+    if (sets.length !== 1) {
+      throw new ReleaseRefused(
+        `it extracted ${sets.length} anchor sets, not one`,
+      );
+    }
+    const set = join(scratch, 'bin', sets[0]);
+    if (
+      (await sha256File(join(set, ANCHORD_FILE))) !== reported.anchord ||
+      !existsSync(join(set, ANCHORCTL_FILE)) ||
+      (await sha256File(join(set, ANCHORCTL_FILE))) !== reported.anchorctl
+    ) {
+      throw new ReleaseRefused(
+        'it extracted an anchord and anchorctl pair other than the one it declares',
+      );
+    }
+
+    for (const name of [ANCHORD_FILE, ANCHORCTL_FILE]) {
+      copyFileSync(join(set, name), join(dir, name));
+      chmodSync(join(dir, name), 0o555);
+    }
+    const daemon = await run(join(dir, ANCHORD_FILE), ['-h'], {
+      PATH: env.PATH,
+    });
+    if (!daemon.output.includes('-socket')) {
+      throw new ReleaseRefused(
+        'its anchord does not run here',
+        daemon.output.slice(-400),
+      );
+    }
+
+    return reported;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The `anchord` and `anchorctl` digests a conflux build prints in `version`, and the
+ * commit it names itself by.
+ */
+async function embeddedDigests(
+  conflux: string,
+  env?: Record<string, string>,
+): Promise<{ anchord: string; anchorctl: string; revision: string }> {
+  const scratch = env
+    ? null
+    : join(conflux, '..', `.version-${randomBytes(6).toString('hex')}`);
+  if (scratch) mkdirSync(scratch, { mode: 0o700 });
+  try {
+    const answer = await run(
+      conflux,
+      ['version'],
+      env ?? {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: scratch!,
+        CONFLUX_DIR: scratch!,
+      },
+    );
+    const anchord = /^\s*anchord\s+([0-9a-f]{64})\s*$/m.exec(
+      answer.output,
+    )?.[1];
+    const anchorctl = /^\s*anchorctl\s+([0-9a-f]{64})\s*$/m.exec(
+      answer.output,
+    )?.[1];
+    if (answer.status !== 0 || !anchord || !anchorctl) {
+      throw new ReleaseRefused(
+        `its version output did not name its anchord and anchorctl pair (exit ${answer.status})`,
+        answer.output.slice(-400),
+      );
+    }
+    // `conflux <version> (<commit>) <os>/<arch>`.
+    const revision =
+      /^conflux \S+ \(([^)\s]*)\)/m.exec(answer.output)?.[1] ?? '';
+
+    return { anchord, anchorctl, revision };
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function run(
+  file: string,
+  args: string[],
+  env: Record<string, string>,
+): Promise<{ status: number | null; output: string }> {
+  return new Promise((resolve) =>
+    execFile(
+      file,
+      args,
+      { env, timeout: 60_000, maxBuffer: 4 << 20 },
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === 'number' ? code : null) : 0,
+          output: `${stdout}${stderr}${error && typeof code !== 'number' ? error.message : ''}`,
+        });
+      },
+    ),
+  );
+}
+
+/**
+ * Streams one file to `path` through a hash, and renames it into place only when the
+ * hash is the one expected: nothing that failed the compare ever has its final name.
+ * Tried again whole, from the first byte, as `retry` says; a file that arrives whole
+ * and is not the one listed is refused, never fetched again.
+ */
+async function download(
+  url: string,
+  path: string,
+  options: { expect: string; signal?: AbortSignal; retry: RetryPolicy },
+): Promise<void> {
+  const part = `${path}.part`;
+  await retrying(options.retry, options.signal, async () => {
+    rmSync(part, { force: true });
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: options.signal,
+      headers: { 'User-Agent': USER_AGENT },
+    });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      refuseAnswer(url, res);
+    }
+
+    const hash = createHash('sha256');
+    const body = Readable.fromWeb(
+      res.body as unknown as WebReadableStream<Uint8Array>,
+    );
+    body.on('data', (chunk: Buffer) => hash.update(chunk));
+    await pipeline(body, createWriteStream(part, { mode: 0o644 }));
+
+    const got = hash.digest('hex');
+    if (got !== options.expect) {
+      rmSync(part, { force: true });
+      throw new ReleaseRefused(
+        `${url.slice(url.lastIndexOf('/') + 1)} is ${got}, not the ${options.expect} the release lists`,
+      );
+    }
+  });
+  renameSync(part, path);
+}
+
+/** `SHA256SUMS`, as `sha256sum` writes it: a digest, two spaces, a name. */
+function parseSums(text: string): Map<string, string> {
+  const sums = new Map<string, string>();
+  for (const line of text.split('\n')) {
+    const match = /^([0-9a-f]{64}) [ *](\S+)$/.exec(line.trim());
+    if (match) sums.set(match[2], match[1]);
+  }
+
+  return sums;
+}
+
+/** The hex digest GitHub lists for an asset (`sha256:<hex>`), when it lists one. */
+function digestOf(asset: { digest?: string | null }): string | null {
+  const match = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? '');
+
+  return match ? match[1] : null;
+}
+
+/** The builds a release lists: what is fetched, checked and served. */
+function buildsOf(doc: ReleaseDocument): ReleaseDocument['assets'] {
+  return doc.assets.filter((a) => BUILD.test(a.name));
+}
+
+/** A build as `GET /conflux` lists it, from its name, size and the digest it was held to. */
+function assetOf(
+  listed: { name: string; size: number },
+  sha256: string,
+): ConfluxAsset {
+  const [, os, arch] = BUILD.exec(listed.name)!;
+
+  return { name: listed.name, os, arch, bytes: listed.size, sha256 };
+}

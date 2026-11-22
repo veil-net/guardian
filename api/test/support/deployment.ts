@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -23,13 +24,18 @@ import {
   type AnchorConfig,
 } from '../../src/anchor/anchor.config';
 import { AnchorDaemon } from '../../src/anchor/anchor.daemon';
-import { CredentialLink_Kind } from '../../src/anchor/gen/anchor/v1/credentials';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../../src/anchor/gen/anchor/v1/credentials';
 import type { GuardianCredential } from '../../src/guardian/guardian.credential';
+import { inline } from '../../src/realm/realm.chain';
 import {
   givenCredential,
   PINNED_ANCHORD,
   PINNED_BIN,
 } from '../../src/testing/credential';
+import { confluxSource } from './conflux';
 
 /**
  * A whole Guardian deployment, brought up for the run and taken down after.
@@ -51,15 +57,18 @@ import {
  * traveller's contract and answering `POST /guardians/:id/delegation` over
  * HTTPS as `deployment.traveller` tells it to. No test reaches the live API.
  *
- * The realm credential is **the given `guardian.credentials`**
- * (`src/testing/credential.ts`) — dedicated, offline, under the production
- * genesis — and never `secrets/guardian_credential`, a deployment's own, whose
+ * The realm credential is **the CI tree's**, `ci/tree/guardian.credentials`
+ * (`src/testing/credential.ts`) — offline, under a genesis nothing real trusts —
+ * and never `secrets/guardian_credential`, a deployment's own, whose
  * renewal bearer a suite that ingested it would present to a real
- * `renewalUrl`. The API image is built from the production-pinned pair in
- * `bin/`, as a deployment's is, so the API signs under the pin and verifies
+ * `renewalUrl`. The API image takes its anchord out of conflux, as a
+ * deployment's does: the conflux checkout's build (`CONFLUX_SRC`), handed to
+ * the image as a local conflux, as `setup.sh --conflux` does. That build has
+ * to carry the pair pinned to the credential's genesis, or the API refuses to
+ * boot on it. So the API signs under the pin and verifies
  * chains that were actually signed, and the `pathLen` it enforces is the one
- * the realm above put there. Its chain is production's, which is why the
- * network has no way out.
+ * the realm above put there. The network has no way out all the same, so
+ * nothing a test does can reach anything beyond this host.
  *
  * Every image is built under this suite's own tag, so nothing it builds ever
  * takes a tag the deployment runs.
@@ -103,7 +112,13 @@ const API_IMAGE = image('api');
 const COLLECTOR_IMAGE = image('collector');
 const PROMETHEUS_IMAGE = image('prometheus');
 
-const NODE_BASE = process.env.NODE_BASE ?? 'node:24-trixie-slim';
+const NODE_BASE = process.env.NODE_BASE ?? 'node:26-trixie-slim';
+/**
+ * Keycloak's Debian stages' base, when one is given: behind a proxy that
+ * inspects TLS, a base that trusts its CA, as `NODE_BASE` is for the API. Left
+ * to the Dockerfile's pinned default otherwise.
+ */
+const DEBIAN_BASE = process.env.DEBIAN_BASE;
 
 const docker = (...args: string[]): string =>
   execFileSync('docker', args, {
@@ -232,7 +247,7 @@ export const CA_PATH = join(ROOT, 'secrets', 'tls', 'ca-public', 'ca.crt');
 export function blocker(): string | null {
   for (const name of ['anchord-linux-amd64', 'anchorctl-linux-amd64']) {
     if (!existsSync(join(PINNED_BIN, name))) {
-      return `no bin/${name} -- the pinned pair, built from the production pin`;
+      return `no bin/${name} -- the pair pinned to the CI tree: ci/anchor-pair.sh ANCHOR_SRC bin`;
     }
   }
   try {
@@ -240,7 +255,11 @@ export function blocker(): string | null {
   } catch (error) {
     return (error as Error).message;
   }
-  for (const name of ['postgres_superuser_password', 'guardian_seal_key']) {
+  for (const name of [
+    'postgres_superuser_password',
+    'guardian_seal_key',
+    'inventory_token',
+  ]) {
     if (!secret(name)) return `no secrets/${name} -- run ./setup.sh first`;
   }
   if (!existsSync(join(ROOT, 'secrets', 'realms'))) {
@@ -276,10 +295,10 @@ export interface Delegation {
 }
 
 /**
- * The credentials a run is deployed from, every one of them the given
- * `guardian.credentials` under the production genesis the pinned pair signs
- * beneath. Nothing is minted. Only unsigned fields differ, in this run's own
- * copies, and only as the cases need:
+ * The credentials a run is deployed from, every one of them the CI tree's
+ * `guardian.credentials`, under the genesis the CI pair is pinned to. Nothing
+ * is minted. Only unsigned fields differ, in this run's own copies, and only
+ * as the cases need:
  *
  *  - `credential`: what the deployment ingests, with a renewal pair pointing at
  *    the stub, so the API renews against it; the run's renewal lead makes it
@@ -300,30 +319,65 @@ export interface Tree {
   pathLen: number;
 }
 
+/** How long the run's delegation has left: under the year's lead, so it is due. */
+const DELEGATION_DAYS = 200;
+
 /**
- * The tree, read with the pinned `anchord` on the host: one anchor issued
- * beneath the given realm, so its chain is verified to the genesis rather than
- * parsed. The daemon lives for the length of this call; the API spawns its own
- * inside its own container.
+ * The seed of a key file `anchoradmin` writes unencrypted: an 11-byte header,
+ * the 64-byte seed, a 4-byte check (`ci/tree/README.md`).
+ */
+function keySeed(path: string): Buffer {
+  return readFileSync(path).subarray(11, 75);
+}
+
+/**
+ * The tree, made and read with the pinned `anchord` on the host. The CI
+ * tree's guardian realm is delegated until 2036, so no renewal of it would
+ * ever fall due; the run delegates the same realm -- its own key, so its own
+ * realm id -- again from the parent the tree commits (`ci/tree/parent.*`),
+ * for `DELEGATION_DAYS`, which the year's lead the API is given makes due at
+ * every boot. Then one anchor is issued beneath it, so the chain is verified
+ * to the genesis rather than parsed. The daemon lives for the length of this
+ * call; the API spawns its own inside its own container.
  */
 export async function givenTree(): Promise<Tree> {
   const given = givenCredential();
-  const read = await withSigner(PINNED_ANCHORD, async (client) => {
-    const probe = await client.generateIdentity();
+  const tree = join(ROOT, 'ci', 'tree');
+  // Whole seconds, as a link carries them; written as the API writes a date.
+  const notAfter = new Date(
+    Math.floor((Date.now() + DELEGATION_DAYS * 86_400_000) / 1000) * 1000,
+  );
+  const { chain, read } = await withSigner(PINNED_ANCHORD, async (client) => {
     const now = BigInt(Date.now()) * 1_000_000n;
-    const { chain } = await client.issueAnchorCred({
-      root: { source: { $case: 'inline', inline: given.key } },
+    const { chain } = await client.issueRealmCred({
+      root: inline(keySeed(join(tree, 'parent.key'))),
       rootPassphrase: undefined,
-      parentChain: given.chain,
+      parentChain: readFileSync(join(tree, 'parent.chain')),
+      subjectPublicKey: given.pub,
+      // As the CI tree delegates it (ci/tree/README.md): sub-realms beneath it.
+      pathLen: 2,
+      notBeforeUnixNanos: now,
+      notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
+      caps: [Capability.CAPABILITY_ALL],
+    });
+    const probe = await client.generateIdentity();
+    const { chain: member } = await client.issueAnchorCred({
+      root: inline(given.key),
+      rootPassphrase: undefined,
+      parentChain: Buffer.from(chain),
       member: probe.id,
       notBeforeUnixNanos: now,
       notAfterUnixNanos: now + 3_600_000_000_000n,
       caps: [],
       taints: [],
     });
-    return client.inspectCredential(Buffer.from(chain), {
-      source: { $case: 'inline', inline: given.genesis },
-    });
+    return {
+      chain: Buffer.from(chain),
+      read: await client.inspectCredential(
+        Buffer.from(member),
+        inline(given.genesis),
+      ),
+    };
   });
   if (!read.verified) {
     throw new Error(
@@ -338,6 +392,11 @@ export async function givenTree(): Promise<Tree> {
     ...given.credential,
     guardianId: GUARDIAN_ID,
     guardianName: 'E2E',
+    chain: chain.toString('base64'),
+    notAfter: notAfter.toISOString(),
+    // The issuer's own genesis nodes, as traveller lists them: written after
+    // this guardian's own into every manifest. Unsigned, so the run's to name.
+    bootstrap: ['issuer.example.gov:4700'],
   };
 
   return {
@@ -348,10 +407,9 @@ export async function givenTree(): Promise<Tree> {
         token: `${GUARDIAN_ID}.${randomBytes(24).toString('base64url')}`,
       },
     },
-    renewed: {
-      chain: given.credential.chain,
-      notAfter: given.credential.notAfter,
-    },
+    // What traveller answers before a paid period rolls over: the same
+    // delegation, in the same signature.
+    renewed: { chain: named.chain, notAfter: named.notAfter },
     fresh: { ...named, renewal: null, issuedAt: new Date().toISOString() },
     realmId: read.realmPath.at(-1)!,
     pathLen: delegation.pathLen,
@@ -383,7 +441,7 @@ export async function withSigner<T>(
     await client.ready();
     return await fn(client);
   } finally {
-    client.onModuleDestroy();
+    client.onApplicationShutdown();
     await daemon.onApplicationShutdown();
     rmSync(runtimeDir, { recursive: true, force: true });
   }
@@ -619,15 +677,22 @@ export async function deploy(): Promise<Deployment> {
     // the machine would pass just as happily against last week's tree. Docker's
     // layer cache makes an unchanged one cheap.
     const tree = await givenTree();
+    // Where the image's conflux-local stage takes a conflux given, as
+    // `setup.sh --conflux` puts one there.
+    const local = join(ROOT, 'api', 'conflux-local');
+    rmSync(local, { recursive: true, force: true });
+    mkdirSync(local);
+    copyFileSync(
+      join(confluxSource(), 'bin', 'conflux'),
+      join(local, 'conflux'),
+    );
     docker(
       'build',
       '-q',
       '--build-arg',
       `NODE_BASE=${NODE_BASE}`,
-      // The named context compose declares: the production-pinned pair, as a
-      // deployment's.
-      '--build-context',
-      `anchorbin=${PINNED_BIN}`,
+      '--build-arg',
+      'CONFLUX_CHANNEL=local',
       '-t',
       API_IMAGE,
       join(ROOT, 'api'),
@@ -644,10 +709,17 @@ export async function deploy(): Promise<Deployment> {
     for (const [tag, dir] of [
       [COLLECTOR_IMAGE, 'collector'],
       [PROMETHEUS_IMAGE, 'prometheus'],
-      [KC_IMAGE, 'keycloak'],
     ]) {
       docker('build', '-q', '-t', tag, join(ROOT, dir));
     }
+    docker(
+      'build',
+      '-q',
+      ...(DEBIAN_BASE ? ['--build-arg', `DEBIAN_BASE=${DEBIAN_BASE}`] : []),
+      '-t',
+      KC_IMAGE,
+      join(ROOT, 'keycloak'),
+    );
 
     // --- the traveller stub -------------------------------------------------
     //
@@ -938,6 +1010,10 @@ export async function deploy(): Promise<Deployment> {
       'GUARDIAN_OTLP_INSECURE=true',
       '-e',
       'GUARDIAN_COLLECTOR_TOKENS=/srv/app/collector/nodes.tokens',
+      // The bearer on the inventory's ingestion route, which the collector
+      // below presents: setup.sh's, mounted into both, as compose does.
+      '-e',
+      'GUARDIAN_INVENTORY_TOKEN_FILE=/run/secrets/inventory_token',
       // A real Prometheus, queried by container alias exactly as under compose.
       // No node is exporting in this suite, so what it answers is an empty
       // result -- which is the interesting case: "nothing is reporting" and
@@ -960,6 +1036,8 @@ export async function deploy(): Promise<Deployment> {
       secretMount('guardian_database_url'),
       '-v',
       secretMount('guardian_seal_key'),
+      '-v',
+      secretMount('inventory_token'),
       '-v',
       `${credentialFile}:/run/secrets/guardian_credential:ro`,
       '-v',
@@ -1040,6 +1118,10 @@ export async function deploy(): Promise<Deployment> {
       'collector',
       '-v',
       `${COLLECTOR_VOLUME}:/etc/otelcol/credentials:ro`,
+      // Its bearer for the inventory's route on the API, which its
+      // configuration reads at start: without it, it does not start.
+      '-v',
+      secretMount('inventory_token'),
       // The same uid the API wrote that file with. It is 0600 and owned by the
       // writer, and the upstream collector image runs as 10001 -- so without
       // this it exits at startup with "permission denied" on a file that is

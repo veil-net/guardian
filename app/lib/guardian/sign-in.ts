@@ -4,10 +4,10 @@
  * so a link cannot put words of its own on the genuine sign-in page.
  */
 export const SIGN_IN_ERRORS = {
-  refused: "Keycloak did not sign you in. Try again.",
-  elsewhere: "The sign-in did not start in this browser. Try again.",
-  expired: "The sign-in took too long. Try again.",
-  failed: "The sign-in could not be completed. Try again; if it keeps failing, the console's log says why.",
+  refused: "Keycloak refused the sign-in. Try again.",
+  elsewhere: "The sign-in was not started in this browser. Try again.",
+  expired: "The sign-in timed out. Try again.",
+  failed: "The sign-in could not be completed. Try again; if the problem persists, check the console server log.",
 } as const
 
 export type SignInError = keyof typeof SIGN_IN_ERRORS

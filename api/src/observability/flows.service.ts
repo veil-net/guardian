@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { PrometheusClient, type Sample } from './prometheus.client';
-import { nodeSelector } from './promql';
+import { nodeSelector, nodesMatcher } from './promql';
 
 /** One flow this node carried with a peer, as its flow records summed up. */
 export interface FlowRow {
@@ -65,6 +65,11 @@ export class FlowsService {
     return this.prometheus.configured();
   }
 
+  /** A realm's largest flows: see `realmFlows`. */
+  realm(members: Member[], window: FlowWindow, top: number) {
+    return realmFlows(this.prometheus, members, window, top);
+  }
+
   async flows(
     nodeId: string,
     window: FlowWindow,
@@ -107,6 +112,111 @@ export class FlowsService {
         .sort((a, b) => b.bytes - a.bytes),
     };
   }
+}
+
+/** One flow across a realm, from whichever member saw it, its bytes both ways. */
+export interface RealmFlowRow {
+  /** The member that reported it. */
+  node: string;
+  nodeName: string | null;
+  peer: string;
+  peerName: string | null;
+  transport: string;
+  source: string;
+  destination: string;
+  port: string | null;
+  bytes: number;
+}
+
+/** The most flows a realm's answer carries. */
+export const MAX_REALM_FLOWS = 500;
+
+/** A realm member, as the realm's flows name them. */
+export interface Member {
+  id: string;
+  anchorId: string;
+  name: string;
+}
+
+/**
+ * A realm's largest flows, across its members: `topk` in PromQL over every
+ * member's series, by bytes both ways, so the answer is bounded however large
+ * the realm. Found by its members' `guardian_node`, never by a realm label
+ * (`nodesMatcher`). A flow between two members is reported by both, and
+ * counted once (`joinRealmFlows`). How many flows lie past the largest is not
+ * known, and not said: `topk` answers its top alone.
+ */
+export async function realmFlows(
+  prometheus: PrometheusClient,
+  members: Member[],
+  window: FlowWindow,
+  top: number,
+): Promise<{ flows: RealmFlowRow[] }> {
+  const matcher = nodesMatcher(members.map((m) => m.id));
+  if (!matcher) return { flows: [] };
+  // Twice the rows asked for: a flow between two members comes twice, and
+  // is kept once.
+  const samples = await prometheus.instant(
+    `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}) ` +
+      `(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ${matcher}}[${WINDOWS[window]}])))`,
+  );
+  return {
+    flows: joinRealmFlows(samples, members).slice(
+      0,
+      Math.min(top, MAX_REALM_FLOWS),
+    ),
+  };
+}
+
+/**
+ * Samples keyed by member and flow into rows, largest first. Two members see
+ * the same flow -- one sending, one receiving, each naming the other as its
+ * peer -- and it is kept once, under the member with the lower AnchorID.
+ */
+export function joinRealmFlows(
+  samples: Sample[],
+  members: Member[],
+): RealmFlowRow[] {
+  const byNode = new Map(members.map((m) => [m.id, m]));
+  const byAnchor = new Map(members.map((m) => [m.anchorId, m]));
+  const kept = new Map<string, RealmFlowRow>();
+  for (const s of samples) {
+    const l = s.labels;
+    const member = byNode.get(l.guardian_node ?? '');
+    if (!member) continue;
+    const peer = l.anchor_peer ?? '';
+    const flowKey = [
+      l.network_transport,
+      l.source_address,
+      l.destination_address,
+      l.destination_port,
+      l.anchor_flow_source_ipv4,
+      l.anchor_flow_destination_ipv4,
+    ]
+      .map((v) => v ?? '')
+      .join('\u0000');
+    const ends = byAnchor.has(peer)
+      ? [member.anchorId, peer].sort().join('\u0000')
+      : `${member.anchorId}\u0000${peer}`;
+    const key = `${ends}\u0000${flowKey}`;
+    const row: RealmFlowRow = {
+      node: member.id,
+      nodeName: member.name,
+      peer,
+      peerName: byAnchor.get(peer)?.name ?? null,
+      transport: l.network_transport ?? '',
+      source: l.source_address ?? '',
+      destination: l.destination_address ?? '',
+      port: l.destination_port ?? null,
+      bytes: s.value,
+    };
+    const held = kept.get(key);
+    if (!held) kept.set(key, row);
+    else if (byAnchor.has(peer) && member.anchorId < peer)
+      kept.set(key, { ...row, bytes: Math.max(row.bytes, held.bytes) });
+    else held.bytes = Math.max(held.bytes, row.bytes);
+  }
+  return [...kept.values()].sort((a, b) => b.bytes - a.bytes);
 }
 
 /** The labels a flow's counters are keyed by: see `collector/config.yaml`. */

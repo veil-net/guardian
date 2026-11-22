@@ -1,17 +1,26 @@
 # What the collector accepts, and from whom.
 #
-# One receiver, one authenticator, one exporter, and two kinds of signal:
-# metrics, and flow records. Traces and daemon logs are deliberately absent: an
-# anchor's logs are already on its own machine's journal, and control-plane
-# spans are a debugging tool rather than something an operator reads.
+# One receiver, one authenticator, and two kinds of signal: metrics, and flow
+# records. Traces and daemon logs are deliberately absent: an anchor's logs are
+# already on its own machine's journal, and control-plane spans are a debugging
+# tool rather than something an operator reads.
 #
-# **Flows arrive as OTLP log records and leave as Prometheus counters.** anchor
-# exports one `anchor.flow` record per flow per interval; the connector below
-# sums their byte and packet counts into counters keyed by the flow's ends,
-# because Prometheus is the one store here -- Loki would be a second, and AGPL.
-# Nothing else in a log record reaches Prometheus, and no daemon log line is
-# accepted: a record that is not a flow or a circuit is dropped by the
-# connector's conditions.
+# **Flows arrive as OTLP log records and leave two ways.** A node whose observer
+# runs (`conflux up --observe`) exports one `anchor.observed_flow` record per
+# flow per interval, from its host's interfaces and from its anchor's overlay.
+#
+#  - As Prometheus counters (`logs/flows`): `transform/overlay` below puts each
+#    overlay record into the terms of the node's own side, and the connector
+#    sums their byte and packet counts into counters keyed by the flow's ends,
+#    because Prometheus is the one metrics store here -- Loki would be a second,
+#    and AGPL. Nothing else in a log record reaches Prometheus, and a record
+#    that is not an overlay flow or a circuit is dropped by the connector's
+#    conditions.
+#  - To the API, whole (`logs/inventory`): every observed flow, from either
+#    source, with its handshake's facts, which the API folds into the
+#    post-quantum inventory in Postgres (api/src/inventory/). Nothing else
+#    reaches it: `filter/inventory` drops every record that is not an observed
+#    flow -- circuits, and any daemon log line -- first.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
@@ -59,6 +68,10 @@ receivers:
         # A node's report is small. This bounds what one machine can make the
         # collector hold.
         max_recv_msg_size_mib: 4
+        # The request's headers ride with its data as far as the first
+        # processors, which read the node out of the one that authenticated it
+        # (`resource/identity`). Nothing past them sees the header.
+        include_metadata: true
 
 connectors:
   # Flow records into counters. Keyed by both ends and the destination port --
@@ -118,6 +131,76 @@ connectors:
           monotonic: true
 
 processors:
+  # **Which node sent this is what its token says, never what it wrote.**
+  #
+  # `guardian_node` names the machine on every series and every inventory row,
+  # and a node writes its own resource attributes: a machine an operator has
+  # lost control of could otherwise report as another node, and put its
+  # telemetry and its flows on that node's page. So the sender's value is
+  # deleted and the node is read from the `Authorization: Basic
+  # base64(nodeId:secret)` header the authenticator has just accepted: the
+  # header goes into a scratch attribute, `transform/identity` cuts it down to
+  # the node id, and `resource/identity-scrub` deletes the scratch attribute
+  # whatever happened in between -- every resource attribute becomes a
+  # Prometheus label, and the secret must never be one. A header that does not
+  # decode leaves no `guardian_node` at all: the API drops such a record, and
+  # a series without the label belongs to no node's page.
+  #
+  # The realm is never read from a record: the API maps node to realm from its
+  # own database. `guardian_realm` and the names stay as written, display only.
+  resource/identity:
+    attributes:
+      - key: guardian_node
+        action: delete
+      - key: guardian.authorization
+        from_context: metadata.authorization
+        action: upsert
+  transform/identity:
+    error_mode: ignore
+    log_statements: &identity
+      - context: resource
+        statements:
+          - replace_pattern(attributes["guardian.authorization"], "^Basic ", "")
+          - set(attributes["guardian.authorization"], Decode(attributes["guardian.authorization"], "base64"))
+          - replace_pattern(attributes["guardian.authorization"], ":.*$", "")
+          - set(attributes["guardian_node"], attributes["guardian.authorization"]) where IsMatch(attributes["guardian.authorization"], "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    metric_statements: *identity
+  resource/identity-scrub:
+    attributes:
+      - key: guardian.authorization
+        action: delete
+
+  # An overlay flow as this node saw it. anchor records a flow by its client and
+  # server, and which of the two this node was (`role`); guardian's counters are
+  # by what this node sent and received, so the two byte and packet counts are
+  # put the other way round where the node was the server. The ends keep anchor's
+  # meaning: source is the client, destination the server and its port. The
+  # `anchor.flow.*` names are guardian's own from here on -- they were anchor's
+  # until its observer replaced its flow table -- kept so that the counters and
+  # their history carry over. A record from the host's interfaces is left alone,
+  # and so dropped below.
+  transform/overlay:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions:
+          - attributes["anchor.observed_flow.source"] == "overlay"
+        statements:
+          - set(attributes["anchor.flow.id"], attributes["anchor.observed_flow.id"])
+          - set(attributes["source.address"], attributes["client.address"])
+          - set(attributes["destination.address"], attributes["anchor.observed_flow.server.ip"])
+          - set(attributes["destination.port"], attributes["server.port"])
+          - set(attributes["anchor.flow.source.ipv4"], attributes["anchor.observed_flow.client.ipv4"]) where attributes["anchor.observed_flow.client.ipv4"] != nil
+          - set(attributes["anchor.flow.destination.ipv4"], attributes["anchor.observed_flow.server.ipv4"]) where attributes["anchor.observed_flow.server.ipv4"] != nil
+          - set(attributes["anchor.flow.out.bytes"], attributes["anchor.observed_flow.to_server.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.in.bytes"], attributes["anchor.observed_flow.to_client.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.out.packets"], attributes["anchor.observed_flow.to_server.packets"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.in.packets"], attributes["anchor.observed_flow.to_client.packets"]) where attributes["anchor.observed_flow.role"] != "server"
+          - set(attributes["anchor.flow.out.bytes"], attributes["anchor.observed_flow.to_client.bytes"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.in.bytes"], attributes["anchor.observed_flow.to_server.bytes"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.out.packets"], attributes["anchor.observed_flow.to_client.packets"]) where attributes["anchor.observed_flow.role"] == "server"
+          - set(attributes["anchor.flow.in.packets"], attributes["anchor.observed_flow.to_server.packets"]) where attributes["anchor.observed_flow.role"] == "server"
+
   # Bounded, because the collector is edge-facing and the machines talking to it
   # are ones an operator may have lost control of.
   memory_limiter:
@@ -125,9 +208,46 @@ processors:
     limit_percentage: 75
     spike_limit_percentage: 15
 
-  # No `batch`. The Prometheus exporter is scraped, not pushed to, so batching
-  # in front of it only delays a reading by the batch's timeout; and a node's
+  # No `batch` in front of Prometheus. Its exporter is scraped, not pushed to,
+  # so batching there only delays a reading by the batch's timeout; and a node's
   # export is already one request per interval, so there is nothing to gather.
+
+  # The inventory's records and nothing else: an observed flow is a record
+  # carrying anchor's flow id. A circuit, or a daemon log line, is dropped here.
+  filter/inventory:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'attributes["anchor.observed_flow.id"] == nil'
+
+  # The one list the inventory never reads, and the longest a record carries:
+  # every cipher suite the client offered. What the server chose is kept.
+  attributes/inventory:
+    actions:
+      - key: tls.client.supported_ciphers
+        action: delete
+
+  # No string longer than the API keeps (1024 bytes; less in a row's shape).
+  # Some are chosen by whoever talks to an observed host -- anchor copies a TLS
+  # server name, up to about 16 KB, from the client's ClientHello -- and a
+  # batch of 512 such records would otherwise pass the API's 4 MiB body limit
+  # and be refused whole.
+  transform/inventory:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - truncate_all(attributes, 1024)
+
+  # The inventory's batches *are* gathered: every node's records for five
+  # seconds, up to 512, become one request to the API and one statement in
+  # Postgres. Bounded at 512, so a batch stays well inside the 4 MiB the API's
+  # route reads -- a record with every handshake fact is a few kilobytes of
+  # OTLP JSON once transform/inventory has cut its strings.
+  batch/inventory:
+    timeout: 5s
+    send_batch_size: 512
+    send_batch_max_size: 512
 
   # The connector stamps its own instance id on what it produces; with every
   # resource attribute a label, that would be a label whose value changes each
@@ -168,21 +288,54 @@ exporters:
     resource_constant_labels:
       included: ["*"]
 
+  # Observed flows to the API, which keeps the inventory. OTLP over HTTP, as
+  # JSON, on the compose network: `/otlp/v1/logs` (the exporter appends
+  # `/v1/logs`), a route caddy does not forward and the console's
+  # backend-for-frontend does not allow, so nothing outside the stack reaches
+  # it. The bearer is `secrets/inventory_token`, which compose mounts here and
+  # into the API and nowhere else, read at start by the `file` provider.
+  #
+  # Uncompressed: a hop between two containers on one host, where gzip would
+  # cost CPU at both ends to save nothing that matters. Retried on failure --
+  # the API restarting, Postgres busy -- from a queue bounded at 64 batches, so
+  # an API that is down for long costs records rather than the collector's
+  # memory, which the node metrics share.
+  otlp_http/inventory:
+    endpoint: http://api:3001/otlp
+    encoding: json
+    compression: none
+    headers:
+      Authorization: "Bearer ${file:/run/secrets/inventory_token}"
+    timeout: 30s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 10m
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 64
+
 service:
   extensions: [bearertokenauth/nodes]
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub]
       exporters: [prometheus]
     logs/flows:
       receivers: [otlp]
-      processors: [memory_limiter]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, transform/overlay]
       exporters: [signal_to_metrics/flows]
     metrics/flows:
       receivers: [signal_to_metrics/flows]
       processors: [resource/flows, delta_to_cumulative]
       exporters: [prometheus]
+    logs/inventory:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, filter/inventory, attributes/inventory, transform/inventory, batch/inventory]
+      exporters: [otlp_http/inventory]
   telemetry:
     logs:
       level: info

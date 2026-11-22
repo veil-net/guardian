@@ -1,0 +1,446 @@
+"use client"
+
+import * as React from "react"
+import { DownloadIcon, PlusIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Button, buttonVariants } from "@/components/ui/button"
+import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
+import { cnOf, PROFILE_KIND } from "@/components/console/certificates/vocabulary"
+import { TileStrip, type Tile } from "@/components/console/figure-tiles"
+import { RequireCredential } from "@/components/console/first-run"
+import { cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
+import { testsHref } from "@/components/console/audit/vocabulary"
+import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
+import { Page, PageHeader } from "@/components/console/primitives"
+import { CredentialCard, PlatformCard } from "@/components/console/protect/overview-panels"
+import { useNavPages, type ProductId } from "@/components/nav-pages"
+import { useAccounts } from "@/hooks/use-accounts"
+import { useAuditTests } from "@/hooks/use-audit"
+import { useCertificates } from "@/hooks/use-certificates"
+import { useConsole } from "@/hooks/use-console"
+import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
+import { daysLeft, fdate, plural } from "@/lib/guardian/format"
+import type { Tone } from "@/lib/guardian/tone"
+
+/**
+ * The inventory the Overview sums: the inventory page's own defaults, so both
+ * read one cache entry per realm.
+ */
+const INVENTORY: InventoryFilters = { window: "7d", source: "all", policy: "nist" }
+
+/** More of one kind than this and Needs attention says them as one line. */
+const LISTED = 3
+
+/**
+ * The suite's home: each product's posture in one figure tile, what needs
+ * someone grouped by severity, and the realm credential and the platform
+ * services beside them. Every figure is a read the console already makes; a
+ * product the role may not use is absent.
+ */
+export function OverviewView() {
+  return (
+    <RequireCredential>
+      <Overview />
+    </RequireCredential>
+  )
+}
+
+function Overview() {
+  const g = useConsole()
+  const { tiles, attention } = useOverview()
+  const realms = g.realms.length
+
+  const openCommission = () =>
+    g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
+
+  return (
+    <Page>
+      <PageHeader
+        title="Overview"
+        description={`Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`}
+      >
+        {g.can.audit && (
+          // The whole fleet's CBOM: a link, the browser saves what the API names. The phone keeps the one main action.
+          <a href={allRealmsCbomHref(INVENTORY)} download className={cn(buttonVariants({ variant: "outline" }), "max-md:hidden")}>
+            <DownloadIcon data-icon="inline-start" />
+            Export CBOM
+          </a>
+        )}
+        {g.can.commission && (
+          <Button onClick={openCommission}>
+            <PlusIcon data-icon="inline-start" />
+            Commission node
+          </Button>
+        )}
+      </PageHeader>
+
+      <TileStrip label="Posture" tiles={tiles} />
+
+      <div className="flex flex-wrap items-start gap-4">
+        <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
+        <div className="flex min-w-0 grow basis-80 flex-col gap-4">
+          <CredentialCard />
+          <PlatformCard />
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+/** Within a level, the fleet first: a node is what an operator acts on soonest. */
+const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2, Audit: 3 }
+
+/** A clock's level on the severity scale: expired, within 7 days, else Medium. */
+const clockLevel = (days: number): AttentionLevel => (days < 0 ? "critical" : days <= 7 ? "high" : "medium")
+
+/** "3 d", or "Expired". */
+const dueIn = (days: number) => (days < 0 ? "Expired" : `${days} d`)
+
+/** Each product's tile and what needs attention, from the reads the role may make. */
+function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
+  const g = useConsole()
+  const { products } = useNavPages()
+  const product = (id: ProductId) => products.find((p) => p.id === id)
+  const realmIds = g.realms.map((r) => r.id)
+
+  const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.audit })
+  const accounts = useAccounts(g.can.audit)
+  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const tests = useAuditTests(g.can.audit)
+
+  const state = (pending: boolean, error: Error | null): Tile["state"] =>
+    error ? { error: error.message } : pending ? "loading" : "ready"
+
+  const tiles: Tile[] = []
+  const attention: AttentionItem[] = []
+
+  // Discover: every realm's inventory, summed.
+  const discover = product("discover")
+  if (discover) {
+    const s = { pairs: 0, safe: 0, critical: 0, high: 0, medium: 0, unassessed: 0, none: 0 }
+    inventory.reports.forEach((r, i) => {
+      if (!r) return
+      for (const k of Object.keys(s) as (keyof typeof s)[]) s[k] += r.summary[k]
+      const realm = g.realms[i]
+      if (r.summary.critical && realm)
+        attention.push({
+          key: `critical:${realm.id}`,
+          level: "critical",
+          area: "Discover",
+          title: `${plural(r.summary.critical, "service pair")} at critical risk in ${g.realmLabel(realm)}`,
+          sub: "TLS 1.1 or earlier, or RSA key transport.",
+          action: "Review pairs",
+          name: `at critical risk in ${g.realmLabel(realm)}`,
+          href: inventoryHref({ realm: realm.id, risk: ["critical"] }),
+        })
+      // The quickest fixes: only the client must change, and the server already takes post-quantum.
+      const ready = r.summary.serverReady
+      if (ready && realm)
+        attention.push({
+          key: `ready:${realm.id}`,
+          level: "low",
+          area: "Discover",
+          title: `${plural(ready, "service pair")} in ${g.realmLabel(realm)} ${ready === 1 ? "requires" : "require"} only a client update`,
+          sub: "Server ready: it already supports post-quantum key exchange.",
+          action: "View pairs",
+          name: `in ${g.realmLabel(realm)} that require only a client update`,
+          href: inventoryHref({ realm: realm.id, blocker: ["ready"] }),
+        })
+    })
+    const cryptographic = cryptographicPairs(s)
+    const mix: { key: keyof typeof s; word: string; tone: Tone }[] = [
+      { key: "critical", word: "critical", tone: "bad" },
+      { key: "high", word: "high", tone: "warn" },
+      { key: "medium", word: "medium", tone: "default" },
+      { key: "safe", word: "quantum-safe", tone: "ok" },
+      { key: "unassessed", word: "not assessed", tone: "muted" },
+      { key: "none", word: "no cryptography", tone: "muted" },
+    ]
+    tiles.push({
+      key: "discover",
+      area: discover.title,
+      label: "Quantum readiness",
+      state: state(inventory.pending, inventory.error),
+      figure: cryptographic ? `${Math.round((s.safe / cryptographic) * 100)}%` : "—",
+      context: s.pairs ? `${s.safe} of ${cryptographic} cryptographic pairs` : "No traffic observed",
+      bar: s.pairs
+        ? { label: `Risk mix: ${mix.map((m) => `${s[m.key]} ${m.word}`).join(", ")}`, parts: mix.map((m) => ({ key: m.key, value: s[m.key], tone: m.tone })) }
+        : undefined,
+      counts: mix.slice(0, 3).map((m) => ({ key: m.key, tone: m.tone, n: s[m.key], word: m.word })),
+      action: { href: discover.href, label: "Open", name: discover.title },
+    })
+  }
+
+  // Protect: the fleet the console already holds, and what each node reports.
+  const protect = product("protect")!
+  const reporting = g.active.filter((n) => !g.telemetryOf(n).silent).length
+  const views = g.active.map(g.nodeView).sort((a, b) => a.days - b.days)
+  const expired = views.filter((n) => n.days < 0)
+  const expiring = views.filter((n) => n.days >= 0 && n.days <= 7)
+  const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
+  tiles.push({
+    key: "protect",
+    area: protect.title,
+    label: "Fleet",
+    figure: reporting,
+    context: `of ${plural(g.active.length, "node")} reporting`,
+    bar: {
+      label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
+      parts: [
+        { key: "reporting", value: reporting, tone: "ok" },
+        { key: "silent", value: g.active.length - reporting, tone: "muted" },
+      ],
+    },
+    counts: [
+      { key: "expired", tone: "bad", n: expired.length, word: "expired" },
+      { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
+      { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
+    ],
+    action: { href: protect.href, label: "Open", name: protect.title },
+  })
+
+  const nodeRows = (list: typeof views, level: AttentionLevel, one: (n: (typeof views)[number]) => AttentionItem, many: string) => {
+    if (list.length > LISTED)
+      attention.push({
+        key: `machines:${level}`,
+        level,
+        area: "Protect",
+        title: many,
+        action: "View nodes",
+        href: "/protect/nodes?filter=expiring",
+      })
+    else list.forEach((n) => attention.push(one(n)))
+  }
+  nodeRows(
+    expired,
+    "critical",
+    (n) => ({
+      key: `node:${n.id}`,
+      level: "critical",
+      area: "Protect",
+      title: (
+        <>
+          <b className="font-mono font-medium">{n.name}</b>: credential expired {plural(-n.days, "day")} ago
+        </>
+      ),
+      sub: "Renews automatically on next start; the node keeps its address.",
+      due: "Expired",
+      action: "Open node",
+      name: n.name,
+      onOpen: () => g.openNode(n.id),
+    }),
+    `${plural(expired.length, "node")} with expired credentials`
+  )
+  nodeRows(
+    expiring,
+    "high",
+    (n) => ({
+      key: `node:${n.id}`,
+      level: "high",
+      area: "Protect",
+      title: (
+        <>
+          <b className="font-mono font-medium">{n.name}</b>: credential expires in {plural(n.days, "day")}
+        </>
+      ),
+      sub: `Last renewed ${n.renewedAgo}.`,
+      due: dueIn(n.days),
+      action: "Open node",
+      name: n.name,
+      onOpen: () => g.openNode(n.id),
+    }),
+    `${plural(expiring.length, "node")} with credentials expiring within 7 days`
+  )
+
+  // A realm credential running out cuts a whole realm off.
+  if (g.adopted && g.credential.tone !== "default")
+    attention.push({
+      key: "credential",
+      level: clockLevel(g.credential.days),
+      area: "Protect",
+      title:
+        g.credential.days < 0
+          ? `Guardian realm credential expired ${plural(-g.credential.days, "day")} ago`
+          : `Guardian realm credential expires in ${plural(g.credential.days, "day")}`,
+      sub: "Renews automatically with Traveller.",
+      due: dueIn(g.credential.days),
+      action: "Open Protect",
+      href: "/protect",
+    })
+  for (const r of g.realms) {
+    if (r.depth === 0) continue
+    const v = g.realmView(r)
+    if (v.tone === "default") continue
+    attention.push({
+      key: `realm:${r.id}`,
+      level: clockLevel(v.days),
+      area: "Protect",
+      title: (
+        <>
+          <b className="font-mono font-medium">{r.name}</b>:{" "}
+          {v.days < 0 ? `realm credential expired ${plural(-v.days, "day")} ago` : `realm credential expires in ${plural(v.days, "day")}`}
+        </>
+      ),
+      sub: "Sub-realm delegation.",
+      due: dueIn(v.days),
+      action: "Open realm",
+      name: r.name,
+      href: `/protect/realms/${encodeURIComponent(r.id)}`,
+    })
+  }
+
+  if (g.can.audit && g.refused24)
+    attention.push({
+      key: "refused",
+      level: "high",
+      area: "Protect",
+      title: `${plural(g.refused24, "renewal")} refused in the last 24 h`,
+      sub: "Reasons are in the renewal record.",
+      action: "View renewals",
+      href: "/protect/renewals",
+    })
+
+  // Manage: what this guardian certified, and the people still to finish setting up.
+  const manage = product("manage")
+  if (manage) {
+    const certs = Object.values(certificates.data ?? {})
+    const live = certs.filter((c) => c.status === "valid" || c.status === "expiring")
+    const safe = live.filter((c) => c.keyClass === "pqc").length
+    const soon = certs.filter((c) => c.status === "expiring").sort((a, b) => a.notAfter.localeCompare(b.notAfter))
+    const lapsed = certs.filter((c) => c.status === "expired").length
+    const revoked = certs.filter((c) => c.status === "revoked").length
+    tiles.push({
+      key: "manage",
+      area: manage.title,
+      label: "Certificates",
+      state: state(certificates.isPending, certificates.error),
+      figure: certs.length,
+      context: live.length ? `${safe} of ${live.length} valid on ML-DSA keys` : "No valid certificates",
+      bar: {
+        label: `${lapsed} expired, ${soon.length} within 30 days, ${live.length - soon.length} valid`,
+        parts: [
+          { key: "expired", value: lapsed, tone: "bad" },
+          { key: "soon", value: soon.length, tone: "default" },
+          { key: "valid", value: live.length - soon.length, tone: "ok" },
+        ],
+      },
+      counts: [
+        { key: "expired", tone: "bad", n: lapsed, word: "expired" },
+        { key: "soon", tone: "default", n: soon.length, word: "within 30 days" },
+        { key: "revoked", tone: "muted", n: revoked, word: "revoked" },
+      ],
+      action: { href: manage.href, label: "Open", name: manage.title },
+    })
+
+    if (soon.length > LISTED)
+      attention.push({
+        key: "certificates",
+        level: clockLevel(daysLeft(soon[0].notAfter)),
+        area: "Manage",
+        title: `${soon.length} certificates expire within 30 days`,
+        due: dueIn(daysLeft(soon[0].notAfter)),
+        action: "View certificates",
+        href: "/manage/certificates",
+      })
+    else
+      for (const c of soon) {
+        const d = Math.max(0, daysLeft(c.notAfter))
+        attention.push({
+          key: `certificate:${c.serial}`,
+          level: clockLevel(d),
+          area: "Manage",
+          title: (
+            <>
+              <b className="font-mono font-medium">{c.commonName}</b> expires in {plural(d, "day")}
+            </>
+          ),
+          sub: `${PROFILE_KIND[c.profile]} · ${cnOf(c.issuer)}`,
+          due: dueIn(d),
+          action: "Open certificate",
+          name: c.commonName,
+          onOpen: () => g.openCertificate(c.serial),
+        })
+      }
+
+    // The accounts that need someone, as Manage says them: locked out High, pending setup Medium, disabled with a role Low.
+    const people = Object.values(accounts.data ?? {})
+    const needs = people.flatMap((a) => {
+      const need = accountNeed(a)
+      return need ? [{ a, need }] : []
+    })
+    const SUMMARY = { high: ["locked out", "locked"], medium: ["pending setup", "pending"], low: ["disabled, still holding a role", "disabled"] } as const
+    for (const level of ["high", "medium", "low"] as const) {
+      const these = needs.filter((x) => x.need.level === level)
+      if (these.length > LISTED)
+        attention.push({
+          key: `people:${level}`,
+          level,
+          area: "Manage",
+          title: `${these.length} accounts ${SUMMARY[level][0]}`,
+          action: "View people",
+          href: peopleHref({ filter: SUMMARY[level][1] }),
+        })
+      else
+        for (const { a, need } of these)
+          attention.push({
+            key: `account:${a.id}`,
+            level,
+            area: "Manage",
+            title: `${personName(a)}: ${need.said}`,
+            sub: `${a.username} · ${need.why}`,
+            action: "Open account",
+            name: personName(a),
+            href: personHref(a.id),
+          })
+    }
+  }
+
+  // Audit: how guardian's own tests of its records stand.
+  const audit = product("audit")
+  if (audit) {
+    const ran = Object.values(tests.data ?? {}).filter((t) => t.status !== null)
+    const passing = ran.filter((t) => t.status === "passing").length
+    const failing = ran.filter((t) => t.status === "failing").length
+    const attending = ran.filter((t) => t.status === "attention").length
+    tiles.push({
+      key: "audit",
+      area: audit.title,
+      label: "Tests",
+      state: state(tests.isPending, tests.error),
+      figure: passing,
+      context: `of ${ran.length} passing`,
+      bar: {
+        label: `${failing} failing, ${attending} need attention, ${passing} passing`,
+        parts: [
+          { key: "failing", value: failing, tone: "bad" },
+          { key: "attention", value: attending, tone: "warn" },
+          { key: "passing", value: passing, tone: "ok" },
+        ],
+      },
+      counts: [
+        { key: "failing", tone: "bad", n: failing, word: "failing" },
+        { key: "attention", tone: "warn", n: attending, word: attending === 1 ? "needs attention" : "need attention" },
+        { key: "passing", tone: "ok", n: passing, word: "passing" },
+      ],
+      action: { href: audit.href, label: "Open", name: audit.title },
+    })
+
+    // A test wrong for longer than its owner's deadline allows: each leads to the test.
+    for (const t of ran.filter((x) => x.overdue))
+      attention.push({
+        key: `test:${t.id}`,
+        level: t.status === "failing" ? "critical" : "high",
+        area: "Audit",
+        title: `“${t.title}” is overdue`,
+        sub: `${t.status === "failing" ? "Failing" : "Needs attention"}${t.since ? ` since ${fdate(t.since)}` : ""}; ${t.deadlineDays}-day deadline exceeded.${t.owner ? ` Owner: ${t.owner}.` : ""}`,
+        action: "Open test",
+        name: t.title,
+        href: testsHref({ test: t.id }),
+      })
+  }
+
+  // Grouped by level in the list; within one, the fleet first. The sort is stable, so each product's own order stays.
+  attention.sort((a, b) => PRODUCT_ORDER[a.area] - PRODUCT_ORDER[b.area])
+  return { tiles, attention }
+}

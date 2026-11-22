@@ -1,0 +1,271 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  StreamableFile,
+} from '@nestjs/common';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsIn,
+  IsISO8601,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+import type { Request } from 'express';
+
+import { CurrentUser, Roles } from '../../auth/decorators';
+import {
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  type GuardianPrincipal,
+} from '../../auth/roles';
+import { rangeFilename, streamedAttachment } from '../../common/files';
+import type { EvidenceItem, Framework } from '../catalogue';
+import { asDownload } from '../evidence/download';
+import { FRAMEWORKS } from '../evidence/evidence.dto';
+import {
+  SigningService,
+  type SigningKeyView,
+} from '../evidence/signing.service';
+import {
+  WorkspaceService,
+  type AuditDetail,
+  type AuditSummary,
+  type RequestView,
+} from './workspace.service';
+
+export class CreateAuditDto {
+  @IsString() @MinLength(1) @MaxLength(120) name!: string;
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(6)
+  @IsIn(FRAMEWORKS, { each: true })
+  frameworks!: Framework['id'][];
+  @IsISO8601({ strict: true }) from!: string;
+  @IsISO8601({ strict: true }) to!: string;
+}
+export class AddMemberDto {
+  @IsUUID() account!: string;
+}
+export class RaiseDto {
+  @IsString() @MinLength(1) @MaxLength(200) title!: string;
+  @IsString() @MinLength(1) @MaxLength(4000) body!: string;
+}
+export class CommentDto {
+  @IsString() @MinLength(1) @MaxLength(4000) body!: string;
+}
+export class AnswerDto {
+  @IsString() @MinLength(1) @MaxLength(4000) answer!: string;
+  @IsArray()
+  @ArrayMaxSize(18)
+  @IsString({ each: true })
+  @Type(() => String)
+  evidence!: string[];
+}
+export class DecisionDto {
+  @IsIn(['accepted', 'rejected']) decision!: 'accepted' | 'rejected';
+}
+
+const READERS = [GuardianRole.Auditor, EXTERNAL_AUDITOR] as const;
+
+/**
+ * The auditor workspace. Opening an audit and admitting its auditors is
+ * `admin`; reading is auditor and above, or a current member holding
+ * `guardian-external-auditor`; members raise and decide requests, managers
+ * and above answer them.
+ */
+@Controller('audit/audits')
+export class WorkspaceController {
+  constructor(
+    private readonly workspace: WorkspaceService,
+    private readonly signing: SigningService,
+  ) {}
+
+  @Post()
+  @Roles(GuardianRole.Admin)
+  create(
+    @Body() body: CreateAuditDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuditSummary> {
+    return this.workspace.create(
+      {
+        name: body.name,
+        frameworks: body.frameworks,
+        from: new Date(body.from),
+        to: new Date(body.to),
+      },
+      user,
+    );
+  }
+
+  /** Every audit, or an outside auditor's own: who is admitted, and its requests by status. */
+  @Get()
+  @Roles(...READERS)
+  list(@CurrentUser() user: GuardianPrincipal): Promise<AuditSummary[]> {
+    return this.workspace.list(user);
+  }
+
+  @Get(':id')
+  @Roles(...READERS)
+  detail(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    return this.workspace.detail(id, user);
+  }
+
+  @Post(':id/members')
+  @Roles(GuardianRole.Admin)
+  add(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: AddMemberDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    return this.workspace.addMember(id, body.account, user);
+  }
+
+  @Delete(':id/members/:subject')
+  @Roles(GuardianRole.Admin)
+  remove(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    return this.workspace.removeMember(id, subject, user);
+  }
+
+  @Post(':id/close')
+  @HttpCode(200)
+  @Roles(GuardianRole.Admin)
+  close(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuditDetail> {
+    return this.workspace.close(id, user);
+  }
+
+  @Post(':id/requests')
+  @Roles(EXTERNAL_AUDITOR)
+  raise(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: RaiseDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    return this.workspace.raise(id, body, user);
+  }
+
+  @Post(':id/requests/:requestId/comments')
+  @Roles(GuardianRole.Manager, EXTERNAL_AUDITOR)
+  comment(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: CommentDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    return this.workspace.comment(id, requestId, body.body, user);
+  }
+
+  @Post(':id/requests/:requestId/answer')
+  @HttpCode(200)
+  @Roles(GuardianRole.Manager)
+  answer(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: AnswerDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    return this.workspace.answer(id, requestId, body, user);
+  }
+
+  @Post(':id/requests/:requestId/decision')
+  @HttpCode(200)
+  @Roles(EXTERNAL_AUDITOR)
+  decide(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: DecisionDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    return this.workspace.decide(id, requestId, body.decision, user);
+  }
+
+  /**
+   * The evidence items the audit's frameworks call on, by name: what its
+   * auditors may read through it. An outside auditor reads no catalogue, so
+   * this is how it knows them.
+   */
+  @Get(':id/evidence')
+  @Roles(...READERS)
+  evidenceItems(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<EvidenceItem[]> {
+    return this.workspace.evidenceItems(id, user);
+  }
+
+  /** One evidence item, for the audit's period. */
+  @Get(':id/evidence/:item')
+  @Roles(...READERS)
+  async evidence(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('item') item: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<StreamableFile> {
+    const { audit, output } = await this.workspace.evidenceItem(
+      id,
+      item,
+      user,
+      request.ip ?? null,
+    );
+    return asDownload(output, (ext) =>
+      rangeFilename(item, audit.periodFrom, audit.periodTo, ext),
+    );
+  }
+
+  /**
+   * The signing keys, public halves, for an audit's own auditors to check a
+   * pack's key against under their own account, as VERIFY.txt asks: the
+   * auditor's route (`GET /audit/signing-keys`) is the ladder's.
+   */
+  @Get(':id/signing-keys')
+  @Roles(...READERS)
+  async signingKeys(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<SigningKeyView[]> {
+    await this.workspace.access(id, user);
+    return this.signing.keys();
+  }
+
+  /** A pack for the audit's frameworks and period. */
+  @Get(':id/packs/new')
+  @Roles(...READERS)
+  async pack(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() request: Request,
+  ): Promise<StreamableFile> {
+    const { audit, stream } = await this.workspace.pack(
+      id,
+      user,
+      request.ip ?? null,
+    );
+    return streamedAttachment(
+      stream,
+      'application/zip',
+      rangeFilename('evidence-pack', audit.periodFrom, audit.periodTo, 'zip'),
+    );
+  }
+}

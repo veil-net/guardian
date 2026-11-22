@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Kept in step with node-fips/Dockerfile. The Node version is in the tag because
 # the image *is* that Node build -- there is no floating "latest" worth having
 # for a base whose whole value is being a known, auditable artifact.
-DEFAULT_TAG="guardian/node-fips:24.22.0"
+DEFAULT_TAG="guardian/node-fips:24.22.2"
 
 TAG="$DEFAULT_TAG"
 PUSH=0
@@ -59,7 +59,7 @@ it errors if the image is missing. Produce it here, push it, deploy from the
 registry.
 
 Options:
-  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.22.0
+  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.22.2
   --push             Push after a successful build and verify.
   --force            Rebuild from source even if the image is already present.
   --platform P       Build for a specific platform, e.g. linux/arm64. Requires
@@ -92,22 +92,32 @@ info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo
 info "target ${TAG}"
 [ -n "$PLATFORM" ] && info "platform ${PLATFORM}"
 
-# Is the pin still the newest Active LTS? Best effort and never fatal: this has
-# to work on a host with no route to nodejs.org, and it exists because a pinned
-# version rots silently -- the build keeps succeeding, and nothing else here
-# would mention that the line moved on. The policy is in node-fips/Dockerfile.
+# Is the pin still its line's newest release, where Node's security fixes land?
+# Best effort and never fatal: this has to work on a host with no route to
+# nodejs.org, and it exists because a pinned version rots silently -- the build
+# keeps succeeding, and nothing else here would mention a fix it is missing. A
+# newer LTS line is only mentioned: moving the line is deliberate (the policy is
+# in node-fips/Dockerfile).
 PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" | head -1)"
 info "pinned node ${PINNED_NODE:-?}"
-if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  LATEST_LTS="$(curl -fsS --max-time 10 https://nodejs.org/dist/index.json 2>/dev/null \
-    | python3 -c 'import sys,json;print(next(r["version"] for r in json.load(sys.stdin) if r.get("lts")).lstrip("v"))' 2>/dev/null || true)"
-  if [ -z "$LATEST_LTS" ]; then
+if [ -n "$PINNED_NODE" ] && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  # index.json lists the newest release first: the line's newest, then the newest LTS.
+  # Unreachable, read meets EOF and fails, which set -e must not take as fatal.
+  read -r LINE_NEWEST LATEST_LTS < <(curl -fsS --max-time 10 https://nodejs.org/dist/index.json 2>/dev/null \
+    | python3 -c 'import sys, json
+rows = json.load(sys.stdin)
+v = lambda r: r["version"].lstrip("v")
+print(next(v(r) for r in rows if v(r).split(".")[0] == sys.argv[1]), next(v(r) for r in rows if r.get("lts")))' "${PINNED_NODE%%.*}" 2>/dev/null) || true
+  if [ -z "${LINE_NEWEST:-}" ]; then
     info "${D}could not reach nodejs.org; skipping the staleness check${N}"
-  elif [ "$LATEST_LTS" != "$PINNED_NODE" ]; then
-    warn "node-fips/Dockerfile pins ${PINNED_NODE}, but the newest Active LTS is ${LATEST_LTS}.
-    Bump NODE_VERSION and NODE_SHA256 together, and the stock base with them:
-      curl -s https://nodejs.org/dist/v${LATEST_LTS}/SHASUMS256.txt | grep 'node-v${LATEST_LTS}.tar.xz\$'
+  elif [ "$LINE_NEWEST" != "$PINNED_NODE" ]; then
+    warn "node-fips/Dockerfile pins ${PINNED_NODE}, but ${LINE_NEWEST} is the newest on its line, and may carry security fixes it lacks.
+    Bump NODE_VERSION and NODE_SHA256 together:
+      curl -s https://nodejs.org/dist/v${LINE_NEWEST}/SHASUMS256.txt | grep 'node-v${LINE_NEWEST}.tar.xz\$'
     Building anyway."
+  fi
+  if [ -n "${LATEST_LTS:-}" ] && [ "${LATEST_LTS%%.*}" != "${PINNED_NODE%%.*}" ]; then
+    info "${D}Node ${LATEST_LTS%%.*} is the newest LTS line; this base stays on ${PINNED_NODE%%.*} until node-fips/ is moved to it${N}"
   fi
 fi
 
@@ -123,7 +133,7 @@ if [ "$PUSH" -eq 1 ]; then
   case "$TAG" in */*) registry="${TAG%%/*}" ;; esac
   case "$registry" in
     *.* | *:* | localhost) : ;;
-    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.0
+    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.2
     '${TAG}' would go to Docker Hub, into a namespace this project does not own." ;;
   esac
   info "will push to ${TAG}"

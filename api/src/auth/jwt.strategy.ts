@@ -7,7 +7,12 @@ import {
 } from 'passport-jwt';
 import { passportJwtSecret } from 'jwks-rsa';
 import { ConfigService } from '@nestjs/config';
-import { GuardianRole, type GuardianPrincipal } from './roles';
+import {
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  type GuardianPrincipal,
+  type PrincipalRole,
+} from './roles';
 import { TokenRevocations } from './token-revocations';
 
 /**
@@ -27,7 +32,10 @@ interface KeycloakClaims {
   realm_access?: { roles?: string[] };
 }
 
-const KNOWN_ROLES = new Set<string>(Object.values(GuardianRole));
+const KNOWN_ROLES = new Set<string>([
+  ...Object.values(GuardianRole),
+  EXTERNAL_AUDITOR,
+]);
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
@@ -93,7 +101,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     // Unknown roles are discarded rather than carried through. A role Guardian
     // does not define cannot grant anything, and letting arbitrary strings into
     // the principal invites someone downstream to compare against them.
-    const roles = raw.filter((r): r is GuardianRole => KNOWN_ROLES.has(r));
+    const roles = raw.filter((r): r is PrincipalRole => KNOWN_ROLES.has(r));
 
     if (raw.length > 0 && roles.length === 0) {
       this.logger.debug(

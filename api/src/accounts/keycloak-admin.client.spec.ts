@@ -77,6 +77,11 @@ function keycloakStub() {
       if (req.url === '/auth/admin/realms/guardian/users/forbidden') {
         return send(403, { error: 'unknown_error' });
       }
+      // Keycloak 26.8.2's admin API, to a token without the kc-admin-api
+      // scope: 401, however fresh the token.
+      if (req.url === '/auth/admin/realms/guardian/users/unscoped') {
+        return send(401, { error: 'HTTP 401 Unauthorized' });
+      }
       send(204);
     });
   });
@@ -184,6 +189,18 @@ describe('KeycloakAdmin', () => {
     await expect(client.getUser('forbidden')).rejects.toThrow(/\.\/setup\.sh/);
   });
 
+  it('names the admin API scope when even a fresh token is refused', async () => {
+    const client = admin(url);
+    await client.listUsers();
+    const before = stub.tokenCount();
+
+    const refused = client.getUser('unscoped');
+    await expect(refused).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(refused).rejects.toThrow(/kc-admin-api/);
+    // One fresh token, then the refusal: no loop.
+    expect(stub.tokenCount() - before).toBe(1);
+  });
+
   it('says what to run when it has no client to act as', async () => {
     for (const client of [admin(null), admin(url, null)]) {
       expect(client.configured).toBe(false);
@@ -195,12 +212,16 @@ describe('KeycloakAdmin', () => {
 
   it('says Keycloak is unreachable rather than failing with a socket error', async () => {
     await expect(admin('http://127.0.0.1:9/auth').listUsers()).rejects.toThrow(
-      /Keycloak did not answer/,
+      /Keycloak is not responding/,
     );
   });
 
   it('has no way to grant a client role: there is no such URL in this module', () => {
-    for (const file of ['keycloak-admin.client.ts', 'accounts.service.ts']) {
+    for (const file of [
+      'keycloak-admin.client.ts',
+      'accounts.service.ts',
+      '../common/keycloak.ts',
+    ]) {
       const source = readFileSync(join(__dirname, file), 'utf8');
       expect(source).not.toMatch(/role-mappings\/clients/);
     }

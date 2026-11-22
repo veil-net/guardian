@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: { default: "Guardian", template: "%s · Guardian" },
-  description: "VeilNet Guardian — the operator console for this deployment's overlay realm tree.",
+  description: "VeilNet Guardian: the operator console for this post-quantum security deployment.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

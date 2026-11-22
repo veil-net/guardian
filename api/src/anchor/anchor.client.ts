@@ -2,7 +2,7 @@ import {
   Inject,
   Injectable,
   Logger,
-  OnModuleDestroy,
+  OnApplicationShutdown,
   OnModuleInit,
 } from '@nestjs/common';
 import {
@@ -60,7 +60,7 @@ import {
  * worst of the available behaviours.
  */
 @Injectable()
-export class AnchorClient implements OnModuleInit, OnModuleDestroy {
+export class AnchorClient implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(AnchorClient.name);
 
   private channel?: Channel;
@@ -89,7 +89,12 @@ export class AnchorClient implements OnModuleInit, OnModuleDestroy {
     return (this.connected ??= this.establish());
   }
 
-  onModuleDestroy(): void {
+  /**
+   * After the HTTP server has stopped (Nest runs shutdown hooks after `dispose`),
+   * so no request in flight meets a closed channel, which grpc-js answers with a
+   * synchronous throw no error mapping sees.
+   */
+  onApplicationShutdown(): void {
     this.restarts?.unsubscribe();
     this.channel?.close();
   }

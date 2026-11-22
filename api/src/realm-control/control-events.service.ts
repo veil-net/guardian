@@ -1,24 +1,35 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
+import type { Readable } from 'node:stream';
+
+import type { Actor } from '../common/actor';
+import { streamCsv, type Transaction } from '../common/csv';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   controlEvents,
+  realms,
   type ControlAction,
+  type ControlEventRow,
   type ControlOutcome,
 } from '../database/schema';
-import { toControlEventView, type ControlEventView } from './realm-control.dto';
-
-/** Who asked, as the request carried them. */
-export interface ControlActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
+import {
+  toControlEventView,
+  toRealmControlEventView,
+  type ControlEventView,
+  type RealmControlEventView,
+} from './realm-control.dto';
 
 /** One action, as it is recorded. */
 export interface ControlEntry {
-  actor: ControlActor;
+  actor: Actor;
   realmId: string;
   nodeId: string | null;
   action: ControlAction;
@@ -26,6 +37,39 @@ export interface ControlEntry {
   details?: Record<string, unknown>;
   message?: string | null;
 }
+
+/**
+ * The record across realms as CSV: each action's realm by name beside the
+ * columns a realm's own file has. Evidence's network-control-changes writes
+ * the same, so the two files read alike.
+ */
+export const REALM_CONTROL_CSV = {
+  header: [
+    'at',
+    'realm',
+    'actor',
+    'node_id',
+    'action',
+    'outcome',
+    'details',
+    'message',
+    'source_addr',
+  ],
+  cells: (row: ControlEventRow & { realm: string }) => {
+    const e = toControlEventView(row);
+    return [
+      e.at,
+      row.realm,
+      e.actor,
+      e.nodeId,
+      e.action,
+      e.outcome,
+      JSON.stringify(e.details),
+      e.message,
+      e.sourceAddr,
+    ];
+  },
+};
 
 /**
  * The AU-2 record of realm control: every action an operator took on a node,
@@ -71,15 +115,124 @@ export class ControlEventsService {
     }
   }
 
-  /** A realm's record, newest first. */
-  async list(realmId: string, limit = 100): Promise<ControlEventView[]> {
-    const rows = await this.db
+  /** A realm's record over a period, a page at a time, newest first. */
+  async list(realmId: string, range: Range): Promise<Page<ControlEventView>> {
+    const rows = await this.read(this.db, realmId, range, range.limit + 1);
+    return toPage(rows, range.limit, toControlEventView);
+  }
+
+  /** A realm's record over a period as CSV, however long; see `streamCsv`. */
+  csv(realmId: string, range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'node_id',
+        'action',
+        'outcome',
+        'details',
+        'message',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.read(tx, realmId, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = toControlEventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.nodeId,
+          e.action,
+          e.outcome,
+          JSON.stringify(e.details),
+          e.message,
+          e.sourceAddr,
+        ];
+      },
+    });
+  }
+
+  /**
+   * Every realm's record over a period, archived realms' included, a page at
+   * a time, newest first: one realm's read as `list` makes it, through
+   * `control_events_realm_at`, for each realm, merged in the same order. The
+   * page's cursor is the record's own `(at, id)`, whichever realm its last
+   * row is in.
+   */
+  async listAll(range: Range): Promise<Page<RealmControlEventView>> {
+    const rows = await this.readAll(this.db, range, range.limit + 1);
+    return toPage(rows, range.limit, toRealmControlEventView);
+  }
+
+  /** Every realm's record over a period as CSV, each row's realm named; see `streamCsv`. */
+  csvAll(range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      ...REALM_CONTROL_CSV,
+      read: (tx, cursor, limit) =>
+        this.readAll(tx, { ...range, cursor }, limit),
+    });
+  }
+
+  /**
+   * At most `limit` rows of each realm's, read laterally over its index, and
+   * the newest `limit` of them all: no realm's rows past the page are read,
+   * however long its record or busy the others.
+   */
+  private readAll(
+    db: Database | Transaction,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    const recent = db
       .select()
       .from(controlEvents)
-      .where(eq(controlEvents.realmId, realmId))
-      .orderBy(desc(controlEvents.at))
-      .limit(limit);
+      .where(
+        and(
+          eq(controlEvents.realmId, realms.id),
+          ...rangeWhere(controlEvents.at, controlEvents.id, range),
+        ),
+      )
+      .orderBy(...newestFirst(controlEvents.at, controlEvents.id))
+      .limit(limit)
+      .as('recent');
 
-    return rows.map(toControlEventView);
+    return db
+      .select({
+        id: recent.id,
+        at: recent.at,
+        actorSubject: recent.actorSubject,
+        actorUsername: recent.actorUsername,
+        realmId: recent.realmId,
+        nodeId: recent.nodeId,
+        action: recent.action,
+        outcome: recent.outcome,
+        details: recent.details,
+        message: recent.message,
+        sourceAddr: recent.sourceAddr,
+        realm: realms.name,
+      })
+      .from(realms)
+      .crossJoinLateral(recent)
+      .orderBy(desc(recent.at), desc(recent.id))
+      .limit(limit);
+  }
+
+  private read(
+    db: Database | Transaction,
+    realmId: string,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
+    return db
+      .select()
+      .from(controlEvents)
+      .where(
+        and(
+          eq(controlEvents.realmId, realmId),
+          ...rangeWhere(controlEvents.at, controlEvents.id, range),
+        ),
+      )
+      .orderBy(...newestFirst(controlEvents.at, controlEvents.id))
+      .limit(limit);
   }
 }

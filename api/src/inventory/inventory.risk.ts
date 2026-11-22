@@ -1,0 +1,269 @@
+/**
+ * What a handshake risks, in the words the console shows: one pure function,
+ * applied to each inventory row on every read. The console never recomputes it.
+ *
+ * **From the row's own handshake, and from nothing else.** anchor's observer
+ * already said how the keys were agreed (`key_exchange`), with what (`group`),
+ * where a post-quantum group stands (`standing`) and which side held a
+ * classical one back (`lagging`); this reads those, the TLS version and the
+ * cipher, and says how exposed the traffic is:
+ *
+ * - **critical**, exposed now, no quantum computer needed: a NULL cipher suite,
+ *   TLS 1.1 or older, TLS 1.2 or older agreeing its keys by RSA key transport
+ *   or without forward secrecy, an SHA-1 SSH key exchange (RFC 9142);
+ * - **high**, any other classical key exchange: harvest now, decrypt later;
+ * - **medium**, post-quantum but not NIST's (sntrup761, the Kyber drafts), and
+ *   under CNSA 2.0 a NIST group below ML-KEM-1024;
+ * - **safe**, hybrid or post-quantum with ML-KEM (FIPS 203);
+ * - **unassessed**, where no key exchange was seen: a resumed session, or a
+ *   handshake the observer did not see whole;
+ * - **none**, traffic that carries no cryptographic protocol at all (ICMP, DNS,
+ *   service discovery, plain HTTP): there is no key exchange to rate, so it is
+ *   neither at risk nor quantum-safe. Rated by the cryptography a flow uses,
+ *   and by its own: an overlay flow is rated as it is, not as the tunnel that
+ *   carries it.
+ *
+ * Re-assessed on every read rather than stored, so a policy is a query
+ * parameter and a change to these rules applies to everything kept.
+ */
+
+import { SUITES, type SuiteClass } from './inventory.suites';
+
+export type Risk =
+  'critical' | 'high' | 'medium' | 'safe' | 'none' | 'unassessed';
+export type Policy = 'nist' | 'cnsa';
+export type Blocker = 'server' | 'client' | 'unclear';
+
+export const POLICIES: readonly Policy[] = ['nist', 'cnsa'];
+
+/** The facts of one row that decide its risk. */
+export interface Handshake {
+  keyExchange: string;
+  group: string | null;
+  standing: string | null;
+  lagging: string | null;
+  protocol: string | null;
+  tlsVersion: string | null;
+  cipher: string | null;
+}
+
+export interface Assessment {
+  risk: Risk;
+  /** A few words saying why, as the console's table shows them. */
+  reason: string;
+}
+
+/**
+ * How bad, for choosing a service pair's risk from its rows: the worst row
+ * that was assessed. Not assessed ranks below quantum-safe, so a pair whose
+ * full handshakes are hybrid and whose other flows resumed one of them is
+ * quantum-safe, and a pair is "Not assessed" only when nothing of it was. No
+ * cryptography ranks below any cryptography a pair was seen to use.
+ */
+const RANK: Record<Risk, number> = {
+  critical: 5,
+  high: 4,
+  medium: 3,
+  safe: 2,
+  none: 1,
+  unassessed: 0,
+};
+
+/**
+ * How urgent, for ordering what an operator reads: the at-risk tiers, then
+ * what could not be assessed, then what is safe, then what uses no
+ * cryptography.
+ */
+export const SEVERITY: Record<Risk, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  unassessed: 3,
+  safe: 4,
+  none: 5,
+};
+
+/** Whether `a` is a worse risk than `b`, for a pair made of rows. */
+export const worse = (a: Risk, b: Risk): boolean => RANK[a] > RANK[b];
+
+/** At risk: what the inventory exists to find. */
+export const atRisk = (risk: Risk): boolean =>
+  risk === 'critical' || risk === 'high' || risk === 'medium';
+
+export const REASONS = {
+  nullCipher: 'NULL cipher suite: traffic not encrypted',
+  rsa: 'RSA key transport, no forward secrecy',
+  noForwardSecrecy: 'No forward secrecy',
+  anonymous: 'Unauthenticated key exchange',
+  sshSha1: 'SHA-1 SSH key exchange',
+  classical: 'Classical key exchange: harvest now, decrypt later',
+  notNist: 'Post-quantum, not NIST-standard',
+  belowCnsa: 'Post-quantum, below CNSA 2.0',
+  hybrid: 'Hybrid key exchange with ML-KEM',
+  pqc: 'Post-quantum key exchange with ML-KEM',
+  resumed: 'Resumed session: no key exchange observed',
+  unknown: 'Key exchange not observed',
+  none: 'No cryptographic protocol',
+} as const;
+
+/** The risk of one row's handshake under `policy`. */
+export function assess(h: Handshake, policy: Policy): Assessment {
+  switch (h.keyExchange) {
+    case 'none':
+      return { risk: 'none', reason: REASONS.none };
+    case 'classical':
+      return classical(h);
+    case 'pqc':
+    case 'hybrid':
+      return postQuantum(h, policy);
+    case 'resumed':
+      return { risk: 'unassessed', reason: REASONS.resumed };
+    default:
+      return { risk: 'unassessed', reason: REASONS.unknown };
+  }
+}
+
+function classical(h: Handshake): Assessment {
+  const version = tlsVersion(h.tlsVersion);
+  if (version?.legacy) return { risk: 'critical', reason: version.label };
+
+  // TLS 1.2 and older choose their key exchange with the cipher suite. anchor
+  // names the group "rsa" for RSA key transport where the suite showed no curve.
+  if (version && !version.tls13) {
+    switch (suiteClass(h.cipher ?? '', h.group)) {
+      case 'null':
+        return { risk: 'critical', reason: REASONS.nullCipher };
+      case 'rsa':
+        return { risk: 'critical', reason: REASONS.rsa };
+      case 'static':
+        return { risk: 'critical', reason: REASONS.noForwardSecrecy };
+      case 'anon':
+        return { risk: 'critical', reason: REASONS.anonymous };
+    }
+  }
+
+  // Every SHA-1 method: diffie-hellman-group1-sha1, -group14-sha1,
+  // -group-exchange-sha1, rsa1024-sha1 and GSS-API's, which RFC 9142 retires.
+  if (h.protocol === 'ssh' && h.group && /sha1(-|$)/.test(h.group)) {
+    return { risk: 'critical', reason: REASONS.sshSha1 };
+  }
+
+  return { risk: 'high', reason: REASONS.classical };
+}
+
+/**
+ * What a TLS 1.2 suite settles on its own, or null for an ephemeral,
+ * authenticated key exchange (classical, High). By IANA codepoint for a suite
+ * anchor names only by number (`0x003D`), which is every one Go does not
+ * implement; by name otherwise.
+ */
+function suiteClass(cipher: string, group: string | null): SuiteClass | null {
+  if (/^0x[0-9a-f]{4}$/i.test(cipher)) {
+    return SUITES.get(parseInt(cipher.slice(2), 16)) ?? null;
+  }
+  if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
+    return 'null';
+  }
+  if (/^TLS_(DH|ECDH)_anon_/.test(cipher)) return 'anon';
+  if (group === 'rsa' || cipher.startsWith('TLS_RSA_')) return 'rsa';
+  // Named for what it is and agreeing no ephemeral key: static (EC)DH, PSK
+  // alone.
+  if (
+    cipher.startsWith('TLS_') &&
+    !/_(ECDHE|DHE)_/.test(cipher) &&
+    group !== 'ecdhe' &&
+    group !== 'dhe'
+  ) {
+    return 'static';
+  }
+  return null;
+}
+
+function postQuantum(h: Handshake, policy: Policy): Assessment {
+  // anchor sets a standing on every post-quantum verdict; one without is not
+  // taken on trust.
+  if (h.standing !== 'nist') {
+    return { risk: 'medium', reason: REASONS.notNist };
+  }
+  if (policy === 'cnsa' && !mlkem1024(h.group)) {
+    return { risk: 'medium', reason: REASONS.belowCnsa };
+  }
+
+  return {
+    risk: 'safe',
+    reason: h.keyExchange === 'pqc' ? REASONS.pqc : REASONS.hybrid,
+  };
+}
+
+/**
+ * Who must change, for a pair at critical or high risk: the server, when the
+ * client offered post-quantum and it chose otherwise; the client, when it
+ * offered nothing post-quantum; unclear otherwise. Null below those tiers.
+ */
+export function blockerOf(risk: Risk, lagging: string | null): Blocker | null {
+  if (risk !== 'critical' && risk !== 'high') return null;
+  if (lagging === 'server') return 'server';
+  if (lagging === 'client') return 'client';
+  return 'unclear';
+}
+
+/**
+ * Whether a group carries ML-KEM-1024, which CNSA 2.0 requires: the TLS
+ * groups `MLKEM1024`, `SecP384r1MLKEM1024` and `MLKEM1024X448`, SSH's
+ * `mlkem1024nistp384-sha384` and `mlkem1024-sha384`, IKE's `ml-kem-1024`.
+ */
+export function mlkem1024(group: string | null): boolean {
+  return group !== null && /ml-?kem-?1024/i.test(group);
+}
+
+/** A TLS or DTLS version, as anchor names it (`TLS 1.2`, `SSLv3`, `DTLS 1.0`). */
+interface TlsVersion {
+  label: string;
+  /** TLS 1.1 or older, DTLS 1.0 (TLS 1.1's), any SSL. */
+  legacy: boolean;
+  /** TLS 1.3 or DTLS 1.3, which choose no key exchange by cipher suite. */
+  tls13: boolean;
+}
+
+const WIRE: Record<number, [string, number]> = {
+  0x0300: ['SSLv3', 0],
+  0x0301: ['TLS 1.0', 10],
+  0x0302: ['TLS 1.1', 11],
+  0x0303: ['TLS 1.2', 12],
+  0x0304: ['TLS 1.3', 13],
+  0xfeff: ['DTLS 1.0', 11],
+  0xfefd: ['DTLS 1.2', 12],
+  0xfefc: ['DTLS 1.3', 13],
+};
+
+/**
+ * Reads a version as anchor writes it — crypto/tls's names, `0x%04X` for one
+ * it has none for — or bare (`1.2`), as the contract shows it. Null for
+ * nothing, or nothing recognisable.
+ */
+export function tlsVersion(raw: string | null): TlsVersion | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  const of = (label: string, level: number): TlsVersion => ({
+    label,
+    legacy: level <= 11,
+    tls13: level >= 13,
+  });
+
+  if (/^ssl/i.test(value)) return of(value, 0);
+
+  const hex = /^0x([0-9a-f]{4})$/i.exec(value);
+  if (hex) {
+    const known = WIRE[Number.parseInt(hex[1], 16)];
+    return known ? of(...known) : null;
+  }
+
+  const named = /^(d?tls)?\s*v?(\d+)\.(\d+)$/i.exec(value);
+  if (!named) return null;
+  const dtls = named[1]?.toLowerCase() === 'dtls';
+  const [major, minor] = [Number(named[2]), Number(named[3])];
+  if (major !== 1) return null;
+  // DTLS skipped 1.1: its 1.0 is TLS 1.1's, its 1.2 and 1.3 are TLS's.
+  const level = dtls ? (minor === 0 ? 11 : 10 + minor) : 10 + minor;
+  return of(`${dtls ? 'DTLS' : 'TLS'} ${major}.${minor}`, level);
+}

@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.0 --push   # release job, your registry
-# NODE_BASE=registry.example/node-fips:24.22.0                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.22.2                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -88,7 +88,7 @@ to load.
 ## Node.js does not ship FIPS
 
 Official Node.js builds **do not include the OpenSSL FIPS module**. A stock
-`node:24-trixie-slim` cannot do FIPS crypto no matter how it is configured.
+`node:26-trixie-slim` cannot do FIPS crypto no matter how it is configured.
 Node must be built with `--shared-openssl --openssl-is-fips` against an OpenSSL
 built with `enable-fips`.
 
@@ -106,6 +106,14 @@ compiles OpenSSL and Node from source — which is why `build-node-fips.sh` is a
 release job rather than a deployment step. Build it once, push it to your
 registry, and reference it by digest.
 
+It is on Node 24 while the stock base is on 26. The FIPS base follows an LTS
+line and takes every release on it, since that is where Node's security fixes
+land, but it moves to a new line deliberately: a new major means checking the
+shared-OpenSSL build and the provider against it first. `build-node-fips.sh`
+warns when the pin is behind its line's newest release, and says when a newer
+LTS line exists. The API and the console are type-checked against Node 24's
+types (`@types/node` 24), so nothing in them needs the newer runtime.
+
 That script verifies before it pushes. `crypto.getFips()` is 1 on this image —
 its own build refuses to finish otherwise — but `crypto.setFips(true)` succeeds on
 a stock image too, since Node flips OpenSSL's flag whether or not a validated
@@ -120,9 +128,16 @@ than not having one.
 
 ## Keeping the Node surface small
 
-The Node layer's cryptographic surface is **three operations**: TLS, JWT
-signature verification, and AES-256-GCM sealing of the handful of secrets this
-deployment holds at rest. All three run inside the validated provider.
+The Node layer's cryptographic surface is **four operations**: TLS, JWT
+signature verification, AES-256-GCM sealing of the handful of secrets this
+deployment holds at rest, and signing evidence packs' manifests
+(`api/src/audit/evidence/signing.service.ts`) with keys the API makes at first
+boot and seals — ECDSA P-384 always, ML-DSA-87 where the runtime has it —
+beside the SHA-256 and random bytes they and the conflux checks use. On the
+FIPS base all of it runs inside the validated provider, which has no ML-DSA, so
+packs there carry the ECDSA signature alone. On the stock base ML-DSA-87 runs in
+OpenSSL's default provider, outside any validated module
+([gap 20](compliance.md#20-evidence-packs-are-signed-by-keys-guardian-itself-holds)).
 
 That is deliberate. Keycloak owns every credential, so the API never hashes a
 password, never runs a KDF, never stores a user key. Password hashing — the
@@ -131,8 +146,9 @@ approved and PBKDF2 is the only sanctioned option — happens entirely inside
 Keycloak, where BC-FIPS handles it.
 
 A small surface is what makes this auditable. "Our Node services do TLS, verify
-signatures and seal with AES-GCM, all through a validated provider" is a
-sentence an assessor can check.
+signatures, seal with AES-GCM and sign evidence with ECDSA, all through a
+validated provider, and sign it with ML-DSA only where none is" is a sentence an
+assessor can check.
 
 ## What is not in the Node layer at all
 
@@ -153,7 +169,7 @@ it: a signature that authenticates a *session* protects nothing at rest, and the
 transport carrying it is still TLS through the validated provider. That argument
 is not available here.
 
-**These signatures *are* the control.** They are what admits a machine to a
+**These signatures *are* the control.** They are what admits a node to a
 realm, anchor checks them at every handshake, and nothing sits underneath them
 doing the same job validated. The exception is therefore stated at its full size
 rather than bounded.

@@ -124,5 +124,28 @@ const REVOKING: AccountAction[] = [
   'signed-out',
 ];
 
+/** Whether a change leaves the holder's current token saying too much. */
+export function revokes(action: AccountAction): boolean {
+  return REVOKING.includes(action);
+}
+
+/**
+ * The changes that take the holder's access away rather than alter it. Their
+ * tokens are refused before Keycloak is asked as well as after, so an old one
+ * stops at once however long Keycloak takes. A role change is refused after
+ * only: refused before, the holder's refresh would fetch the old role again.
+ */
+const ENDS_ACCESS: AccountAction[] = [
+  'disabled',
+  'password-reset',
+  'deleted',
+  'signed-out',
+];
+
+/** Whether a change takes the holder's access away: see `ENDS_ACCESS`. */
+export function endsAccess(action: AccountAction): boolean {
+  return ENDS_ACCESS.includes(action);
+}
+
 /** Comfortably longer than any token Keycloak issues here (900 s). */
 const SEED_WINDOW_MS = 24 * 60 * 60 * 1000;

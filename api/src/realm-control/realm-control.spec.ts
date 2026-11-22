@@ -102,7 +102,7 @@ describe('RealmControlService', () => {
         options.running === false
           ? Promise.reject(
               new ServiceUnavailableException(
-                'The admin node of this realm is not running: its anchor did not start.',
+                "The admin node of this realm is not running: the admin node's anchor did not start.",
               ),
             )
           : fn(client),
@@ -131,7 +131,8 @@ describe('RealmControlService', () => {
       } as unknown as RealmService,
       {
         findOne: jest.fn(() => Promise.resolve(node)),
-        findAll: jest.fn(() => Promise.resolve([node])),
+        roster: jest.fn(() => Promise.resolve([node])),
+        placements: jest.fn(() => Promise.resolve([node])),
         compartmentsOf,
         recordTaintMove,
         bootstrap: jest.fn(() => Promise.resolve(['genesis-1:4700'])),
@@ -143,7 +144,7 @@ describe('RealmControlService', () => {
         ),
         stateOf: jest.fn(() => ({
           state: 'failed',
-          reason: 'its anchor did not start',
+          reason: "the admin node's anchor did not start",
         })),
         anchorIdOf: jest.fn(() => 'anchoradmin'),
         consoleActs: options.consoleActs ?? true,
@@ -165,6 +166,16 @@ describe('RealmControlService', () => {
       client,
     };
   };
+
+  it('reads every active node’s compartments in one go, from the record alone', async () => {
+    const { service, withPower } = setup({});
+
+    await expect(service.realmCompartments('realm-1')).resolves.toEqual([
+      { nodeId: 'node-1', name: 'db', commissioned: [], moved: null },
+    ]);
+    // Guardian's record answers it: no power is held and no machine asked.
+    expect(withPower).not.toHaveBeenCalled();
+  });
 
   it('blocks through the admin node holding block, and records how far it reached', async () => {
     const blockPeer = jest.fn(() => Promise.resolve({ reached: 14 }));
@@ -340,7 +351,15 @@ describe('RealmControlService', () => {
     const { service } = setup({}, { running: false });
 
     await expect(service.blocks('realm-1')).rejects.toThrow(
-      /its anchor did not start/,
+      /the admin node's anchor did not start/,
+    );
+  });
+
+  it('says an archived realm is archived, not that its admin node will be up soon', async () => {
+    const { service } = setup({}, { running: false, realmStatus: 'archived' });
+
+    await expect(service.blocks('realm-1')).rejects.toThrow(
+      new ConflictException('Realm is archived'),
     );
   });
 
@@ -420,7 +439,7 @@ describe('RealmControlService', () => {
 
     await expect(
       service.moveTaints('realm-1', 'node-1', [], ACTOR),
-    ).rejects.toThrow(/db is revoked and is not moved; block it/);
+    ).rejects.toThrow(/db is revoked and cannot be moved\. Block it/);
     await expect(
       service.setSubnets('realm-1', 'node-1', [], ACTOR),
     ).rejects.toThrow(ConflictException);
@@ -722,7 +741,7 @@ describe('RealmControlService', () => {
 
       await expect(
         service.issueCredential('realm-1', ASK, ACTOR, ADMIN),
-      ).rejects.toThrow(/Console control is on/);
+      ).rejects.toThrow(/Console control is enabled/);
       expect(mintControlAnchor).not.toHaveBeenCalled();
       expect(recorded).toEqual([
         expect.objectContaining({
@@ -783,6 +802,7 @@ describe('RealmControlController roles', () => {
 
   it('keeps compartments an admin’s and networks served a manager’s', () => {
     expect(roles('compartments')).toEqual([GuardianRole.Admin]);
+    expect(roles('realmCompartments')).toEqual([GuardianRole.Admin]);
     expect(roles('moveTaints')).toEqual([GuardianRole.Admin]);
     expect(roles('subnets')).toEqual([GuardianRole.Manager]);
     expect(roles('setSubnets')).toEqual([GuardianRole.Manager]);

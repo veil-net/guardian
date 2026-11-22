@@ -13,7 +13,7 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`) |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `dev`, which guardian's `dev` follows; its releases reach `version3` and `latest` from there) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---
@@ -37,7 +37,9 @@ Everything else conflux does not recognise is **round-tripped untouched**. That 
 structural rather than polite: `enrol.Manifest` holds the document as
 `map[string]json.RawMessage`, and the only mutation is `WithRenewal`, which rewrites
 `chain`, `notAfter` and `issuedAt`, and `bootstrap` when the renewal carries a usable
-one. So guardian may add fields, and a renewal will not delete them.
+one, and drops `severedAt`, which a renewal answers with none of (guardian writes no
+`severedAt` into a node's manifest, so this changes nothing here). So guardian may add
+fields, and a renewal will not delete them.
 
 **Guardian must never require conflux to understand a new field.** A field conflux
 ignores is fine; a field conflux must read to function is a coordinated release.
@@ -55,7 +57,6 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `renewalAuth` | yes | `"node-secret"`; see §3 |
 | `renewalSecret` | yes | the bearer; see §3 |
 | `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it as the issuer gave them (traveller's may be `anchorId@host:port`, which conflux and anchor also take) |
-| `telemetrySecret` | yes | hex, one value for the whole tree, forever; see §6 |
 | `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
 | `ipv4` | no | see §4 |
 | `export` | no | see §5 |
@@ -307,6 +308,11 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
 }
 ```
 
+`guardian_node` is written here for a collector that does not check it, and the one in
+a guardian stack does: it replaces it with the node named in the `authorization`
+header it accepted, so a node cannot report as another. The other attributes are
+display labels; guardian maps a node to its realm from its own records.
+
 The exactness is the point. conflux renders this straight into `anchord`'s own
 `-config` file, `anchord` parses that as protojson, and **an unknown field there is an
 error** — so any friendlier spelling either side invented would be a second schema able
@@ -342,20 +348,15 @@ on every boot, which is why the exit flags are refused outright and this is not.
 
 ---
 
-## 6. `telemetrySecret`: once, and never twice
+## 6. No telemetry secret in a manifest
 
-One value for the **whole tree**, generated when the guardian realm is created and
-never regenerated.
-
-Guardian enforces single-generation with a uniqueness constraint in the database rather
-than with a code path that remembers, and re-adopting a fresh realm credential leaves it
-alone.
-
-**Current anchor and conflux read no such field.** In-band telemetry is gated by
-`CAPABILITY_TELEMETRY` now, which guardian grants no node: its own admin node in each
-realm orders every member's report, and nothing on the node is configured for it.
-The fleet also reports over the OTLP `export` block in §5. The field is a field conflux ignores, so it changes
-nothing on a node; it stays because guardian's design names one secret per tree.
+Guardian keeps one telemetry secret for the **whole tree**, generated when the
+guardian realm is created and never regenerated (a uniqueness constraint in the
+database, not a code path that remembers), because its design names one. It is
+written into **no manifest**: anchor and conflux read no such field. In-band
+telemetry is gated by `CAPABILITY_TELEMETRY`, which guardian grants no node: its own
+admin node in each realm orders every member's report, and nothing on the node is
+configured for it. The fleet also reports over the OTLP `export` block in §5.
 
 ---
 
@@ -398,7 +399,7 @@ the kind conflux already installs and runs to its expiry.
 | `relay` | `false`, anchor's own field: it carries nothing for other members |
 | `useExit` | `false` |
 | `renewalUrl`, `renewalAuth`, `renewalSecret` | **absent, all three.** conflux reads that as fixed-term (`FixedTerm` in `internal/enrol/auth.go`) and renews nothing; a `renewalAuth` or `renewalSecret` with no URL is refused |
-| `ipv4`, `export`, `listenPort`, `telemetrySecret`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
+| `ipv4`, `export`, `listenPort`, `lanDiscovery` | absent. Nobody reaches, reads or dials it; whether it searches its LAN is the operator's `conflux up --lan-discovery` |
 
 The operator installs it on a machine holding no conflux credential — `conflux enrol`
 refuses a second — and sends anchorctl's orders through conflux, which passes every word

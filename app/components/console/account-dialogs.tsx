@@ -7,9 +7,7 @@
  * enabled admin, in its own words, which are shown as they come.
  */
 import * as React from "react"
-import { KeyRoundIcon } from "lucide-react"
 
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -20,11 +18,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ChoiceList } from "@/components/console/choice-list"
-import { Note } from "@/components/console/primitives"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
+import { ACCOUNT_STATE, accountState, NO_ROLE, personName, ROLE_ORDER, ROLE_WHAT, roleWord } from "@/components/console/manage/vocabulary"
+import { FactList } from "@/components/console/primitives"
+import { ShownOnce } from "@/components/console/shown-once"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import {
@@ -36,17 +38,16 @@ import {
 } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
-import { ROLE_LADDER } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 /** The same rule the API applies: lowercase, as Keycloak stores every username. */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
 
-export const NO_ROLE = "none"
+export { NO_ROLE }
 
 export const roleOf = (value: string): ApiAccount["role"] => (value === NO_ROLE ? null : (value as ApiAccount["role"]))
 
-/** The four roles and none. `compact` names them alone, for a table cell. */
+/** The four roles and none, by their words; each option's value is Keycloak's name. `compact` names them alone, for a table cell. */
 export function RoleSelect({
   id,
   value,
@@ -63,17 +64,16 @@ export function RoleSelect({
     <NativeSelect
       id={id}
       size={compact ? "sm" : "default"}
-      className={compact ? "font-mono" : "w-full"}
+      className={compact ? undefined : "w-full"}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       {...props}
     >
-      {ROLE_LADDER.map((r) => (
-        <NativeSelectOption key={r.id} value={r.id}>
-          {compact ? r.id : `${r.id} — ${r.what}`}
+      {[...ROLE_ORDER, NO_ROLE].map((r) => (
+        <NativeSelectOption key={r} value={r}>
+          {compact ? roleWord(r) : `${roleWord(r)} — ${ROLE_WHAT[r as keyof typeof ROLE_WHAT]}`}
         </NativeSelectOption>
       ))}
-      <NativeSelectOption value={NO_ROLE}>{compact ? "no role" : "No role — may sign in, sees nothing"}</NativeSelectOption>
     </NativeSelect>
   )
 }
@@ -95,7 +95,7 @@ export function NewAccountDialog() {
   )
 }
 
-/** Creating an account in three steps: who, with which role, then both once more. */
+/** Creating an account in three steps: who, with which role, then both once more, each problem said under its field. */
 function NewAccountForm() {
   const g = useConsole()
   const steps = useSteps(NEW_ACCOUNT_STEPS.length)
@@ -103,25 +103,32 @@ function NewAccountForm() {
   const accounts = useAccounts(g.can.audit)
   const [f, setF] = React.useState({ username: "", firstName: "", lastName: "", email: "", role: "guardian-user" })
   const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const set = (k: keyof typeof f) => (value: string) => {
     setF((s) => ({ ...s, [k]: value }))
     setError("")
+    setProblem(null)
   }
   const username = f.username.trim().toLowerCase()
 
-  function personProblem(): string | null {
+  function personProblem(): FieldProblem | null {
     if (!USERNAME.test(username) || username.startsWith("service-account-"))
-      return "A username is 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit."
-    if (Object.values(accounts.data ?? {}).some((a) => a.username === username)) return `An account named ${username} already exists`
-    if (!f.firstName.trim() || !f.lastName.trim()) return "Give their first and last name."
+      return {
+        field: "a-username",
+        message: "Usernames are 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.",
+      }
+    if (Object.values(accounts.data ?? {}).some((a) => a.username === username))
+      return { field: "a-username", message: `An account named ${username} already exists` }
+    if (!f.firstName.trim()) return { field: "a-first", message: "Enter a first and last name." }
+    if (!f.lastName.trim()) return { field: "a-last", message: "Enter a first and last name." }
     return null
   }
 
   async function submit() {
-    const problem = personProblem()
-    if (problem) {
+    const found = personProblem()
+    if (found) {
       steps.go(0)
-      return setError(problem)
+      return setProblem(found)
     }
     const asked = g.state.modal
     try {
@@ -135,7 +142,7 @@ function NewAccountForm() {
       // Shown only in the dialog that asked for it, if it is still open; a
       // password that lands after it closed is dropped, and a reset makes another.
       if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password: temporaryPassword, created: true }))
-        g.flash(`${account.username} is created — reset their password to hand one over.`)
+        g.flash(`${account.username} created. The temporary password was not shown; reset the password to issue a new one.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -144,7 +151,7 @@ function NewAccountForm() {
   return (
     <StepsForm
       title="Create account"
-      description="In Keycloak, with one role or none. You hand over a temporary password."
+      description="Creates a Keycloak account with one role or none, and a temporary password."
       steps={NEW_ACCOUNT_STEPS}
       flow={steps}
       check={(at) => (at === 0 ? personProblem() : null)}
@@ -154,55 +161,52 @@ function NewAccountForm() {
       pending={create.isPending}
       error={error}
       setError={setError}
+      setProblem={setProblem}
     >
       {steps.at === 0 && (
         <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="a-username">Username</FieldLabel>
-            <Input
-              id="a-username"
-              className="font-mono"
-              value={f.username}
-              onChange={(e) => set("username")(e.target.value)}
-              placeholder="j.okafor"
-              autoComplete="off"
-              autoFocus
-            />
-            <FieldDescription>Lowercase. They sign in with it.</FieldDescription>
-          </Field>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="a-first">First name</FieldLabel>
-              <Input id="a-first" value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="a-last">Last name</FieldLabel>
-              <Input id="a-last" value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />
-            </Field>
+          <FormField id="a-username" label="Username" hint="Lowercase. Used to sign in." problem={problemOf(problem, "a-username")}>
+            {(aria) => (
+              <Input
+                {...aria}
+                className="font-mono"
+                value={f.username}
+                onChange={(e) => set("username")(e.target.value)}
+                placeholder="j.okafor"
+                autoComplete="off"
+                autoFocus
+              />
+            )}
+          </FormField>
+          <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+            <FormField id="a-first" label="First name" problem={problemOf(problem, "a-first")}>
+              {(aria) => <Input {...aria} value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />}
+            </FormField>
+            <FormField id="a-last" label="Last name" problem={problemOf(problem, "a-last")}>
+              {(aria) => <Input {...aria} value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />}
+            </FormField>
           </div>
-          <Field>
-            <FieldLabel htmlFor="a-email">
-              Email <span className="font-normal text-muted-foreground">optional</span>
-            </FieldLabel>
-            <Input id="a-email" type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />
-          </Field>
+          <FormField id="a-email" label="Email" optional>
+            {(aria) => <Input {...aria} type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />}
+          </FormField>
         </FieldGroup>
       )}
 
       {steps.at === 1 && (
         <ChoiceList
           name="a-role"
-          legend="Which role?"
+          legend="Role"
           info={{
             label: "About roles",
-            text: "Each role includes the ones below it. Give the lowest that covers the job.",
+            text: "Each role includes the permissions of the roles below it. Assign the least-privileged role that meets the need.",
           }}
           value={f.role}
           onChange={set("role")}
-          choices={[
-            ...ROLE_LADDER.map((r) => ({ value: r.id, title: <span className="font-mono">{r.id}</span>, detail: r.what })),
-            { value: NO_ROLE, title: "No role", detail: "may sign in, sees nothing" },
-          ]}
+          choices={[...ROLE_ORDER, NO_ROLE].map((r) => ({
+            value: r,
+            title: roleWord(r),
+            detail: ROLE_WHAT[r as keyof typeof ROLE_WHAT],
+          }))}
         />
       )}
 
@@ -211,19 +215,20 @@ function NewAccountForm() {
           label="What will be created"
           onEdit={(i) => {
             setError("")
+            setProblem(null)
             steps.go(i)
           }}
           rows={[
             ["Username", username, 0],
             ["Name", `${f.firstName.trim()} ${f.lastName.trim()}`, 0],
             ["Email", f.email.trim() || "—", 0],
-            ["Role", f.role === NO_ROLE ? "no role" : f.role, 1],
+            ["Role", roleWord(f.role), 1],
           ]}
         >
-          <Note className="text-xs">
-            Their temporary password is shown once, next. At their first sign-in they set up a one-time code and choose
-            their own.
-          </Note>
+          <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">
+            The temporary password is shown once, on the next screen. At first sign-in,{" "}
+            <span className="font-mono">{username}</span> must set up a one-time code and choose a new password.
+          </p>
         </StepsReview>
       )}
     </StepsForm>
@@ -248,18 +253,15 @@ export function TemporaryPasswordDialog() {
   )
 }
 
+/**
+ * The temporary password, handed over once: the warning, the password with
+ * Copy, and for an account just made what it is now (its name, its role, its
+ * state, pending setup), then Done.
+ */
 function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
   const g = useConsole()
-  const [copied, setCopied] = React.useState(false)
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(overlay.password)
-      setCopied(true)
-    } catch {
-      g.flash("The browser refused clipboard access. Read it off the screen instead.")
-    }
-  }
+  const accounts = useAccounts(g.can.audit)
+  const a = Object.values(accounts.data ?? {}).find((x) => x.username === overlay.username)
 
   return (
     <>
@@ -267,31 +269,45 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
         <DialogTitle>Temporary password for {overlay.username}</DialogTitle>
         <DialogDescription>
           {overlay.created
-            ? "The account exists. Hand this over by a channel you trust."
-            : "Their sessions have ended. Hand this over by a channel you trust."}
+            ? "Account created. Deliver this password to the user over a trusted channel."
+            : "All sessions for this account have ended. Deliver this password over a trusted channel."}
         </DialogDescription>
       </DialogHeader>
-      <Alert className="bg-muted">
-        <KeyRoundIcon className="text-destructive" />
-        <AlertDescription className="text-foreground">
-          <b className="font-semibold">Shown once.</b> Guardian keeps it nowhere. At the next sign-in Keycloak has{" "}
-          {overlay.username} set up a one-time code and choose a password of their own.
-        </AlertDescription>
-      </Alert>
-      <div className="flex items-center gap-2">
-        <output
-          aria-label="Temporary password"
-          data-sensitive
-          className="min-w-0 flex-1 bg-muted px-3 py-2.5 font-mono text-sm break-all select-all"
-        >
-          {overlay.password}
-        </output>
-        <Button variant="outline" onClick={copy}>
-          {copied ? "Copied" : "Copy"}
-        </Button>
-      </div>
+      <ShownOnce secret={{ label: "Temporary password", value: overlay.password }}>
+        {overlay.created ? (
+          <>
+            At first sign-in, <span className="font-mono">{overlay.username}</span> must set up a one-time code and choose a new
+            password.
+          </>
+        ) : (
+          <>
+            At next sign-in, <span className="font-mono">{overlay.username}</span> must choose a new password. Their one-time code is
+            unchanged.
+          </>
+        )}
+      </ShownOnce>
+      {overlay.created && a && (
+        <FactList
+          sans
+          wrap
+          keyClassName="w-24"
+          className="[&_dd]:text-xs"
+          facts={[
+            {
+              k: "Account",
+              v: (
+                <>
+                  <span className="font-mono">{a.username}</span> · {personName(a)}
+                </>
+              ),
+            },
+            { k: "Role", v: roleWord(a.role) },
+            { k: "State", v: ACCOUNT_STATE[accountState(a)].word, tone: ACCOUNT_STATE[accountState(a)].tone },
+          ]}
+        />
+      )}
       <DialogFooter>
-        <Button onClick={g.closeModal}>I have handed it over</Button>
+        <Button onClick={g.closeModal}>Done</Button>
       </DialogFooter>
     </>
   )
@@ -299,15 +315,23 @@ function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
 
 type AccountOverlay = Extract<Overlay, { kind: "account-enable" | "account-reset" | "account-delete" }>
 
-/** The account a change dialog is open for, kept while it closes. */
+/** The account a change dialog is open for, kept while it closes and let go of once it has. */
 function useAccountOverlay(kind: AccountOverlay["kind"]) {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const [shown] = useLatest(mine)
-  const accounts = useAccounts(g.can.audit)
+  const [shown, forget] = useLatest(mine)
+  // Read only while one is open: the dialogs are mounted on every page, most of which show no people.
+  const accounts = useAccounts(g.can.audit && shown !== null)
   const account = shown ? accounts.data?.[shown.accountId] : undefined
-  return { g, open: mine !== null, account }
+  return {
+    account,
+    dialog: {
+      open: mine !== null,
+      onOpenChange: (o: boolean) => !o && g.closeModal(),
+      onOpenChangeComplete: (o: boolean) => !o && forget(),
+    },
+  }
 }
 
 /** Errors as the API words them, beside a submit that runs one mutation. */
@@ -327,9 +351,9 @@ function useSubmit() {
 }
 
 export function EnableAccountDialog() {
-  const { g, open, account } = useAccountOverlay("account-enable")
+  const { account, dialog } = useAccountOverlay("account-enable")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <EnableForm account={account} />}</DialogContent>
     </Dialog>
   )
@@ -346,7 +370,7 @@ function EnableForm({ account }: { account: ApiAccount }) {
     const asked = g.state.modal
     if (await run(() => update.mutateAsync({ id: account.id, enabled: !disabling }))) {
       g.closeModalIf(asked)
-      g.flash(disabling ? `${account.username} is disabled and signed out.` : `${account.username} may sign in again.`)
+      g.flash(disabling ? `${account.username} disabled. All sessions ended.` : `${account.username} enabled.`)
     }
   }
 
@@ -358,11 +382,20 @@ function EnableForm({ account }: { account: ApiAccount }) {
         </DialogTitle>
         <DialogDescription>
           {disabling
-            ? "Every session they have ends now, and sign-in is refused until an admin enables the account again. Nothing about it is deleted."
-            : "They sign in as before, with their own password and one-time code."}
+            ? "All sessions for this account end immediately, and sign-in is blocked until an admin enables it again. Nothing is deleted."
+            : "The account can sign in again with its existing password and one-time code."}
         </DialogDescription>
       </DialogHeader>
-      {error && <FieldError>{error}</FieldError>}
+      {disabling && (
+        <ConsequenceList
+          items={[
+            { key: "now", when: "Now", what: `Every session of ${account.username} ends, and sign-in is refused.` },
+            { key: "kept", when: "Kept", what: "The account, its role, its password and one-time code, and the nodes it owns." },
+            { key: "undo", when: "Undo", what: "Enable the account; it signs in again as before." },
+          ]}
+        />
+      )}
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button
@@ -380,9 +413,9 @@ function EnableForm({ account }: { account: ApiAccount }) {
 }
 
 export function ResetPasswordDialog() {
-  const { g, open, account } = useAccountOverlay("account-reset")
+  const { account, dialog } = useAccountOverlay("account-reset")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <ResetForm account={account} />}</DialogContent>
     </Dialog>
   )
@@ -399,7 +432,7 @@ function ResetForm({ account }: { account: ApiAccount }) {
     let password = ""
     if (await run(async () => (password = (await reset.mutateAsync(account.id)).temporaryPassword))) {
       if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password, created: false }))
-        g.flash(`${account.username}’s password is reset — reset it again to hand one over.`)
+        g.flash(`Password for ${account.username} reset. The temporary password was not shown; reset again to issue a new one.`)
     }
   }
 
@@ -408,11 +441,18 @@ function ResetForm({ account }: { account: ApiAccount }) {
       <DialogHeader>
         <DialogTitle>Reset {account.username}’s password?</DialogTitle>
         <DialogDescription>
-          Their password stops working and every session they have ends. You are shown a temporary one to hand over;
-          at the next sign-in they choose their own. Their one-time code stays as it is.
+          The current password stops working and all sessions end immediately. A temporary password is shown once; at
+          next sign-in the user must choose a new one. The one-time code is unchanged.
         </DialogDescription>
       </DialogHeader>
-      {error && <FieldError>{error}</FieldError>}
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "The current password stops working, and every session ends." },
+          { key: "next", when: "Next sign-in", what: `${account.username} signs in with the temporary password, then chooses a new one.` },
+          { key: "undo", when: "Undo", what: "Not possible. The old password cannot be restored." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" variant="destructive" disabled={reset.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
@@ -424,9 +464,9 @@ function ResetForm({ account }: { account: ApiAccount }) {
 }
 
 export function DeleteAccountDialog() {
-  const { g, open, account } = useAccountOverlay("account-delete")
+  const { account, dialog } = useAccountOverlay("account-delete")
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+    <Dialog {...dialog}>
       <DialogContent className="sm:max-w-md">{account && <DeleteForm account={account} />}</DialogContent>
     </Dialog>
   )
@@ -445,7 +485,7 @@ function DeleteForm({ account }: { account: ApiAccount }) {
     if (!matches) return
     if (await run(() => remove.mutateAsync(account.id))) {
       g.closeModalIf(asked)
-      g.flash(`${account.username} is deleted. What was done to the account stays in the activity log.`)
+      g.flash(`${account.username} deleted. Its activity remains in the log.`)
     }
   }
 
@@ -454,23 +494,31 @@ function DeleteForm({ account }: { account: ApiAccount }) {
       <DialogHeader>
         <DialogTitle>Delete {account.username}?</DialogTitle>
         <DialogDescription>
-          The account goes from Keycloak, with its password and one-time code. Disabling keeps it, if they may be back.
+          The account, its password and one-time code are permanently removed from Keycloak. This cannot be undone. To
+          suspend access instead, disable the account.
         </DialogDescription>
       </DialogHeader>
-      <Field>
-        <FieldLabel htmlFor="delete-confirm">
-          Type <span className="font-mono">{account.username}</span> to confirm
-        </FieldLabel>
-        <Input
-          id="delete-confirm"
-          className="font-mono"
-          value={typed}
-          onChange={(e) => setTyped(e.target.value)}
-          autoComplete="off"
-          autoFocus
-        />
-      </Field>
-      {error && <FieldError>{error}</FieldError>}
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "The account, its password and one-time code leave Keycloak, and every session ends." },
+          { key: "kept", when: "Kept", what: "Its activity, in the record, under its username." },
+          { key: "undo", when: "Undo", what: "Not possible. A new account can be created with the same username." },
+        ]}
+      />
+      <FormField
+        id="delete-confirm"
+        label={
+          <>
+            Type <span className="font-mono">{account.username}</span> to confirm
+          </>
+        }
+        hint={typed && !matches ? "Does not match." : undefined}
+      >
+        {(aria) => (
+          <Input {...aria} className="font-mono" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" autoFocus />
+        )}
+      </FormField>
+      {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button

@@ -1,12 +1,7 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { KeycloakServiceClient } from '../common/keycloak';
 import type { AccountsConfig } from './accounts.config';
 
 /** A user as Keycloak's admin API answers it: only the fields read here. */
@@ -34,6 +29,15 @@ export interface KeycloakRoleMappings {
   clientMappings?: Record<string, { mappings?: KeycloakRole[] }>;
 }
 
+/** Keycloak's brute-force detection, for one user. */
+export interface KeycloakBruteForce {
+  /** Locked out: temporarily, or until an admin lets them in again. */
+  disabled: boolean;
+  numFailures: number;
+  /** Epoch milliseconds; 0 when there is none. */
+  lastFailure: number;
+}
+
 /** What a new account is created with. */
 export interface NewKeycloakUser {
   username: string;
@@ -54,26 +58,26 @@ export interface NewKeycloakUser {
  * grant are realm roles -- of which the service maps only the four guardian
  * ones.
  *
- * Over the internal network, trusting the stack's CA through
- * `NODE_EXTRA_CA_CERTS` like every other TLS call the API makes.
+ * The token, its renewal, the deadline and how a refusal reads are
+ * `KeycloakServiceClient`'s.
  */
 @Injectable()
-export class KeycloakAdmin {
-  private readonly config: AccountsConfig;
-
-  /** The service account's token, until shortly before it expires. */
-  private token?: { value: string; until: number };
-
-  /** One token request at a time, shared by whoever asked while it ran. */
-  private pending?: Promise<string>;
-
+export class KeycloakAdmin extends KeycloakServiceClient {
   constructor(config: ConfigService) {
-    this.config = config.getOrThrow<AccountsConfig>('accounts');
-  }
-
-  /** Whether account management can run here at all. */
-  get configured(): boolean {
-    return Boolean(this.config.keycloakUrl && this.config.clientSecret);
+    const accounts = config.getOrThrow<AccountsConfig>('accounts');
+    super({
+      keycloakUrl: accounts.keycloakUrl,
+      realm: accounts.realm,
+      clientId: accounts.clientId,
+      clientSecret: accounts.clientSecret,
+      purpose: 'Account management',
+      docs: 'docs/identity.md#accounts-in-the-console',
+      grants:
+        'its service account to the four roles it requires and its client ' +
+        'to the kc-admin-api scope',
+      notFound: 'Account not found.',
+      conflict: 'This conflicts with an existing account.',
+    });
   }
 
   async listUsers(): Promise<KeycloakUser[]> {
@@ -139,7 +143,7 @@ export class KeycloakAdmin {
     const id = location.split('/').pop();
     if (!id) {
       throw new ServiceUnavailableException(
-        'Keycloak created the account and did not say what it is called',
+        'Keycloak created the account but did not return its ID.',
       );
     }
     return id;
@@ -185,162 +189,22 @@ export class KeycloakAdmin {
     await this.call('DELETE', `/users/${encodeURIComponent(id)}`);
   }
 
-  /**
-   * One admin API call. `POST /users` answers its new id in `Location`, which
-   * is returned in place of a body; everything else that has a body is JSON.
-   */
-  private async call<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
-    const base = this.base();
-    const send = async () =>
-      this.fetch(`${base}/admin/realms/${this.config.realm}${path}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${await this.serviceToken()}`,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-
-    let response = await send();
-    // A token Keycloak has stopped honouring before its expiry -- a realm's
-    // not-before pushed, the client's secret reset -- is dropped and asked
-    // for again, once, rather than kept for the rest of its lifetime.
-    if (response.status === 401) {
-      await response.body?.cancel();
-      this.token = undefined;
-      response = await send();
-    }
-
-    if (!response.ok) throw await refusal(response);
-
-    const location = response.headers.get('location');
-    if (method === 'POST' && location) {
-      await response.body?.cancel();
-      return location as T;
-    }
-
-    const text = await response.text();
-    return (text ? JSON.parse(text) : undefined) as T;
-  }
-
-  private serviceToken(): Promise<string> {
-    if (this.token && Date.now() < this.token.until) {
-      return Promise.resolve(this.token.value);
-    }
-    this.pending ??= this.fetchToken().finally(() => {
-      this.pending = undefined;
-    });
-    return this.pending;
-  }
-
-  private async fetchToken(): Promise<string> {
-    const base = this.base();
-    const { clientId, clientSecret, realm } = this.config;
-    // RFC 6749 §2.3.1: each half form-encoded before the two are joined.
-    const basic = Buffer.from(
-      `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret ?? '')}`,
-    ).toString('base64');
-
-    const response = await this.fetch(
-      `${base}/realms/${realm}/protocol/openid-connect/token`,
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Basic ${basic}`,
-          'content-type': 'application/x-www-form-urlencoded',
-        },
-        body: 'grant_type=client_credentials',
-      },
+  /** Whether brute-force detection has locked the user out. Needs view-users. */
+  bruteForceStatus(id: string): Promise<KeycloakBruteForce> {
+    return this.call(
+      'GET',
+      `/attack-detection/brute-force/users/${encodeURIComponent(id)}`,
     );
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new ServiceUnavailableException(
-        `Keycloak refused the ${clientId} client (${response.status}). Run ./setup.sh, ` +
-          'which creates it and sets its secret; see docs/identity.md#accounts-in-the-console.',
-      );
-    }
-
-    const answer = (await response.json()) as {
-      access_token: string;
-      expires_in?: number;
-    };
-    // Renewed half a minute early, so a call never leaves with a token that
-    // expires on the way.
-    this.token = {
-      value: answer.access_token,
-      until: Date.now() + Math.max(0, (answer.expires_in ?? 60) - 30) * 1000,
-    };
-    return answer.access_token;
   }
 
-  private base(): string {
-    if (!this.configured) {
-      throw new ServiceUnavailableException(
-        'Account management needs the guardian-accounts client and its secret. ' +
-          'Run ./setup.sh, which creates both; see docs/identity.md#accounts-in-the-console.',
-      );
-    }
-    return this.config.keycloakUrl as string;
-  }
-
-  private async fetch(url: string, init: RequestInit): Promise<Response> {
-    try {
-      return await fetch(url, {
-        ...init,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch {
-      throw new ServiceUnavailableException(
-        'Keycloak did not answer. Account management is unavailable until it does; ' +
-          'signing in and everything else are unaffected.',
-      );
-    }
+  /** Clears the user's failures, which ends a lockout. Needs manage-users. */
+  async unlock(id: string): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/attack-detection/brute-force/users/${encodeURIComponent(id)}`,
+    );
   }
 }
 
 /** Users per page. */
 const PAGE = 200;
-
-/** Every call's deadline. */
-const TIMEOUT_MS = 10_000;
-
-/** Keycloak's answer to a refused call, as this API's own exception. */
-async function refusal(response: Response): Promise<Error> {
-  const text = await response.text().catch(() => '');
-  const message = errorMessageOf(text);
-
-  switch (response.status) {
-    case 400:
-      return new BadRequestException(message || 'Keycloak refused the request');
-    case 404:
-      return new NotFoundException('There is no such account');
-    case 409:
-      return new ConflictException(
-        message || 'That conflicts with an existing account',
-      );
-    case 401:
-    case 403:
-      return new ServiceUnavailableException(
-        'Keycloak refused the guardian-accounts client this call. Run ./setup.sh, ' +
-          'which puts its service account back to the four roles it needs.',
-      );
-    default:
-      return new ServiceUnavailableException(
-        `Keycloak answered ${response.status}${message ? `: ${message}` : ''}`,
-      );
-  }
-}
-
-/** Keycloak's own words for a refusal: `errorMessage`, `error`, or the text. */
-function errorMessageOf(text: string): string {
-  try {
-    const body = JSON.parse(text) as { errorMessage?: string; error?: string };
-    return body.errorMessage ?? body.error ?? '';
-  } catch {
-    return text.slice(0, 200);
-  }
-}

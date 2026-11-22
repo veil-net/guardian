@@ -15,58 +15,113 @@
 # NODE_BASE defaults to the stock Node image, so this builds on any host without
 # first compiling one. FIPS is opt-in -- setup.sh checks the base when NODE_BASE
 # names it, and it can be passed here directly:
-#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.0 api
+#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.2 api
 
-ARG NODE_BASE=node:24-trixie-slim
-ARG PNPM_VERSION=12.14.0
+ARG NODE_BASE=node:26-trixie-slim
+ARG PNPM_VERSION=12.18.0
+
+# Where this deployment's anchord, and the conflux its machines are handed, come
+# from: `latest` (guardian's main) or `dev-latest` (its dev), fetched from
+# conflux's release; or `local`, a conflux handed over (setup.sh --conflux), for
+# CI and for an install with no way out. setup.sh reads the channel off the
+# branch and writes it into secrets/.env; built with none, the build stops.
+ARG CONFLUX_CHANNEL=unset
 
 # ---------------------------------------------------------------------------
-# Stage 0: the anchor binaries, which are GIVEN
+# Stage 0: conflux, which carries the anchor pair
 #
-# Copied in, never built. `make release` in the anchor repository produces them
-# -- garbled, and with the genesis realm compiled into anchord -- and they are
-# dropped into ./bin before this builds.
+# conflux is what every machine this guardian commissions runs, and what this
+# API's anchord comes out of: each build carries the pinned anchord and the
+# lockdown anchorctl from anchor's release for its channel. So one release is
+# both what GET /conflux hands out and the daemon the API supervises, and
+# nothing anchor-related is built or copied in here: no anchor checkout, no Go
+# toolchain, no binaries in ./bin.
 #
-#   anchord      what this API supervises. Pinned to one genesis, so it refuses
-#                to run an anchor from another tree.
+#   anchord      what this API supervises: the signer, and each realm's admin
+#                node. Pinned to one genesis, so it refuses to run an anchor
+#                from another tree or sign beneath one; the API proves at boot
+#                that it is this guardian's genesis, and will not run otherwise.
 #   anchorctl    the lockdown build. Not used by the API, which drives the
-#                daemon over gRPC, but present so an operator debugging a chain
+#                daemon over gRPC, but on PATH so an operator debugging a chain
 #                inside this container has the tool that reads one.
 #
-# `anchoradmin` is the unrestricted build from the same `make release` and is
-# deliberately absent. It is the only one that can create a realm root from
-# nothing, so it stays with whoever owns the genesis and never reaches a
-# deployment host.
+# `anchoradmin` is the unrestricted build, and conflux never carries it: it is
+# the only one that can create a realm root from nothing, so it stays with
+# whoever owns the genesis. A release that lists one is refused whole.
 #
-# ./bin arrives as a NAMED BUILD CONTEXT (`anchorbin`, declared in
-# docker-compose.yml) rather than by widening this one to the repository root --
-# which would sweep ./secrets into every build upload.
+# What staging checks (src/conflux/conflux.release.ts, which the running API's
+# updater uses too): every fetched file against the release document's digest
+# and against SHA256SUMS; then the linux build run and asked, so its anchorctl
+# must refuse `root` (exit 2, `unknown command "root"`), the pair it extracts
+# must be the one `conflux version` names, and that anchord's -h must name
+# -socket. Any of it failing fails the build.
 # ---------------------------------------------------------------------------
-FROM ${NODE_BASE} AS anchorbins
 
-# root for this stage, whatever the base ends on: the FIPS base ends on
-# `USER node`, which cannot chmod what COPY wrote.
+# A channel's newest release, from GitHub.
+#
+# CONFLUX_RELEASE is the cache key: the SHA-256 of the release's SHA256SUMS
+# (`sha256:<hex>`), the digest GitHub lists for it, which setup.sh and CI read
+# before they build. As a build argument it decides whether the stage below is
+# run again: a new release of the channel is a new value, staged afresh, and the
+# same release reuses what was staged, so this stage is never answered from a
+# stale layer and never fetches what it already has. The stage refuses a release
+# whose SHA256SUMS is no longer that one, so a tag republished in between fails
+# the build instead of mixing two. Every fetch here is tried again on a 5xx or
+# no answer, which GitHub's release downloads give often enough
+# (src/conflux/conflux.release.ts, RetryPolicy).
+FROM ${NODE_BASE} AS conflux-github
+ARG CONFLUX_CHANNEL
+ARG CONFLUX_RELEASE=
+
+# root for the build stages, whatever the base ends on: the FIPS base ends on
+# `USER node`, which cannot create /opt/conflux.
 USER root
 
-COPY --from=anchorbin anchord-linux-amd64   /out/anchord
-COPY --from=anchorbin anchorctl-linux-amd64 /out/anchorctl
+# The two files staging is, and nothing else of the source: a change anywhere
+# else must not fetch the release again.
+WORKDIR /stage
+COPY src/conflux/conflux.release.ts src/conflux/conflux.release.ts
+COPY scripts/conflux.mjs scripts/conflux.mjs
 
+# Node runs the module directly, its types stripped. NODE_USE_ENV_PROXY so a
+# build behind a proxy (HTTPS_PROXY, a predefined build argument) reaches GitHub.
 RUN set -eu; \
-    chmod 0755 /out/anchord /out/anchorctl; \
-    # A binary that cannot run here fails now rather than at the first boot,
-    # where it presents as an API that cannot spawn its daemon.
-    /out/anchord -h 2>&1 | grep -q -- '-socket'; \
-    # And anchorctl must be the *locked* build. An unrestricted anchoradmin
-    # renamed to anchorctl would ship a realm-root minting tool into every
-    # deployment -- the one mistake with no way back. Asked rather than read
-    # off its help, as anchor's scripts/client-is-locked.sh asks: the lockdown
-    # build answers `root` as an unknown command, with exit status 2.
-    if out=$(/out/anchorctl -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1); \
-      then status=0; else status=$?; fi; \
-    if [ "$status" -ne 2 ] || ! printf '%s' "$out" | grep -q 'unknown command "root"'; then \
-      echo "bin/anchorctl-linux-amd64 is not the lockdown build: asked for 'root', it answered (exit $status) $out" >&2; \
-      exit 1; \
-    fi
+    case "${CONFLUX_CHANNEL}" in \
+      latest|dev-latest) ;; \
+      *) echo "CONFLUX_CHANNEL must be latest or dev-latest here, not '${CONFLUX_CHANNEL}'" >&2; exit 1 ;; \
+    esac; \
+    case "${CONFLUX_RELEASE}" in \
+      sha256:????????????????????????????????????????????????????????????????) ;; \
+      *) echo "CONFLUX_RELEASE is '${CONFLUX_RELEASE}', and wants the release of ${CONFLUX_CHANNEL} to stage: sha256: and the SHA-256 of its SHA256SUMS. ./setup.sh reads it before it builds; by hand, --build-arg CONFLUX_RELEASE=sha256:\$(curl -fsSL --retry 5 https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS | sha256sum | cut -c1-64)" >&2; exit 1 ;; \
+    esac; \
+    NODE_USE_ENV_PROXY=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
+      stage --channel "$CONFLUX_CHANNEL" --out /opt/conflux --release "$CONFLUX_RELEASE"
+
+FROM conflux-github AS conflux-latest
+FROM conflux-github AS conflux-dev-latest
+
+# A conflux handed over, which setup.sh --conflux copies into api/conflux-local/
+# (gitignored) before it builds: one linux/amd64 build as `conflux`, or a release
+# directory's SHA256SUMS and the builds it lists. Nothing is fetched, and the
+# release is marked local: the API runs it, hands it out, and never asks GitHub
+# for another. What is asked of its linux build is the same.
+FROM ${NODE_BASE} AS conflux-local
+USER root
+WORKDIR /stage
+COPY src/conflux/conflux.release.ts src/conflux/conflux.release.ts
+COPY scripts/conflux.mjs scripts/conflux.mjs
+COPY conflux-local/ /tmp/conflux-local/
+RUN set -eu; \
+    from=/tmp/conflux-local; \
+    [ ! -f "$from/conflux" ] || from="$from/conflux"; \
+    node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
+      stage-local --from "$from" --out /opt/conflux
+
+# Built with no channel: said here, rather than as an image nobody can pull.
+FROM ${NODE_BASE} AS conflux-unset
+RUN echo "CONFLUX_CHANNEL is not set. Run ./setup.sh, which takes it from the branch (main: latest, dev: dev-latest), or setup.sh --conflux FILE for a local conflux." >&2; exit 1
+
+FROM conflux-${CONFLUX_CHANNEL} AS conflux
 
 # ---------------------------------------------------------------------------
 # Stage 1: dependencies
@@ -120,11 +175,16 @@ COPY --from=build --chown=node:node /srv/app/package.json ./package.json
 # the folder exists rather than trusting this line to have been kept.
 COPY --from=build --chown=node:node /srv/app/drizzle      ./drizzle
 
-# Root-owned and not writable by the uid that executes them. This API supervises
-# anchord, so a supervisor that could rewrite its own daemon is one that hands an
-# RCE a persistent foothold for free.
-COPY --from=anchorbins --chown=root:root --chmod=0755 /out/anchord   /usr/local/bin/anchord
-COPY --from=anchorbins --chown=root:root --chmod=0755 /out/anchorctl /usr/local/bin/anchorctl
+# The release the image was built with: every build GET /conflux hands out, and
+# the anchord the API supervises (/opt/conflux/anchord), until the updater fetches
+# a newer one into the conflux volume. Root-owned and not writable by the uid that
+# runs it: this API supervises anchord, so a supervisor that could rewrite its own
+# daemon is one that hands an RCE a persistent foothold for free. Whatever the API
+# writes, every boot has this to fall back on, and a release kept in the volume
+# runs again only once GitHub vouches for its bytes (AnchorBinary).
+COPY --from=conflux --chown=root:root --chmod=0555 /opt/conflux /opt/conflux
+# The lockdown anchorctl, for an operator in the container.
+RUN ln -s /opt/conflux/anchorctl /usr/local/bin/anchorctl
 
 # The one place this container writes: the daemon's socket, its token, its pid
 # file, and the directory -credentials-dir confines it to.
@@ -137,6 +197,12 @@ COPY --from=anchorbins --chown=root:root --chmod=0755 /out/anchorctl /usr/local/
 RUN mkdir -p /var/lib/anchor/creds \
     && chown -R node:node /var/lib/anchor \
     && chmod 700 /var/lib/anchor /var/lib/anchor/creds
+
+# The conflux releases the updater fetched since the image was built, for the
+# same reason: the conflux volume lands here, and must find it owned by `node`.
+RUN mkdir -p /var/lib/conflux \
+    && chown node:node /var/lib/conflux \
+    && chmod 700 /var/lib/conflux
 
 # The collector's per-node credential file, shared with the collector container.
 #
@@ -151,8 +217,13 @@ RUN mkdir -p /srv/app/collector \
     && chown node:node /srv/app/collector \
     && chmod 700 /srv/app/collector
 
+ARG CONFLUX_CHANNEL
 ENV NODE_ENV=production
 ENV PORT=3001
+# The channel this image was built for, which the updater keeps current, or
+# `local`. Not a setting: an image of dev's runs dev-latest, and the release in
+# /opt/conflux is that channel's.
+ENV CONFLUX_CHANNEL=${CONFLUX_CHANNEL}
 
 USER node
 EXPOSE 3001

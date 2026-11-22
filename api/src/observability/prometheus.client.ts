@@ -131,8 +131,8 @@ export class PrometheusClient {
     const base = this.base();
     if (!base) {
       throw new ServiceUnavailableException(
-        'No metrics store is configured (GUARDIAN_PROMETHEUS_URL), so there is ' +
-          'nothing to read node state from.',
+        'No metrics store is configured (GUARDIAN_PROMETHEUS_URL), so node ' +
+          'state cannot be read.',
       );
     }
 
@@ -148,13 +148,13 @@ export class PrometheusClient {
 
       throw new ServiceUnavailableException(
         'The metrics store is unreachable, so node state cannot be read. This ' +
-          'says nothing about whether the nodes themselves are reporting.',
+          'does not indicate whether the nodes are reporting.',
       );
     }
 
     if (!response.ok) {
       throw new ServiceUnavailableException(
-        `The metrics store answered ${response.status} to a query.`,
+        `The metrics store returned HTTP ${response.status} to a query.`,
       );
     }
 
@@ -169,13 +169,13 @@ export class PrometheusClient {
         `Prometheus sent an unreadable answer: ${(error as Error).message}`,
       );
       throw new ServiceUnavailableException(
-        'The metrics store sent an answer that could not be read.',
+        'The metrics store returned a response that could not be parsed.',
       );
     }
 
     if (payload?.status !== 'success') {
       throw new ServiceUnavailableException(
-        'The metrics store refused the query.',
+        'The metrics store rejected the query.',
       );
     }
 

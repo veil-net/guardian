@@ -5,9 +5,9 @@
 # same reason: restarting the container is the reboot, and what comes back up
 # with nothing typed is the property worth testing.
 #
-# conflux is the published release, checked against ci/system/conflux.lock.json
-# by run.sh before it is copied into this build's context: a pinned build, so it
-# accepts exactly the production-chained tree the suite's credential belongs to.
+# conflux is the one run.sh was given, copied into this build's context: CI's
+# build around the pair pinned to the CI tree (ci/conflux-build.sh), so it
+# accepts exactly the tree the suite's credential belongs to.
 #
 # nftables because a machine told to serve a network is a router, and anchor
 # sets the host up to forward with nft (anchor's internal/hostsetup).
@@ -16,7 +16,7 @@
 # turns on the ones a machine plays, with /etc/guardian-system/machine.env
 # naming its overlay address and its traffic targets. Every one binds to the
 # overlay address alone, so an answer proves the overlay carried it.
-ARG DEBIAN_BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 FROM ${DEBIAN_BASE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

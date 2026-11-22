@@ -10,14 +10,16 @@
 import * as React from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { BanIcon } from "lucide-react"
-import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { InfoTip } from "@/components/console/info-tip"
+import { ProblemText } from "@/components/console/form-field"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
+import { OwnerEdit } from "@/components/console/protect/owner"
+import { StateMark } from "@/components/console/protect/vocabulary"
 import { useMoveTaints, useNodeCompartments, useNodeSubnets, useSetSubnets } from "@/hooks/use-control"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import type { ApiCompartments, ApiSubnets } from "@/lib/guardian/api-types"
@@ -26,7 +28,12 @@ import { splitList, taintsProblem } from "@/lib/guardian/taints"
 
 /** A set of compartments as a person reads it. */
 export function describeTaints(taints: string[]) {
-  return taints.length ? taints.join(", ") : "the realm’s default compartment"
+  return taints.length ? taints.join(", ") : "Default compartment"
+}
+
+/** The same, in mono when it names compartments and in words when it is the default. */
+function TaintsMark({ taints }: { taints: string[] }) {
+  return <span className={taints.length ? "font-mono" : undefined}>{describeTaints(taints)}</span>
 }
 
 /** Where a node sits now: where it was moved, or else where it was commissioned. */
@@ -34,8 +41,8 @@ export function currentTaints(c: ApiCompartments) {
   return c.moved ? c.moved.taints : c.commissioned
 }
 
-/** One control: its name and why on the left, the value and its edit on the right. */
-function ControlRow({
+/** One row of a sheet's facts that change: its name and why on the left, the value and its edit on the right. */
+export function ControlRow({
   label,
   info,
   children,
@@ -45,17 +52,17 @@ function ControlRow({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-1 border-t py-2.5 text-xs first:border-t-0 sm:flex-row sm:gap-2.5">
-      <dt className="flex w-26 shrink-0 items-center gap-1.5 text-muted-foreground sm:h-6">
+    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-3 border-b py-2.5 text-xs max-sm:min-h-11">
+      <dt className="flex min-h-6 items-center gap-1 text-muted-foreground">
         {label}
         {info && <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip>}
       </dt>
-      <dd className="min-w-0 flex-1">{children}</dd>
+      <dd className="min-w-0">{children}</dd>
     </div>
   )
 }
 
-/** The value at rest, with its pencil when the operator may change it. */
+/** The value at rest, with its pencil when the operator may change it. Its children set their own font. */
 function AtRest({
   children,
   editLabel,
@@ -70,7 +77,7 @@ function AtRest({
 }) {
   return (
     <motion.div {...swap} className="flex min-h-6 min-w-0 items-center gap-1.5">
-      <span className="min-w-0 font-mono wrap-anywhere">{children}</span>
+      <span className="min-w-0 wrap-anywhere">{children}</span>
       {editLabel && onEdit && <EditButton ref={pencil} label={editLabel} onClick={onEdit} />}
     </motion.div>
   )
@@ -90,55 +97,90 @@ function Facts({ facts }: { facts: [string, React.ReactNode][] }) {
   )
 }
 
-/** The node's controls, as rows of its facts. Nothing for a role that may neither see nor change them. */
-export function NodeControls({ n }: { n: NodeView }) {
+/**
+ * Who answers for the node, where it sits and what it serves, as rows of its
+ * facts, each edited in place: its owner (a manager's), its compartments (an
+ * admin's) and its networks (a manager's, with console control). Whether its
+ * realm lets it in is `NodeAccess`, on the sheet's Access tab.
+ */
+export function PlacementRows({ n }: { n: NodeView }) {
   const g = useConsole()
   return (
     <div className="flex flex-col">
-      <dl aria-label={`${n.name} controls`} className="flex flex-col">
+      <dl aria-label={`${n.name} owner and placement`} className="flex flex-col">
+        <ControlRow
+          label="Owner"
+          info="The person responsible for this node: whoever commissioned it, until a manager transfers ownership. Ownership grants no permissions."
+        >
+          <OwnerEdit n={n} />
+        </ControlRow>
         <CompartmentsRow n={n} />
         {g.can.commission && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
-        <AccessRow n={n} />
       </dl>
       {g.cliControl && g.can.commission && (
-        <p className="border-t pt-2.5 text-xs/relaxed text-foreground/60">
-          Console control is off on this guardian: block, move and serve {n.name} from conflux, with a control
-          credential from its realm&apos;s page.
+        <p className="pt-2.5 text-xs/relaxed text-foreground/60">
+          Console control is off on this guardian. Block {n.name}, move its compartments and set its networks from
+          the conflux CLI, with a control credential from Access or the realm page.
         </p>
       )}
     </div>
   )
 }
 
+/** Whether the node's realm lets it in, and for an admin the button that changes that. */
+export function NodeAccess({ n }: { n: NodeView }) {
+  return (
+    <dl aria-label={`${n.name} access`} className="flex flex-col">
+      <AccessRow n={n} />
+    </dl>
+  )
+}
+
 function CompartmentsRow({ n }: { n: NodeView }) {
   const g = useConsole()
-  // Sealed, and an admin's to read: where it sits says which machines can reach which.
+  // Sealed, and an admin's to read: where it sits says which nodes can reach which.
   const compartments = useNodeCompartments(n, g.can.realm)
-  const c = compartments.data
-  const canMove = g.can.realm && !n.revoked && !g.cliControl && !!c
-  const { editing, pencil, open, close } = useEditing()
-
-  const atRest = c
-    ? `${describeTaints(currentTaints(c))}${c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}`
-    : n.taints === null
-      ? "sealed · set at commissioning"
-      : n.taints.join(", ") || "—"
-
   return (
     <ControlRow
       label="Compartments"
-      info="Members exchange data only when one carries every compartment the other does. A move needs no restart."
+      info="Nodes exchange data only when one carries every compartment the other carries. Moving a node requires no restart."
     >
-      <AnimatePresence mode="wait" initial={false}>
-        {editing && c ? (
-          <MoveForm key={`edit:${c.moved?.gen ?? "0"}`} n={n} c={c} onDone={close} />
-        ) : (
-          <AtRest key="view" editLabel={canMove ? "compartments" : undefined} onEdit={open} pencil={pencil}>
-            {atRest}
-          </AtRest>
-        )}
-      </AnimatePresence>
+      <CompartmentsEdit n={n} c={compartments.data} />
     </ControlRow>
+  )
+}
+
+/**
+ * Where a node sits, and for an admin with console control the pencil that
+ * moves it, in place: the sheet's row, and each node on Access. `label`
+ * names the edit where more than one is on screen.
+ */
+export function CompartmentsEdit({ n, c, label = "compartments" }: { n: NodeView; c: ApiCompartments | undefined; label?: string }) {
+  const g = useConsole()
+  const canMove = g.can.realm && !n.revoked && !g.cliControl && !!c
+  const { editing, pencil, open, close } = useEditing()
+
+  const atRest = c ? (
+    <>
+      <TaintsMark taints={currentTaints(c)} />
+      <span className="text-muted-foreground">{c.moved ? ` · moved ${ftime(c.moved.at)}` : " · as commissioned"}</span>
+    </>
+  ) : n.taints === null ? (
+    "Sealed · set at commissioning"
+  ) : (
+    <span className="font-mono">{n.taints.join(", ") || "—"}</span>
+  )
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing && c ? (
+        <MoveForm key={`edit:${c.moved?.gen ?? "0"}`} n={n} c={c} onDone={close} label={label} />
+      ) : (
+        <AtRest key="view" editLabel={canMove ? label : undefined} onEdit={open} pencil={pencil}>
+          {atRest}
+        </AtRest>
+      )}
+    </AnimatePresence>
   )
 }
 
@@ -147,7 +189,7 @@ function CompartmentsRow({ n }: { n: NodeView }) {
  * order, which the machine writes down, moves to and publishes. Its credential,
  * and every renewal, keep the set it was commissioned with.
  */
-function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: () => void }) {
+function MoveForm({ n, c, onDone, label }: { n: NodeView; c: ApiCompartments; onDone: () => void; label: string }) {
   const g = useConsole()
   const [typed, setTyped] = React.useState(currentTaints(c).join(", "))
   const [error, setError] = React.useState("")
@@ -159,7 +201,7 @@ function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: (
     if (problem) return setError(problem)
     try {
       await move.mutateAsync({ node: n, taints })
-      g.flash(`${n.name} moved to ${describeTaints(taints)} · every member of ${n.realmName} holds it there as the move spreads.`)
+      g.flash(`${n.name} moved to ${taints.length ? taints.join(", ") : "the default compartment"}. The change propagates to every member of ${n.realmName}.`)
       onDone()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -168,7 +210,7 @@ function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: (
 
   return (
     <EditForm
-      label="compartments"
+      label={label}
       onSubmit={save}
       onCancel={onDone}
       pending={move.isPending}
@@ -182,7 +224,7 @@ function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: (
             className="underline underline-offset-2 hover:text-foreground"
             onClick={() => setTyped(c.commissioned.join(", "))}
           >
-            Use the commissioned set
+            Use commissioned set
           </button>
         )
       }
@@ -204,19 +246,19 @@ function MoveForm({ n, c, onDone }: { n: NodeView; c: ApiCompartments; onDone: (
           setTyped(e.target.value)
           setError("")
         }}
-        placeholder="empty: the realm’s default compartment"
+        placeholder="Empty for the default compartment"
         autoComplete="off"
         autoFocus
       />
-      <span className="text-muted-foreground">Comma-separated, the whole set.</span>
+      <span className="text-muted-foreground">Comma-separated; replaces the whole set.</span>
     </EditForm>
   )
 }
 
 const SOURCE: Record<ApiSubnets["source"], string> = {
-  machine: "its own configuration",
-  console: "this console",
-  cli: "an operator’s CLI",
+  machine: "Node configuration",
+  console: "This console",
+  cli: "Operator CLI",
 }
 
 /** Whose list a node serves, and since when. */
@@ -226,10 +268,10 @@ function sourceOf(s: ApiSubnets) {
 }
 
 /**
- * What a node serves to its realm. Asking is an order to the machine through
+ * What a node serves to its realm. Asking is an order to the node through
  * its realm's admin node, so it is asked only when the operator edits it, and
- * overwritten whole on Save. `conflux up --subnet` on the machine has the last
- * word.
+ * overwritten whole on Save. `conflux up --subnet` on the node takes
+ * precedence.
  */
 function NetworksRow({ n }: { n: NodeView }) {
   const { editing, pencil, open, close } = useEditing()
@@ -240,12 +282,12 @@ function NetworksRow({ n }: { n: NodeView }) {
   return (
     <ControlRow
       label="Networks"
-      info={`Members of ${n.realmName} reach these networks through ${n.name}, which forwards for them.`}
+      info={`Members of ${n.realmName} reach these networks through ${n.name}, which forwards their traffic.`}
     >
       <AnimatePresence mode="wait" initial={false}>
         {!editing ? (
           <AtRest key="view" editLabel="networks" onEdit={open} pencil={pencil}>
-            {served ?? <span className="font-sans text-muted-foreground">asked of {n.name} when you edit</span>}
+            {served !== null ? <span className="font-mono">{served}</span> : <span className="text-muted-foreground">Queried from {n.name} when edited</span>}
           </AtRest>
         ) : subnets.data ? (
           <ServeForm
@@ -260,13 +302,11 @@ function NetworksRow({ n }: { n: NodeView }) {
         ) : (
           <motion.div key="asking" {...swap} className="flex min-h-6 flex-wrap items-center gap-2">
             {subnets.error ? (
-              <span role="alert" className="text-destructive">
-                {subnets.error.message}
-              </span>
+              <ProblemText>{subnets.error.message}</ProblemText>
             ) : (
               <span className="flex items-center gap-1.5 text-muted-foreground">
                 <Spinner aria-hidden className="size-3.5" />
-                Asking {n.name} through {n.realmName}’s admin node…
+                Querying {n.name} through the {n.realmName} admin node…
               </span>
             )}
             <Button type="button" size="sm" variant="ghost" onClick={close}>
@@ -287,8 +327,8 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
 
   async function save() {
     const subnets = splitList(typed)
-    if (subnets.length > 64) return setError("A machine serves at most 64 entries.")
-    if (new Set(subnets).size !== subnets.length) return setError("An entry is named twice.")
+    if (subnets.length > 64) return setError("A node can serve at most 64 entries.")
+    if (new Set(subnets).size !== subnets.length) return setError("An entry is listed twice.")
     try {
       const done = await set.mutateAsync({ node: n, subnets })
       const offered = done.offered.length ? done.offered.join(", ") : "nothing"
@@ -313,9 +353,9 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
         facts={[
           ["Serving now", s.offered.length ? s.offered.join(", ") : "nothing"],
           ...(s.withheld.length
-            ? ([["Withheld", `${s.withheld.join(", ")} · not on the machine when it started`]] as [string, string][])
+            ? ([["Withheld", `${s.withheld.join(", ")} · not present on the node at startup`]] as [string, string][])
             : []),
-          ["List from", sourceOf(s)],
+          ["Set by", sourceOf(s)],
         ]}
       />
       <Input
@@ -327,33 +367,35 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
           setTyped(e.target.value)
           setError("")
         }}
-        placeholder="empty: serve nothing"
+        placeholder="Empty to serve no networks"
         autoComplete="off"
         autoFocus
       />
       <span className="flex items-center gap-1.5 text-muted-foreground">
-        Comma-separated. Replaces the whole list.
-        <InfoTip label="What a network can be">
-          An interface name, a private network the machine is on, or * for every one. Bind one to compartments as
-          lan0@finance.
+        Comma-separated; replaces the whole list.
+        <InfoTip label="Accepted network formats">
+          An interface name, a private network the node is on, or * for all of them. Bind a network to compartments
+          as lan0@finance.
         </InfoTip>
       </span>
     </EditForm>
   )
 }
 
-/** Whether its realm lets it in, and the one button that changes that. */
+/** Whether its realm lets it in, as the dot and the word, and the one button that changes that. */
 function AccessRow({ n }: { n: NodeView }) {
   const g = useConsole()
   const canBlock = g.can.realm && !g.cliControl
-  if (!n.block && !canBlock) return null
   return (
-    <ControlRow label="Access">
+    <ControlRow label="Access" info="A blocked node is rejected by every member of its realm at once, without waiting for its credential to expire.">
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1.5">
-        <span className={cn("min-w-0 flex-1", n.block && "font-mono wrap-anywhere text-destructive")}>
-          {n.block
-            ? `Blocked ${ftime(n.block.since)} · ${n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “${n.block.reason}”`
-            : "Not blocked"}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <StateMark state={n.block ? { tone: "bad", word: "Blocked" } : { tone: "ok", word: "Not blocked" }} className="text-sm" />
+          {n.block && (
+            <span className="wrap-anywhere text-muted-foreground">
+              Since {ftime(n.block.since)} · {n.block.until ? `until ${ftime(n.block.until)}` : "until unblocked"} · “{n.block.reason}”
+            </span>
+          )}
         </span>
         {canBlock &&
           (n.block ? (
@@ -363,7 +405,7 @@ function AccessRow({ n }: { n: NodeView }) {
           ) : (
             <Button size="sm" variant="destructive" onClick={() => g.openModal({ kind: "block", nodeId: n.id })}>
               <BanIcon data-icon="inline-start" />
-              Block
+              Block node
             </Button>
           ))}
       </div>

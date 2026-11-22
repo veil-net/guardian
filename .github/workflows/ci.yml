@@ -1,40 +1,40 @@
 # What CI verifies is that the code builds and runs: the API's build and unit
 # suite, the console's typecheck and browser suite, the deployment's
-# configuration resolving, and every image building. Utility checks -- ESLint,
-# Prettier, ShellCheck, `caddy fmt`, actionlint, dependency and licence scans,
-# the proto check -- run locally, in the maintenance pass
-# (.claude/skills/guardian-maintenance), not here.
+# configuration resolving, every image building, and the whole product working
+# with real machines (the system suite). Utility checks -- ESLint, Prettier,
+# ShellCheck, `caddy fmt`, actionlint, dependency and licence scans, the proto
+# check -- run locally, in the maintenance pass (.claude/skills/guardian-maintenance),
+# not here.
 #
-# Every job runs on the organisation's self-hosted runner, each check in a
-# container: the runner needs Docker and nothing else, a result does not depend
-# on what happens to be installed on the machine, and nothing left in the
-# checkout is owned by root (which would break the next checkout on a machine
-# that outlives the job).
+# On pull requests, into dev and into main (docs/ci.md, "Branches"); a merge runs
+# nothing, and a push to main runs back-merge.yml alone. Every job runs on the
+# organisation's self-hosted runner, each check in a container: the runner needs
+# Docker and nothing else, a result does not depend on what happens to be
+# installed on the machine, and nothing left in the checkout is owned by root.
 #
-# The anchor pair is never committed. The `anchor` job gets it once per run
-# (.github/actions/anchor-bins) and hands it to the jobs that need it as an
-# artifact: the pinned pair from anchor's `shelf` release, verified against its
-# manifest, which the API image bakes in and every suite runs. Nothing here is
-# ever unpinned: a pinned anchord issues only beneath its own genesis, so the
-# suites issue beneath the realm credential below rather than minting a tree.
-# A failed fetch is a red run.
+# The channel is the base's: conflux `latest` into main and `dev-latest` into dev,
+# as setup.sh deploys each branch. The API image is built from that channel's real
+# release (image-api), which is what a deployment runs.
 #
-# Two credentials, no more: the anchor GitHub App's one-hour read token (secrets
-# ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), and GUARDIAN_SYSTEM_CREDENTIAL, the
-# dedicated offline realm credential the unit suite signs beneath and the system
-# suite runs its sealed stack on -- `guardian.credentials` on a maintainer's
-# machine. Anybody who can push a branch to this repository can read both, as
-# with any repository secret; neither goes near a fork.
+# The suites run on the CI tree (ci/tree/): a realm tree minted with anchor's own
+# tools, whose guardian credential is committed, since nothing real trusts it.
+# A pinned anchord signs only beneath its own genesis, and every anchord anchor
+# publishes is pinned to the production or the dev genesis, so the suites run a
+# pair built here from anchor's source at the commit api/proto/anchor.lock.json
+# names, pinned to ci/tree/genesis.pin (`anchor`, ci/anchor-pair.sh), and the
+# system suite a conflux built from the channel release's own commit around that
+# pair (`conflux`, ci/conflux-build.sh). Both are kept on the runner, so a pull
+# request that changes neither builds nothing.
+#
+# One credential: the anchor GitHub App's one-hour token, which reads anchor's
+# source (secrets ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY). Anybody who can push a
+# branch to this repository can read it, as with any repository secret; it never
+# goes near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
 # from forks, and this refusal is the belt beside that, since running a
 # stranger's code here is worth refusing on its own.
-#
-# The system suite (ci/system/) runs the whole product on every pull request:
-# setup.sh's stack, sealed off from everything but its own machines, on the
-# pinned pair and conflux's locked release, with real sub-realms, real machines
-# exchanging data, and every role through the console.
 #
 # Two suites stay manual, and run in the maintenance pass:
 #   - the API's e2e suite (api: pnpm test:e2e) needs setup.sh's secrets and the
@@ -45,8 +45,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -58,34 +56,56 @@ concurrency:
 
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
-  NODE_IMAGE: node:24-trixie-slim
+  NODE_IMAGE: node:26-trixie-slim
+  # The base's conflux channel: main deploys `latest`, dev `dev-latest`.
+  CONFLUX_CHANNEL: ${{ (github.base_ref || github.ref_name) == 'main' && 'latest' || 'dev-latest' }}
 
 jobs:
+  # anchor's linux pair, from its source at the lock's commit, pinned to the CI tree.
   anchor:
-    name: Anchor · pinned pair
+    name: Anchor · pair pinned to the CI tree
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/anchor-bins
+      - name: the anchor commit the proto lock names
+        id: lock
+        run: |
+          echo "commit=$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
+      # anchor is private: a one-hour token from the organisation's GitHub App, which
+      # reads its contents and nothing else.
+      - name: a token that can read anchor
+        id: app
+        uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ vars.ANCHOR_APP_CLIENT_ID }}
           app-id: ${{ secrets.ANCHOR_APP_ID }}
           private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}
+          owner: veil-net
+          repositories: anchor
+          permission-contents: read
+      - uses: actions/checkout@v7
+        with:
+          repository: veil-net/anchor
+          ref: ${{ steps.lock.outputs.commit }}
+          token: ${{ steps.app.outputs.token }}
+          path: .anchor-src
+          persist-credentials: false
+      - name: build the pair, or take the one kept for this commit and pin
+        run: ci/anchor-pair.sh .anchor-src bin
       - uses: actions/upload-artifact@v7
         with:
-          name: anchor-pinned
+          name: anchor-pair
           path: bin/
           retention-days: 1
           if-no-files-found: error
 
-  # The build itself is image-api's: the Dockerfile runs the same `nest build`
-  # over the same sources, so building here too would only build it twice.
-  api:
-    name: API · unit
+  # conflux, from its source at the commit the channel's release was built from,
+  # around that pair: what the system suite's machines and API image run.
+  conflux:
+    name: conflux · ${{ github.base_ref == 'main' && 'latest' || 'dev-latest' }}'s source around the CI pair
     needs: anchor
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
@@ -94,24 +114,67 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The unit suite drives the pinned anchord (src/testing/credential.ts),
-      # signing beneath the repository's realm credential. Without either it
-      # fails rather than skips.
+      - name: the commit conflux's ${{ env.CONFLUX_CHANNEL }} release was built from
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/veil-net/conflux/releases/tags/${CONFLUX_CHANNEL}" |
+            sed -n 's/.*"target_commitish": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -1)
+          [ -n "$commit" ] || { echo "::error::conflux's ${CONFLUX_CHANNEL} release names no commit"; exit 1; }
+          echo "conflux ${CONFLUX_CHANNEL} is ${commit}"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: veil-net/conflux
+          ref: ${{ steps.release.outputs.commit }}
+          path: .conflux-src
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: anchor-pinned
+          name: anchor-pair
           path: bin
       # An artifact keeps no file modes.
       - run: chmod 0755 bin/*
-      - name: the realm credential, for this job only
-        env:
-          GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
-        run: (umask 077 && printf '%s' "$GUARDIAN_SYSTEM_CREDENTIAL" > guardian.credentials)
+      - name: build conflux around the pair, or take the one kept
+        run: ci/conflux-build.sh .conflux-src bin conflux-ci/conflux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: conflux-ci
+          path: conflux-ci/
+          retention-days: 1
+          if-no-files-found: error
+
+  # The build itself is image-api's: the Dockerfile runs the same `nest build`
+  # over the same sources, so building here too would only build it twice.
+  api:
+    name: API · unit
+    needs: [anchor, conflux]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The unit suite drives the pair pinned to the CI tree (src/testing/credential.ts),
+      # signing beneath ci/tree/guardian.credentials. Without the pair it fails
+      # rather than skips.
+      - uses: actions/download-artifact@v8
+        with:
+          name: anchor-pair
+          path: bin
+      # The certificate specs run conflux cert (src/pki/pki.tool.spec.ts), from the
+      # conflux built around the pair; without it they fail rather than skip.
+      - uses: actions/download-artifact@v8
+        with:
+          name: conflux-ci
+          path: conflux-ci
+      # An artifact keeps no file modes.
+      - run: chmod 0755 bin/* conflux-ci/conflux
       - name: Unit tests
-        run: ci/run.sh "$NODE_IMAGE" api pnpm exec jest
-      - name: the credential goes with the job
-        if: always()
-        run: rm -f guardian.credentials
+        run: ci/run.sh "$NODE_IMAGE" api pnpm test
 
   app:
     name: App · typecheck
@@ -170,6 +233,19 @@ jobs:
       - name: Compose file resolves
         run: |
           env="${RUNNER_TEMP}/guardian.env"
+          # The template is filled in by a deployment, never in the repository:
+          # a host committed here would satisfy setup.sh's "not set" check for
+          # everybody, and a deployment's own values would ship as defaults.
+          for key in GUARDIAN_HOST GUARDIAN_HOST_IP; do
+            if ! grep -qx "${key}=" .env.example; then
+              echo "::error file=.env.example::${key} must be empty in the template"
+              exit 1
+            fi
+          done
+          if ! grep -qx 'GUARDIAN_INGRESS=direct' .env.example; then
+            echo "::error file=.env.example::GUARDIAN_INGRESS must default to direct"
+            exit 1
+          fi
           sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
           {
             echo KC_IMPORT_REALM_FILE=standalone.json
@@ -178,6 +254,7 @@ jobs:
             echo KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth
             echo GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443
             echo NODE_UID=1000
+            echo GUARDIAN_LOGIN_BANNER=on
           } >> "$env"
           out="$(docker compose --env-file "$env" config --quiet 2>&1)"
           [ -z "$out" ] || printf '%s\n' "$out"
@@ -187,7 +264,7 @@ jobs:
           fi
       # The system suite's override over the same file: it must leave nothing
       # published and no network with a way off the host, or the run is not
-      # sealed and its production-chained credential could be presented.
+      # sealed.
       - name: The system suite's stack is sealed
         run: |
           env="${RUNNER_TEMP}/system.env"
@@ -199,6 +276,7 @@ jobs:
             echo KEYCLOAK_PUBLIC_URL=https://guardian.test/auth
             echo GUARDIAN_OTLP_ENDPOINT=guardian.test:443
             echo NODE_UID=1000
+            echo GUARDIAN_LOGIN_BANNER=on
           } >> "$env"
           docker compose --env-file "$env" -f docker-compose.yml -f ci/system/compose.system.yml config --format json \
             | docker run --rm -i "$NODE_IMAGE" node -e '
@@ -220,16 +298,17 @@ jobs:
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
               -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f \
+              caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee \
               caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done
 
-  # The API image apart from the rest, because it alone waits for the anchor
-  # pair: the others start at once.
+  # The API image as a deployment builds it: from the newest release of the
+  # base's conflux channel, fetched and verified by the Dockerfile's conflux
+  # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
+  # business; the suites run the CI tree's builds instead.
   image-api:
-    name: Image · api
-    needs: anchor
+    name: Image · api, on conflux ${{ github.base_ref == 'main' && 'latest' || 'dev-latest' }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
@@ -241,14 +320,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: anchor-pinned
-          path: bin
-      - run: chmod 0755 bin/*
-      # bin/, as the named context docker-compose.yml gives it.
+      # The release to stage, read as setup.sh reads it: the SHA-256 of its
+      # SHA256SUMS, with GitHub's 5xx tried again. The image's own fetches retry too.
       - name: Build
-        run: docker build --build-context anchorbin=bin --tag "$TAG" api
+        run: |
+          sums=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS" | sha256sum | cut -c1-64)
+          echo "conflux ${CONFLUX_CHANNEL}: SHA256SUMS ${sums}"
+          docker build --build-arg "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}" --build-arg "CONFLUX_RELEASE=sha256:${sums}" --tag "$TAG" api
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
@@ -275,61 +354,46 @@ jobs:
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
 
-  # The whole product, sealed (ci/system/run.sh): setup.sh's stack with the CI
-  # realm credential, every network internal, the pinned pair, conflux's locked
-  # release on real machines in real sub-realms, and every role through the
-  # console. Pull requests only.
+  # The whole product, sealed (ci/system/run.sh): setup.sh's stack on the CI
+  # tree's credential, every network internal, the conflux job's build in the
+  # API image (setup.sh --conflux) and on real machines in real sub-realms, and
+  # every role through the console. Pull requests only.
   #
   # One run at a time per runner host, by a lock inside run.sh: a concurrency
-  # group here would cancel the queued runs rather than let them wait. With no
-  # credential configured it says so and passes, rather than fail every pull
-  # request on a repository that has not set one.
+  # group here would cancel the queued runs rather than let them wait.
   system:
     name: System · sealed stack, real machines, every role
-    needs: anchor
+    needs: conflux
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 120
     steps:
-      - id: gate
-        env:
-          CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
-        run: |
-          if [ -n "$CREDENTIAL" ]; then
-            echo run=true >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=System suite skipped::GUARDIAN_SYSTEM_CREDENTIAL is not set for this repository"
-            echo run=false >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.gate.outputs.run == 'true'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - if: steps.gate.outputs.run == 'true'
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: anchor-pinned
-          path: bin
-      - if: steps.gate.outputs.run == 'true'
-        run: chmod 0755 bin/*
+          name: conflux-ci
+          path: conflux-ci
+      # --evidence: a screenshot of each key page as the run reaches it, every
+      # [data-sensitive] field masked, into the report's evidence/ -- what the
+      # sealed stack and its real machines looked like, for whoever reviews it.
       - name: System suite
-        if: steps.gate.outputs.run == 'true'
-        env:
-          GUARDIAN_SYSTEM_CREDENTIAL: ${{ secrets.GUARDIAN_SYSTEM_CREDENTIAL }}
-        run: ci/system/run.sh --artifacts "${RUNNER_TEMP}/system-report"
+        run: ci/system/run.sh --conflux conflux-ci/conflux --artifacts "${RUNNER_TEMP}/system-report" --evidence
       # A cancelled job -- a superseded push, the timeout -- stops the docker
       # CLI, not the runner container it started, which would go on running the
       # suite and holding this host's lock. This removes it and what it made.
       - name: Clean up a cancelled run
-        if: cancelled() && steps.gate.outputs.run == 'true'
+        if: cancelled()
         run: |
           run="guardian-system-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker rm -f "${run}-runner" >/dev/null 2>&1 || true
           ci/system/sweep.sh --only "$run"
       # The HTML report and the stack's and machines' logs, redacted before they
-      # leave the run (ci/system/redact.py). No trace, video or unmasked screen.
+      # leave the run (ci/system/redact.py), and the masked evidence screenshots.
+      # No trace, video or unmasked screen.
       - name: Report
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: system-report

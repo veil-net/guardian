@@ -8,11 +8,13 @@ import {
   IsIP,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
 } from 'class-validator';
 
-import type { NodeRenewalRow, NodeRow } from '../database/schema';
+import { RangeQueryDto } from '../common/paging';
+import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
 
 const NAME = /^[A-Za-z0-9 _-]+$/;
 
@@ -57,8 +59,8 @@ const trim = () =>
  *
  * `address` and `taints` **are** here, and both are optional. The realm's range
  * still decides an address when none is given — lowest free first, inside the
- * transaction that inserts the row — and no taint is still a real answer meaning
- * "this guardian did not decide". What changed is that an operator who has
+ * transaction that inserts the row — and no taint is a real answer too: the
+ * realm's shared compartment. What changed is that an operator who has
  * already written a machine into a routing table, or who runs compartments
  * inside a realm, can say so at commissioning rather than editing each machine
  * afterwards.
@@ -133,9 +135,11 @@ export class CommissionNodeDto {
 
   /**
    * Whether the node exports flow records: who it talks to, on what port, and
-   * how much. On unless turned off here; the export block is start-time
-   * configuration, so turning it off later is an edit to the machine's
-   * `conflux.json` and a restart.
+   * how much. On unless turned off here. They are recorded by conflux's
+   * observer, which the console's commands start (`conflux up --observe`), so
+   * turning them off later is `conflux up --no-observe` on the machine, and on
+   * again for one commissioned with them off `conflux up --observe --export
+   * <collector>`: its export block says flows off until `--export` turns them on.
    */
   @IsOptional()
   @IsBoolean()
@@ -146,6 +150,34 @@ export class ListNodesDto {
   @IsOptional()
   @IsIn(['active', 'revoked'])
   status?: 'active' | 'revoked';
+
+  /** Only the machines this account owns: a Keycloak `sub`, a UUID. */
+  @IsOptional()
+  @IsUUID()
+  owner?: string;
+}
+
+/**
+ * Changing a node. Only its owner, for now: everything else a node is was
+ * decided at commissioning and is signed into its credential, or is an order
+ * to the machine through realm control.
+ */
+export class UpdateNodeDto {
+  /**
+   * The account that answers for this machine from now on: a Keycloak `sub`,
+   * a UUID, as `GET /accounts` lists it. An enabled person, never a service
+   * account. Checked as a UUID before it reaches a Keycloak path.
+   */
+  @IsUUID()
+  @trim()
+  owner!: string;
+}
+
+/** `?from&to&limit&cursor`, and `node` for one node's renewals alone. */
+export class RenewalHistoryQueryDto extends RangeQueryDto {
+  @IsOptional()
+  @IsUUID()
+  node?: string;
 }
 
 /**
@@ -154,7 +186,7 @@ export class ListNodesDto {
  */
 export class RenewNodeDto {
   @IsString()
-  @Matches(ANCHOR_ID, { message: 'anchorId must be an AnchorID' })
+  @Matches(ANCHOR_ID, { message: 'anchorId must be a valid anchor ID' })
   anchorId!: string;
 
   /**
@@ -199,9 +231,40 @@ export interface NodeView {
   revokedBy: string | null;
   revokedAt: string | null;
   lastRenewedAt: string | null;
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null };
 }
 
-export function toNodeView(row: NodeRow): NodeView {
+/**
+ * The columns a `NodeView` is built from, and all a listing reads: none of
+ * the sealed ones, and not the chain, which is tens of kilobytes a node.
+ */
+export const nodeViewColumns = {
+  id: nodes.id,
+  realmId: nodes.realmId,
+  name: nodes.name,
+  description: nodes.description,
+  anchorId: nodes.anchorId,
+  role: nodes.role,
+  publicAddr: nodes.publicAddr,
+  address: nodes.address,
+  notAfter: nodes.notAfter,
+  exports: nodes.exports,
+  flows: nodes.flows,
+  status: nodes.status,
+  issuedBy: nodes.issuedBy,
+  issuedAt: nodes.issuedAt,
+  revokedBy: nodes.revokedBy,
+  revokedAt: nodes.revokedAt,
+  lastRenewedAt: nodes.lastRenewedAt,
+  ownerSubject: nodes.ownerSubject,
+  ownerUsername: nodes.ownerUsername,
+};
+
+/** A node as a listing reads it: see `nodeViewColumns`. */
+export type NodeViewRow = Pick<NodeRow, keyof typeof nodeViewColumns>;
+
+export function toNodeView(row: NodeViewRow): NodeView {
   return {
     id: row.id,
     realmId: row.realmId,
@@ -220,6 +283,7 @@ export function toNodeView(row: NodeRow): NodeView {
     revokedBy: row.revokedBy,
     revokedAt: row.revokedAt?.toISOString() ?? null,
     lastRenewedAt: row.lastRenewedAt?.toISOString() ?? null,
+    owner: { subject: row.ownerSubject, username: row.ownerUsername },
   };
 }
 
@@ -254,6 +318,7 @@ export interface CommissionedNodeView {
  * somebody adds is the one that would have been leaked by a spread.
  */
 export interface RenewalView {
+  id: string;
   at: string;
   outcome: string;
   reason: string | null;
@@ -266,12 +331,42 @@ export interface RealmRenewalView extends RenewalView {
   nodeId: string;
 }
 
+/** One hour of a realm's last day: when it began, and how its renewals went. */
+export interface RenewalHour {
+  at: string;
+  renewed: number;
+  refused: number;
+}
+
+/**
+ * The furthest a node's renewals are counted: a count of this many means at
+ * least this many, so a revoked machine retrying every minute costs this many
+ * index entries rather than its whole history.
+ */
+export const RENEWAL_COUNT_CAP = 1000;
+
+/** `GET /realms/:realmId/renewals`: the realm's last day at a glance. */
+export interface RealmRenewalSummary {
+  /** The last 24 hours, an hour at a time, oldest first, counted in Postgres. */
+  hours: RenewalHour[];
+  /** The latest refusal in those 24 hours, or null. */
+  lastRefusal: RealmRenewalView | null;
+  /** Every node's latest attempt, revoked nodes' included, newest first. */
+  latest: RealmRenewalView[];
+  /**
+   * Every node's attempts ever, by node id, revoked nodes' included and a
+   * node with none as 0, counted no further than `RENEWAL_COUNT_CAP`.
+   */
+  counts: Record<string, number>;
+}
+
 export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {
   return { nodeId: row.nodeId, ...toRenewalView(row) };
 }
 
 export function toRenewalView(row: NodeRenewalRow): RenewalView {
   return {
+    id: row.id,
     at: row.at.toISOString(),
     outcome: row.outcome,
     reason: row.reason,

@@ -7,7 +7,8 @@
  * It draws on a canvas, so its colours are resolved from the theme of the
  * element it sits in — `--sidebar-primary` for the anchors, `--primary` for the
  * links and `--primary-foreground` for signals — rather than named here. It
- * holds a single still frame when the reader prefers reduced motion.
+ * holds a single still frame when the reader prefers reduced motion, and asks
+ * for no frames at all while that frame stands or while it is not laid out.
  */
 import * as React from "react"
 import { cn } from "cn"
@@ -159,12 +160,18 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
   let lastS = 0
   let drawnOnce = false
   let raf = 0
+  const host = cv.parentElement ?? cv
+  // A frame is asked for only while there is something to move. The mark
+  // sleeps when it is not laid out (the sign-in panel is hidden on a phone) and
+  // once a still frame is drawn, and wakes when its size changes: being laid
+  // out again, or needing the still frame redrawn at another size.
+  const wake = () => {
+    if (!raf) raf = requestAnimationFrame(frame)
+  }
+  const resized = new ResizeObserver(wake)
 
   const frame = (now: number) => {
-    raf = requestAnimationFrame(frame)
-    const host = cv.parentElement ?? cv
-    // Not laid out — the sign-in panel is hidden on a phone — so there is
-    // nothing to see: skip the frame rather than draw sixty a second for nobody.
+    raf = 0
     if (host.clientWidth === 0) return
     const S = Math.max(16, Math.round(Math.min(host.clientWidth || W, host.clientHeight || W)))
     if (lastS !== S) {
@@ -176,6 +183,7 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
     const dtReal = Math.min(0.05, Math.max(0, (now - last) / 1000))
     last = now
     if (still && drawnOnce) return
+    if (!still) raf = requestAnimationFrame(frame)
     const dt = still ? 0 : dtReal
     t += dt
 
@@ -537,8 +545,12 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
     drawnOnce = true
   }
 
-  raf = requestAnimationFrame(frame)
-  return () => cancelAnimationFrame(raf)
+  resized.observe(host)
+  wake()
+  return () => {
+    resized.disconnect()
+    cancelAnimationFrame(raf)
+  }
 }
 
 export function VeilnetMark({

@@ -30,8 +30,9 @@ const realmsQuery = () =>
     retry: retryUnlessAnswered,
   })
 
-function useRealms() {
-  return useQuery(realmsQuery())
+/** Not asked (`enabled` false) by an account holding no role, which the API would refuse. */
+function useRealms({ enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery({ ...realmsQuery(), enabled })
 }
 
 /** Mints a sub-realm of the guardian realm. `POST /realms`. Requires admin. */

@@ -4,6 +4,7 @@
  * its real request against it. One backend per browser session, in memory, so
  * one person's commissions — or one test's — never show up in another's.
  */
+import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -12,8 +13,9 @@ import type {
   ApiControlEvent,
   ApiNode,
   ApiRealm,
+  ApiRealmCompartments,
+  ApiRealmFlow,
   ApiRealmTelemetry,
-  ApiRenewal,
   ApiSubnets,
   ApiTelemetry,
   CommissionBody,
@@ -24,6 +26,7 @@ import {
   ACCOUNTS,
   adminNodeOf,
   BLOCKS,
+  CONFLUX,
   CONTROL_EVENTS,
   DEPLOYMENT,
   FIXTURE_TEMPORARY_PASSWORD,
@@ -37,9 +40,23 @@ import {
   telemetryFor,
   uptimeFor,
 } from "@/lib/guardian/fixtures"
+import { lowestFree } from "@/lib/guardian/address"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
-import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, REACH_CODE } from "@/lib/server/fixture-telemetry"
+import {
+  fixtureInventory,
+  fixtureAllRealmsCbom,
+  fixtureInventoryCbom,
+  fixtureInventoryCsv,
+  fixtureInventoryMachines,
+  fixtureInventoryPlan,
+  fixtureInventoryService,
+  inventoryQuery,
+  type Attachment,
+} from "@/lib/server/fixture-inventory"
+import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
+import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
+import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
 
 function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
@@ -80,6 +97,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     revokedBy: n.revokedBy,
     revokedAt: n.revokedAt,
     lastRenewedAt: n.lastRenewed,
+    owner: n.owner,
   }
 }
 
@@ -158,6 +176,26 @@ class Answer {
   ) {}
 }
 
+/** A file to save rather than JSON: an export, or a conflux build. */
+class Download {
+  constructor(readonly file: Attachment) {}
+}
+
+const HOUR = 3_600_000
+
+/** A renewal as the API answers it, its id stable for as long as the fixture lives. */
+function renewalOut(r: { at: string; nodeId: string; outcome: string; reason: string; source: string; anchor: string }) {
+  return {
+    id: `${r.nodeId}:${r.at}`,
+    nodeId: r.nodeId,
+    at: r.at,
+    outcome: r.outcome,
+    reason: r.reason || null,
+    sourceAddr: r.source,
+    presentedAnchorId: r.anchor,
+  }
+}
+
 /** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
 function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> {
   const out: Partial<T> = { ...record }
@@ -165,7 +203,18 @@ function withoutRealm<T extends { realm: string }>(record: T): Omit<T, "realm"> 
   return out as Omit<T, "realm">
 }
 
-export type FixtureBackend = (method: string, path: string, query: URLSearchParams, body: unknown) => { status: number; body: unknown }
+/**
+ * An answer: JSON, or with `headers` a file's text, which the BFF passes on as
+ * the API's own download would arrive (`Content-Type`, `Content-Disposition`).
+ */
+export type FixtureBackend = (
+  method: string,
+  path: string,
+  query: URLSearchParams,
+  body: unknown,
+  /** Who asks, as the fixture console was signed in: the audit area answers by it. */
+  caller?: FixtureCaller
+) => { status: number; body: unknown; headers?: Record<string, string> }
 
 /** `length` lower-case hex characters, stable for a seed: what the API prints a key or a taint as. */
 const hex = (seed: string, length: number) =>
@@ -198,8 +247,13 @@ function serve(name: string, entries: string[], lan: string | null, taints: stri
 }
 
 function createFixtureBackend(): FixtureBackend {
-  let realms = REALMS.map(toApiRealm)
-  let nodes = NODES.map((n) => toApiNode(n, realms))
+  // A tier whose chain buys no level (DEPLOYMENT.pathLen 0) never had a
+  // sub-realm, so the fixture fleet is its guardian realm alone, as a real one
+  // is. A downgrade -- sub-realms still there over pathLen 0 -- is the e2e
+  // suite's guardianAs({ pathLen: 0 }) over this fleet.
+  const tierRealms = REALMS.filter((r) => DEPLOYMENT.pathLen > 0 || r.depth === 0)
+  let realms = tierRealms.map(toApiRealm)
+  let nodes = NODES.filter((n) => realms.some((r) => r.id === n.realm)).map((n) => toApiNode(n, realms))
   const renewals = seedRenewals(NODES)
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
@@ -239,6 +293,8 @@ function createFixtureBackend(): FixtureBackend {
     ...(served[nodeId] ?? { entries: [], source: "machine", by: null, at: null, withheld: [], offered: [] }),
   })
   const me = accounts.find((a) => a.self)!
+  // The release this guardian serves, and where its updater stands: a check moves `checkedAt`.
+  let conflux = structuredClone(CONFLUX)
 
   const realmOf = (id: string) => {
     const r = realms.find((x) => x.id === id)
@@ -251,8 +307,42 @@ function createFixtureBackend(): FixtureBackend {
     return n
   }
 
-  function route(method: string, path: string, query: URLSearchParams, body: unknown): unknown {
+  // The certificate service: its authorities, what they issued, the endpoints probed.
+  const pki = createFixturePki()
+  // Keycloak's own records, as guardian keeps them.
+  const audit = createFixtureAudit(() => accounts)
+
+  function route(method: string, path: string, query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
+
+    // An outside auditor reaches who it is and the audits it is in, and nothing else.
+    if (caller.role === "external-auditor") {
+      if (method === "GET" && a === "auth" && id === "me")
+        return { subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007", username: "e.marsh", roles: ["guardian-external-auditor"] }
+      if (a !== "audit") throw new Refusal(403, "Forbidden resource")
+    }
+
+    if (a === "audit") {
+      let answer: unknown
+      try {
+        answer = audit(method, path.split("/").filter(Boolean), query, body, caller)
+      } catch (e) {
+        if (e instanceof AuditRefusal) throw new Refusal(e.status, e.message)
+        throw e
+      }
+      if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
+      return answer instanceof AuditFile ? new Download(answer.file) : answer
+    }
+
+    if (a === "pki") {
+      try {
+        const answer = pki(method, path.split("/").filter(Boolean), query, body)
+        return answer instanceof PkiFile ? new Download(answer.file) : answer
+      } catch (e) {
+        if (e instanceof PkiRefusal) throw new Refusal(e.status, e.message)
+        throw e
+      }
+    }
 
     if (method === "GET" && a === "guardian" && !id) {
       return {
@@ -289,11 +379,52 @@ function createFixtureBackend(): FixtureBackend {
       return {
         subject: me.id,
         username: SESSION.username,
-        roles: ladder.slice(ladder.indexOf(SESSION.role)).map((r) => `guardian-${r}`),
+        roles: ladder.slice(ladder.indexOf(caller.role && ladder.includes(caller.role) ? caller.role : (SESSION.role ?? "user"))).map((r) => `guardian-${r}`),
       }
     }
 
     if (a === "accounts") return accountsRoute(method, id, b, query, body)
+
+    // /conflux: the builds this guardian hands its machines, and an admin's check for a newer one.
+    if (a === "conflux") {
+      if (!id && method === "GET") return conflux
+      if (id === "check" && method === "POST") {
+        conflux = { ...conflux, status: { ...conflux.status, checkedAt: stamp() } }
+        return { changed: false, anchordRestarted: false, status: conflux.status }
+      }
+      if (id && method === "GET") {
+        if (id === "SHA256SUMS") {
+          const sums = conflux.binaries.map((x) => `${x.sha256}  ${x.name}`).join("\n")
+          return new Download({ type: "text/plain; charset=utf-8", filename: "SHA256SUMS", text: `${sums}\n` })
+        }
+        const file = conflux.binaries.find((x) => x.name === id)
+        if (!file) throw new Refusal(404, `No conflux file ${id}`)
+        // A stand-in: the fixtures carry the release's digests, not its bytes.
+        return new Download({ type: "application/octet-stream", filename: file.name, text: `fixture stand-in for ${file.name}\n` })
+      }
+    }
+
+    // /inventory/cbom: every realm's CBOM in one, auditor and up.
+    if (a === "inventory" && id === "cbom" && !b && method === "GET") {
+      return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
+    }
+
+    // /control-events(.csv): every realm's control record in one, archived realms' included.
+    if ((a === "control-events" || a === "control-events.csv") && !id && method === "GET") {
+      const tagged = controlEvents.map((e) => ({ ...withoutRealm(e), realmId: e.realm }))
+      if (a === "control-events") return fixturePage(tagged, query)
+      const names = new Map(realms.map((r) => [r.id, r.name]))
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName("control-events", query),
+        text: fixtureCsv(
+          ["at", "realm", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
+          tagged,
+          query,
+          (e) => [e.at, names.get(e.realmId) ?? e.realmId, e.actor, e.nodeId, e.action, e.outcome, JSON.stringify(e.details), e.message, e.sourceAddr]
+        ),
+      })
+    }
 
     if (a !== "realms") throw new Refusal(404, "Not an operator route.")
 
@@ -400,26 +531,137 @@ function createFixtureBackend(): FixtureBackend {
       return blocks.filter((x) => x.realm === id).map(withoutRealm)
     }
 
-    // /realms/:id/control-events: the realm's record, newest first.
+    // /realms/:id/control-events: the realm's record over a period, a page at a time.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
-      return controlEvents
-        .filter((e) => e.realm === id)
-        .slice(0, Number(query.get("limit") ?? 100))
-        .map(withoutRealm)
+      const page = fixturePage(controlEvents.filter((e) => e.realm === id), query)
+      return { items: page.items.map(withoutRealm), next: page.next }
+    }
+    if (id && b === "control-events.csv" && !nodeId && method === "GET") {
+      const realm = realmOf(id)
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName(`control-events-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        text: fixtureCsv(
+          ["at", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
+          controlEvents.filter((e) => e.realm === id),
+          query,
+          (e) => [e.at, e.actor, e.nodeId, e.action, e.outcome, JSON.stringify(e.details), e.message, e.sourceAddr]
+        ),
+      })
     }
 
-    // /realms/:id/telemetry/hour
+    // /realms/:id/renewals: the last day at a glance, as the API counts it.
     if (id && b === "renewals" && !nodeId && method === "GET") {
       realmOf(id)
       const inRealm = new Set(nodes.filter((n) => n.realmId === id).map((n) => n.id))
-      return renewals
-        .filter((r) => inRealm.has(r.nodeId))
-        .map((r) => ({ nodeId: r.nodeId, at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
+      const mine = renewals.filter((r) => inRealm.has(r.nodeId))
+      const since = getNow() - DAY
+      const hourOf = (r: { at: string }) => Math.min(23, Math.floor((new Date(r.at).getTime() - since) / HOUR))
+      const day = mine.filter((r) => new Date(r.at).getTime() >= since)
+      const lastRefusal = day.find((r) => r.outcome === "refused")
+      return {
+        hours: Array.from({ length: 24 }, (_, i) => ({
+          at: new Date(since + i * HOUR).toISOString(),
+          renewed: day.filter((r) => r.outcome === "renewed" && hourOf(r) === i).length,
+          refused: day.filter((r) => r.outcome === "refused" && hourOf(r) === i).length,
+        })),
+        lastRefusal: lastRefusal ? renewalOut(lastRefusal) : null,
+        // Newest first, so a node's first is its latest.
+        latest: mine.filter((r, i) => mine.findIndex((x) => x.nodeId === r.nodeId) === i).map(renewalOut),
+        // Every node's, none as 0, counted no further than the API's cap.
+        counts: Object.fromEntries([...inRealm].map((nodeId) => [nodeId, Math.min(1000, mine.filter((r) => r.nodeId === nodeId).length)])),
+      }
+    }
+    // /realms/:id/renewals/history(.csv): the whole record over a period, or one node's.
+    if (id && b === "renewals" && (nodeId === "history" || nodeId === "history.csv") && method === "GET") {
+      const realm = realmOf(id)
+      const node = query.get("node")
+      const inRealm = new Set(nodes.filter((n) => n.realmId === id && (!node || n.id === node)).map((n) => n.id))
+      const rows = renewals.filter((r) => inRealm.has(r.nodeId)).map(renewalOut)
+      if (nodeId === "history") return fixturePage(rows, query)
+      const names = new Map(nodes.map((n) => [n.id, n.name]))
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName(`renewals-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        text: fixtureCsv(
+          ["at", "node_id", "node", "outcome", "reason", "source_addr", "presented_anchor_id"],
+          rows,
+          query,
+          (r) => [r.at, r.nodeId, names.get(r.nodeId) ?? null, r.outcome, r.reason, r.sourceAddr, r.presentedAnchorId]
+        ),
+      })
+    }
+
+    // /realms/:id/compartments: every active node's, for an admin.
+    if (id && b === "compartments" && !nodeId && method === "GET") {
+      realmOf(id)
+      return nodes
+        .filter((n) => n.realmId === id && n.status === "active")
+        .map((n): ApiRealmCompartments => ({ ...compartmentsOf(n.id), name: n.name }))
+    }
+
+    // /realms/:id/flows: the realm's largest flows, a member-to-member flow once.
+    if (id && b === "flows" && !nodeId && method === "GET") {
+      realmOf(id)
+      const window = query.get("window") ?? "1h"
+      const top = Math.min(500, Math.max(1, Number(query.get("top") ?? 100) || 100))
+      const members = nodes.filter((n) => n.realmId === id && n.status === "active")
+      const memberIds = new Set(members.map((n) => n.anchorId))
+      if (DEPLOYMENT.metricsStore !== "ok") return { prometheus: DEPLOYMENT.metricsStore, window }
+      const seen = new Set<string>()
+      const flows: ApiRealmFlow[] = members.flatMap((n) =>
+        (fixtureFlows(asConflux(n), window, nodes, DEPLOYMENT.metricsStore).flows ?? []).flatMap((f) => {
+          // Both ends report a flow between two members; it is counted once.
+          if (memberIds.has(f.peer)) {
+            const pair = [n.anchorId, f.peer].sort().join("|") + `|${f.transport}|${f.port ?? ""}`
+            if (seen.has(pair)) return []
+            seen.add(pair)
+          }
+          return [
+            {
+              node: n.id,
+              nodeName: n.name,
+              peer: f.peer,
+              peerName: f.peerName,
+              transport: f.transport,
+              source: f.source,
+              destination: f.destination,
+              port: f.port,
+              bytes: f.outBytes + f.inBytes,
+            },
+          ]
+        })
+      )
+      flows.sort((x, y) => y.bytes - x.bytes)
+      return { prometheus: "ok", window, flows: flows.slice(0, top) }
     }
 
     if (id && b === "telemetry" && nodeId === "hour" && method === "GET") {
       return fixtureHour(nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux), DEPLOYMENT.metricsStore)
+    }
+
+    // /realms/:id/telemetry/series: each active node's connections over the range.
+    if (id && b === "telemetry" && nodeId === "series" && method === "GET") {
+      realmOf(id)
+      const here = nodes.filter((n) => n.realmId === id && n.status === "active").map(asConflux)
+      return fixtureSeries(here, query.get("range") ?? "1h", DEPLOYMENT.metricsStore)
+    }
+
+    // /realms/:id/inventory[/services/:serviceId | /machines | /plan | /cbom | /csv]: auditor and up.
+    if (id && b === "inventory" && method === "GET") {
+      const realm = realmOf(id)
+      const q = inventoryQuery(query)
+      if (!nodeId) return fixtureInventory(nodes, id, q)
+      if (nodeId === "services" && c) {
+        const detail = fixtureInventoryService(nodes, id, c, q)
+        if (!detail) throw new Refusal(404, "Service not found")
+        return detail
+      }
+      if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
+      if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
+      if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
+      if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
     }
 
     // /realms/:id/telemetry
@@ -441,17 +683,22 @@ function createFixtureBackend(): FixtureBackend {
     // /realms/:id/nodes
     if (id && b === "nodes" && !nodeId) {
       const realm = realmOf(id)
-      if (method === "GET") return nodes.filter((n) => n.realmId === id)
+      if (method === "GET") {
+        const owner = query.get("owner")
+        return nodes.filter((n) => n.realmId === id && (!owner || n.owner.subject === owner))
+      }
       if (method === "POST") {
         const input = body as CommissionBody
         const at = getNow()
-        // Like the API: with no address asked for, the lowest free one in the range.
-        const taken = new Set(nodes.filter((n) => n.realmId === id && n.address).map((n) => n.address))
-        const prefix = realm.cidr.split("/")[0].split(".").slice(0, 3).join(".")
-        let host = 1
-        while (taken.has(`${prefix}.${host}`)) host++
+        // As the API allocates: with no address asked for, the lowest one in the
+        // range no active node holds.
+        const free = lowestFree(
+          realm.cidr,
+          nodes.filter((n) => n.realmId === id && n.status === "active" && n.address).map((n) => n.address!)
+        )
+        if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full: every address is assigned to an active node.`)
         const made = {
-          ...makeNode(id, input.name, input.address ?? `${prefix}.${host}`, {
+          ...makeNode(id, input.name, input.address ?? free!, {
             pub: input.publicAddr ?? null,
             taints: input.taints ?? [],
             na: new Date(at + DEPLOYMENT.nodeCredentialDays * DAY).toISOString(),
@@ -464,7 +711,7 @@ function createFixtureBackend(): FixtureBackend {
           flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
-        const node = toApiNode(made, realms)
+        const node = toApiNode({ ...made, owner: { subject: me.id, username: me.username } }, realms)
         nodes = [...nodes, node]
         commissioned[node.id] = input.taints ?? []
         return { node, manifest: fixtureManifest(made, DEPLOYMENT, realm.cidr), renewalUrl: `${DEPLOYMENT.apiUrl}/nodes/${node.id}/credential` }
@@ -494,10 +741,26 @@ function createFixtureBackend(): FixtureBackend {
           message: null,
           sourceAddr: "10.4.0.12",
         })
+      // Held to the API's rules: an enabled person, an active node, and the
+      // owner it already has changes nothing.
+      if (!c && method === "PATCH") {
+        if (node.realmId !== id) throw new Refusal(404, "Node not found")
+        const owner = (body as { owner?: unknown }).owner
+        if (typeof owner !== "string" || !owner.trim()) throw new Refusal(400, "owner must be a string")
+        const account = accounts.find((x) => x.id === owner.trim())
+        if (!account) throw new Refusal(404, "Account not found.")
+        if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or choose another.`)
+        if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its owner remains as recorded at revocation.")
+        if (node.owner.subject === account.id) return node
+        const handed = { ...node, owner: { subject: account.id, username: account.username } }
+        nodes = nodes.map((n) => (n.id === nodeId ? handed : n))
+        record("owner-changed", { from: node.owner, to: handed.owner })
+        return handed
+      }
       if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {
-        if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and is not ${what}; block it to shut it out now.`)
+        if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`)
       }
       if (c === "taints" && method === "GET") return compartmentsOf(node.id)
       if (c === "taints" && method === "PUT") {
@@ -513,11 +776,11 @@ function createFixtureBackend(): FixtureBackend {
         return compartmentsOf(node.id)
       }
       if (c === "subnets" && method === "GET") {
-        inService("asked what it serves")
+        inService("queried for its served networks")
         return servedBy(node.id)
       }
       if (c === "subnets" && method === "PUT") {
-        inService("given networks to serve")
+        inService("assigned networks to serve")
         const entries = (body as { subnets?: unknown }).subnets
         if (!Array.isArray(entries) || entries.some((e) => typeof e !== "string" || !e || e.length > 256))
           throw new Refusal(400, "each value in subnets must be a string of 1 to 256 characters")
@@ -560,11 +823,6 @@ function createFixtureBackend(): FixtureBackend {
       if (c === "flows" && method === "GET") {
         return fixtureFlows(asConflux(node), query.get("window") ?? "1h", nodes, DEPLOYMENT.metricsStore)
       }
-      if (c === "renewals" && method === "GET") {
-        return renewals
-          .filter((r) => r.nodeId === nodeId)
-          .map<ApiRenewal>((r) => ({ at: r.at, outcome: r.outcome, reason: r.reason || null, sourceAddr: r.source, presentedAnchorId: r.anchor }))
-      }
     }
 
     throw new Refusal(404, `No fixture for ${method} ${path}.`)
@@ -574,22 +832,22 @@ function createFixtureBackend(): FixtureBackend {
   function accountsRoute(method: string, id: string | undefined, b: string | undefined, query: URLSearchParams, body: unknown): unknown {
     const brokered = DEPLOYMENT.identityMode === "brokered"
     const record = (action: ApiAccountEvent["action"], target: string, details: ApiAccountEvent["details"] = {}) =>
-      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, details, sourceAddr: "10.4.0.12" })
+      accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, outcome: "done", details, sourceAddr: "10.4.0.12" })
     const standaloneOnly = () => {
       if (brokered)
-        throw new Refusal(409, "Accounts are not changed here: in brokered mode the agency identity provider holds them.")
+        throw new Refusal(409, "Accounts cannot be changed here. In brokered mode the agency identity provider manages accounts, and its groups assign roles at each sign-in. Make the change there.")
     }
     const target = (accountId: string) => {
       const acct = accounts.find((x) => x.id === accountId)
-      if (!acct) throw new Refusal(404, "There is no such account")
+      if (!acct) throw new Refusal(404, "Account not found.")
       if (acct.self)
-        throw new Refusal(409, "That is your own account. Another admin changes it, so nobody can lock themselves out or promote themselves.")
-      if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian leaves it alone. Change it in Keycloak.`)
+        throw new Refusal(409, "You cannot change your own account. Another admin must make the change, so that no one can lock themselves out or grant themselves a role.")
+      if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian does not manage it. Change it in Keycloak.`)
       return acct
     }
     const keepAnAdmin = (acct: ApiAccount) => {
       if (acct.role === "guardian-admin" && acct.enabled && !accounts.some((x) => x !== acct && x.enabled && x.role === "guardian-admin"))
-        throw new Refusal(409, "That would leave no enabled guardian admin. Make another admin first.")
+        throw new Refusal(409, "This would leave no enabled admin. Make another account an admin first.")
     }
 
     if (!id) {
@@ -597,7 +855,7 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         standaloneOnly()
         const req = body as CreateAccountBody
-        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, "username is not one guardian makes")
+        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
         if (accounts.some((x) => x.username === req.username)) throw new Refusal(409, `An account named ${req.username} already exists`)
         const account: ApiAccount = {
           id: `0b0f1c55-1a51-4d7e-9a0b-${h32(req.username, 12)}`,
@@ -612,6 +870,11 @@ function createFixtureBackend(): FixtureBackend {
           federated: false,
           protected: null,
           self: false,
+          lastSignInAt: null,
+          lockedOut: false,
+          externalAuditor: false,
+          disabledAt: null,
+          disabledBy: null,
         }
         accounts.push(account)
         record("created", account.username, { role: account.role })
@@ -619,7 +882,19 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
 
-    if (id === "events" && method === "GET") return accountEvents.slice(0, Number(query.get("limit") ?? 100))
+    if (id === "events" && method === "GET") return fixturePage(accountEvents, query)
+    if (id === "events.csv" && method === "GET") {
+      return new Download({
+        type: "text/csv; charset=utf-8",
+        filename: fixtureCsvName("account-events", query),
+        text: fixtureCsv(
+          ["at", "actor", "action", "target", "outcome", "details", "source_addr"],
+          accountEvents,
+          query,
+          (e) => [e.at, e.actor, e.action, e.target, e.outcome, JSON.stringify(e.details), e.sourceAddr]
+        ),
+      })
+    }
 
     if (id && !b) {
       const acct = target(id)
@@ -632,16 +907,26 @@ function createFixtureBackend(): FixtureBackend {
           acct.role = change.role
         }
         if (change.enabled !== undefined && change.enabled !== acct.enabled) {
-          if (brokered && !acct.federated) throw new Refusal(409, `${acct.username} is a local account in a brokered deployment`)
+          if (brokered && !acct.federated) throw new Refusal(409, `${acct.username} is a local account in a brokered deployment (typically the break-glass account) and can only be changed in Keycloak.`)
           if (!change.enabled) keepAnAdmin(acct)
           acct.enabled = change.enabled
           record(change.enabled ? "enabled" : "disabled", acct.username)
+          // As the API reads them back from the record just written: this operator, now; nobody once enabled.
+          acct.disabledAt = change.enabled ? null : accountEvents[0].at
+          acct.disabledBy = change.enabled ? null : me.username
         }
         return acct
       }
       if (method === "DELETE") {
         standaloneOnly()
         keepAnAdmin(acct)
+        // As the API refuses it: an account deleted from under its running machines would leave them answering to nobody.
+        const owned = nodes.filter((n) => n.status === "active" && n.owner.subject === acct.id).length
+        if (owned)
+          throw new Refusal(
+            409,
+            `${acct.username} still owns ${owned === 1 ? "an active node" : `${owned} active nodes`}. Transfer ownership first (Nodes, Owner), then delete the account.`
+          )
         accounts.splice(accounts.indexOf(acct), 1)
         record("deleted", acct.username, { role: acct.role })
         return null
@@ -659,13 +944,23 @@ function createFixtureBackend(): FixtureBackend {
       record("signed-out", target(id).username)
       return null
     }
+    if (id && b === "unlock" && method === "POST") {
+      const acct = target(id)
+      acct.lockedOut = false
+      record("unlocked", acct.username)
+      return acct
+    }
 
     throw new Refusal(404, `No fixture for ${method} /accounts.`)
   }
 
-  return (method, path, query, body) => {
+  return (method, path, query, body, caller) => {
     try {
-      const answer = route(method, path, query, body)
+      const answer = route(method, path, query, body, caller)
+      if (answer instanceof Download) {
+        const { type, filename, text } = answer.file
+        return { status: 200, body: text, headers: { "Content-Type": type, "Content-Disposition": `attachment; filename="${filename}"` } }
+      }
       return answer instanceof Answer ? { status: answer.status, body: answer.body } : { status: 200, body: answer }
     } catch (e) {
       if (e instanceof Refusal) return { status: e.status, body: { statusCode: e.status, message: e.message } }

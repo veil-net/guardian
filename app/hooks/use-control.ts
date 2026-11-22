@@ -1,6 +1,14 @@
 "use client"
 
-import { queryOptions, useMutation, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
+import {
+  queryOptions,
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 
 import type {
   ApiBlock,
@@ -8,34 +16,58 @@ import type {
   ApiCompartments,
   ApiControlCredential,
   ApiControlEvent,
+  ApiPage,
+  ApiRealmCompartments,
+  ApiRealmControlEvent,
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { ApiError, jsonBody, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { ApiError, jsonBody, pageItems, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 
 const enc = encodeURIComponent
+/** How many of the latest actions a summary reads. */
+const LATEST = 5
 const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
 
 /**
  * Realm control: what operators do to a realm's nodes through its admin node,
  * and the record of it.
  *
+ *     ["control-events"]                               what operators did in every realm, newest first
+ *     ["control-events", {limit}]                      its latest few, for a summary
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
+ *     ["realms", realmId, "compartments"]              where every active node sits, by node id
  *     ["realms", realmId, "nodes", nodeId, "taints"]   where a node sits, for an admin
  *     ["realms", realmId, "nodes", nodeId, "subnets"]  what a node serves, as it says
+ *
+ * An action is on two records, its realm's and every realm's: a write reaches
+ * both by their prefixes (`settleRecord`).
  */
 const controlKeys = {
+  all: ["control-events"] as const,
+  latest: () => [...controlKeys.all, { limit: LATEST }] as const,
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
+  compartments: (realmId: string) => [...realmKeys.realm(realmId), "compartments"] as const,
   taints: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "taints"] as const,
   subnets: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "subnets"] as const,
 }
 
 type NodeRef = Pick<ConfluxNode, "id" | "realm">
+
+/**
+ * What an action leaves for the API alone to say: the record of it, in its
+ * realm's log and in every realm's, each with the latest page under it.
+ */
+const settleRecord = (client: QueryClient, realmId: string) =>
+  Promise.all([
+    client.invalidateQueries({ queryKey: controlKeys.events(realmId) }),
+    client.invalidateQueries({ queryKey: controlKeys.all }),
+  ])
 const nodePath = (node: NodeRef) => `${realmPath(node.realm)}/nodes/${enc(node.id)}`
 
 interface RealmBlocks {
@@ -108,10 +140,7 @@ function useBlockNode() {
       ),
     // What is in force is the realm's admin node's to say, and the record the API's.
     onSettled: (_res, _error, { node }, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }),
-        client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
-      ]),
+      Promise.all([client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }), settleRecord(client, node.realm)]),
   })
 }
 
@@ -123,22 +152,69 @@ function useUnblockNode() {
         await fetch(`${nodePath(node)}/block`, { method: "DELETE" })
       ),
     onSettled: (_res, _error, node, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }),
-        client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
-      ]),
+      Promise.all([client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }), settleRecord(client, node.realm)]),
   })
 }
 
-/** `GET /realms/:id/control-events`: the realm's record, newest first. Requires auditor. */
+/**
+ * `GET /realms/:id/control-events`: the realm's record, newest first, two
+ * hundred at a time; the next page is the query's `fetchNextPage`. Requires auditor.
+ */
 function useControlEvents(realmId: string, enabled: boolean) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: controlKeys.events(realmId),
-    queryFn: async () => read<ApiControlEvent[]>(await fetch(`${realmPath(realmId)}/control-events?limit=200`)),
+    queryFn: async ({ pageParam }) =>
+      read<ApiPage<ApiControlEvent>>(
+        await fetch(`${realmPath(realmId)}/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
     enabled,
     retry: retryUnlessAnswered,
   })
 }
+
+/** `GET /realms/:id/control-events.csv`: the realm's record over a period as a file, whole. */
+const controlEventsCsvHref = (realmId: string, range: RecordRange = {}) =>
+  `${realmPath(realmId)}/control-events.csv?${new URLSearchParams({ ...range })}`
+
+/**
+ * `GET /control-events`: every realm's record in one, archived realms'
+ * included, newest first, two hundred at a time, each action naming its
+ * realm; the next page is the query's `fetchNextPage`. Requires auditor.
+ */
+function useAllControlEvents(enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: controlKeys.all,
+    queryFn: async ({ pageParam }) =>
+      read<ApiPage<ApiRealmControlEvent>>(
+        await fetch(`/api/guardian/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
+ * The latest few actions in every realm, newest first: Protect's overview,
+ * which reads a few rather than the whole record. `GET /control-events?limit=5`.
+ * Requires auditor.
+ */
+function useLatestControlEvents(enabled: boolean) {
+  return useQuery({
+    queryKey: controlKeys.latest(),
+    queryFn: async () => (await read<ApiPage<ApiRealmControlEvent>>(await fetch(`/api/guardian/control-events?limit=${LATEST}`))).items,
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/** `GET /control-events.csv`: every realm's record over a period as a file, whole, each row's realm named. */
+const allControlEventsCsvHref = (range: RecordRange = {}) => `/api/guardian/control-events.csv?${new URLSearchParams({ ...range })}`
 
 /**
  * `GET /realms/:id/nodes/:id/taints`: where a node sits — commissioned, and
@@ -155,6 +231,23 @@ function useNodeCompartments(node: NodeRef | undefined, enabled: boolean) {
 }
 
 /**
+ * `GET /realms/:id/compartments`: where every active node in the realm sits,
+ * in one read, by node id, for the access grid. From guardian's record.
+ * Requires admin.
+ */
+function useRealmCompartments(realmId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: controlKeys.compartments(realmId),
+    queryFn: async (): Promise<ById<ApiRealmCompartments>> =>
+      Object.fromEntries(
+        (await read<ApiRealmCompartments[]>(await fetch(`${realmPath(realmId)}/compartments`))).map((c) => [c.nodeId, c])
+      ),
+    enabled,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
  * Moves a node to other compartments: a Taints order from its realm's admin
  * node. `PUT /realms/:id/nodes/:id/taints`. Requires admin.
  */
@@ -162,9 +255,14 @@ function useMoveTaints() {
   return useMutation({
     mutationFn: async ({ node, taints }: { node: NodeRef; taints: string[] }) =>
       read<ApiCompartments>(await fetch(`${nodePath(node)}/taints`, { method: "PUT", ...jsonBody({ taints }) })),
-    onSuccess: (moved, { node }, _result, { client }) => client.setQueryData(controlKeys.taints(node.realm, node.id), moved),
-    onSettled: (_res, _error, { node }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+    onSuccess: (moved, { node }, _result, { client }) => {
+      client.setQueryData(controlKeys.taints(node.realm, node.id), moved)
+      // The realm's map, if loaded, holds the same node: written, not refetched.
+      client.setQueryData<ById<ApiRealmCompartments>>(controlKeys.compartments(node.realm), (map) =>
+        map?.[node.id] ? { ...map, [node.id]: { ...map[node.id], ...moved } } : map
+      )
+    },
+    onSettled: (_res, _error, { node }, _result, { client }) => settleRecord(client, node.realm),
   })
 }
 
@@ -196,8 +294,7 @@ function useSetSubnets() {
     mutationFn: async ({ node, subnets }: { node: NodeRef; subnets: string[] }) =>
       read<ApiSubnets>(await fetch(`${nodePath(node)}/subnets`, { method: "PUT", ...jsonBody({ subnets }) })),
     onSuccess: (served, { node }, _result, { client }) => client.setQueryData(controlKeys.subnets(node.realm, node.id), served),
-    onSettled: (_res, _error, { node }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(node.realm), exact: true }),
+    onSettled: (_res, _error, { node }, _result, { client }) => settleRecord(client, node.realm),
   })
 }
 
@@ -222,8 +319,7 @@ function useIssueControlCredential() {
       ),
     // The answer carries the identity seed: gone from the mutation cache once the dialog lets go of it.
     gcTime: 0,
-    onSettled: (_res, _error, { realmId }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: controlKeys.events(realmId), exact: true }),
+    onSettled: (_res, _error, { realmId }, _result, { client }) => settleRecord(client, realmId),
   })
 }
 
@@ -233,14 +329,19 @@ function useRefreshControl(realmId: string) {
 }
 
 export {
+  allControlEventsCsvHref,
+  controlEventsCsvHref,
   controlKeys,
+  useAllControlEvents,
   useBlockNode,
   useControlEvents,
   useIssueControlCredential,
+  useLatestControlEvents,
   useMoveTaints,
   useNodeCompartments,
   useNodeSubnets,
   useRealmBlocks,
+  useRealmCompartments,
   useRefreshControl,
   useSetSubnets,
   useUnblockNode,

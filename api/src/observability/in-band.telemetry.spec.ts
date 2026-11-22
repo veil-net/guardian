@@ -34,7 +34,7 @@ describe('InBandTelemetry.tick', () => {
       { realm: { id: 'lab', name: 'lab' }, client: client('lab') },
     ];
     const nodes = {
-      findAll: jest.fn((realmId: string) =>
+      roster: jest.fn((realmId: string) =>
         Promise.resolve(
           realmId === 'office'
             ? [
@@ -72,7 +72,7 @@ describe('InBandTelemetry.tick', () => {
     expect(telemetry.reportOf('n4')?.reading?.connections).toBe(1);
     expect(telemetry.reportOf('n1')).toBeNull();
     // One read of each realm's nodes, active or not.
-    expect(nodes.findAll).toHaveBeenCalledTimes(2);
+    expect(nodes.roster).toHaveBeenCalledTimes(2);
 
     release();
     await round;

@@ -19,18 +19,32 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   let settings: LoginSettings = {
     live: false,
     host: DEPLOYMENT.host,
+    name: DEPLOYMENT.name,
+    tier: DEPLOYMENT.tier,
+    profile: DEPLOYMENT.profile,
     identityMode: DEPLOYMENT.identityMode,
+    // As the fixture deployment's profile, us-dod, has it. Drawn live only: on fixtures the form stands in for Keycloak's.
+    loginBanner: true,
     error: signInError(error),
   }
   if (dataMode() === "live") {
     // Keycloak out of reach: the sign-in page, which says so when it fails.
-    if (await currentSession().catch(() => undefined)) redirect("/dashboard")
+    if (await currentSession().catch(() => undefined)) redirect("/overview")
     const c = liveConfig()
-    settings = { live: true, host: new URL(c.appUrl).host, identityMode: c.identityMode, error: signInError(error) }
+    // No route answers before sign-in with the deployment's name or tier: the host and the profile say where this is.
+    // Whether Keycloak shows the use notice is no secret: its own sign-in page shows it to anyone.
+    settings = {
+      live: true,
+      host: new URL(c.appUrl).host,
+      profile: c.profile,
+      identityMode: c.identityMode,
+      loginBanner: c.loginBanner,
+      error: signInError(error),
+    }
   }
   return (
     <div className="flex min-h-svh flex-col items-center justify-center bg-muted px-6 py-10">
-      <div className="w-full max-w-sm md:max-w-4xl">
+      <div className="w-full max-w-md md:max-w-240">
         <LoginForm settings={settings} />
       </div>
     </div>

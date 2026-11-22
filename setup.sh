@@ -29,6 +29,12 @@
 #
 #   ./setup.sh
 #   ./setup.sh --no-start
+#   ./setup.sh --conflux /path/to/conflux-linux-amd64
+#
+# The API's anchord, and the conflux its machines are handed, come from conflux's
+# release for the branch this checkout is on: `latest` on main, `dev-latest` on
+# dev. --channel names one for any other checkout; --conflux builds from a conflux
+# given instead, with no channel at all.
 #
 # See docs/deployment.md.
 
@@ -44,6 +50,8 @@ CREDENTIAL="${SECRETS}/guardian_credential"
 
 FORCE=0
 SKIP_BUILD=0
+CHANNEL_FLAG=""
+CONFLUX_FROM=""
 START=1
 SEED_TEST_USERS=0
 FIRST_ADMIN=""
@@ -108,14 +116,26 @@ Options:
   --skip-build         Build nothing, and pull nothing: use the images already
                        loaded, as an air-gapped install does
                        (docker load). Every image the stack runs must be
-                       present; setup names any that is not.
+                       present; setup names any that is not. The conflux is the
+                       one the loaded API image carries.
+  --channel CHANNEL    The conflux channel the API image is built with, latest or
+                       dev-latest, for a checkout on neither main (latest) nor
+                       dev (dev-latest): another branch, a detached HEAD, or no
+                       git at all. Without it such a checkout is refused.
+  --conflux PATH       Build the API image from this conflux instead of
+                       fetching one: a linux/amd64 build, or a release directory
+                       (SHA256SUMS and every build it lists, as conflux's dist/
+                       is). It is checked as a fetched one is -- its anchorctl the
+                       lockdown build, its pair extracted, its anchord run --
+                       handed out to the machines, and never replaced by the
+                       API: for CI, and an install with no way out to GitHub.
   --first-admin NAME   Create the first guardian admin, NAME, if there is no
                        account by that name yet: standalone only, once the
                        stack is up. Its temporary password is written to
                        ./secrets/first-admin.env, never printed; Keycloak makes
                        it set up a one-time code and choose a new password at
-                       first sign-in. Everyone after it is made by an admin in
-                       the console's Accounts page.
+                       first sign-in. Everyone after it is made by an admin on
+                       the console's People page.
   --seed-test-users    Seed one local account per operator tier -- test-admin,
                        test-manager, test-auditor, test-user -- so each tier can
                        actually be signed in as. Standalone mode only, and NOT
@@ -138,6 +158,12 @@ while [ $# -gt 0 ]; do
     --no-start)   START=0; shift ;;
     --force)      FORCE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
+    --channel)
+      [ $# -ge 2 ] || { usage >&2; die "--channel wants latest or dev-latest"; }
+      CHANNEL_FLAG="$2"; shift 2 ;;
+    --conflux)
+      [ $# -ge 2 ] || { usage >&2; die "--conflux wants a conflux build or a release directory"; }
+      CONFLUX_FROM="$2"; shift 2 ;;
     --seed-test-users) SEED_TEST_USERS=1; shift ;;
     --first-admin)
       [ $# -ge 2 ] || { usage >&2; die "--first-admin wants a username"; }
@@ -163,53 +189,126 @@ docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
 info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?'), compose $(docker compose version --short 2>/dev/null || echo '?')"
 info "openssl $(openssl version | awk '{print $2}')"
 
-# Given, never built here. `make release` in the anchor repository produces them
-# -- garbled, with the genesis realm compiled into anchord -- and they are copied
-# into ./bin before the API image is built. docker-compose.yml declares ./bin as
-# a named build context so the image can take them without widening the primary
-# one to this directory, which would sweep ./secrets into every build upload.
+# --------------------------------------------------------------------------
+# the conflux channel
+# --------------------------------------------------------------------------
 #
-# Checked here rather than at `docker compose build`, where the failure is a COPY
-# that cannot resolve a context and says nothing about what is missing.
-ANCHOR_BIN_MISSING=0
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  if [ ! -f "${ROOT}/bin/${binary}" ]; then
-    warn "bin/${binary} is missing"
-    ANCHOR_BIN_MISSING=1
+# Nothing anchor-related is copied in by hand. The API image fetches conflux,
+# which carries the pinned anchord and the lockdown anchorctl, and it is both what
+# the API's own anchord comes out of and what GET /conflux hands to every machine
+# this guardian commissions. The channel is the checkout's: main is the release
+# (conflux's `latest`, with anchor's `latest`), dev the dev build (`dev-latest`,
+# with anchor's `dev-latest`). Any other branch, a detached HEAD or a checkout
+# with no git is refused unless --channel names one, rather than built for a
+# guessed channel. The image keeps the channel, and the API's updater follows it
+# from then on (GUARDIAN_CONFLUX_UPDATES).
+#
+# Or --conflux: a conflux given, for CI -- which builds one around a pair pinned
+# to its own tree (ci/tree/) -- and for an install with no way out to GitHub.
+# The image takes it in place of a channel (CONFLUX_CHANNEL=local), checks it as
+# it would a fetched one, and the updater never replaces it.
+#
+# With --skip-build nothing is built: the conflux is whatever the loaded API
+# image was built with, read off it below.
+#
+# Only checked here. api/conflux-local/, where a given conflux is copied for the
+# build, is written once every check has passed.
+CONFLUX_CHANNEL=""
+if [ "$SKIP_BUILD" -eq 1 ]; then
+  [ -z "$CHANNEL_FLAG" ] && [ -z "$CONFLUX_FROM" ] \
+    || die "--channel and --conflux choose what the API image is built with, and --skip-build builds nothing: the conflux is the one the loaded image carries."
+elif [ -n "$CONFLUX_FROM" ]; then
+  [ -z "$CHANNEL_FLAG" ] || die "--channel and --conflux are two answers to one question: a channel to fetch, or a conflux given. Name one."
+  [ -e "$CONFLUX_FROM" ] || die "--conflux ${CONFLUX_FROM}: no such file or directory"
+  CONFLUX_FROM="$(cd "$(dirname -- "$CONFLUX_FROM")" && pwd)/$(basename -- "$CONFLUX_FROM")"
+  if [ -f "$CONFLUX_FROM" ]; then
+    CONFLUX_SOURCE="${CONFLUX_FROM}, one build, as conflux-linux-amd64"
+  elif [ -d "$CONFLUX_FROM" ]; then
+    # anchoradmin is the one build that can mint a realm root, and conflux never
+    # carries it. The image build refuses one too; said here, before anything.
+    ! compgen -G "${CONFLUX_FROM}/anchoradmin*" >/dev/null \
+      || die "--conflux ${CONFLUX_FROM} holds an anchoradmin build, the one that can create a realm root. It never reaches a deployment: remove it."
+    [ -f "${CONFLUX_FROM}/SHA256SUMS" ] \
+      || die "--conflux ${CONFLUX_FROM} is a directory with no SHA256SUMS. A directory is taken as a release: SHA256SUMS, and every build it lists beside it."
+    CONFLUX_BUILDS=()
+    while IFS= read -r name; do
+      [ -f "${CONFLUX_FROM}/${name}" ] || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists ${name}, and it is not there."
+      CONFLUX_BUILDS+=("$name")
+    done < <(sed -n 's/^[0-9a-f]\{64\} [ *]\(conflux-[a-z0-9]*-[a-z0-9]*\(\.exe\)\{0,1\}\)$/\1/p' "${CONFLUX_FROM}/SHA256SUMS")
+    printf '%s\n' "${CONFLUX_BUILDS[@]}" | grep -qx 'conflux-linux-amd64' \
+      || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists no conflux-linux-amd64, which the API runs."
+    CONFLUX_SOURCE="${CONFLUX_FROM}, ${#CONFLUX_BUILDS[@]} builds"
+  else
+    die "--conflux ${CONFLUX_FROM} is neither a conflux build nor a release directory"
   fi
-done
-
-if [ "$ANCHOR_BIN_MISSING" = "1" ]; then
-  die "The API image supervises anchord and cannot be built without it. Copy the linux/amd64 pair from the anchor repository's release output into ./bin. anchorctl must be the LOCKDOWN build -- an unrestricted anchoradmin renamed would ship a realm-root minting tool into this deployment, and the image build refuses one that has a 'root' command."
+  CONFLUX_CHANNEL=local
+  info "conflux      local: ${CONFLUX_SOURCE}"
+elif [ -n "$CHANNEL_FLAG" ]; then
+  case "$CHANNEL_FLAG" in
+    latest|dev-latest) CONFLUX_CHANNEL="$CHANNEL_FLAG" ;;
+    *) die "--channel ${CHANNEL_FLAG}: the channels are latest (guardian's main) and dev-latest (its dev)" ;;
+  esac
+  info "conflux      ${CONFLUX_CHANNEL}, named by --channel"
+else
+  command -v git >/dev/null 2>&1 \
+    || die "git is not installed, so this checkout's branch cannot be read. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 \
+    || die "${ROOT} is not a git checkout, so it is on no branch. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
+  branch="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
+    || die "this checkout is not on a branch (a detached HEAD). Deploy from main (conflux latest) or dev (conflux dev-latest), or name the channel with --channel."
+  case "$branch" in
+    main) CONFLUX_CHANNEL=latest ;;
+    dev) CONFLUX_CHANNEL=dev-latest ;;
+    *) die "this checkout is on ${branch}. Only main (conflux latest) and dev (conflux dev-latest) are deployed as they are; name the channel with --channel to build ${branch} with one." ;;
+  esac
+  info "conflux      ${CONFLUX_CHANNEL}, for the ${branch} branch"
 fi
+# For compose, which would otherwise read the last run's from secrets/.env.
+[ -z "$CONFLUX_CHANNEL" ] || export CONFLUX_CHANNEL
 
-# A pair carried in on removable media or out of an archive often arrives
-# without its execute bit, and the probe below would then report a refusal to
-# run as an anchorctl that is not the lockdown build.
-for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
-  if [ ! -x "${ROOT}/bin/${binary}" ]; then
-    chmod 0755 "${ROOT}/bin/${binary}" || die "bin/${binary} is not executable, and could not be made so"
-    info "made bin/${binary} executable"
-  fi
-done
+# Which release of the channel the API image stages: the SHA-256 of the
+# release's SHA256SUMS, the digest GitHub lists for it. The image takes it as a
+# build argument (CONFLUX_RELEASE, api/Dockerfile's conflux-github stage), which
+# is the stage's cache key -- a new release stages afresh, the same one reuses
+# what was staged -- and refuses a release whose SHA256SUMS is no longer this
+# one. GitHub's release downloads answer a 5xx often enough that one is tried
+# again, as the image's own fetches are; a 404 or a 403 is an answer.
+conflux_release() {
+  python3 - "$1" <<'PY'
+import hashlib, sys, time, urllib.error, urllib.request
 
-# And anchorctl must be the *locked* build. Asked, not read off its help, as
-# anchor's own scripts/client-is-locked.sh asks: the lockdown build answers
-# `root` as an unknown command with exit status 2, and anything else -- the
-# unrestricted build failing to dial a socket that is not there, a placeholder,
-# a help text laid out differently -- is refused. Only on the platform the pair
-# is for; elsewhere the image build asks the same question.
-if [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
-  lockdown_status=0
-  lockdown_answer=$(env -i PATH="$PATH" "${ROOT}/bin/anchorctl-linux-amd64" \
-    -socket /nonexistent/anchor.sock root -out /nonexistent/root.key 2>&1) || lockdown_status=$?
-  if [ "$lockdown_status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$lockdown_answer"; then
-    die "bin/anchorctl-linux-amd64 is not the lockdown anchorctl: asked for 'root', it answered (exit ${lockdown_status}) ${lockdown_answer}. The unrestricted build is anchoradmin under the wrong name, and would ship a realm-root minting tool into this deployment."
+url = f"https://github.com/veil-net/conflux/releases/download/{sys.argv[1]}/SHA256SUMS"
+why = ""
+for attempt in range(5):
+    if attempt:
+        time.sleep(2 ** attempt)
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "veilnet-guardian-setup"})
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            print("sha256:" + hashlib.sha256(answer.read()).hexdigest())
+            sys.exit(0)
+    except urllib.error.HTTPError as error:
+        why = f"{url} answered {error.code}"
+        if error.code not in (408, 429) and error.code < 500:
+            break
+    except (urllib.error.URLError, OSError) as error:
+        why = f"{url}: {error}"
+print(why, file=sys.stderr)
+sys.exit(1)
+PY
+}
+CONFLUX_RELEASE=""
+if [ "$SKIP_BUILD" -eq 0 ] && { [ "$CONFLUX_CHANNEL" = latest ] || [ "$CONFLUX_CHANNEL" = dev-latest ]; }; then
+  if CONFLUX_RELEASE="$(conflux_release "$CONFLUX_CHANNEL")"; then
+    info "conflux      ${CONFLUX_CHANNEL} is the release whose SHA256SUMS is ${CONFLUX_RELEASE#sha256:}"
+  elif [ "$START" -eq 1 ]; then
+    die "could not read conflux's ${CONFLUX_CHANNEL} release from GitHub, which the API image is built from. Check this host reaches github.com and run ./setup.sh again, or hand a conflux over with --conflux."
+  else
+    CONFLUX_RELEASE=""
+    warn "could not read conflux's ${CONFLUX_CHANNEL} release from GitHub. Nothing is built now (--no-start); run ./setup.sh again once this host reaches github.com, before the stack is built."
   fi
 fi
-
-info "anchord      $(du -h "${ROOT}/bin/anchord-linux-amd64" | cut -f1)"
-info "anchorctl    $(du -h "${ROOT}/bin/anchorctl-linux-amd64" | cut -f1) (lockdown)"
+[ -z "$CONFLUX_RELEASE" ] || export CONFLUX_RELEASE
 
 # --------------------------------------------------------------------------
 # settings
@@ -266,6 +365,19 @@ step "Settings, from ${SRC}"
 declare -A CONF=()
 load_conf "$SOURCE" CONF
 
+# What setup derives, and writes into the block at the bottom of secrets/.env
+# (below). Read back as settings, the last run's would be exported over what
+# this run derives -- into the realm it renders and the shell compose runs in,
+# where compose prefers them to secrets/.env -- so a moved GUARDIAN_HOST would
+# render, re-point and start everything at the old address. Recomputed, never
+# read: the block's writer checks it names nothing outside this list.
+DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+  GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL CONFLUX_RELEASE NODE_UID
+  GUARDIAN_LOGIN_BANNER)
+for key in "${DERIVED_KEYS[@]}"; do
+  unset "CONF[$key]"
+done
+
 # What the last run derived, before this one replaces it: an address that moved
 # strands nodes and leaves Keycloak's client naming the old one.
 PRIOR_APP_URL=""
@@ -295,7 +407,9 @@ if [ -n "$PROFILE" ]; then
     *[!a-z0-9-]*) PROFILE_FILE="" ;;
   esac
   if [ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ]; then
-    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: $(cd "${ROOT}/profiles" && ls -1 -- *.env | sed 's/\.env$//' | paste -sd ' ' -)"
+    profiles=("${ROOT}"/profiles/*.env)
+    profiles=("${profiles[@]##*/}")
+    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: ${profiles[*]%.env}"
   fi
 fi
 
@@ -364,6 +478,25 @@ ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
 case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
 case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
 INSTALL_EDGE=0
+# own_cert_problem CERT NAME -- why CERT cannot be caddy's for GUARDIAN_HOST (and
+# GUARDIAN_HOST_IP), or nothing; and a warning when it expires within 30 days.
+# The same checks for a certificate named now and for one an earlier run
+# installed, which a changed GUARDIAN_HOST would otherwise leave naming the old.
+own_cert_problem() {
+  local cert="$1" name="$2" check
+  [ -n "$HOST_KIND" ] || return 0
+  if [ "$HOST_KIND" = ip ]; then check=(-checkip "$HOST"); else check=(-checkhost "$HOST"); fi
+  if ! openssl x509 -in "$cert" -noout "${check[@]}" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name ${HOST}; browsers and nodes would refuse it"
+  elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$cert" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
+    echo "${name} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
+  elif ! openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
+    echo "${name} has expired; browsers would refuse it, and every node's renewal with them"
+  else
+    openssl x509 -in "$cert" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
+      || warn "${name} expires within 30 days ($(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)); put its renewal at GUARDIAN_TLS_CERT and run setup again"
+  fi
+}
 case "$TLS_MODE" in
   ""|internal) ;;
   own)
@@ -373,23 +506,16 @@ case "$TLS_MODE" in
       elif [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]; then
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
-        if [ "$HOST_KIND" = ip ]; then CHECK=(-checkip "$HOST"); else CHECK=(-checkhost "$HOST"); fi
-        if ! openssl x509 -in "$TLS_CERT" -noout "${CHECK[@]}" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name ${HOST}; browsers and nodes would refuse it"
-        elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$TLS_CERT" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
-        elif ! openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null 2>&1; then
-          problem "GUARDIAN_TLS_CERT ${TLS_CERT} has expired; browsers would refuse it, and every node's renewal with them"
-        else
-          INSTALL_EDGE=1
-          openssl x509 -in "$TLS_CERT" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
-            || warn "GUARDIAN_TLS_CERT ${TLS_CERT} expires within 30 days ($(openssl x509 -in "$TLS_CERT" -noout -enddate | cut -d= -f2)); put its renewal at the same path and run setup again"
-        fi
+        why="$(own_cert_problem "$TLS_CERT" "GUARDIAN_TLS_CERT ${TLS_CERT}")"
+        if [ -n "$why" ]; then problem "$why"; else INSTALL_EDGE=1; fi
       fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ]; then
       # Installed into ./secrets/ by an earlier run; the files it came from need
       # not still be there -- on a host restored from a backup they will not be.
+      # Held to the same checks: kept, it is what caddy goes on presenting.
       [ -z "$TLS_CERT" ] || warn "cannot read GUARDIAN_TLS_CERT ${TLS_CERT}; keeping the certificate an earlier run installed"
+      why="$(own_cert_problem "${TLS}/edge/server.crt" "The certificate an earlier run installed (secrets/tls/edge/server.crt)")"
+      [ -z "$why" ] || problem "${why}. Name the current one in GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY."
     else
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
     fi ;;
@@ -507,6 +633,13 @@ fi
 case "${CONF[GUARDIAN_CONSOLE_CONTROL]:-on}" in
   on | off) ;;
   *) problem "GUARDIAN_CONSOLE_CONTROL=${CONF[GUARDIAN_CONSOLE_CONTROL]} must be on or off" ;;
+esac
+
+# Whether the API asks GitHub for a newer conflux of its channel, on unless
+# turned off. The API refuses anything else at boot.
+case "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" in
+  on | off) ;;
+  *) problem "GUARDIAN_CONFLUX_UPDATES=${CONF[GUARDIAN_CONFLUX_UPDATES]} must be on or off" ;;
 esac
 
 # What this stack's images and TLS volumes are called. Both default to
@@ -657,6 +790,24 @@ if url and token:
     elif doc.get('guardianId') and doc['guardianId'] != named:
         mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
 
+# The pin: the realm id the genesis key names, as anchor derives it
+# (internal/id): "realm" and the lowercase, unpadded base32 of
+# SHA3-256("veilnet/anchor/id/v1" || 0x00 || suite || key), the suite the one
+# byte a key of that length has. The anchord this guardian runs must be pinned
+# to it, and the API proves it is at boot (api/src/conflux/conflux.pin.ts).
+import base64, hashlib
+try:
+    genesis = bytes.fromhex(doc['genesis'])
+except ValueError:
+    sys.exit(f'{path} has a genesis that is not hex.')
+suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
+if suite is None:
+    sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
+             'public key anchor knows.')
+pin = 'realm' + base64.b32encode(hashlib.sha3_256(
+    b'veilnet/anchor/id/v1' + bytes([0x00, suite]) + genesis
+).digest()).decode().lower().rstrip('=')
+
 now = datetime.now(timezone.utc)
 not_after, severed = when('notAfter'), when('severedAt')
 when('issuedAt')
@@ -678,6 +829,7 @@ print('|'.join([
     # the verified chain at ingestion.
     str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
     mismatch,
+    pin,
 ]))
 PYEOF
 )"; then
@@ -701,6 +853,7 @@ GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
 GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
 GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
 GUARDIAN_PAIR_MISMATCH="$(printf '%s' "$SUMMARY" | cut -d'|' -f8)"
+GUARDIAN_PIN="$(printf '%s' "$SUMMARY" | cut -d'|' -f9)"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -712,6 +865,19 @@ KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
 # when it builds, so `NODE_BASE=... ./setup.sh` checks and measures the base the
 # images are then built on.
 NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
+
+# Whether Keycloak's sign-in pages show the system-use notice (AC-8), for the
+# console's sign-in page, which lists consenting to it only then: on exactly
+# when the realm render below turns the notice on, from the setting it reads
+# and in its order -- secrets/.env's over the profile's, and where neither sets
+# it this shell's, else false. The profile is read here with load_conf rather
+# than sourced ahead of the render; the render checks the value itself, and
+# refuses one that is neither true nor false.
+declare -A PROFILE_CONF=()
+load_conf "$PROFILE_FILE" PROFILE_CONF
+LOGIN_BANNER=off
+[ "${CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${PROFILE_CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${GUARDIAN_LOGIN_BANNER_ENABLED-false}}}" = true ] &&
+  LOGIN_BANNER=on
 
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
@@ -732,6 +898,7 @@ if [ "$SOURCE" = "$CONFIG" ]; then
 fi
 
 info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+info "pin          ${GUARDIAN_PIN}: the genesis it descends from, which the conflux's anchord must be pinned to (the API checks at boot)"
 # Adopted, never refused for expiry alone: a cut realm keeps running everything
 # beneath it, and a fresh credential rejoins it without re-commissioning.
 [ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
@@ -793,6 +960,15 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
     || die "--skip-build given, and these images are not loaded: ${missing[*]}. See docs/deployment.md#air-gapped-install."
   UID_IMAGE="$(grep '/api:' <<<"$STACK_IMAGES" || true)"
   skip "${NODE_BASE_IMAGE} (--skip-build: reading the uid from ${UID_IMAGE:-the API image})"
+  # The conflux it carries, which it was built with and keeps: written into
+  # secrets/.env below, so a later build by hand takes the same channel.
+  CONFLUX_CHANNEL="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$UID_IMAGE" 2>/dev/null \
+    | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
+  case "$CONFLUX_CHANNEL" in
+    latest|dev-latest|local) info "conflux      ${CONFLUX_CHANNEL}, as the loaded API image was built" ;;
+    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel: it was built before guardian took its anchord from conflux. Build it again from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
+  esac
+  export CONFLUX_CHANNEL
 else
 case "$NODE_BASE_IMAGE" in
   guardian/node-fips:*|*/node-fips:*|*/node-fips@*)
@@ -816,7 +992,7 @@ case "$NODE_BASE_IMAGE" in
 
       ./build-node-fips.sh --tag ${NODE_BASE_IMAGE} --push
 
-    Or drop the opt-in: set NODE_BASE=node:24-trixie-slim in ${SRC}. Nothing
+    Or drop the opt-in: set NODE_BASE=node:26-trixie-slim in ${SRC}. Nothing
     Guardian does changes with the base -- what changes is whether its crypto
     runs inside a CMVP-validated module, which matters only where the
     deployment has to assert that. See docs/fips.md."
@@ -921,7 +1097,9 @@ fi
 # The block at the bottom is setup's: what follows from the settings above, and
 # what compose needs spelled out -- the realm file for the mode, the three URLs
 # built from the address, the OTLP endpoint and the CA nodes verify it with, the
-# compose profile for the ingress, the uid read off the base image. It is
+# compose profile for the ingress, the conflux channel the API image is built
+# with, the uid read off the base image, whether the sign-in pages show the
+# use notice. It is
 # recomputed on every run, and written only when it comes out different, so a
 # run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
 # GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
@@ -934,8 +1112,15 @@ DERIVED=(
   "GUARDIAN_OTLP_ENDPOINT=${OTLP_ENDPOINT}"
   "GUARDIAN_OTLP_CA_FILE=${OTLP_CA_FILE}"
   "COMPOSE_PROFILES=${PROFILES}"
+  "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}"
+  "GUARDIAN_LOGIN_BANNER=${LOGIN_BANNER}"
 )
 [ -z "$NODE_UID" ] || DERIVED+=("NODE_UID=${NODE_UID}")
+[ -z "$CONFLUX_RELEASE" ] || DERIVED+=("CONFLUX_RELEASE=${CONFLUX_RELEASE}")
+for pair in "${DERIVED[@]}"; do
+  [[ " ${DERIVED_KEYS[*]} " == *" ${pair%%=*} "* ]] ||
+    die "setup.sh derives ${pair%%=*} but DERIVED_KEYS does not name it, so a re-run would read the last run's value as a setting"
+done
 
 rc=0
 python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
@@ -982,10 +1167,33 @@ except BaseException:
     raise
 DERIVE
 case "$rc" in
-  0)  info "derived the URLs, OTLP endpoint, compose profile and node uid into secrets/.env" ;;
+  0)  info "derived the URLs, OTLP endpoint, compose profile, conflux channel, node uid and use-notice flag into secrets/.env" ;;
   10) skip "derived settings (unchanged)" ;;
   *)  die "could not write the derived settings into secrets/.env" ;;
 esac
+
+# A given conflux, copied into the API's build context: the image's conflux-local
+# stage takes it from api/conflux-local/ (gitignored), and checks it there as it
+# would a fetched one. Cleared for a channel build, which never reads it, so a
+# conflux given once is not left behind. Untouched by --skip-build, which builds
+# nothing.
+CONFLUX_LOCAL="${ROOT}/api/conflux-local"
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  rm -rf "$CONFLUX_LOCAL"
+  if [ "$CONFLUX_CHANNEL" = local ]; then
+    mkdir -p "$CONFLUX_LOCAL"
+    if [ -f "$CONFLUX_FROM" ]; then
+      cp -- "$CONFLUX_FROM" "${CONFLUX_LOCAL}/conflux"
+    else
+      cp -- "${CONFLUX_FROM}/SHA256SUMS" "${CONFLUX_LOCAL}/"
+      for name in "${CONFLUX_BUILDS[@]}"; do
+        cp -- "${CONFLUX_FROM}/${name}" "${CONFLUX_LOCAL}/"
+      done
+    fi
+    chmod -R a+rX "$CONFLUX_LOCAL"
+    info "copied the conflux given into api/conflux-local/ for the image build"
+  fi
+fi
 
 # Nodes renew against the address their manifest names, so a new one strands
 # every node already out there until it is given a fresh manifest. Said by the
@@ -1057,7 +1265,15 @@ ACCOUNTS_SECRET_NEW=0
 if [ ! -s "${SECRETS}/keycloak_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; then
   ACCOUNTS_SECRET_NEW=1
 fi
+# And guardian-audit's, which a Keycloak whose realm was imported before the
+# client existed does not have at all: reconcile_keycloak creates it.
+AUDIT_SECRET_NEW=0
+if [ ! -s "${SECRETS}/keycloak_audit_client_secret" ] || [ "$FORCE" -eq 1 ]; then
+  AUDIT_SECRET_NEW=1
+fi
 
+# inventory_token is the bearer the collector hands observed flows to the API
+# with; compose mounts it into those two and nothing else.
 for s in \
   postgres_superuser_password \
   keycloak_db_password \
@@ -1067,7 +1283,9 @@ for s in \
   keycloak_truststore_password \
   keycloak_app_client_secret \
   keycloak_accounts_client_secret \
-  guardian_seal_key
+  keycloak_audit_client_secret \
+  guardian_seal_key \
+  inventory_token
 do
   gen_secret "$s"
 done
@@ -1230,7 +1448,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+  STAGE_IMAGE="debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
   STAGE_PULL=missing
 fi
 stage_volume() {
@@ -1324,12 +1542,14 @@ if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ] \
   skip "keystores (exist)"
 else
   # Intermediate PKCS12 -- keytool cannot import a bare PEM key pair directly.
-  openssl pkcs12 -export \
+  # Every password here goes by environment, never on a command line, where any
+  # local user's ps would show it while setup runs.
+  KS_PASS="$KS_PASS" openssl pkcs12 -export \
     -inkey "${TLS}/keycloak/keycloak.key" \
     -in "${TLS}/keycloak/keycloak.crt" \
     -certfile "${TLS}/ca/ca.crt" \
     -name keycloak \
-    -passout "pass:${KS_PASS}" \
+    -passout env:KS_PASS \
     -out "${TLS}/keycloak/keycloak.p12"
 
   # As whoever is running setup: ./secrets is theirs and 0700, and the image's
@@ -1337,12 +1557,12 @@ else
   # happen to share that uid -- a CI runner's user, typically, does not.
   # The CA certificate is already in the work directory (copy_ca): the CA's key
   # stays out of this container, which needs no network either.
-  docker run --rm --network none \
+  KS_PASS="$KS_PASS" TS_PASS="$TS_PASS" docker run --rm --network none \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -v "${TLS}/keycloak:/work" \
-    -e KS_PASS="$KS_PASS" \
-    -e TS_PASS="$TS_PASS" \
+    -e KS_PASS \
+    -e TS_PASS \
     --entrypoint /bin/bash \
     "$KC_IMAGE" -c '
       set -euo pipefail
@@ -1355,9 +1575,9 @@ else
 
       keytool -importkeystore \
         -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
-        -srcstorepass "$KS_PASS" \
+        -srcstorepass:env KS_PASS \
         -destkeystore /work/keycloak.bcfks -deststoretype BCFKS \
-        -deststorepass "$KS_PASS" \
+        -deststorepass:env KS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1366,7 +1586,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.bcfks -storetype BCFKS \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -providername BCFIPS \
         -providerclass "$BCPROV" \
         -providerpath "$BCJAR" \
@@ -1381,7 +1601,7 @@ else
       keytool -importcert \
         -alias guardian-ca -file /work/ca.crt \
         -keystore /work/truststore.p12 -storetype PKCS12 \
-        -storepass "$TS_PASS" \
+        -storepass:env TS_PASS \
         -noprompt
     ' >/dev/null
   rm -f "${TLS}/keycloak/keycloak.p12"
@@ -1416,6 +1636,8 @@ KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
 export KC_APP_CLIENT_SECRET
 KC_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")"
 export KC_ACCOUNTS_CLIENT_SECRET
+KC_AUDIT_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")"
+export KC_AUDIT_CLIENT_SECRET
 
 # Rendered beside the current one and swapped in only if it differs, so an
 # unchanged realm is left exactly as it was.
@@ -1553,7 +1775,9 @@ if [ "$SEED_TEST_USERS" = "1" ]; then
   # The passwords are kept once written, like every other secret here: a
   # Keycloak that has imported its realm ignores a re-seed, so fresh ones would
   # only make ./secrets/test-users.env stop matching the accounts it describes.
-  # --force draws new ones.
+  # --force draws new ones, keeping the file it replaces beside it as it keeps
+  # every secret.
+  [ "$FORCE" -eq 0 ] || keep_replaced "${SECRETS}/test-users.env"
   SEEDED="$(python3 - "$RENDERED" "${SECRETS}/test-users.env" "$FORCE" <<'SEEDPY'
 import json, os, secrets, string, sys
 
@@ -1682,6 +1906,25 @@ then
   BANNER_MOVED=1
 fi
 
+# The profile's lockout, password rules, session lifetimes and events, which
+# the same reconcile holds both realms to, and which ones moved since the realm
+# last rendered, each as it now is: a Keycloak administrator is told them when
+# that cannot run.
+POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
+  waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
+  ssoSessionIdleTimeout ssoSessionMaxLifespan eventsEnabled eventsExpiration adminEventsEnabled
+  adminEventsDetailsEnabled passwordPolicy"
+POLICY_MOVED=""
+if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
+  POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
+import json, sys
+old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+show = lambda v: v if isinstance(v, str) else json.dumps(v)
+print(", ".join("%s=%s" % (k, show(new.get(k))) for k in sys.argv[3].split() if old.get(k) != new.get(k)))
+MOVED
+)"
+fi
+
 if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
   rm -f "$RENDERED"
   skip "secrets/realms/${REALM_TEMPLATE} (unchanged)"
@@ -1719,13 +1962,26 @@ fi
 # reaches it through the admin CLI instead, as the bootstrap admin, on every run
 # -- idempotently, each step saying whether it changed anything:
 #
-#   - the app's client names the current address. Only its URLs name it --
+#   - app: the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
 #     sign-in failing with "invalid redirect_uri".
-#   - guardian-accounts holds the secret in ./secrets/, and its service account
-#     exactly view-users, query-users, manage-users and view-clients: a secret
-#     --force drew is set, and a role somebody added by hand is taken away.
-#   - with --first-admin, that account exists.
+#   - accounts: guardian-accounts holds the secret in ./secrets/, its service
+#     account exactly view-users, query-users, manage-users and view-clients,
+#     and its client exactly the kc-admin-api scope: a secret --force drew is
+#     set, and a role or scope somebody added by hand is taken away.
+#   - banner_guardian, banner_master: both realms sign in through guardian's
+#     theme, with the profile's banner.
+#   - master_policy, guardian_policy: both realms hold the profile's lockout,
+#     password rules, session lifetimes and events.
+#   - first_admin: with --first-admin, that account exists.
+#   - audit: guardian-audit exists -- made here in a realm imported before it
+#     did -- with the secret in ./secrets/, its service account exactly
+#     view-events, and its client exactly the kc-admin-api scope.
+#   - external_role: guardian-external-auditor exists, outside the ladder.
+#
+# Each step runs on its own, so a failure costs that step alone: it prints
+# <step>=failed, and what it said on stderr as "<step>! <line>". Only signing
+# in stops the run, which then prints "signin! <line>" and fails.
 #
 # Secrets reach the container through the environment and kcadm through stdin,
 # never a command line. kcadm cannot read the BCFKS truststore (it does not
@@ -1734,7 +1990,7 @@ fi
 reconcile_keycloak() {
   local banner
   # BANNER, BANNER_TITLE and BANNER_TEXT, as the rendered realm has them.
-  banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" <<'BANNER'
+  banner="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$POLICY_KEYS" <<'BANNER'
 import json, shlex, sys
 realm = json.load(open(sys.argv[1], encoding="utf-8"))
 attributes = {k: realm.get("attributes", {}).get(k, "")
@@ -1748,11 +2004,7 @@ print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
 # them. Less the password's forced expiry: setup signs in there itself, with
 # no person to choose a new one.
 import re
-keys = ("bruteForceProtected", "permanentLockout", "maxFailureWaitSeconds",
-        "minimumQuickLoginWaitSeconds", "waitIncrementSeconds",
-        "quickLoginCheckMilliSeconds", "maxDeltaTimeSeconds", "failureFactor",
-        "ssoSessionIdleTimeout", "ssoSessionMaxLifespan", "eventsEnabled",
-        "eventsExpiration", "adminEventsEnabled", "adminEventsDetailsEnabled")
+keys = [k for k in sys.argv[2].split() if k != "passwordPolicy"]
 master = {k: realm[k] for k in keys if k in realm}
 policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswordChange\(\d+\)\s*and\s*", "",
                 realm.get("passwordPolicy", ""))
@@ -1761,9 +2013,18 @@ if policy:
 print("MASTER=%s" % shlex.quote(json.dumps(master)))
 print("MASTER_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
+# And guardian's own, where operators sign in: the realm is imported once, at
+# the first start, so a profile changed later reached master alone. The same
+# keys, with the password policy whole (its forced expiry included).
+own = {k: realm[k] for k in keys if k in realm}
+if realm.get("passwordPolicy"):
+    own["passwordPolicy"] = realm["passwordPolicy"]
+print("OWN=%s" % shlex.quote(json.dumps(own)))
+print("OWN_CHECK=%s" % shlex.quote("\n".join(
+    "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in own.items())))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -1771,116 +2032,322 @@ BANNER
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
        APP_URL="$GUARDIAN_APP_URL" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
+       AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
-       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" \
+       MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
-         -e ACCOUNTS_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK keycloak bash -s) <<'KCADM'
-set -euo pipefail
+         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
+         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
+         -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
+# No errexit here: each step below has its own (run), and a failure costs that
+# step alone.
+set -uo pipefail
+shopt -s inherit_errexit
 kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
-trap 'rm -f /tmp/kcadm.config' EXIT
+trap 'rm -f /tmp/kcadm.config /tmp/kcadm.err' EXIT
 # The two passwords through kcadm's own environment variables, never its
 # arguments: a process's arguments are readable by every user on the host, the
 # container's processes included. Nor does the truststore's go into the config.
 export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"
-kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null
-kc config credentials --server https://localhost:8443/auth --realm master \
-  --user "$KC_ADMIN" >/dev/null 2>&1
+
+# Signing in is what every step needs, so it alone stops the run, saying what
+# Keycloak answered -- less kcadm's own "Logging into" line.
+if ! { kc config truststore /opt/keycloak/tls/truststore.p12 \
+       && kc config credentials --server https://localhost:8443/auth --realm master --user "$KC_ADMIN"; } \
+     >/dev/null 2>/tmp/kcadm.err; then
+  while IFS= read -r line; do
+    case "$line" in "Logging into "*) ;; *) printf 'signin! %s\n' "$line" ;; esac
+  done </tmp/kcadm.err
+  exit 1
+fi
+
+# run STEP COMMAND...: the command in a subshell with errexit of its own, so its
+# first failure ends it, and then STEP=failed and what it said on stderr. Run
+# as a plain command, never as `( … ) || …`: bash ignores errexit inside
+# anything whose status is tested, and the step would carry on past a failure.
+run() {
+  ( set -e; "${@:2}" ) 2>/tmp/kcadm.err
+  [ "$?" -eq 0 ] && return 0
+  echo "$1=failed"
+  while IFS= read -r line; do printf '%s! %s\n' "$1" "$line"; done </tmp/kcadm.err
+}
+
+field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
+
+# A client's id in realm guardian, or a failure naming it.
+client_id() {
+  local id
+  id="$(kc get clients -r guardian -q "clientId=$1" --fields id --format csv --noquotes)"
+  [ -n "$id" ] || { echo "realm guardian has no $1 client: it was imported from another template" >&2; return 1; }
+  echo "$id"
+}
+
+# A client's service account holding exactly these realm-management roles:
+# service_roles CLIENT "ROLE..." RECORD.
+service_roles() {
+  local sa="service-account-$1" want="$2" have role changed=0
+  have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
+    --fields name --format csv --noquotes | tr '\n' ' ')"
+  for role in $want; do
+    case " $have " in *" $role "*) ;; *)
+      kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
+      changed=1 ;;
+    esac
+  done
+  for role in $have; do
+    case " $want " in *" $role "*) ;; *)
+      kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
+      changed=1 ;;
+    esac
+  done
+  [ "$changed" -eq 1 ] && echo "$3=set" || echo "$3=unchanged"
+}
+
+# A client's default scopes: kc-admin-api, and no other: admin_scope ID RECORD.
+# Keycloak's admin API takes only a token carrying it (26.8.2 on); a realm
+# imported earlier has the scope, made by Keycloak's upgrade, but given to its
+# own admin clients alone. Plain bash: Keycloak's image has no awk.
+admin_scope() {
+  local scopes have scope="" sid sname changed=0
+  scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+  while IFS=, read -r sid sname; do
+    [ "$sname" = kc-admin-api ] && scope="$sid"
+  done <<< "$scopes"
+  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2; return 1; }
+  have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
+  while IFS=, read -r sid sname; do
+    [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
+    kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
+    changed=1
+  done <<< "$have"
+  case "$have" in *",kc-admin-api"*) ;; *)
+    kc update "clients/$1/default-client-scopes/${scope}" -r guardian
+    changed=1 ;;
+  esac
+  [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
+}
 
 # The app's client, at the current address.
-id="$(kc get clients -r guardian -q clientId=guardian-app --fields id --format csv --noquotes)"
-[ -n "$id" ]
-if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
-  echo "app=unchanged"
-else
-  kc update "clients/${id}" -r guardian \
-    -s "rootUrl=${APP_URL}" \
-    -s "redirectUris=[\"${APP_URL}/api/auth/callback/*\"]" \
-    -s "webOrigins=[\"${APP_URL}\"]" \
-    -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
-  echo "app=updated"
-fi
-
-# guardian-accounts, which the realm template carries.
-id="$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)"
-if [ -z "$id" ]; then
-  echo "realm guardian has no guardian-accounts client: it was imported from another template" >&2
-  exit 1
-elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
-  printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-  echo "accounts_client=secret"
-else
-  echo "accounts_client=unchanged"
-fi
-
-# Its service account: these four realm-management roles, and no others.
-sa="service-account-guardian-accounts"
-want="view-users query-users manage-users view-clients"
-have="$(kc get-roles -r guardian --uusername "$sa" --cclientid realm-management \
-  --fields name --format csv --noquotes | tr '\n' ' ')"
-changed=0
-for role in $want; do
-  case " $have " in *" $role "*) ;; *)
-    kc add-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
-    changed=1 ;;
-  esac
-done
-for role in $have; do
-  case " $want " in *" $role "*) ;; *)
-    kc remove-roles -r guardian --uusername "$sa" --cclientid realm-management --rolename "$role"
-    changed=1 ;;
-  esac
-done
-[ "$changed" -eq 1 ] && echo "accounts_roles=set" || echo "accounts_roles=unchanged"
-
-# The login theme and its system-use notice (AC-8), in both realms anybody signs
-# in to: guardian's, and master's, where Keycloak's own administrators do.
-# Merged into what each realm holds, because a realm update drops every custom
-# attribute it is not given -- guardian's acr.loa.map among them.
-field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
-for realm in guardian master; do
-  if [ "$(field "$realm" loginTheme)" = guardian ] \
-     && [ "$(field "$realm" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
-     && [ "$(field "$realm" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
-    echo "banner_${realm}=unchanged"
+step_app() {
+  local id
+  id="$(client_id guardian-app)"
+  if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
+    echo "app=unchanged"
   else
-    printf '%s' "$BANNER" | kc update "realms/${realm}" --merge -f - >/dev/null
-    echo "banner_${realm}=set"
+    kc update "clients/${id}" -r guardian \
+      -s "rootUrl=${APP_URL}" \
+      -s "redirectUris=[\"${APP_URL}/api/auth/callback/*\"]" \
+      -s "webOrigins=[\"${APP_URL}\"]" \
+      -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
+    echo "app=updated"
   fi
-done
+}
 
-# The master realm held to the profile's lockout, password rules, session
-# lifetimes and events (AC-7, IA-5, AC-11/12, AU-2): set when any one differs.
-master_moved=0
-while IFS='=' read -r key want; do
-  [ -n "$key" ] || continue
-  [ "$(field master "$key")" = "$want" ] || master_moved=1
-done <<<"$MASTER_CHECK"
-if [ "$master_moved" -eq 1 ]; then
-  printf '%s' "$MASTER" | kc update realms/master --merge -f - >/dev/null
-  echo "master_policy=set"
-else
-  echo "master_policy=unchanged"
-fi
+# guardian-accounts, which the realm template carries: its secret, its service
+# account's four roles, its one scope.
+step_accounts() {
+  local id
+  id="$(client_id guardian-accounts)"
+  if [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
+    printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "accounts_client=secret"
+  else
+    echo "accounts_client=unchanged"
+  fi
+  service_roles guardian-accounts "view-users query-users manage-users view-clients" accounts_roles
+  admin_scope "$id" accounts_scope
+}
 
-# The first admin, if asked for and not there yet. The default required action
-# adds CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD.
-if [ -n "$FIRST_ADMIN" ]; then
+# The login theme and its system-use notice (AC-8), in a realm anybody signs in
+# to: guardian's, and master's, where Keycloak's own administrators do. Merged
+# into what the realm holds, because a realm update drops every custom attribute
+# it is not given -- guardian's acr.loa.map among them.
+step_banner() {
+  if [ "$(field "$1" loginTheme)" = guardian ] \
+     && [ "$(field "$1" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
+     && [ "$(field "$1" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
+    echo "banner_$1=unchanged"
+  else
+    printf '%s' "$BANNER" | kc update "realms/$1" --merge -f - >/dev/null
+    echo "banner_$1=set"
+  fi
+}
+
+# A realm held to the profile's lockout, password rules, session lifetimes and
+# events (AC-7, IA-5, AC-11/12, AU-2), set when any one differs: master, where
+# the bootstrap and break-glass administrators sign in, and guardian's own, so
+# a profile changed after the first start applies where operators sign in too,
+# with no re-import and so no account lost. step_policy REALM CHECK JSON.
+step_policy() {
+  local key want moved=0
+  while IFS='=' read -r key want; do
+    [ -n "$key" ] || continue
+    [ "$(field "$1" "$key")" = "$want" ] || moved=1
+  done <<<"$2"
+  if [ "$moved" -eq 1 ]; then
+    printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
+    echo "$1_policy=set"
+  else
+    echo "$1_policy=unchanged"
+  fi
+}
+
+# The first admin, if not there yet. The default required action adds
+# CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD. An account made
+# but left without its password or role is taken away again, so the next run
+# makes it whole rather than finding it there.
+step_first_admin() {
+  local uid
   uid="$(kc get users -r guardian -q "username=${FIRST_ADMIN}" -q exact=true --fields id --format csv --noquotes)"
   if [ -n "$uid" ]; then
     echo "first_admin=exists"
-  else
-    uid="$(printf '{"username":"%s","enabled":true,"requiredActions":["CONFIGURE_TOTP","UPDATE_PASSWORD"]}' \
-      "$FIRST_ADMIN" | kc create users -r guardian -f - -i)"
-    printf '{"type":"password","value":"%s","temporary":true}' "$FIRST_ADMIN_PW" \
-      | kc update "users/${uid}/reset-password" -r guardian -f - >/dev/null
-    kc add-roles -r guardian --uid "$uid" --rolename guardian-admin
-    echo "first_admin=created"
+    return 0
   fi
+  uid="$(printf '{"username":"%s","enabled":true,"requiredActions":["CONFIGURE_TOTP","UPDATE_PASSWORD"]}' \
+    "$FIRST_ADMIN" | kc create users -r guardian -f - -i)"
+  if ! { printf '{"type":"password","value":"%s","temporary":true}' "$FIRST_ADMIN_PW" \
+           | kc update "users/${uid}/reset-password" -r guardian -f - >/dev/null \
+         && kc add-roles -r guardian --uid "$uid" --rolename guardian-admin; }; then
+    kc delete "users/${uid}" -r guardian || true
+    return 1
+  fi
+  echo "first_admin=created"
+}
+
+# guardian-audit, the API's reader of Keycloak's own records. A realm imported
+# before it existed lacks it, and Keycloak imports a realm once, so it is made
+# here.
+step_audit() {
+  local id
+  id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
+  if [ -z "$id" ]; then
+    printf '{"clientId":"guardian-audit","name":"Guardian API (audit records)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
+      "$AUDIT_SECRET" | kc create clients -r guardian -f - >/dev/null
+    id="$(client_id guardian-audit)"
+    echo "audit_client=created"
+  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$AUDIT_SECRET" ]; then
+    printf '{"secret":"%s"}' "$AUDIT_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "audit_client=secret"
+  else
+    echo "audit_client=unchanged"
+  fi
+  service_roles guardian-audit view-events audit_roles
+  admin_scope "$id" audit_scope
+}
+
+# guardian-external-auditor, the outside auditor's realm role, outside the
+# ladder: it holds no role, and no role holds it -- a ladder role holding it
+# would hand it to every holder of that tier. A realm imported before it
+# existed lacks it; one where it was given composites, or put into one, is put
+# back.
+step_external_role() {
+  local role=guardian-external-auditor held roles name client container holder composite members changed=0
+  if ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
+    kc create roles -r guardian -s "name=${role}" -s composite=false \
+      -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' >/dev/null
+    echo "external_role=created"
+    return 0
+  fi
+  held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
+  while IFS=, read -r name client container; do
+    [ -n "$name" ] || continue
+    if [ "$client" = true ]; then
+      kc remove-roles -r guardian --rname "$role" --cid "$container" --rolename "$name"
+    else
+      kc remove-roles -r guardian --rname "$role" --rolename "$name"
+    fi
+    changed=1
+  done <<< "$held"
+  roles="$(kc get roles -r guardian --fields name,composite --format csv --noquotes)"
+  while IFS=, read -r holder composite; do
+    [ "$composite" = true ] && [ "$holder" != "$role" ] || continue
+    members="$(kc get "roles/${holder}/composites/realm" -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+    case " $members " in *" $role "*)
+      kc remove-roles -r guardian --rname "$holder" --rolename "$role"
+      changed=1 ;;
+    esac
+  done <<< "$roles"
+  [ "$changed" -eq 1 ] && echo "external_role=set" || echo "external_role=unchanged"
+}
+
+run app step_app
+run accounts step_accounts
+for realm in guardian master; do
+  run "banner_${realm}" step_banner "$realm"
+done
+run master_policy step_policy master "$MASTER_CHECK" "$MASTER"
+run guardian_policy step_policy guardian "$OWN_CHECK" "$OWN"
+if [ -n "$FIRST_ADMIN" ]; then
+  run first_admin step_first_admin
 fi
+run audit step_audit
+run external_role step_external_role
 KCADM
+}
+
+# What a Keycloak administrator does by hand for a step setup could not do.
+APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+ACCOUNTS_BY_HAND="Until it is right, the console's People page answers 503, or that Keycloak refused the client. In Keycloak's admin console, realm guardian, Clients, guardian-accounts: Credentials: the client secret is the contents of ./secrets/keycloak_accounts_client_secret; Service accounts roles: realm-management view-users, query-users, manage-users and view-clients, and nothing else; Client scopes: kc-admin-api the only Default. See docs/identity.md#accounts-in-the-console."
+BANNER_BY_HAND="Until a Keycloak administrator puts it there, the sign-in pages show the old one, or none. See docs/deployment.md#the-login-banner."
+POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
+ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
+
+# reconcile_keycloak's output, a line each: a step's result (app=updated), or
+# what a failed step said on stderr (audit! <line>).
+got() { grep -qxF -- "$1" <<<"$RECONCILED"; }
+reported() { grep -qE "^$1(_[a-z]+)?=" <<<"$RECONCILED"; }
+joined() { local line out=""; while IFS= read -r line; do [ -z "$line" ] || out="${out:+${out}; }${line}"; done; printf '%s' "$out"; }
+said() {
+  local out
+  out="$(sed -n "s/^$1! //p" <<<"$RECONCILED" | joined)"
+  printf '%s' "${out:-it gave no reason}"
+}
+
+# Each step's result: what changed, and for a step that failed, what it said
+# and what a Keycloak administrator does instead.
+report_reconciled() {
+  got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
+  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} ($(said app)). ${APP_BY_HAND}"
+  got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
+  got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
+  got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
+  got accounts=failed && warn "could not hold Keycloak's guardian-accounts client to its secret, service account roles and scope ($(said accounts)). ${ACCOUNTS_BY_HAND}"
+  if got banner_guardian=set || got banner_master=set; then
+    if [ "$BANNER_ON" -eq 1 ]; then
+      info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
+    else
+      info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
+    fi
+  fi
+  for realm in guardian master; do
+    got "banner_${realm}=failed" && warn "could not put the ${PROFILE} login banner on Keycloak's ${realm} realm ($(said "banner_${realm}")). ${BANNER_BY_HAND}"
+  done
+  for realm in master guardian; do
+    got "${realm}_policy=set" && info "held Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events"
+    got "${realm}_policy=failed" && warn "could not hold Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events ($(said "${realm}_policy")). ${POLICY_BY_HAND}"
+  done
+  got audit_client=created && info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian"
+  got audit_client=secret && info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret"
+  got audit_roles=set && info "set guardian-audit's service account to view-events alone"
+  got audit_scope=set && info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires"
+  got audit=failed && warn "could not make sure Keycloak has the guardian-audit client with this run's secret ($(said audit)). ${AUDIT_BY_HAND}"
+  got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
+  got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
+  got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
+  # Written only when this run made the account; a file an earlier one wrote is
+  # kept beside it, as --force keeps what it replaces.
+  if got first_admin=created; then
+    keep_replaced "${SECRETS}/first-admin.env"
+    (umask 377 && printf '# The first guardian admin, created by setup.sh --first-admin. A temporary\n# password: Keycloak asks for a one-time code setup and a new password at\n# first sign-in. Delete this file once that is done.\nFIRST_ADMIN_USERNAME=%s\nFIRST_ADMIN_PASSWORD=%s\n' \
+      "$FIRST_ADMIN" "$FIRST_ADMIN_PW" > "${SECRETS}/first-admin.env")
+    info "created ${FIRST_ADMIN}, a guardian admin; its temporary password is in ./secrets/first-admin.env"
+  fi
+  got first_admin=exists && skip "${FIRST_ADMIN} (exists)"
+  got first_admin=failed && die "could not create ${FIRST_ADMIN} ($(said first_admin)); run setup again once that is put right."
+  return 0
 }
 
 APP_URL_MOVED=0
@@ -1937,38 +2404,46 @@ print("".join(chars))')"
   fi
 
   # Checked against Keycloak itself rather than the last secrets/.env, which a
-  # run that failed after writing it would have already moved on. Quiet when the
-  # bootstrap admin is gone and nothing needed it.
-  if RECONCILED="$(reconcile_keycloak 2>/dev/null)"; then
-    case "$RECONCILED" in *app=updated*) info "re-pointed Keycloak's guardian-app client at https://${HOST}" ;; esac
-    case "$RECONCILED" in *accounts_client=secret*) info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret" ;; esac
-    case "$RECONCILED" in *accounts_roles=set*) info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients" ;; esac
-    case "$RECONCILED" in *master_policy=set*) info "held Keycloak's master realm to the ${PROFILE} lockout, password rules, session lifetimes and events" ;; esac
-    case "$RECONCILED" in
-      *banner_guardian=set*|*banner_master=set*)
-        if [ "$BANNER_ON" -eq 1 ]; then
-          info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
-        else
-          info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
-        fi ;;
-    esac
-    case "$RECONCILED" in
-      *first_admin=created*)
-        rm -f "${SECRETS}/first-admin.env"
-        (umask 377 && printf '# The first guardian admin, created by setup.sh --first-admin. A temporary\n# password: Keycloak asks for a one-time code setup and a new password at\n# first sign-in. Delete this file once that is done.\nFIRST_ADMIN_USERNAME=%s\nFIRST_ADMIN_PASSWORD=%s\n' \
-          "$FIRST_ADMIN" "$FIRST_ADMIN_PW" > "${SECRETS}/first-admin.env")
-        info "created ${FIRST_ADMIN}, a guardian admin; its temporary password is in ./secrets/first-admin.env" ;;
-      *first_admin=exists*) skip "${FIRST_ADMIN} (exists)" ;;
-    esac
+  # run that failed after writing it would have already moved on.
+  if RECONCILED="$(reconcile_keycloak 2>&1)"; then
+    report_reconciled
   else
-    [ -z "$FIRST_ADMIN" ] || die "could not create ${FIRST_ADMIN}: setup signs in to Keycloak as the bootstrap admin to do it, and that failed -- usually because the bootstrap admin has been disabled, in which case there is an admin already and they can create ${FIRST_ADMIN} in the console's Accounts page."
-    [ "$APP_URL_MOVED" -eq 0 ] || warn "could not re-point Keycloak's guardian-app client at ${GUARDIAN_APP_URL} -- usually because the bootstrap admin has been disabled, as it should be. In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
-    [ "$BANNER_MOVED" -eq 0 ] || warn "could not put the login banner on Keycloak's sign-in pages -- usually because the bootstrap admin has been disabled, as it should be. Until a Keycloak administrator does, they show the old one, or none. See docs/deployment.md#the-login-banner."
-    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || warn "could not give Keycloak's guardian-accounts client the secret this run drew -- usually because the bootstrap admin has been disabled, as it should be. Until it has it the console's Accounts page answers 503. In Keycloak's admin console, realm guardian, Clients, guardian-accounts, Credentials: set the client secret to the contents of ./secrets/keycloak_accounts_client_secret. See docs/identity.md#accounts-in-the-console."
+    # The run stopped -- signing in failed, almost always -- so what got through
+    # is reported, and each thing this run needed of Keycloak that did not is
+    # left to a Keycloak administrator. Quiet when nothing needed it: with the
+    # bootstrap admin disabled, as it should be, that is every ordinary run.
+    report_reconciled
+    WHY="$(sed -n 's/^signin! //p' <<<"$RECONCILED" | joined)"
+    if [ -n "$WHY" ]; then
+      NOT_SIGNED_IN="setup could not sign in to Keycloak as ${KC_BOOTSTRAP_ADMIN_USERNAME} (${WHY}) -- usually because that account has been disabled, as it should be"
+    else
+      WHY="$({ grep -vE '^[a-z_]+(=|! )' <<<"$RECONCILED" || true; } | joined)"
+      NOT_SIGNED_IN="setup could not run Keycloak's admin CLI in its container (${WHY:-no answer})"
+    fi
+    [ "$APP_URL_MOVED" -eq 0 ] || reported app \
+      || warn "Keycloak's guardian-app client still names ${PRIOR_APP_URL}: ${NOT_SIGNED_IN}. ${APP_BY_HAND}"
+    [ "$ACCOUNTS_SECRET_NEW" -eq 0 ] || reported accounts \
+      || warn "Keycloak's guardian-accounts client does not have the secret this run drew: ${NOT_SIGNED_IN}. ${ACCOUNTS_BY_HAND}"
+    [ "$BANNER_MOVED" -eq 0 ] || { reported banner_guardian && reported banner_master; } \
+      || warn "the login banner changed, and Keycloak's sign-in pages do not show it: ${NOT_SIGNED_IN}. ${BANNER_BY_HAND}"
+    [ -z "$POLICY_MOVED" ] || { reported master_policy && reported guardian_policy; } \
+      || warn "the ${PROFILE} profile changed ${POLICY_MOVED}, and Keycloak's master and guardian realms keep what they had: ${NOT_SIGNED_IN}. ${POLICY_BY_HAND}"
+    # Neither can be seen without signing in, so both are named on a run that
+    # drew guardian-audit's secret: the first, --force, or the first run on a
+    # deployment older than guardian-audit.
+    if [ "$AUDIT_SECRET_NEW" -eq 1 ]; then
+      reported audit \
+        || warn "Keycloak may have no guardian-audit client with this run's secret: ${NOT_SIGNED_IN}. ${AUDIT_BY_HAND}"
+      reported external_role \
+        || warn "Keycloak may have no guardian-external-auditor role, outside the ladder, as a realm imported before the role existed has none: ${NOT_SIGNED_IN}. ${ROLE_BY_HAND}"
+    fi
+    [ -z "$FIRST_ADMIN" ] || reported first_admin \
+      || die "could not create ${FIRST_ADMIN}: ${NOT_SIGNED_IN}, in which case there is an admin already and they can create ${FIRST_ADMIN} on the console's People page."
   fi
 else
   [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
   [ "$BANNER_MOVED" -eq 0 ] || warn "the login banner changed. A Keycloak that has imported its realm keeps showing the old one, or none; run setup again without --no-start and it is put on its sign-in pages once the stack is up."
+  [ -z "$POLICY_MOVED" ] || warn "the ${PROFILE} profile changed ${POLICY_MOVED}. A Keycloak that has imported its realm keeps what it had, in master and guardian; run setup again without --no-start and both are held to it once the stack is up."
 fi
 
 # --------------------------------------------------------------------------
@@ -1979,7 +2454,7 @@ if [ "$SEED_TEST_USERS" = "1" ]; then
 elif [ -n "$FIRST_ADMIN" ]; then
   OPERATORS="${FIRST_ADMIN}, the first admin -- see step 2"
 else
-  OPERATORS="made by an admin in the console's Accounts page"
+  OPERATORS="made by an admin on the console's People page"
 fi
 cat <<EOF
 
@@ -1989,6 +2464,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   profile     ${PROFILE} (${MODE}), $([ "$BANNER_ON" -eq 1 ] && echo "its login banner before every sign-in" || echo "no login banner")
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
+  conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.
@@ -2000,7 +2476,7 @@ $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build -
 $([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to the app as the first guardian admin$([ -n "$FIRST_ADMIN" ] && printf ', %s, with the\n     temporary password in ./secrets/first-admin.env' "$FIRST_ADMIN" || printf ' -- ./setup.sh\n     --first-admin <name> makes one, with a temporary password in\n     ./secrets/first-admin.env'). Passwords are not
      printed here, because terminal scrollback, session recordings and CI logs
-     all keep them. Everyone after it is made in the console's Accounts page.
+     all keep them. Everyone after it is made on the console's People page.
 
 ${Y}  3. Rotate immediately.${N} The bootstrap admin
      ('${KC_BOOTSTRAP_ADMIN_USERNAME}', ./secrets/keycloak_bootstrap_password)

@@ -342,7 +342,7 @@ export class GuardianService implements OnApplicationBootstrap {
 
     if (!found) {
       throw new ServiceUnavailableException(
-        'This guardian has not been given a realm credential. Put it at ' +
+        'No realm credential is installed. Save it to ' +
           'secrets/guardian_credential and run setup.sh.',
       );
     }
@@ -487,8 +487,9 @@ export class GuardianService implements OnApplicationBootstrap {
       // so a bare 403 would send an operator looking for a fault there is none of.
       const unpaid =
         response.status === 403 && row.tier === 'tier0'
-          ? ' (tier0: nothing is paying for this guardian, and the issuer renews ' +
-            'only a subscribed one; subscribing it is picked up at the next renewal)'
+          ? ' (tier0: this guardian has no active subscription, and the issuer ' +
+            'renews only subscribed guardians; a new subscription takes effect ' +
+            'at the next renewal)'
           : '';
 
       return this.recordFailure(
@@ -522,7 +523,7 @@ export class GuardianService implements OnApplicationBootstrap {
         error instanceof GatewayTimeoutException;
       return this.recordFailure(
         row.id,
-        `the renewed delegation ${transient ? 'could not be verified just now' : 'was refused'}: ${describe(error)}`,
+        `the renewed delegation ${transient ? 'could not be verified' : 'was rejected'}: ${describe(error)}`,
         transient,
       );
     }
@@ -591,22 +592,22 @@ function parseRenewal(text: string):
     if (typeof parsed !== 'object' || parsed === null) throw new Error();
     doc = parsed as Record<string, unknown>;
   } catch {
-    return 'the renewal answer is not a JSON object';
+    return 'the renewal response is not a JSON object';
   }
 
   const { chain, notAfter, severedAt, bootstrap } = doc;
   if (typeof chain !== 'string' || !BASE64.test(chain)) {
-    return 'the renewal answer carries no base64 chain';
+    return 'the renewal response has no base64 chain';
   }
   if (typeof notAfter !== 'string' || Number.isNaN(Date.parse(notAfter))) {
-    return 'the renewal answer carries no notAfter timestamp';
+    return 'the renewal response has no notAfter timestamp';
   }
   if (
     severedAt !== null &&
     severedAt !== undefined &&
     (typeof severedAt !== 'string' || Number.isNaN(Date.parse(severedAt)))
   ) {
-    return 'the renewal answer carries a severedAt that is not a timestamp';
+    return 'the renewal response has a severedAt that is not a timestamp';
   }
 
   return {
@@ -630,7 +631,7 @@ async function readCapped(response: Response, limit: number): Promise<string> {
     // Leaving the loop by throwing cancels the stream, through the iterator's
     // return(); the rest of the answer is never read.
     if (size > limit) {
-      throw new Error(`the renewal answer is larger than ${limit} bytes`);
+      throw new Error(`the renewal response is larger than ${limit} bytes`);
     }
     chunks.push(chunk);
   }

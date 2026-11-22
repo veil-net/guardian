@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayNotEmpty,
@@ -120,6 +119,11 @@ export interface CompartmentsView {
   moved: { taints: string[]; gen: string; at: string; by: string } | null;
 }
 
+/** One active node's compartments, in the realm's read of them all. */
+export interface RealmCompartmentsView extends CompartmentsView {
+  name: string;
+}
+
 /** What a node serves to its realm, as the node itself says. */
 export interface SubnetsView {
   nodeId: string;
@@ -178,17 +182,6 @@ export interface ControlCredentialView {
   manifest: string;
 }
 
-export class ListControlEventsDto {
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? Number(value) : value,
-  )
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  limit?: number;
-}
-
 /** One recorded action, as the console's control activity shows it. */
 export interface ControlEventView {
   id: string;
@@ -214,4 +207,15 @@ export function toControlEventView(row: ControlEventRow): ControlEventView {
     message: row.message,
     sourceAddr: row.sourceAddr,
   };
+}
+
+/** An action in the record across realms: which realm it was taken in, as well. */
+export interface RealmControlEventView extends ControlEventView {
+  realmId: string;
+}
+
+export function toRealmControlEventView(
+  row: ControlEventRow,
+): RealmControlEventView {
+  return { realmId: row.realmId, ...toControlEventView(row) };
 }

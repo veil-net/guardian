@@ -5,6 +5,7 @@ import {
   GatewayTimeoutException,
   HttpException,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   NotImplementedException,
   ServiceUnavailableException,
@@ -38,9 +39,16 @@ export function mapGrpcError(error: ServiceError): HttpException {
       }
       return ourFault(error) ?? new ConflictException(error.details);
 
-    /** What the channel reports when the socket has gone. Worth retrying. */
+    /**
+     * What the channel reports when the socket has gone. Worth retrying. The
+     * channel's own words (`No connection established … connect ENOENT
+     * /run/anchor/control.sock`) carry no reason and name a local path, so they
+     * are answered in ours and logged.
+     */
     case status.UNAVAILABLE:
-      return new ServiceUnavailableException(error.details);
+      return new ServiceUnavailableException(
+        daemonSaid(error, 'The anchor is not reachable'),
+      );
 
     case status.NOT_FOUND:
       return new NotFoundException(error.details);
@@ -78,10 +86,13 @@ export function mapGrpcError(error: ServiceError): HttpException {
       return new InternalServerErrorException('The anchord token was refused');
 
     case status.DEADLINE_EXCEEDED:
-      return new GatewayTimeoutException('The anchor did not answer in time');
+      return new GatewayTimeoutException('The anchor did not respond in time');
 
+    /** grpc-js's own among them (`CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`), whose words are not the daemon's. */
     default:
-      return new InternalServerErrorException(error.details);
+      return new InternalServerErrorException(
+        daemonSaid(error, 'The anchor call failed'),
+      );
   }
 }
 
@@ -90,23 +101,58 @@ export function mapGrpcError(error: ServiceError): HttpException {
  * so it is logged rather than read as the caller's mistake.
  *
  * Every root and chain guardian signs with is its own, so a pinned daemon
- * refusing one (`REASON_REALM_ROOT_PINNED`) means `bin/` was built for another
- * genesis than the credential descends from. And every taint set guardian
- * issues under is one it chose, so `REASON_CRED_TAINTS` is a bug here.
+ * refusing one (`REASON_REALM_ROOT_PINNED`) means the conflux release this API
+ * runs is pinned to another genesis than the credential descends from. And
+ * every taint set guardian issues under is one it chose, so
+ * `REASON_CRED_TAINTS` is a bug here.
+ *
+ * The refusal is kept as the cause, so a caller that has to tell a pin from
+ * anything else can (`isPinnedRefusal`).
  */
 function ourFault(error: ServiceError): HttpException | null {
   switch (anchorReason(error)) {
     case Reason.REASON_REALM_ROOT_PINNED:
       return new InternalServerErrorException(
-        `${error.details}. The anchord in this image is pinned to a different ` +
-          'genesis than the realm credential descends from: rebuild it from ' +
-          "the credential's release pin.",
+        `${error.details}. The anchord this API runs is pinned to a different ` +
+          'genesis than the realm credential: deploy from the branch whose ' +
+          "conflux channel matches the credential's release pin, or pass " +
+          'setup.sh --conflux a release pinned to it.',
+        { cause: error },
       );
     case Reason.REASON_CRED_TAINTS:
       return new InternalServerErrorException(error.details);
     default:
       return null;
   }
+}
+
+const logger = new Logger('AnchorErrors');
+
+/**
+ * The daemon's own words when the daemon said them, else `ours`, with theirs in
+ * the log. A refusal anchord sends carries a `Reason`; one grpc-js makes up (a
+ * socket that has gone, a stream cut short) carries none and can name local
+ * paths, which a response body must not.
+ */
+function daemonSaid(error: ServiceError, ours: string): string {
+  if (anchorReason(error) !== Reason.REASON_UNSPECIFIED) return error.details;
+  logger.warn(`anchord call failed (${status[error.code]}): ${error.details}`);
+
+  return ours;
+}
+
+/**
+ * Whether an error, as `AnchorClient` throws it, is the daemon refusing a root or
+ * chain because it is pinned to another genesis: the one refusal no request can fix.
+ */
+export function isPinnedRefusal(error: unknown): error is HttpException & {
+  cause: ServiceError;
+} {
+  return (
+    error instanceof HttpException &&
+    isServiceError(error.cause) &&
+    anchorReason(error.cause) === Reason.REASON_REALM_ROOT_PINNED
+  );
 }
 
 /** Whether an error is a gRPC one, so a caller can tell it from a bug. */

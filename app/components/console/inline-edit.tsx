@@ -20,20 +20,36 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ProblemText } from "@/components/console/form-field"
 import { swap } from "@/components/console/motion"
+import { Blocked } from "@/components/console/primitives"
 
-/** The pencil beside a value, named for what it edits. */
+/**
+ * The pencil beside a value, named for what it edits. `disabled` is why the
+ * value's state forbids the edit just now: the pencil stays, greyed, with the
+ * reason in its tooltip on a wrapper that takes focus.
+ */
 export function EditButton({
   label,
   onClick,
   ref,
   className,
+  disabled,
 }: {
   label: string
   onClick: () => void
   ref?: React.Ref<HTMLButtonElement>
   className?: string
+  disabled?: string
 }) {
+  if (disabled)
+    return (
+      <Blocked reason={disabled}>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label={`Edit ${label}`} disabled className={cn("text-muted-foreground", className)}>
+          <PencilIcon />
+        </Button>
+      </Blocked>
+    )
   return (
     <Tooltip>
       <TooltipTrigger
@@ -113,11 +129,7 @@ export function EditForm({
       className={cn("flex min-w-0 flex-col gap-1.5", className)}
     >
       {children}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ProblemText>{error}</ProblemText>}
       <div className="flex flex-wrap items-center gap-1.5">
         <Button type="submit" size="sm" disabled={pending || disabled} focusableWhenDisabled className="data-disabled:opacity-50">
           {pending ? <Spinner data-icon="inline-start" aria-hidden /> : <CheckIcon data-icon="inline-start" />}
