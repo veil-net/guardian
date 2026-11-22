@@ -18,11 +18,39 @@ same change.
 2. **Optimization:** fewer DB round-trips and `anchord` calls per route, faster
    boot and stack start, smaller images and faster image builds, and a smaller
    console bundle.
-3. **Consolidation:** remove unnecessary mechanisms, gates, and guards (never a
-   security or compliance control), single-use helpers not tied to a public API,
-   duplicated logic, handling for cases that can't occur given this design, and
-   all legacy support: anything that exists to carry rows, files, settings or
-   behaviour from an earlier version (`rules.md` Rule 4).
+3. **Consolidation:** one mechanism for each job, and none the design does not
+   need. Consolidation unifies and removes; it does not change behaviour. A
+   mechanism is redundant when removing it changes no outcome on any path,
+   because something else already has its effect there. The kinds to look for:
+   - double guards: a check, guard, retry, validation or dedup repeated where
+     another already holds on every path to it. The one kept sits where every
+     path crosses;
+   - subsumed mechanisms: one whose effect another always has first, such as a
+     timeout an enclosing one always beats, or a cleanup a teardown already does;
+   - duplicated state: two sources of truth for one fact;
+   - repeated code: the same logic written out in more than one place, a test's
+     scaffolding copied into another test among it, merged into one that every
+     place uses;
+   - a mechanism reimplemented instead of reused: a second retry loop, cache,
+     parser, client or guard where NestJS, a library already in the tree, or one
+     shared module would do;
+   - gates, guards and single-use helpers not tied to a public API, handling for
+     cases that can't occur given this design, and all legacy support: anything
+     that exists to carry rows, files, settings or behaviour from an earlier
+     version (`rules.md` Rule 4).
+
+   Never a security or compliance control, and not redundant however alike they
+   look: validation of what comes from outside the process (HTTP requests, the
+   DB, traveller's and Keycloak's answers), and checks at a trust boundary that
+   prove different things (`context.md`, threat model).
+
+   Redundancy is proven before anything goes, never argued alone. Whoever
+   removes it re-derives it path by path, error and restart paths included, by a
+   temporary count through the area's tests or as a mechanical equivalence (the
+   same calls in the same order, with the same errors). What cannot be proven
+   stays. The area's tests pass unchanged, except those of the removed
+   mechanism's own internals; a test of an outcome that has to change means it
+   is not a consolidation.
 4. **Docs/comments:** accurate to the implementation and to the current anchor
    and traveller. `docs/compliance.md` stays truthful, including its known-gaps
    register. `docs/deployment.md` and `docs/overlay.md` state the online,
@@ -30,8 +58,9 @@ same change.
 
 ## Areas, in order
 
-For each area: fix issues, apply optimizations and consolidation, and update the
-docs, comments, and tests it touches in the same change. That includes the
+Step 6 audits every area, then the whole tree for redundancy, before any is
+fixed; then each area's findings are made in this order, with the docs,
+comments, and tests they touch in the same change. That includes the
 `docs/compliance.md` control mapping and known-gaps register when a control is
 affected. Then run only the affected tests (see "Which tests" below).
 
