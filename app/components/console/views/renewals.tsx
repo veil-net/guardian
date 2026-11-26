@@ -40,6 +40,7 @@ import { StateMark } from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ReadError, retryAll, RoleRequired } from "@/components/console/states"
 import { ago, ftime, short } from "@/lib/guardian/format"
+import { mergedRecord } from "@/lib/query"
 import { useConsole } from "@/hooks/use-console"
 import { renewalsCsvHref, useRefreshRenewalRecord, useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
 import type { RenewalRecord } from "@/lib/guardian/types"
@@ -296,16 +297,12 @@ function RecordCard({
   const filter = params.outcome
   const q = query.trim().toLowerCase()
 
-  // The realms asked for; below the oldest entry read of one with more to read,
-  // another's entries would sit among ones not read yet, so the merged record
-  // stops there until Load older brings its next page.
-  const wanted = logs.filter((l) => !realm || l.realmId === realm)
-  const edge = ({ read }: RealmLog) => (read.hasNextPage && read.data?.length ? read.data[read.data.length - 1].at : "")
-  const cutoff = wanted.map(edge).sort().at(-1) ?? ""
-  const all: Row[] = wanted
+  // Each realm in the scope's log, merged as far as every one is read.
+  const record = mergedRecord(logs.map((l) => l.read))
+  const all: Row[] = logs
     .flatMap(({ realmId, read }) =>
       (read.data ?? [])
-        .filter((r) => r.at >= cutoff)
+        .filter((r) => r.at >= record.cutoff)
         .map((r, i) => ({
           ...r,
           key: `${realmId}:${i}`,
@@ -322,14 +319,7 @@ function RecordCard({
   const filtered = filter !== "all" || q !== ""
   const narrowed = filtered || realm !== ""
 
-  const more = wanted.some(({ read }) => read.hasNextPage)
-  const reading = wanted.some(({ read }) => read.isFetchingNextPage)
-  const readOlder = () => {
-    // Only the log the merged record stops at: another with more already has entries read below it.
-    for (const log of wanted) if (log.read.hasNextPage && edge(log) === cutoff) void log.read.fetchNextPage()
-  }
-  const pending = wanted.some(({ read }) => read.isPending)
-  const error = wanted.find(({ read }) => read.error)?.read.error ?? null
+  const { more, reading, readOlder, pending, error } = record
   const scoped = realm ? g.realmById(realm) : undefined
 
   return (
@@ -431,7 +421,7 @@ function RecordCard({
           </Table>
           {pending && <Loading label="Loading renewals…" shape="rows" lines={5} />}
           {!pending && error && (
-            <ReadError title="The renewal record could not be loaded" error={error} retry={retryAll(wanted.map(({ read }) => read))} />
+            <ReadError title="The renewal record could not be loaded" error={error} retry={retryAll(logs.map(({ read }) => read))} />
           )}
           {!pending && !error && rows.length === 0 && (
             <NoMatch

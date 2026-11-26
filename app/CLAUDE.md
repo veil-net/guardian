@@ -20,11 +20,11 @@ Five rules, and nothing else talks to the API:
    out -- an evidence item, a pack, a manifest, a signature, a review's CSV:
    a pack is built as it downloads, so after its link is followed the pack list
    is read again a moment later, and polled while one is building
-   (`useFollowPack`). Two logs shown as one
-   (Manage's Activity: the account and certificate logs, and every realm's
-   control log narrowed to the realm scope in the browser) are merged only
-   down to the oldest entry read of a log that has more; the next page is
-   that log's `fetchNextPage`.
+   (`useFollowPack`). Logs shown as one record (Manage's Activity: the
+   account and certificate logs, and every realm's control log narrowed to
+   the realm scope in the browser; Protect's Renewals: each realm's in the
+   scope) are merged by `mergedRecord` only down to the oldest entry read of
+   a log that has more; Load older is that log's `fetchNextPage`.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
@@ -68,7 +68,8 @@ const nodesQuery = (realmId: string) =>
 - Every path starts `/api/guardian/…` — the BFF. No call site names the API's host.
 - `lib/query.ts` holds what every hook shares: `read()` turns a `Response`
   into data or an `ApiError` carrying the API's own message; `jsonBody()`,
-  `byId()`, `putEntry()`, `retryUnlessAnswered`. It builds one request alone,
+  `byId()`, `putEntry()`, `retryUnlessAnswered`, and `mergedRecord()` for
+  logs shown as one record. It builds one request alone,
   the same for every log: `recordQuery(key, path, filters, map)`, a log's page
   (`?…filters&limit=200&cursor=…`), its path and filters written by the hook
   that reads it.

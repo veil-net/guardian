@@ -77,6 +77,38 @@ function pageItems<T>(data: { pages: { items: T[] }[] }): T[] {
   return data.pages.flatMap((p) => p.items)
 }
 
+/** A log's read as a merge needs it: its entries so far, newest first, and its next page. */
+interface LogRead {
+  data?: { at: string }[]
+  hasNextPage: boolean
+  isFetchingNextPage: boolean
+  isPending: boolean
+  error: Error | null
+  fetchNextPage: () => Promise<unknown>
+}
+
+/**
+ * Logs shown as one record, newest first. Each is read a page at a time, so
+ * below the oldest entry read of a log with more to read another log's entries
+ * would sit among ones not read yet: the record shows only entries `at` or
+ * after `cutoff`, and `readOlder` asks for the next page of the log it stops
+ * at alone (another with more already has entries read below it).
+ */
+function mergedRecord(reads: LogRead[]) {
+  const edge = (r: LogRead) => (r.hasNextPage && r.data?.length ? r.data[r.data.length - 1].at : "")
+  const cutoff = reads.map(edge).sort().at(-1) ?? ""
+  return {
+    cutoff,
+    more: reads.some((r) => r.hasNextPage),
+    reading: reads.some((r) => r.isFetchingNextPage),
+    readOlder: () => {
+      for (const r of reads) if (r.hasNextPage && edge(r) === cutoff) void r.fetchNextPage()
+    },
+    pending: reads.some((r) => r.isPending),
+    error: reads.find((r) => r.error)?.error ?? null,
+  }
+}
+
 /** A period a record is read over: ISO instants, `from` inclusive, `to` exclusive. */
 interface RecordRange {
   from?: string
@@ -110,4 +142,4 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
   })
 }
 
-export { ApiError, byId, jsonBody, pageItems, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
+export { ApiError, byId, jsonBody, mergedRecord, pageItems, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
