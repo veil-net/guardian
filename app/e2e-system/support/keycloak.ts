@@ -97,8 +97,11 @@ export async function refusedSignIn(page: Page, username: string, password: stri
  * Keycloak's admin CLI, as the bootstrap admin, in Keycloak's own container:
  * `lines`, each a shell line calling `kc` (kcadm.sh on a config of the run's
  * own, removed after), one after another once signed in. The passwords go in
- * on stdin, never on docker's command line. What it printed, and the status
- * of that removal; the caller reads what was printed.
+ * on stdin, never on docker's command line, and on to kcadm through its own
+ * environment variables, never its arguments, as setup.sh hands them over:
+ * any process on the host can read another's arguments. What it printed, and
+ * the status of the first line that failed (0 when none did): the rest are not
+ * run, and the config is removed either way.
  */
 export function kcadm(lines: string[]): { code: number; out: string } {
   const config = "/tmp/system-kcadm.config"
@@ -106,12 +109,14 @@ export function kcadm(lines: string[]): { code: number; out: string } {
     [
       "exec", "-i", service("keycloak"), "bash", "-c",
       [
+        `trap 'rm -f ${config}' EXIT`,
         "read -r KC_PW; read -r KC_TS",
+        "set -e",
+        'export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"',
         `kc() { /opt/keycloak/bin/kcadm.sh "$@" --config ${config}; }`,
-        'kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null',
-        'kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password "$KC_PW" >/dev/null 2>&1',
+        "kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null",
+        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin >/dev/null 2>&1",
         ...lines,
-        `rm -f ${config}`,
       ].join("\n"),
     ],
     { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
