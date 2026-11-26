@@ -283,7 +283,8 @@ Commit on the branch, in reviewable commits by area. Then (commands in
 
 - Push the branch and open a pull request against `dev`, naming the base
   (`--base dev`): `main` is the default branch, and `branch-flow` fails a pull
-  request into it. The body is the summary below.
+  request into it once `main` holds the `pull_request_target` copy (until then
+  none runs there: docs/ci.md, "Branches"). The body is the summary below.
 - Watch the run. On a failure, read the failed steps' logs, fix the cause on the
   branch, rerun the local checks the fix touched, audit the fix as step 6's last
   point says, push, and watch again, until

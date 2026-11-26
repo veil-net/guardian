@@ -78,8 +78,10 @@ whose copy still answers `pull_request` runs `branch-flow` on neither. That is w
 - once that is merged, every pull request into either branch runs its base's copy.
 
 Where none ran, `.github/scripts/branch-flow.sh` gives the verdict by hand, from a checkout of the
-base with `origin/main` fetched, with the pull request's values as its header shows; it goes in
-the pull request.
+base with `origin/main` and the pull request's head commit fetched (the script reads the head from
+the checkout and fetches nothing), with the pull request's values as its header shows, and for a
+pull request into `main`, `ANCHOR_TOKEN`, a token that can read anchor; it goes in the pull
+request.
 
 **Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
 checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
