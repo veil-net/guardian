@@ -115,16 +115,23 @@ export type ConfluxRelease = {
   anchorctlSha256: string;
 };
 
-/** The parts of GitHub's release document this reads. */
+/**
+ * The parts of GitHub's release document this reads, and nothing else of it: what
+ * `fetchReleaseDocument` hands back has been checked to be this shape.
+ */
 export type ReleaseDocument = {
+  /** A positive integer: `<tag>-<id>` names the directory a release is staged in. */
   id: number;
   tag_name: string;
+  /** The conflux commit, 40 hex: conflux publishes on the commit it built. */
   target_commitish: string;
   published_at: string;
   assets: {
     name: string;
     size: number;
-    digest?: string | null;
+    /** `sha256:<hex>`, which GitHub computes as the asset is uploaded. */
+    digest: string | null;
+    /** `uploaded` once the whole asset is there. */
     state: string;
   }[];
 };
@@ -283,7 +290,10 @@ export async function fetchReleaseDocument(options: {
       refuseAnswer(url, res);
     }
 
-    const doc = (await res.json()) as ReleaseDocument;
+    const doc = documentOf(await res.json());
+    if (!doc) {
+      throw new Error(`${url} answered a release document this does not read`);
+    }
     if (doc.tag_name !== options.channel) {
       throw new Error(`${url} answered the release ${doc.tag_name}`);
     }
@@ -913,8 +923,62 @@ function parseSums(text: string): Map<string, string> {
   return sums;
 }
 
+/**
+ * GitHub's answer, held to the parts of a release document this reads, and only
+ * those kept: its id names a directory that is removed and staged into, and every
+ * other field is compared, served, or names a file.
+ */
+function documentOf(json: unknown): ReleaseDocument | null {
+  const count = (value: unknown, min: number): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+  const doc = json as Record<string, unknown> | null;
+  if (
+    typeof doc !== 'object' ||
+    doc === null ||
+    !count(doc.id, 1) ||
+    typeof doc.tag_name !== 'string' ||
+    typeof doc.target_commitish !== 'string' ||
+    !/^[0-9a-f]{40}$/.test(doc.target_commitish) ||
+    typeof doc.published_at !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
+      doc.published_at,
+    ) ||
+    !Array.isArray(doc.assets)
+  ) {
+    return null;
+  }
+  const assets: ReleaseDocument['assets'] = [];
+  for (const entry of doc.assets as unknown[]) {
+    const asset = entry as Record<string, unknown> | null;
+    if (
+      typeof asset !== 'object' ||
+      asset === null ||
+      typeof asset.name !== 'string' ||
+      !count(asset.size, 0) ||
+      (asset.digest !== null && typeof asset.digest !== 'string') ||
+      typeof asset.state !== 'string'
+    ) {
+      return null;
+    }
+    assets.push({
+      name: asset.name,
+      size: asset.size,
+      digest: asset.digest,
+      state: asset.state,
+    });
+  }
+
+  return {
+    id: doc.id,
+    tag_name: doc.tag_name,
+    target_commitish: doc.target_commitish,
+    published_at: doc.published_at,
+    assets,
+  };
+}
+
 /** The hex digest GitHub lists for an asset (`sha256:<hex>`), when it lists one. */
-function digestOf(asset: { digest?: string | null }): string | null {
+function digestOf(asset: { digest: string | null }): string | null {
   const match = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? '');
 
   return match ? match[1] : null;

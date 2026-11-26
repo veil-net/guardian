@@ -296,6 +296,92 @@ describe('conflux releases', () => {
     await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
   });
 
+  describe('a release document GitHub answers', () => {
+    /** GitHub's answer for the channel as the stand-in gives it, parsed. */
+    const answered = async (): Promise<Record<string, unknown>> => {
+      publish();
+      const res = await fetch(`${github.api}/releases/tags/dev-latest`);
+
+      return (await res.json()) as Record<string, unknown>;
+    };
+    /** Fetches the document as GitHub would answer `body`. */
+    const fetchAnswering = (body: unknown) => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json(body, { status: 200 }));
+
+      return fetchReleaseDocument({
+        channel: 'dev-latest',
+        api: github.api,
+        retry: QUICK,
+      });
+    };
+    const firstAsset = (raw: Record<string, unknown>) =>
+      (raw.assets as Record<string, unknown>[])[0];
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('keeps only the fields it reads', async () => {
+      const raw = await answered();
+      raw.body = 'release notes';
+      firstAsset(raw).browser_download_url = 'https://elsewhere.example/x';
+
+      const fetched = await fetchAnswering(raw);
+
+      if (fetched.status !== 'found') throw new Error('no release');
+      expect(Object.keys(fetched.doc).sort()).toEqual([
+        'assets',
+        'id',
+        'published_at',
+        'tag_name',
+        'target_commitish',
+      ]);
+      expect(Object.keys(fetched.doc.assets[0]).sort()).toEqual([
+        'digest',
+        'name',
+        'size',
+        'state',
+      ]);
+    });
+
+    // Its id names the directory a release is removed and staged into, and every
+    // other field is compared, served, or names a file.
+    it.each<[string, (raw: Record<string, unknown>) => void]>([
+      ['an id that is no positive integer', (raw) => void (raw.id = 0)],
+      ['an id that is a path', (raw) => void (raw.id = '1/../../elsewhere')],
+      ['an id that is a fraction', (raw) => void (raw.id = 1.5)],
+      [
+        'a target that is a branch, not a commit',
+        (raw) => void (raw.target_commitish = 'version3'),
+      ],
+      [
+        'a publication time that is no timestamp',
+        (raw) => void (raw.published_at = 'yesterday'),
+      ],
+      ['no assets', (raw) => void delete raw.assets],
+      ['an asset with no name', (raw) => void delete firstAsset(raw).name],
+      [
+        'an asset whose size is not a count',
+        (raw) => void (firstAsset(raw).size = '1049'),
+      ],
+      [
+        'an asset whose digest is neither text nor null',
+        (raw) => void (firstAsset(raw).digest = 42),
+      ],
+      ['an asset with no state', (raw) => void delete firstAsset(raw).state],
+    ])('is not read, and is no refusal, when it has %s', async (_, change) => {
+      const raw = await answered();
+      change(raw);
+
+      const failure = fetchAnswering(raw);
+
+      await expect(failure).rejects.toThrow(
+        /answered a release document this does not read$/,
+      );
+      await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+    });
+  });
+
   it("takes a 404 as GitHub's answer, and does not ask again", async () => {
     const before = github.requests.length;
     await expect(

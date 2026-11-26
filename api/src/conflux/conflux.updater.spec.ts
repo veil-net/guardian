@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -363,6 +364,32 @@ describe('ConfluxUpdater', () => {
     expect(second).toMatchObject({ changed: true, anchordRestarted: false });
     expect(second.status.lastError).toBeNull();
     expect(binary.live?.release.id).toBe(2);
+  });
+
+  it('stages nothing from a release document it does not read, and removes nothing outside its own directory', async () => {
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'kept'), 'a file of its own');
+    github.publish({
+      tag: 'dev-latest',
+      // Joined to CONFLUX_STATE_DIR, this id names `outside`.
+      id: '1/../../outside' as unknown as number,
+      commit: '2'.padEnd(40, '0'),
+      publishedAt: '2026-11-02T00:00:00Z',
+      files: withSums(mkdtempSync(join(dir, 'sums-')), {
+        'conflux-linux-amd64': build(false),
+      }),
+    });
+
+    const result = await updater.update();
+
+    expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+    expect(result.status.refused).toBeNull();
+    expect(result.status.lastError).toMatch(/^GitHub did not respond/);
+    expect(readFileSync(join(outside, 'kept'), 'utf8')).toBe(
+      'a file of its own',
+    );
+    expect(binary.live?.release.id).toBe(1);
   });
 
   it('refuses nothing when a download fails, and fetches the release afresh at the next check', async () => {
