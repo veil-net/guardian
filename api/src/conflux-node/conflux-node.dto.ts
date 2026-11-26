@@ -37,7 +37,6 @@ import { ANCHOR_ID } from './conflux-node.manifest';
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
-
 /**
  * Commissioning one machine.
  *
