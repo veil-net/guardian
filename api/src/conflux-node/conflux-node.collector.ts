@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+import { Turns } from '../common/turns';
 import { writeWhole } from '../conflux/conflux.release';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -69,8 +70,8 @@ export class CollectorCredentials implements OnApplicationBootstrap {
     await this.rewrite();
   }
 
-  /** The last write asked for, which the next one waits behind. */
-  private queue: Promise<void> = Promise.resolve();
+  /** Every write asked for, one at a time. */
+  private readonly writes = new Turns();
 
   /**
    * Rewrites the file, after every write already asked for.
@@ -82,9 +83,7 @@ export class CollectorCredentials implements OnApplicationBootstrap {
    * own change has committed, so the last write reads after the last change.
    */
   rewrite(): Promise<void> {
-    const next = this.queue.then(() => this.write());
-    this.queue = next.catch(() => undefined);
-    return next;
+    return this.writes.run(() => this.write());
   }
 
   private async write(): Promise<void> {

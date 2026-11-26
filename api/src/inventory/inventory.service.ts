@@ -17,6 +17,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 
+import { Turns } from '../common/turns';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import {
   DRIZZLE,
@@ -94,8 +95,14 @@ export class InventoryService
 {
   private readonly logger = new Logger(InventoryService.name);
   private readonly running = new RunningFlows();
-  /** The last batch folded and written: the next waits for it (`inTurn`). */
-  private writing: Promise<unknown> = Promise.resolve();
+  /**
+   * One batch at a time from its fold to its write's end, whether that write
+   * landed or not. The collector sends two at once; a batch's running-flow
+   * notes are taken back when its write fails (`RunningFlows.batch`), and taken
+   * back in turn, so a second batch's notes never lie between one batch's and
+   * their undoing.
+   */
+  private readonly batches = new Turns();
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -154,27 +161,15 @@ export class InventoryService
       );
     }
 
-    const { rows, refused } = await this.inTurn(() => this.write(kept, now));
+    const { rows, refused } = await this.batches.run(() =>
+      this.write(kept, now),
+    );
 
     return {
       accepted: kept.length,
       dropped: dropped + skipped + refused,
       rows: rows - refused,
     };
-  }
-
-  /**
-   * `work` once every batch before it has been folded and written: one batch
-   * at a time from its fold to its write's end, whether that write landed or
-   * not. The collector sends two at once; a batch's running-flow notes are
-   * taken back when its write fails (`RunningFlows.batch`), and taken back in
-   * turn, so a second batch's notes never lie between one batch's and their
-   * undoing.
-   */
-  private inTurn<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.writing.then(work, work);
-    this.writing = run.catch(() => undefined);
-    return run;
   }
 
   /** A batch's records, folded into rows and written: how many rows, and how many the database refused. */

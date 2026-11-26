@@ -29,6 +29,7 @@ import {
   updatesOn,
   type LiveRelease,
 } from '../anchor/anchor.binary';
+import { Turns } from '../common/turns';
 import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
 import { GuardianService } from '../guardian/guardian.service';
@@ -123,7 +124,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
   /** Trials that failed with no verdict, by release id, since this process began. */
   private readonly trials = new Map<number, number>();
   private timer: NodeJS.Timeout | null = null;
-  private tail: Promise<unknown> = Promise.resolve();
+  /** Every check, one at a time. */
+  private readonly checks = new Turns();
   private readonly stop = new AbortController();
 
   constructor(
@@ -169,10 +171,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
               'unset), so there is nothing to update.',
       );
     }
-    const run = this.tail.then(() => this.check());
-    this.tail = run.catch(() => undefined);
-
-    return run;
+    return this.checks.run(() => this.check());
   }
 
   // --- at boot -------------------------------------------------------------

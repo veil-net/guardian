@@ -12,6 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import { Turns } from '../common/turns';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
 import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
@@ -99,7 +100,8 @@ interface Inspected {
 export class AccountsService {
   private readonly logger = new Logger(AccountsService.name);
   private readonly mode: AccountsConfig['mode'];
-  private queue: Promise<unknown> = Promise.resolve();
+  /** Every change to an account, one at a time. */
+  private readonly changes = new Turns();
 
   constructor(
     private readonly keycloak: KeycloakAdmin,
@@ -175,7 +177,7 @@ export class AccountsService {
   ): Promise<CreatedAccountView> {
     this.standaloneOnly('created');
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       let id: string;
       try {
         id = await this.keycloak.createUser({
@@ -243,7 +245,7 @@ export class AccountsService {
       );
     }
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
 
       if (body.role !== undefined && body.role !== inspected.role) {
@@ -314,7 +316,7 @@ export class AccountsService {
   ): Promise<{ temporaryPassword: string }> {
     this.standaloneOnly('given new passwords');
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
@@ -332,7 +334,7 @@ export class AccountsService {
   async remove(id: string, actor: Actor): Promise<void> {
     this.standaloneOnly('deleted');
 
-    await this.serial(async () => {
+    await this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
@@ -388,7 +390,7 @@ export class AccountsService {
    * Keycloak's, whoever holds the account.
    */
   async unlock(id: string, actor: Actor): Promise<AccountView> {
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
@@ -405,7 +407,7 @@ export class AccountsService {
 
   /** Ends every session the account has; it signs in again to go on. */
   async signOut(id: string, actor: Actor): Promise<void> {
-    await this.serial(async () => {
+    await this.changes.run(async () => {
       const { user } = await this.target(id, actor);
 
       await this.change(actor, 'signed-out', user, {}, () =>
@@ -798,12 +800,6 @@ export class AccountsService {
         `Could not record that ${by} ${action} ${targetUsername}: ${String(error)}`,
       );
     }
-  }
-
-  private serial<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(work, work);
-    this.queue = run.catch(() => undefined);
-    return run;
   }
 }
 
